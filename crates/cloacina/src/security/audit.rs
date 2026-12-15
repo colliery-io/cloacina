@@ -76,11 +76,11 @@ pub mod events {
     /// Compiler build started event type. `cloacina-compiler` writes it once
     /// for each build claim, after it unpacks the source archive and just
     /// before the build starts. CLOACINA-T-0576.
-    pub const COMPILER_BUILD_STARTED: &str = "compiler.build.started";
+    pub(crate) const COMPILER_BUILD_STARTED: &str = "compiler.build.started";
     /// Compiler build finished event type. The compiler writes it once for
     /// each build claim, on each outcome (`success`, `failed`,
     /// `timeout_killed`). CLOACINA-T-0576.
-    pub const COMPILER_BUILD_FINISHED: &str = "compiler.build.finished";
+    pub(crate) const COMPILER_BUILD_FINISHED: &str = "compiler.build.finished";
 
     /// CLOACINA-T-0581: the event kinds of a tenant teardown. Each step of
     /// `remove_tenant` has one, so an operator can see what happened and
@@ -91,26 +91,26 @@ pub mod events {
     /// The teardown removed the compiler, the agents and the fleet rows of the tenant (CLOACINA-T-1095).
     pub const TENANT_TEARDOWN_FLEET_REMOVED: &str = "tenant.teardown.fleet_removed";
     pub const TENANT_TEARDOWN_SCHEMA_DROPPED: &str = "tenant.teardown.schema_dropped";
-    pub const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";
-    pub const TENANT_TEARDOWN_FAILED: &str = "tenant.teardown.failed";
+    pub(crate) const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";
+    pub(crate) const TENANT_TEARDOWN_FAILED: &str = "tenant.teardown.failed";
 
     /// CLOACINA-T-0751: an operator fired a reactor by hand, through the REST
     /// route `POST /v1/health/reactors/{name}/fire`. A manual fire skips the
     /// real event source. The audit log must mark the graph activity as
     /// operator-injected.
-    pub const REACTOR_MANUAL_FIRE: &str = "reactor.manual_fire";
+    pub(crate) const REACTOR_MANUAL_FIRE: &str = "reactor.manual_fire";
 
     /// CLOACINA-T-0923: a login throttle key went over its failure limit, and
     /// the server now locks the key. The server writes it only on the lock
     /// **edge**, not on each attempt during the lock. Thus one incident gives
     /// one audit line. The `scope` field tells a username lock from a
     /// source-IP lock.
-    pub const AUTH_LOGIN_LOCKOUT: &str = "auth.login.lockout";
+    pub(crate) const AUTH_LOGIN_LOCKOUT: &str = "auth.login.lockout";
 
     /// An operator sent an event to an accumulator by hand, through REST
     /// (CLOACINA-T-0753). Like the manual reactor fire, this skips the real
     /// event source, so the audit log marks it operator-injected.
-    pub const ACCUMULATOR_MANUAL_INJECT: &str = "accumulator.manual_inject";
+    pub(crate) const ACCUMULATOR_MANUAL_INJECT: &str = "accumulator.manual_inject";
 }
 
 /// Logs the creation of a signing key.
