@@ -85,10 +85,10 @@ pub use cloacina_constructor_contract::ProviderRuntime;
 /// The file name of the provider index in a provider package (the file that
 /// the loader reads). It has the same value as
 /// `constructor_loader::PROVIDER_MANIFEST_FILE`.
-pub const PROVIDER_MANIFEST_FILE: &str = "provider.json";
+pub(crate) const PROVIDER_MANIFEST_FILE: &str = "provider.json";
 
 /// The archive extension of cloacina packages. The fidius default is `fid`.
-pub const PROVIDER_EXTENSION: &str = "cloacina";
+pub(crate) const PROVIDER_EXTENSION: &str = "cloacina";
 
 /// Inputs to [`package_constructor_provider`].
 #[derive(Debug, Clone)]
@@ -170,13 +170,13 @@ impl WasmTarget {
 }
 
 /// The key in `[package.metadata.cloacina]` that picks the WASM target.
-pub const WASM_TARGET_KEY: &str = "wasm-target";
+pub(crate) const WASM_TARGET_KEY: &str = "wasm-target";
 
 /// The [`WasmTarget`] a provider crate asks for in its `Cargo.toml`
 /// (`[package.metadata.cloacina] wasm-target`). No key gives
 /// [`WasmTarget::Wasip2`]. A value other than `wasm32-wasip2` or
 /// `wasm32-wasip3` gives an error, so a typo does not build the wrong target.
-pub fn wasm_target_for_crate(crate_dir: &Path) -> Result<WasmTarget, ProviderPackageError> {
+pub(crate) fn wasm_target_for_crate(crate_dir: &Path) -> Result<WasmTarget, ProviderPackageError> {
     let path = crate_dir.join("Cargo.toml");
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| ProviderPackageError::Io(format!("read {}: {e}", path.display())))?;
@@ -531,7 +531,7 @@ const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build
 /// Fail when the provider crate at `crate_dir` names a dependency by a path
 /// that has no crate (CLOACINA-T-1394). Cargo reports only the missing file.
 /// This error names the provider, the dependency and the fix.
-pub fn check_path_dependencies(crate_dir: &Path) -> Result<(), ProviderPackageError> {
+pub(crate) fn check_path_dependencies(crate_dir: &Path) -> Result<(), ProviderPackageError> {
     absolute_path_dependencies(crate_dir).map(|_| ())
 }
 

@@ -62,7 +62,7 @@ use super::constructor_provider::{
 
 /// The subdirectory of a package that holds the unpacked provider packages,
 /// one in each `providers/<crate>-<version>/`.
-pub const PROVIDERS_DIR: &str = "providers";
+pub(crate) const PROVIDERS_DIR: &str = "providers";
 
 /// A provider reference on a `constructor!`, `#[reactor]` or `#[trigger]`
 /// declaration of a consumer: the `from = "<name>[@version]"` string, split
@@ -143,7 +143,7 @@ pub enum ProviderBundleError {
 /// With no marker, or a manifest that the function cannot read, the result is
 /// WASM. So the sandboxed tier stays the default. Native is a choice of the
 /// author; this module reads it and does not guess it.
-pub fn provider_runtime_for_crate(
+pub(crate) fn provider_runtime_for_crate(
     crate_dir: &Path,
 ) -> cloacina_constructor_contract::ProviderRuntime {
     use cloacina_constructor_contract::ProviderRuntime;
@@ -185,7 +185,7 @@ pub fn resolve_provider_crate(
 /// `cargo metadata` child (CLOACINA-T-1054). `cargo metadata` runs no package
 /// code, but it downloads what the consumer names. So it is a
 /// [`ChildStep::Resolve`] child.
-pub fn resolve_provider_crate_with(
+pub(crate) fn resolve_provider_crate_with(
     consumer_dir: &Path,
     provider: &ProviderRef,
     policy: &ChildPolicy,
