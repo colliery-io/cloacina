@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Hyper theme in the web UI** (CLOACINA-T-1536). The theme toggle and the
+  Settings page offer Aurora's hyper theme (neon on dark), next to light,
+  dark and system.
+
+### Changed
+
+- **Skipped is orange in the web UI** (CLOACINA-T-1537). The web UI uses
+  Aurora 0.7.2, whose skipped colour no longer looks like failed. The
+  skipped count on the workflow page uses the skipped colour, not the
+  scheduled one.
+
 ### Changed (breaking)
 
 ### Upgrade notes

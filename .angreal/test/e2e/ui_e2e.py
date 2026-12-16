@@ -429,7 +429,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         "builds + serves the SPA, seeds a deterministic workload (T-0660), and "
         "runs the Playwright acceptance suite against it. Full suite by "
         "default; --smoke runs the @smoke subset for the PR gate; --visual "
-        "runs the @visual pixel suite in both themes (--update-baselines "
+        "runs the @visual pixel suite in each theme (--update-baselines "
         "refreshes its images)."
     ),
     when_to_use=["validating the UI end-to-end", "release validation", "nightly"],
@@ -441,7 +441,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
 )
 @angreal.argument(
     name="visual", long="visual",
-    help="run the @visual pixel suite (light and dark) instead of the functional one",
+    help="run the @visual pixel suite (light, dark and hyper) instead of the functional one",
     required=False, takes_value=False, is_flag=True,
 )
 @angreal.argument(

@@ -86,9 +86,10 @@ pub fn Settings() -> impl IntoView {
             </Panel>
 
             <Panel title="Appearance" caption="stored in this browser · same as the top-bar toggle">
-                <div class="app-grid-3">
+                <div class="app-grid-4">
                     <ThemeCard theme=Theme::Light note="Aurora light" />
                     <ThemeCard theme=Theme::Dark note="Aurora dark" />
+                    <ThemeCard theme=Theme::Hyper note="neon on dark" />
                     <ThemeCard theme=Theme::System note="follow the operating system" />
                 </div>
             </Panel>

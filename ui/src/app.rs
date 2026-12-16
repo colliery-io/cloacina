@@ -66,15 +66,15 @@ fn RequireAuth() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     provide_auth();
-    // Light / dark / system (Aurora 0.4): the ThemeToggle in the top bar and
-    // on the connect gate reads this; index.html runs THEME_INIT_SCRIPT so
-    // the first paint already has the stored theme.
+    // Light / dark / hyper / system: the ThemeToggle in the top bar and on
+    // the connect gate reads this; index.html runs THEME_INIT_SCRIPT so the
+    // first paint already has the stored theme.
     aurora_leptos::theme::provide_theme();
     view! {
-        // The full Aurora stylesheet, injected at mount. index.html carries
-        // a one-rule critical style (the system canvas colour) so the
-        // pre-wasm blank page has the right theme.
-        <aurora_leptos::AuroraStyles />
+        // The full Aurora stylesheet and the opt-in hyper theme, injected at
+        // mount. index.html carries a one-rule critical style (the system
+        // canvas colour) so the pre-wasm blank page has the right theme.
+        <aurora_leptos::AuroraStyles hyper=true />
         <Router>
             <Routes fallback=Unmatched>
                 <Route path=path!("/connect") view=Connect />
