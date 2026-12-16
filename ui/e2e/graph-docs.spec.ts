@@ -5,14 +5,16 @@
 
 import { expect, test, type Page } from "@playwright/test";
 
+import { DOCS_RUST_PACKAGE, uploadOnce, waitBuilt } from "./docs-packages";
 import { API_KEY, SERVER_URL, seedConnection } from "./env";
 
 /**
  * CLOACINA-T-1534: the graph detail page shows the graph doc in a Docs
  * section, and a click on a reactor or accumulator node opens a side panel
- * with its doc. The ui-e2e lane uploads `docs-rust` (graph `docs_graph`,
- * reactor `docs_reactor`, accumulators `alpha` with no doc and `history`)
- * and `demo-py-graph` (docstrings), and waits for both graphs to load.
+ * with its doc. The spec uploads `docs-rust` through the UI, unless the
+ * workflow docs spec already did (graph `docs_graph`, reactor
+ * `docs_reactor`, accumulators `alpha` with no doc and `history`). The
+ * lane seeds `demo-py-graph` (docstrings) and waits for it.
  */
 
 async function graph(page: Page, name: string) {
@@ -36,8 +38,24 @@ async function closePanel(page: Page) {
 }
 
 test("a Rust graph shows its doc and the doc of each node", async ({ page }) => {
-  await graph(page, "docs_graph");
+  test.skip(!DOCS_RUST_PACKAGE, "no docs packages provided by the harness");
+  // The Rust package is a cargo build in the compiler.
+  test.setTimeout(1_200_000);
   await seedConnection(page);
+  await uploadOnce(page, DOCS_RUST_PACKAGE, "docs-rust");
+  await waitBuilt(page, "docs-rust");
+  // The server loads the graph after the build.
+  await expect
+    .poll(
+      async () =>
+        (
+          await page.request.get(`${SERVER_URL}/v1/health/graphs/docs_graph`, {
+            headers: { Authorization: `Bearer ${API_KEY}` },
+          })
+        ).status(),
+      { timeout: 300_000, intervals: [2_000] },
+    )
+    .toBe(200);
   await page.goto("/graphs/docs_graph");
   await expect(page.getByRole("heading", { name: "docs_graph" })).toBeVisible();
 

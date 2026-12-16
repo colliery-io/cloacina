@@ -25,10 +25,11 @@
 //! click on a reactor or accumulator node opens a side panel with its doc.
 
 use aurora_leptos::components::{
-    Button, Dot, Drawer, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabItem,
+    Button, Dot, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabItem,
     TabPanel, Table, Tabs,
 };
 use aurora_leptos::data::use_now;
+use aurora_leptos::frame::Drawer;
 use aurora_leptos::graph::{Graph, GraphEdge, GraphNode};
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
@@ -76,16 +77,15 @@ fn present(text: Option<String>) -> Option<String> {
     text.filter(|t| !t.trim().is_empty())
 }
 
-/// One part of a node doc ("What" or "Why"), shown only when it has text.
+/// One part of a node doc: a label over the rendered markdown. The same
+/// markup as the task doc panel of the workflow page.
 #[component]
-fn DocPart(label: &'static str, text: Memo<Option<String>>) -> impl IntoView {
+fn DocPart(label: &'static str, source: String) -> impl IntoView {
     view! {
-        <Show when=move || text.with(Option::is_some)>
-            <div class="app-col app-col--tight" data-testid=format!("node-doc-{}", label.to_lowercase())>
-                <span class="app-meta app-meta--md">{label}</span>
-                <Markdown source=Signal::derive(move || text.get().unwrap_or_default()) />
-            </div>
-        </Show>
+        <section class="app-col" data-testid=format!("node-doc-{}", label.to_lowercase())>
+            <span class="app-doc-label">{label}</span>
+            <Markdown source=source />
+        </section>
     }
 }
 
@@ -97,25 +97,29 @@ fn NodeDocPanel(
     doc: Memo<Option<GraphNodeDoc>>,
 ) -> impl IntoView {
     let title = Signal::derive(move || node.get().map(|(_, name)| name).unwrap_or_default());
-    let kind = move || match node.get().map(|(kind, _)| kind) {
-        Some(GraphNodeKind::Reactor) => "reactor",
-        Some(GraphNodeKind::Accumulator) => "accumulator",
-        None => "",
+    let parts = Memo::new(move |_| {
+        let d = doc.get();
+        (
+            present(d.as_ref().and_then(|d| d.doc_what.clone())),
+            present(d.and_then(|d| d.doc_why)),
+        )
+    });
+    let body = move || {
+        let (what, why) = parts.get();
+        if what.is_none() && why.is_none() {
+            return view! { <Empty message="No docs" /> }.into_any();
+        }
+        view! {
+            <div class="app-col app-col--loose" data-testid="node-doc">
+                {what.map(|s| view! { <DocPart label="What" source=s /> })}
+                {why.map(|s| view! { <DocPart label="Why" source=s /> })}
+            </div>
+        }
+        .into_any()
     };
-    let what = Memo::new(move |_| present(doc.get().and_then(|d| d.doc_what)));
-    let why = Memo::new(move |_| present(doc.get().and_then(|d| d.doc_why)));
     view! {
         <Drawer open=open title=title>
-            <div class="app-col app-col--loose" data-testid="node-doc-panel">
-                <span class="app-meta app-meta--sm">{kind}</span>
-                <Show
-                    when=move || what.with(Option::is_some) || why.with(Option::is_some)
-                    fallback=|| view! { <Empty message="No docs" /> }
-                >
-                    <DocPart label="What" text=what />
-                    <DocPart label="Why" text=why />
-                </Show>
-            </div>
+            {body}
         </Drawer>
     }
 }
@@ -444,7 +448,7 @@ pub fn GraphDetail() -> impl IntoView {
         view! {
             <div class="app-col app-col--loose">
                 // Topology: sources → reactor → compute nodes (WS-4).
-                <Panel title="Topology">{topology}</Panel>
+                <Panel title="Topology" caption="click a reactor or accumulator to read its doc">{topology}</Panel>
 
                 // Accumulator freshness + inject
                 <Panel title="Accumulators" caption="state · events · last event">
