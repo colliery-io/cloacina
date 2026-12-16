@@ -483,6 +483,8 @@ impl TaskScheduler {
     /// `cursor`, when the caller gives one, on the schedule row of the trigger. It
     /// writes it in the transaction that creates the execution. When the method does
     /// not create the execution, the old cursor stays.
+    // Cognitive complexity 52 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn schedule_workflow_execution_saving_cursor(
         &self,
         workflow_name: &str,

@@ -98,6 +98,8 @@ impl DeliverySweeper {
 
     /// Runs until `shutdown` changes to `true`, or until the sender drops.
     /// The first scan occurs after one `sweep_interval`.
+    // Cognitive complexity 30 (limit 25): CLOACINA-T-1553 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         let mut ticker = tokio::time::interval(self.config.sweep_interval);
         // The first tick fires immediately; we want to wait one interval so

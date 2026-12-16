@@ -54,6 +54,8 @@ pub(crate) fn timed_out_reason(elapsed: std::time::Duration) -> String {
 ///
 /// It returns an error when it cannot write the result to the row. The claim
 /// loop logs the error. `--build-id` ends with exit 1.
+// Cognitive complexity 59 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_build_with_heartbeat(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     package_id: uuid::Uuid,
@@ -240,6 +242,8 @@ pub(crate) struct PassError {
 
 /// [`describe_pass`], which returns the first database error.
 /// `--maintenance` ends with exit 1 on it (CLOACINA-T-1408).
+// Cognitive complexity 30 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn try_describe_pass(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     config: &CompilerConfig,
@@ -382,6 +386,8 @@ pub(crate) async fn try_interface_pass(
     }
 }
 
+// Cognitive complexity 46 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn check_interface(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package: &cloacina::registry::workflow_registry::InterfaceCheck,
@@ -589,6 +595,8 @@ fn tail(text: &str) -> String {
     format!("…{}", &text[start..])
 }
 
+// Cognitive complexity 64 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     config: CompilerConfig,
@@ -685,6 +693,8 @@ pub(crate) async fn run(
 /// adds rows, and a second run gives the same result. It never changes the
 /// primary build in `workflow_packages`. So a primary compiler and this loop
 /// can run side by side with no race.
+// Cognitive complexity 94 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_per_target(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
     database: cloacina::database::Database,

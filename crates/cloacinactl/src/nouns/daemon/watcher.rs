@@ -59,6 +59,8 @@ impl PackageWatcher {
         let last_signal = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
 
         let handler_last_signal = last_signal.clone();
+        // Cognitive complexity 34 (limit 25): CLOACINA-T-1558 splits this closure.
+        #[allow(clippy::cognitive_complexity)]
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             match res {
                 Ok(event) => {

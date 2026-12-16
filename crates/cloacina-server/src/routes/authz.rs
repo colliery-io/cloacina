@@ -1536,6 +1536,8 @@ async fn write_audit(
 ///    for the handler.
 /// 3. Run the matcher. A refusal on an audited route writes a `denied` row.
 /// 4. Call the handler, then write the audit row of the route.
+// Cognitive complexity 36 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let matched_path = match request.extensions().get::<MatchedPath>() {

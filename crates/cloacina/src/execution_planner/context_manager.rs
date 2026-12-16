@@ -45,6 +45,8 @@ impl<'a> ContextManager<'a> {
     }
 
     /// Loads the context for a specific task based on its dependencies.
+    // Cognitive complexity 27 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn load_context_for_task(
         &self,
         task_execution: &TaskExecution,

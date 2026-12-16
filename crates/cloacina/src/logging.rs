@@ -209,6 +209,8 @@ mod tests {
     use tracing::{debug, error, info, warn};
 
     #[test]
+    // Cognitive complexity 29 (limit 25): CLOACINA-T-1565 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn test_logging_levels() {
         init_test_logging();
 

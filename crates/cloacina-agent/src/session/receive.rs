@@ -53,6 +53,8 @@ use crate::{drain, jobs, reactor, worker};
 /// Reads the delivery socket of `session` until it closes, and sends the
 /// acks and the reactor checkpoints that the jobs queue. An error of one
 /// frame goes to the log; the loop continues.
+// Cognitive complexity 39 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn receive_loop<S>(
     mut stream: tokio_tungstenite::WebSocketStream<S>,
     session: Session,
@@ -156,6 +158,8 @@ impl Frames<'_> {
 
     /// Handles a push: records its id, then gives it to the handler of its
     /// kind.
+    // Cognitive complexity 27 (limit 25): CLOACINA-T-1554 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn push(&self, env: &serde_json::Value) -> Result<()> {
         let push_id = env
             .get("id")

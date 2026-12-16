@@ -39,6 +39,8 @@ struct HttpState {
     metrics_handle: PrometheusHandle,
 }
 
+// Cognitive complexity 27 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn serve(
     bind: SocketAddr,
     registry: Registry,

@@ -32,6 +32,8 @@ pub(crate) struct OidcSetup {
 
 /// Discovers the OIDC issuer when the operator sets one. A discovery that fails
 /// turns OIDC sign-in off and does not stop the start.
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn discover_oidc(admin_database: &Database) -> OidcSetup {
     // CLOACINA-T-0789/0790: discover the OIDC issuer at startup if configured.
     // Discovery failure (e.g. issuer unreachable) disables OIDC login rather

@@ -529,6 +529,8 @@ fn python_graph_document_equals_the_in_process_read() {
     }
 }
 
+// Cognitive complexity 29 (limit 25): CLOACINA-T-1565 splits this function.
+#[allow(clippy::cognitive_complexity)]
 fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
     let archive = fixture_archive(fixture);
     let dir = tempfile::TempDir::new().unwrap();

@@ -32,6 +32,8 @@ fn test_structured_logging() {
 }
 
 #[test]
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1565 splits this function.
+#[allow(clippy::cognitive_complexity)]
 fn test_logging_with_context() {
     // Create a span with context (works without global subscriber)
     let span = tracing::span!(
@@ -66,6 +68,8 @@ fn test_span_creation() {
 }
 
 #[test]
+// Cognitive complexity 43 (limit 25): CLOACINA-T-1565 splits this function.
+#[allow(clippy::cognitive_complexity)]
 fn test_event_creation() {
     // Test that we can create events at different levels
     tracing::trace!("Trace event");

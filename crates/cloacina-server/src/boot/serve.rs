@@ -124,6 +124,8 @@ async fn bind_listeners(
 }
 
 /// Logs the address of the server and its main routes.
+// Cognitive complexity 72 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 fn log_routes(config: &ServerRunConfig) {
     info!(target: LOG_TARGET, "");
     info!(target: LOG_TARGET, "API server is running on http://{}", config.bind);
@@ -163,6 +165,8 @@ fn spawn_metrics_listener(
 
 /// Waits for SIGINT or SIGTERM. Then it stops the graph scheduler, the runner
 /// of `public` (for at most 30 s) and each tenant runner, in that order.
+// Cognitive complexity 65 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn graceful_shutdown(
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     scheduler_handle: tokio::task::JoinHandle<()>,

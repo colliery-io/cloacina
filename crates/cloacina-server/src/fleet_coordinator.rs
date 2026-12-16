@@ -382,6 +382,8 @@ impl FleetCoordinator {
     /// - a row for another dispatch of a task that waits here;
     /// - a row from another tenant or from the wrong agent;
     /// - a row whose payload is not a [`CheckedReport`].
+    // Cognitive complexity 38 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn collect_stored(&self, inbox: &DAL) -> Result<usize, ValidationError> {
         let ids = self.waiting_ids();
         let mut resolved = 0usize;
@@ -673,6 +675,8 @@ pub async fn sweep_result_inbox(
 /// [`sweep_result_inbox`] each minute. A read with no waits on this replica
 /// does not use the database. The loop runs until `shutdown` becomes `true`
 /// or its sender drops.
+// Cognitive complexity 33 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run_result_inbox(
     coordinator: Arc<FleetCoordinator>,
     inbox: DAL,

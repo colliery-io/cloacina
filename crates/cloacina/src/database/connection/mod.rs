@@ -293,6 +293,8 @@ async fn check_head_session_role(
 /// `expected_schema`, and `current_user` must be `expected_role` when the
 /// pool has one. Each failure logs and returns an error.
 #[cfg(feature = "postgres")]
+// Cognitive complexity 35 (limit 25): CLOACINA-T-1553 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn check_tenant_search_path(
     conn: &PgConnectionObject,
     expected_schema: String,

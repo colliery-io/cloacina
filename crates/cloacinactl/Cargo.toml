@@ -60,3 +60,6 @@ serde_yaml = "0.9"
 [build-dependencies]
 # CLOACINA-T-1230: the libpython rpath, with the `python` feature.
 cloacina-build = { workspace = true }
+
+[lints]
+workspace = true

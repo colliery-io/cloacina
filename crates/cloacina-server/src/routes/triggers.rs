@@ -305,6 +305,8 @@ pub async fn resume_trigger(
 }
 
 /// The shared pause and resume code of trigger and cron schedules.
+// Cognitive complexity 28 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn set_trigger_paused(
     state: AppState,
     _auth: AuthenticatedKey,
@@ -416,6 +418,8 @@ async fn set_trigger_paused(
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 38 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn fire_trigger(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,

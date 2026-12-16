@@ -184,3 +184,6 @@ cloacina-testing = { workspace = true }
 # bundle test. Already in the lock graph (fidius-host, the agent).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true

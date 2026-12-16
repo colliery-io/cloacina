@@ -107,6 +107,8 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 /// Start the compiler service. It returns when it gets SIGINT or SIGTERM.
+// Cognitive complexity 29 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run(config: CompilerConfig) -> Result<()> {
     let log_guard = install_logging(&config)?;
 

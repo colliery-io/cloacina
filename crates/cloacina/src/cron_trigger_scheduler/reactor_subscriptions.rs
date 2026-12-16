@@ -58,6 +58,8 @@ impl Scheduler {
         self.check_and_process_reactor_subscriptions().await
     }
 
+    // Cognitive complexity 26 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_process_reactor_subscriptions(
         &self,
     ) -> Result<(), WorkflowExecutionError> {

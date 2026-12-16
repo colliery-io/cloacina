@@ -175,6 +175,8 @@ fn connection_tenant(auth: &AuthenticatedKey) -> Result<Option<String>, ApiError
 }
 
 /// The state machine of one connection.
+// Cognitive complexity 79 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_delivery_socket(
     mut socket: WebSocket,
     recipient: String,
@@ -555,6 +557,8 @@ async fn owned_reactor_event(
 /// firings of a stored checkpoint for the tenant's subscribed workflows, in the
 /// same schema. On an error, the answer says that the server stored nothing
 /// (version 0). The agent then sends the checkpoint again.
+// Cognitive complexity 51 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn reactor_checkpoint_frame(
     text: &str,
     dal: &DAL,
@@ -696,6 +700,8 @@ async fn reactor_metrics_frame(
 }
 
 /// Parses one client frame and acts on it.
+// Cognitive complexity 64 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // Each inbound client frame, truncated, at debug: a reactor sends a
     // metrics frame every second or two.

@@ -243,6 +243,8 @@ pub fn _shutdown_all_runners(py: Python) -> PyResult<()> {
 
 impl AsyncRuntimeHandle {
     /// Shuts down the runtime thread and waits for it to stop.
+    // Cognitive complexity 53 (limit 25): CLOACINA-T-1557 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn shutdown(&mut self) -> Result<(), ShutdownError> {
         let start = std::time::Instant::now();
         debug!("Initiating async runtime shutdown");

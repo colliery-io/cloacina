@@ -3,6 +3,12 @@ members = ["crates/cloacina", "crates/cloacina-api-types", "crates/cloacina-clie
 exclude = ["examples/*", "providers/*"]
 resolver = "2"
 
+# CLOACINA-T-1459: a function above cognitive complexity 25 (clippy.toml)
+# gets a warning. CI runs clippy with -D warnings, so there it is an error.
+# Each member crate takes this table with `[lints] workspace = true`.
+[workspace.lints.clippy]
+cognitive_complexity = "warn"
+
 [workspace.package]
 version = "0.14.0"
 edition = "2024"
