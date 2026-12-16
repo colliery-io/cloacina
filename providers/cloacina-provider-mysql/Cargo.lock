@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "cloacina-api-types"
-version = "0.12.0"
+version = "0.14.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "cloacina-constructor-contract"
-version = "0.12.0"
+version = "0.14.0"
 dependencies = [
  "cloacina-api-types",
  "fidius",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "cloacina-macros"
-version = "0.12.0"
+version = "0.14.0"
 dependencies = [
  "cloacina-api-types",
  "once_cell",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "cloacina-tabular"
-version = "0.12.0"
+version = "0.14.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
