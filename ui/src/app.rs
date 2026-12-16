@@ -35,13 +35,19 @@ use crate::routes::operations::Operations;
 use crate::routes::overview::Overview;
 use crate::routes::secrets::Secrets;
 use crate::routes::settings::Settings;
-use crate::routes::stubs::*;
 use crate::routes::trigger_detail::TriggerDetail;
 use crate::routes::triggers::Triggers;
 use crate::routes::workflow_detail::WorkflowDetail;
 use crate::routes::workflow_upload::WorkflowUpload;
 use crate::routes::workflows::Workflows;
 use crate::shell::Shell;
+
+// A path no route matches. With the `e2e-fixtures` feature, the test pages
+// live there, outside the auth gate.
+#[cfg(feature = "e2e-fixtures")]
+use crate::routes::markdown_fixture::Unmatched;
+#[cfg(not(feature = "e2e-fixtures"))]
+use crate::routes::stubs::NotFound as Unmatched;
 
 /// Gate: no active connection → the connect screen.
 #[component]
@@ -70,7 +76,7 @@ pub fn App() -> impl IntoView {
         // pre-wasm blank page has the right theme.
         <aurora_leptos::AuroraStyles />
         <Router>
-            <Routes fallback=NotFound>
+            <Routes fallback=Unmatched>
                 <Route path=path!("/connect") view=Connect />
                 <ParentRoute path=path!("") view=RequireAuth>
                     <Route path=path!("") view=Overview />
