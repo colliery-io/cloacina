@@ -21,7 +21,7 @@
 use leptos::prelude::*;
 
 /// The mark draws from the Aurora hue tokens through CSS classes
-/// (`style/app.css`), so it follows the light and dark themes. SVG
+/// (`style/app.css`), so it follows each theme. SVG
 /// presentation attributes do not take `var(--…)`, so the colours are not
 /// set as `stroke=`/`fill=` attributes.
 #[component]
