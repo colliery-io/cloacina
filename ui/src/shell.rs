@@ -127,8 +127,7 @@ pub fn Shell() -> impl IntoView {
                     <NavItem to="/graphs" label="Graphs" marker=token::TEAL />
                 </SideNavGroup>
                 <SideNavGroup label="System">
-                    <NavItem to="/operations" label="Operations" />
-                    <NavItem to="/fleet" label="Agent fleet" />
+                    <NavItem to=crate::routes::health::HEALTH_PATH label="Health" />
                     <NavItem to="/keys" label="API Keys" />
                     <NavItem to="/secrets" label="Secrets" />
                     <NavItem to="/accounts" label="Accounts" />

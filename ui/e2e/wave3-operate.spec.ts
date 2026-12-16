@@ -10,7 +10,7 @@ import { API_KEY, SERVER_URL, TENANT } from "./env";
 /**
  * CLOACI-T-0934 (I-0141 Wave 3) — the graph/operate surfaces against a live
  * stack: graphs list, per-graph topology, accumulator inject round-trip,
- * triggers table, and the ops page fed by the live WS snapshot.
+ * triggers table, and the Health page fed by the live WS snapshot.
  * Requires the demo stack (`angreal ui up`).
  */
 
@@ -67,16 +67,16 @@ test("graphs list, topology, and an accumulator inject round-trip", async ({ pag
   }
 });
 
-test("triggers table and operations live tiles render", async ({ page }) => {
+test("triggers table and the live Health rows render", async ({ page }) => {
   await connect(page);
 
   await page.goto("/triggers");
   await expect(page.getByRole("heading", { name: "Triggers" })).toBeVisible();
 
-  await page.goto("/operations");
-  await expect(page.getByRole("heading", { name: "Operations" })).toBeVisible();
+  await page.goto("/platform/health");
+  await expect(page.getByRole("heading", { name: "Health" })).toBeVisible();
   // The warm ops WS delivers a snapshot → the pill flips to "live" and the
-  // Server tile renders.
+  // Server row renders.
   await expect(page.getByText("live", { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText("Server", { exact: true })).toBeVisible();
 });
