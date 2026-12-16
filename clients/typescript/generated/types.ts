@@ -2951,6 +2951,24 @@ export interface components {
             tenant_id: string;
         };
         /**
+         * @description The doc of one reactor or accumulator, split as a task doc is: `what`
+         *     and `why`, each in markdown.
+         */
+        GraphNodeDoc: {
+            /** @description The "what": a summary of the node. `None` when the doc has none. */
+            doc_what?: string | null;
+            /** @description The "why": the reason for the node. `None` when the doc has none. */
+            doc_why?: string | null;
+            kind: components["schemas"]["GraphNodeKind"];
+            /** @description The name of the reactor or accumulator. */
+            name: string;
+        };
+        /**
+         * @description The kind of a documented graph node.
+         * @enum {string}
+         */
+        GraphNodeKind: "reactor" | "accumulator";
+        /**
          * @description One row in `GET /v1/health/graphs`, and the `GET /v1/health/graphs/{name}`
          *     response body.
          */
@@ -2965,6 +2983,13 @@ export interface components {
              */
             fires?: number;
             /**
+             * @description The author's doc of the graph, in markdown: the doc comment or
+             *     docstring that the build reads from the package source. `None` when
+             *     the graph has no doc, or a build before graph docs made its package.
+             *     Only the detail endpoint of one graph sets it.
+             */
+            graph_doc?: string | null;
+            /**
              * @description Graph health snapshot; `{"state": "running" | "stopped"}` when no
              *     detailed health is available. Free-form JSON for now.
              */
@@ -2977,6 +3002,11 @@ export interface components {
              */
             last_fired_at?: string | null;
             name: string;
+            /**
+             * @description The docs of the reactor and the accumulators of this graph, for each
+             *     one that has a doc. Only the detail endpoint of one graph sets it.
+             */
+            node_docs?: components["schemas"]["GraphNodeDoc"][];
             /** @description Pause state of the reactor of the graph. */
             paused: boolean;
             /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
@@ -3332,6 +3362,13 @@ export interface components {
                  */
                 fires?: number;
                 /**
+                 * @description The author's doc of the graph, in markdown: the doc comment or
+                 *     docstring that the build reads from the package source. `None` when
+                 *     the graph has no doc, or a build before graph docs made its package.
+                 *     Only the detail endpoint of one graph sets it.
+                 */
+                graph_doc?: string | null;
+                /**
                  * @description Graph health snapshot; `{"state": "running" | "stopped"}` when no
                  *     detailed health is available. Free-form JSON for now.
                  */
@@ -3344,6 +3381,11 @@ export interface components {
                  */
                 last_fired_at?: string | null;
                 name: string;
+                /**
+                 * @description The docs of the reactor and the accumulators of this graph, for each
+                 *     one that has a doc. Only the detail endpoint of one graph sets it.
+                 */
+                node_docs?: components["schemas"]["GraphNodeDoc"][];
                 /** @description Pause state of the reactor of the graph. */
                 paused: boolean;
                 /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
@@ -4812,6 +4854,13 @@ export interface components {
              */
             uploaded_by?: string | null;
             version: string;
+            /**
+             * @description The author's doc of the workflow, in markdown: the doc comment or
+             *     docstring that the build reads from the package source. `None` when
+             *     the workflow has no doc, or a build before workflow docs made its
+             *     package.
+             */
+            workflow_doc?: string | null;
             /**
              * @description Executable workflow name (the identifier for an execute). Under the
              *     standard convention it is not the same as `package_name` (package

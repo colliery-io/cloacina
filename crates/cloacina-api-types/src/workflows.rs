@@ -201,6 +201,12 @@ pub struct WorkflowDetail {
     pub workflow_name: String,
     pub version: String,
     pub description: Option<String>,
+    /// The author's doc of the workflow, in markdown: the doc comment or
+    /// docstring that the build reads from the package source. `None` when
+    /// the workflow has no doc, or a build before workflow docs made its
+    /// package.
+    #[serde(default)]
+    pub workflow_doc: Option<String>,
     /// IDs of the tasks in this package.
     pub tasks: Vec<String>,
     /// The task dependency graph (nodes and their upstream dependencies), to

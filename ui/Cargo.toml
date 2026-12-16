@@ -38,6 +38,7 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = [
     "Window",
+    "Element",
     "Storage",
     "Location",
     "History",
@@ -52,6 +53,13 @@ js-sys = "0.3"
 urlencoding = "2.1"
 futures-util = "0.3"
 cloacina-api-types = { path = "../crates/cloacina-api-types" }
+# Package docs (CLOACINA-T-1532). No default features: only the HTML writer.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+
+[features]
+# A page at /e2e/markdown that shows fixed sample docs, for the Playwright
+# component tests (e2e-component/). Never in a shipped build.
+e2e-fixtures = []
 
 # Native tests only: the upload test serves one request on a local port.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

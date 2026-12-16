@@ -115,11 +115,16 @@ For the evaluation rules and the skip propagation, see
 The docstring of a task is its documentation. A `what:` or `why:` marker at
 the start of a line sends the text after it into the `what` or `why` field of
 the task. The markers ignore case. If the docstring has no markers, all of it
-goes into `what`, and `why` is empty.
+goes into `what`, and `why` is empty. Each part keeps its lines, without the
+indent of the docstring, so it reads as markdown.
 
 The compiler parses the docstrings when it builds the package, and stores
 `what` and `why` with the build. A docstring that it cannot parse gives no
 documentation, but the build does not fail.
+
+The web UI shows each part as markdown. For the workflow doc, the graph doc
+and Mermaid diagrams, see
+[Write Package Docs for the Web UI](../../../how-to/service/document-a-package/).
 
 ## Task functions are synchronous
 

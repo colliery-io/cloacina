@@ -27,13 +27,18 @@
 //! - the tasks, with their dependencies, trigger rules, retry policy, time limit and placement;
 //! - the triggers and the cron schedules;
 //! - the reactors, the graph, the trigger-less graphs and the constructor nodes;
-//! - the declared params, secrets and surfaces.
+//! - the declared params, secrets and surfaces;
+//! - the author's docs: of the workflow, of each graph, and of each reactor
+//!   and accumulator (format 3).
 //!
 //! It uses the wire types of `cloacina-workflow-plugin` again. So a Rust
 //! package and a Python package give a document of one shape.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use cloacina_api_types::GraphNodeDoc;
 use cloacina_workflow::RetryPolicy;
 use cloacina_workflow_plugin::types::{AccumulatorConfig, AccumulatorDeclarationEntry};
 use cloacina_workflow_plugin::{
@@ -53,7 +58,9 @@ use crate::task::TaskNamespace;
 /// - 2 (CLOACINA-T-1078): the providers in the package, with their runtime.
 ///   The list of what would run in process. The Python constructor declarations.
 ///   The accumulators of a Python graph, with their authored types.
-pub const PACKAGE_DESCRIPTION_VERSION: u32 = 2;
+/// - 3 (CLOACINA-T-1531): the doc of the workflow, the doc of each graph, and
+///   the doc of each reactor and accumulator.
+pub const PACKAGE_DESCRIPTION_VERSION: u32 = 3;
 
 /// The full metadata of one built package. See the module docs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +143,30 @@ pub struct PackageDescription {
     /// What only a Python package has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python: Option<PythonDescription>,
+    /// The author's doc of the workflow, in markdown (format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_doc: Option<String>,
+    /// The author's doc of each computation graph, in markdown, by graph
+    /// name (format 3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graph_docs: BTreeMap<String, String>,
+    /// The docs of the reactors and accumulators of the package, sorted by
+    /// kind and name (format 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_docs: Vec<GraphNodeDoc>,
+}
+
+/// The docs that the compiler reads from the package source, other than the
+/// task docs. They are the doc of the workflow, of each graph, and of each
+/// reactor and accumulator.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PackageDocs {
+    /// The doc of the workflow.
+    pub workflow_doc: Option<String>,
+    /// The doc of each graph, by graph name.
+    pub graph_docs: BTreeMap<String, String>,
+    /// The docs of the reactors and accumulators, sorted by kind and name.
+    pub node_docs: Vec<GraphNodeDoc>,
 }
 
 /// One task of a package, with everything the scheduler and the fleet read
@@ -377,6 +408,9 @@ impl PackageDescription {
             declared_secrets: Vec::new(),
             declared_surfaces: meta.declared_surfaces,
             python: None,
+            workflow_doc: None,
+            graph_docs: BTreeMap::new(),
+            node_docs: Vec::new(),
         };
         doc.refresh_declared_secrets();
         doc
@@ -510,21 +544,30 @@ impl PackageDescription {
                 requires_python: manifest.requires_python.clone(),
                 python_version,
             }),
+            workflow_doc: None,
+            graph_docs: BTreeMap::new(),
+            node_docs: Vec::new(),
         };
         doc.refresh_declared_secrets();
         doc
     }
 
     /// Adds the data that the compiler parses from the package source and
-    /// that the code does not report. This is the docs of each task. For a
-    /// Python package, it is also the declared params, secrets and surfaces.
-    /// A Rust library reports its own through the input-interface call.
+    /// that the code does not report. This is the docs of each task, and the
+    /// docs of the workflow, the graphs, the reactors and the accumulators.
+    /// For a Python package, it is also the declared params, secrets and
+    /// surfaces. A Rust library reports its own through the input-interface
+    /// call.
     pub fn overlay_source_parse(
         &mut self,
         task_docs: &std::collections::HashMap<String, TaskDocs>,
+        package_docs: &PackageDocs,
         declared_params: &[cloacina_api_types::InputSlot],
         declared_surfaces: &[cloacina_api_types::DeclaredSurface],
     ) {
+        self.workflow_doc = package_docs.workflow_doc.clone();
+        self.graph_docs = package_docs.graph_docs.clone();
+        self.node_docs = package_docs.node_docs.clone();
         for task in &mut self.tasks {
             if let Some(docs) = task_docs.get(&task.id) {
                 task.doc_what = docs.what.clone();
@@ -536,6 +579,15 @@ impl PackageDescription {
             self.declared_surfaces = declared_surfaces.to_vec();
         }
         self.refresh_declared_secrets();
+    }
+
+    /// Whether the package declares the computation graph `graph_name`: the
+    /// reactor-bound graph or a trigger-less one.
+    pub fn declares_graph(&self, graph_name: &str) -> bool {
+        self.graph
+            .as_ref()
+            .is_some_and(|g| g.graph_name == graph_name)
+            || self.triggerless_graphs.iter().any(|g| g.name == graph_name)
     }
 
     fn refresh_declared_secrets(&mut self) {
@@ -900,13 +952,13 @@ mod tests {
             },
         )]);
         let parsed = vec![cloacina_api_types::InputSlot::secret("other")];
-        doc.overlay_source_parse(&docs, &parsed, &[]);
+        doc.overlay_source_parse(&docs, &PackageDocs::default(), &parsed, &[]);
         assert_eq!(doc.tasks[0].doc_what.as_deref(), Some("does a"));
         assert_eq!(doc.tasks[0].doc_why.as_deref(), Some("because"));
         assert_eq!(doc.declared_secrets, vec!["warehouse"]);
 
         doc.language = "python".to_string();
-        doc.overlay_source_parse(&docs, &parsed, &[]);
+        doc.overlay_source_parse(&docs, &PackageDocs::default(), &parsed, &[]);
         assert_eq!(doc.declared_secrets, vec!["other"]);
     }
 
@@ -934,6 +986,52 @@ mod tests {
         assert_eq!(later.format_version, PACKAGE_DESCRIPTION_VERSION + 1);
     }
 
+    /// CLOACINA-T-1531: the source parse puts the docs of the workflow, the
+    /// graphs and the nodes in the document, and they read back from its
+    /// JSON.
+    #[test]
+    fn overlay_adds_the_package_docs() {
+        let mut doc = PackageDescription::from_rust_library(rust_meta(vec![entry("a", &[])]));
+        let package_docs = PackageDocs {
+            workflow_doc: Some("# Orders\n\nLoads the orders.".to_string()),
+            graph_docs: BTreeMap::from([("pricing".to_string(), "Prices.".to_string())]),
+            node_docs: vec![GraphNodeDoc {
+                kind: cloacina_api_types::GraphNodeKind::Accumulator,
+                name: "ticks".to_string(),
+                doc_what: Some("the ticks".to_string()),
+                doc_why: Some("the graph reads them".to_string()),
+            }],
+        };
+        doc.overlay_source_parse(&Default::default(), &package_docs, &[], &[]);
+        assert_eq!(doc.workflow_doc, package_docs.workflow_doc);
+
+        let value = serde_json::to_value(&doc).unwrap();
+        assert_eq!(value["graph_docs"]["pricing"], "Prices.");
+        assert_eq!(value["node_docs"][0]["kind"], "accumulator");
+        let again: PackageDescription = serde_json::from_value(value).unwrap();
+        assert_eq!(again.workflow_doc, package_docs.workflow_doc);
+        assert_eq!(again.graph_docs, package_docs.graph_docs);
+        assert_eq!(again.node_docs, package_docs.node_docs);
+    }
+
+    /// CLOACINA-T-1531: a document written before format 3 has no doc keys.
+    /// It reads, and its docs are empty.
+    #[test]
+    fn a_format_2_document_reads_with_empty_docs() {
+        let doc = PackageDescription::from_rust_library(rust_meta(vec![entry("a", &[])]));
+        let mut value = serde_json::to_value(&doc).unwrap();
+        value["format_version"] = serde_json::json!(2);
+        let object = value.as_object_mut().unwrap();
+        for key in ["workflow_doc", "graph_docs", "node_docs"] {
+            assert!(object.remove(key).is_none(), "no {key} key without docs");
+        }
+        let old: PackageDescription = serde_json::from_value(value).unwrap();
+        assert_eq!(old.format_version, 2);
+        assert!(old.workflow_doc.is_none());
+        assert!(old.graph_docs.is_empty());
+        assert!(old.node_docs.is_empty());
+    }
+
     /// The old `metadata` JSON gets the fields it always held.
     #[test]
     fn legacy_metadata_is_filled_from_the_document() {
@@ -949,7 +1047,7 @@ mod tests {
                 why: None,
             },
         )]);
-        doc.overlay_source_parse(&docs, &[], &[]);
+        doc.overlay_source_parse(&docs, &PackageDocs::default(), &[], &[]);
 
         let mut base = PackageMetadata {
             package_name: "from-manifest".to_string(),

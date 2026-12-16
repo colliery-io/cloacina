@@ -16,8 +16,9 @@
 
 //! Workflow detail — operational view (CLOACI-T-0764), parity port of
 //! `WorkflowDetail.tsx`: header with build badge + execute/pause/delete,
-//! build-error alert, task graph (pack graph.rs), named instances
-//! (CLOACI-T-0927, read-only). The reliability overlays and chart panels
+//! build-error alert, the workflow doc, task graph (pack graph.rs), named
+//! instances (CLOACI-T-0927, read-only). A click on a task of the graph opens
+//! a panel with the task doc (CLOACINA-T-1533). The reliability overlays and chart panels
 //! (StatusStrip, RunHeatmap, TaskHealthTable, CombinedTimeline, ScheduleCard,
 //! InputsCard, TaskCodeModal) are Wave-4 work (CLOACI-T-0935).
 
@@ -25,17 +26,19 @@ use aurora_leptos::components::{
     Alert, Button, ConfirmDialog, Empty, List, ListItem, Loading, PageHeader, Panel, Pill,
     RelativeTime, StatTile, TabItem, TabPanel, Table, Tabs,
 };
+use aurora_leptos::frame::Drawer;
 use aurora_leptos::graph::{Graph, GraphEdge, GraphNode};
 use aurora_leptos::tokens::token;
 use aurora_leptos::widgets::BuildStatusBadge;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
-use cloacina_api_types::ExecutionTasksResponse;
+use cloacina_api_types::{ExecutionTasksResponse, WorkflowTaskNode};
 
 use crate::auth::{client_for, use_auth};
 use crate::components::RunWorkflowModal;
 use crate::data::poll_resource;
+use crate::markdown::Markdown;
 use crate::routes::execution_detail::ExecutionView;
 
 fn ts_ms(ts: &str) -> Option<f64> {
@@ -140,6 +143,31 @@ fn aggregate_tasks(resps: &[ExecutionTasksResponse]) -> Vec<TaskAgg> {
             }
         })
         .collect()
+}
+
+/// A doc, or `None` when it is missing or blank.
+fn doc_text(doc: Option<String>) -> Option<String> {
+    doc.filter(|d| !d.trim().is_empty())
+}
+
+/// The `what` and `why` docs of the task `id` in the task graph.
+fn task_doc(graph: &[WorkflowTaskNode], id: &str) -> (Option<String>, Option<String>) {
+    graph
+        .iter()
+        .find(|n| n.id == id)
+        .map(|n| (doc_text(n.doc_what.clone()), doc_text(n.doc_why.clone())))
+        .unwrap_or_default()
+}
+
+/// One part of a task doc: a label over the rendered markdown.
+#[component]
+fn DocPart(label: &'static str, source: String) -> impl IntoView {
+    view! {
+        <section class="app-col" data-testid=format!("task-doc-{}", label.to_lowercase())>
+            <span class="app-doc-label">{label}</span>
+            <Markdown source=source />
+        </section>
+    }
 }
 
 /// A count cell that stays visually quiet at zero.
@@ -330,6 +358,24 @@ pub fn WorkflowDetail() -> impl IntoView {
     };
 
     let paused = Signal::derive(move || data.get().map(|d| d.paused).unwrap_or(false));
+
+    // CLOACINA-T-1533: the workflow doc, and the doc of the task whose node
+    // was clicked. Memos, so a poll that brings the same doc draws nothing.
+    let workflow_doc = Memo::new(move |_| doc_text(data.get().and_then(|d| d.workflow_doc)));
+    let doc_task = RwSignal::new(None::<String>);
+    let doc_open = RwSignal::new(false);
+    let task_docs = Memo::new(move |_| {
+        let id = doc_task.get().unwrap_or_default();
+        data.with(|d| {
+            d.as_ref()
+                .map(|d| task_doc(&d.task_graph, &id))
+                .unwrap_or_default()
+        })
+    });
+    let open_task_doc = Callback::new(move |id: String| {
+        doc_task.set(Some(id));
+        doc_open.set(true);
+    });
 
     let header = move || {
         view! {
@@ -556,7 +602,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                 .collect::<Vec<_>>();
             view! {
                 <div data-testid="workflow-graph">
-                    <Graph nodes=nodes edges=edges direction="LR" />
+                    <Graph nodes=nodes edges=edges direction="LR" on_select=open_task_doc />
                 </div>
             }
             .into_any()
@@ -653,7 +699,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                 >
                     {timing}
                 </Panel>
-                <Panel title="Task graph">{task_graph}</Panel>
+                <Panel title="Task graph" caption="click a task to read its doc">{task_graph}</Panel>
                 // Recent runs (RunHeatmap, T-0935)
                 <Panel title="Recent runs" caption="last 40 · bar height = duration · hover for detail">
                     {move || view! { <crate::charts::RunHeatmap runs=recent_runs.get() /> }}
@@ -664,6 +710,33 @@ pub fn WorkflowDetail() -> impl IntoView {
                 </Panel>
             </div>
         }
+    };
+
+    let docs = move || {
+        view! {
+            <div data-testid="workflow-docs">
+                <Panel title="Docs">
+                    {move || match workflow_doc.get() {
+                        Some(doc) => view! { <Markdown source=doc /> }.into_any(),
+                        None => view! { <Empty message="No docs" /> }.into_any(),
+                    }}
+                </Panel>
+            </div>
+        }
+    };
+
+    let task_doc_view = move || {
+        let (what, why) = task_docs.get();
+        if what.is_none() && why.is_none() {
+            return view! { <Empty message="No docs" /> }.into_any();
+        }
+        view! {
+            <div class="app-col app-col--loose" data-testid="task-doc">
+                {what.map(|s| view! { <DocPart label="What" source=s /> })}
+                {why.map(|s| view! { <DocPart label="Why" source=s /> })}
+            </div>
+        }
+        .into_any()
     };
 
     let current = move || {
@@ -721,6 +794,8 @@ pub fn WorkflowDetail() -> impl IntoView {
                         </Alert>
                     </Show>
 
+                    {docs}
+
                     // Dual views (UAT round 1, T-0938): the current execution
                     // is the default; operational history is the second tab.
                     <Tabs
@@ -736,6 +811,12 @@ pub fn WorkflowDetail() -> impl IntoView {
                     </Tabs>
 
                     // Modals
+                    <Drawer
+                        open=doc_open
+                        title=Signal::derive(move || doc_task.get().unwrap_or_default())
+                    >
+                        {task_doc_view}
+                    </Drawer>
                     <RunWorkflowModal open=exec_open target=exec_target />
                     <ConfirmDialog
                         open=del_open
@@ -761,5 +842,48 @@ pub fn WorkflowDetail() -> impl IntoView {
                 </div>
             </Show>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, what: Option<&str>, why: Option<&str>) -> WorkflowTaskNode {
+        WorkflowTaskNode {
+            id: id.into(),
+            dependencies: vec![],
+            description: None,
+            doc_what: what.map(Into::into),
+            doc_why: why.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_blank_doc_is_no_doc() {
+        assert_eq!(doc_text(None), None);
+        assert_eq!(doc_text(Some("  \n".into())), None);
+        assert_eq!(doc_text(Some("# Doc".into())).as_deref(), Some("# Doc"));
+    }
+
+    #[test]
+    fn task_doc_finds_the_task_by_id() {
+        let graph = vec![
+            node(
+                "extract",
+                Some("stages the batch."),
+                Some("the load needs it."),
+            ),
+            node("load", Some("loads it."), Some(" ")),
+        ];
+        assert_eq!(
+            task_doc(&graph, "extract"),
+            (
+                Some("stages the batch.".into()),
+                Some("the load needs it.".into())
+            )
+        );
+        assert_eq!(task_doc(&graph, "load"), (Some("loads it.".into()), None));
+        assert_eq!(task_doc(&graph, "missing"), (None, None));
     }
 }
