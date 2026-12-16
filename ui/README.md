@@ -59,8 +59,11 @@ Component tests (`e2e-component/`) need no server. Playwright starts
 `/e2e/markdown`) to a build in `dist-e2e/`. A shipped build has no test pages.
 
 ```bash
+angreal test ui-component         # installs chromium, then runs them
 npm run e2e:component             # or: npx playwright test -c playwright.component.config.ts
 ```
+
+The UI Checks job of CI runs `angreal test ui-component`.
 
 ## Package docs: markdown and Mermaid
 
@@ -72,9 +75,13 @@ diagram by Mermaid in strict security mode, in the colours of the active theme
 (light, dark or hyper). A diagram that is not valid shows its source and an
 error line.
 
-The graph page (`routes/graph_detail.rs`) shows the graph doc in a Docs
-section. A click on a reactor or accumulator node opens a side panel with its
-`what` and `why`. A graph or node with no doc shows "No docs".
+The workflow page shows the workflow doc in its Docs section. A click on a
+task in the task graph (Operational history) opens a panel with the task's
+`what` and `why`. A workflow or task with no doc says "No docs".
+
+The graph page shows the graph doc in its Docs section. A click on a reactor
+or accumulator node in the topology (Live) opens a panel with the node's
+`what` and `why`. A graph or node with no doc says "No docs".
 
 Mermaid 12.4.1 (MIT, `vendor/mermaid-12.4.1/LICENSE` and
 `THIRD_PARTY_NOTICES`) is the ESM build of the npm package `mermaid`

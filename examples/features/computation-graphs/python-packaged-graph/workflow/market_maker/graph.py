@@ -1,9 +1,28 @@
-"""
-Market maker computation graph — packaged Python example.
+# Market maker computation graph: packaged Python example.
+#
+# This module defines a computation graph using the cloaca decorator pattern.
+# When imported by the reconciler, the decorators fire and register the graph
+# in the global Python executor registry. It is the `entry_module` of the
+# package, and the package has a `graph_name`, so its module docstring below is
+# the graph doc that the web UI shows.
+"""# Market maker
 
-This module defines a computation graph using the cloaca decorator pattern.
-When imported by the reconciler, the decorators fire and register the graph
-in the global Python executor registry.
+Reads the order book and the reference price. When the spread is narrow and
+the two prices agree, it sends a trade signal. Else it writes the reason to
+the audit log.
+
+```mermaid
+flowchart LR
+  ob[orderbook] --> decision
+  px[pricing] --> decision
+  decision -->|Trade| signal_handler
+  decision -->|NoAction| audit_logger
+```
+
+| Rule | Limit |
+|---|---|
+| spread (ask - bid) | under 0.20 |
+| mid price minus reference price | under 0.50 |
 """
 
 import cloaca
@@ -17,13 +36,17 @@ import cloaca
 @cloaca.boundary_schema(best_bid=float, best_ask=float)
 @cloaca.passthrough_accumulator
 def orderbook(event):
-    """Pass through order book events."""
+    """what: the latest best bid and best ask.
+
+    why: the decision trades only when the spread is narrow.
+    """
     return event
 
 
 @cloaca.passthrough_accumulator
 def pricing(event):
-    """Pass through pricing events."""
+    """The latest reference mid price. The decision compares it with the mid
+    price of the order book."""
     return event
 
 
@@ -34,7 +57,12 @@ def pricing(event):
     mode="when_any",
 )
 class MarketMakerReactor:
-    pass
+    """what: fires the graph when the order book or the price changes.
+
+    why: `when_any` lets a new order book fire the graph before the first
+    price arrives. The decision then has no reference price and uses the mid
+    price of the order book.
+    """
 
 
 # Define the computation graph. Named distinctly from the Rust `packaged-graph`

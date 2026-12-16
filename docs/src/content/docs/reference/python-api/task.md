@@ -122,6 +122,10 @@ The compiler parses the docstrings when it builds the package, and stores
 `what` and `why` with the build. A docstring that it cannot parse gives no
 documentation, but the build does not fail.
 
+The web UI shows each part as markdown. For the workflow doc, the graph doc
+and Mermaid diagrams, see
+[Write Package Docs for the Web UI](../../../how-to/service/document-a-package/).
+
 ## Task functions are synchronous
 
 A task body is a usual (synchronous) function. The executor runs each body on

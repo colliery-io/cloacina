@@ -64,16 +64,19 @@ FIXTURES_DIR = PROJECT_ROOT / "examples" / "fixtures"
 # `.cloacina` in it, so a shared dir let stale archives from other runs decide
 # what the lane tested. (CLOACINA-T-0939)
 FIXTURES_DIST = FIXTURES_DIR / "dist" / "ui-e2e"
-# docs-rust: a workflow and a graph with docs at each level (CLOACINA-T-1534).
-DEMO_FIXTURES = ["demo-slow-rust", "demo-fail-rust", "docs-rust"]
+DEMO_FIXTURES = ["demo-slow-rust", "demo-fail-rust"]
 # Pure-Python packages: no cargo build (the compiler skips them, the server
 # imports them through its embedded cloaca), so a computation graph costs the
 # lane seconds, not a cold CG dylib build. (CLOACINA-T-0939)
 PY_FIXTURES = ["demo-py-graph"]
 # The graph that PY_FIXTURES registers; the lane waits for it before the specs.
 LANE_GRAPH = "demo_py_graph"
-# The graph of docs-rust. A Rust graph loads after its cargo build.
-DOCS_GRAPH = "docs_graph"
+# Packages with docs at each level (CLOACINA-T-1533). The seed harness does not
+# upload them: the docs spec uploads them through the UI, so they are packed
+# into a dir of their own.
+DOCS_DIST = FIXTURES_DIR / "dist" / "ui-e2e-docs"
+DOCS_RUST_FIXTURE = "docs-rust"
+DOCS_PY_FIXTURE = "demo-py-workflow"
 UI_DIR = PROJECT_ROOT / "ui"
 HARNESS_DIR = UI_DIR / "harness"
 SDK_DIR = PROJECT_ROOT / "clients" / "typescript"
@@ -130,25 +133,32 @@ def _build():
 
 def _pack_fixtures(home: Path):
     """Stage (rewrite __WORKSPACE__ → repo) + pack the demo fixtures."""
-    if FIXTURES_DIST.exists():
-        shutil.rmtree(FIXTURES_DIST)
-    FIXTURES_DIST.mkdir(parents=True)
-    cloacinactl = PROJECT_ROOT / "target" / "debug" / "cloacinactl"
+    for dist in (FIXTURES_DIST, DOCS_DIST):
+        if dist.exists():
+            shutil.rmtree(dist)
+        dist.mkdir(parents=True)
     for fx in DEMO_FIXTURES:
-        src = FIXTURES_DIR / fx
-        staged = home / f"staged-{fx}"
-        if staged.exists():
-            shutil.rmtree(staged)
-        (staged / "src").mkdir(parents=True)
-        for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
-            text = (src / rel).read_text().replace("__WORKSPACE__", str(PROJECT_ROOT))
-            (staged / rel).write_text(text)
-        archive = FIXTURES_DIST / f"{fx}.cloacina"
-        print(f"  packing {fx}…")
-        _run([str(cloacinactl), "--home", str(home), "package", "pack",
-              str(staged), "--out", str(archive)])
+        _pack_rust(home, fx, FIXTURES_DIST / f"{fx}.cloacina")
     for fx in PY_FIXTURES:
         _pack_python(FIXTURES_DIR / fx, FIXTURES_DIST / f"{fx}.cloacina")
+    _pack_rust(home, DOCS_RUST_FIXTURE, DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina")
+    _pack_python(FIXTURES_DIR / DOCS_PY_FIXTURE, DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina")
+
+
+def _pack_rust(home: Path, fx: str, archive: Path):
+    """Stage a Rust fixture (rewrite __WORKSPACE__ → repo) and pack it."""
+    src = FIXTURES_DIR / fx
+    staged = home / f"staged-{fx}"
+    if staged.exists():
+        shutil.rmtree(staged)
+    (staged / "src").mkdir(parents=True)
+    for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+        text = (src / rel).read_text().replace("__WORKSPACE__", str(PROJECT_ROOT))
+        (staged / rel).write_text(text)
+    cloacinactl = PROJECT_ROOT / "target" / "debug" / "cloacinactl"
+    print(f"  packing {fx}…")
+    _run([str(cloacinactl), "--home", str(home), "package", "pack",
+          str(staged), "--out", str(archive)])
 
 
 def _pack_python(src: Path, archive: Path):
@@ -258,6 +268,8 @@ def _run_playwright(
         "E2E_FAILED_EXECUTION_ID": summary["failed"]["execution_id"],
         "E2E_VALID_PACKAGE": str(FIXTURES_DIST / "demo-slow-rust.cloacina"),
         "E2E_BAD_PACKAGE": str(bad_pkg),
+        "E2E_DOCS_RUST_PACKAGE": str(DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina"),
+        "E2E_DOCS_PY_PACKAGE": str(DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina"),
         "CI": os.environ.get("CI", ""),
     }
     # The @visual suite (CLOACINA-T-0771) is a pixel gate with its own committed
@@ -398,7 +410,6 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
                 # The harness uploaded the Python graph during the seed; it is
                 # normally loaded by now, so this returns at once.
                 _wait_graph(LANE_GRAPH)
-                _wait_graph(DOCS_GRAPH, timeout_s=900)
 
                 bad_pkg = home / "bad.cloacina"
                 bad_pkg.write_text("this is not a valid cloacina package")
@@ -440,3 +451,29 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
 )
 def ui_e2e(smoke: bool = False, visual: bool = False, update_baselines: bool = False):
     return _ui_e2e(smoke, visual, update_baselines)
+
+
+@test()
+@angreal.command(
+    name="ui-component",
+    about="UI component tests — Playwright on the test pages, no server (CLOACINA-T-1533)",
+    long_about=(
+        "Runs the Playwright component tests in ui/e2e-component "
+        "(ui/playwright.component.config.ts). Playwright starts `trunk serve` "
+        "with the `e2e-fixtures` feature, which adds test pages such as "
+        "/e2e/markdown. No server, database or docker."
+    ),
+    when_to_use=["changing a shared UI component (the Markdown component)", "the UI Checks CI job"],
+    when_not_to_use=["testing pages against a real server (use `angreal test ui-e2e`)"],
+)
+def ui_component():
+    print_section_header("UI component tests")
+    if not (UI_DIR / "node_modules").exists():
+        _run(["npm", "ci"], cwd=UI_DIR)
+    _run(["npx", "playwright", "install", "chromium"], cwd=UI_DIR)
+    _run(
+        ["npx", "playwright", "test", "-c", "playwright.component.config.ts", "--reporter=list"],
+        cwd=UI_DIR,
+    )
+    print_final_success("UI component tests passed")
+    return 0
