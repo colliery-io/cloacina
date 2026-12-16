@@ -1,12 +1,24 @@
-"""Canonical Python packaged workflow — a three-task data pipeline.
+# Canonical Python packaged workflow: a three-task data pipeline, the Python
+# peer of the Rust `simple-packaged` example. Tasks are declared with bare
+# `@cloaca.task` decorators; the packaged loader builds the workflow context
+# from `workflow_name` (in package.toml) before importing this module, so tasks
+# register on import. Do NOT wrap them in a `WorkflowBuilder` (that is for
+# in-process runs only).
+#
+# This is the entry module of the package (`data_pipeline.tasks`, the default
+# for the package name `data-pipeline`). Its module docstring below is the
+# workflow doc that the web UI shows.
+"""# Data pipeline
 
-The Python peer of the Rust `simple-packaged` example. Tasks are declared with
-bare `@cloaca.task` decorators; the packaged loader builds the workflow context
-from `workflow_name` (in package.toml) before importing this module, so tasks
-register on import — do NOT wrap them in a `WorkflowBuilder` (that is for
-in-process runs only).
+Collects a batch of records, checks it, and writes a report.
 
-    collect_data -> process_data -> generate_report
+```mermaid
+flowchart LR
+  source[(demo database)] -->|raw_records| collect_data
+  collect_data -->|raw_records| process_data
+  process_data -->|processed_records, valid| generate_report
+  generate_report -->|report| out[report]
+```
 """
 from __future__ import annotations
 

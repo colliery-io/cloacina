@@ -45,10 +45,24 @@ use cloacina_workflow::{Context, TaskError, task, workflow};
 // emission that `#[workflow]` previously generated.
 cloacina_workflow_plugin::package!();
 
-/// Simple Data Processing Workflow
+/// # Data processing
 ///
-/// A minimal workflow that demonstrates the complete packaged workflow lifecycle
-/// with data processing, validation, and reporting.
+/// Collects a batch of records, processes it, and writes a summary report.
+/// The web UI shows this doc on the workflow page.
+///
+/// ```mermaid
+/// flowchart LR
+///   source[(demo database)] -->|raw_data| collect_data
+///   collect_data -->|raw_data| process_data
+///   process_data -->|processed_data| generate_report
+///   generate_report -->|final_report| out[report]
+/// ```
+///
+/// | Context key | Written by |
+/// |---|---|
+/// | `raw_data` | `collect_data` |
+/// | `processed_data` | `process_data` |
+/// | `final_report` | `generate_report` |
 #[workflow(
     name = "data_processing",
     description = "Simple data processing workflow for demonstration",
@@ -57,7 +71,10 @@ cloacina_workflow_plugin::package!();
 pub mod data_processing {
     use super::*;
 
-    /// Step 1: Collect input data
+    /// what: collects the input records and writes them to `raw_data`.
+    ///
+    /// why: each later task reads this batch. A bad source fails here, not in
+    /// the processing.
     #[task(retry_attempts = 2)]
     pub async fn collect_data(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         println!("🔍 Collecting data...");
@@ -76,7 +93,11 @@ pub mod data_processing {
         Ok(())
     }
 
-    /// Step 2: Process the collected data
+    /// what: removes the records that are not valid, and writes the count to
+    /// `processed_data`.
+    ///
+    /// why: a separate task can retry a failed transform without a new
+    /// collection.
     #[task(
         dependencies = ["collect_data"],
         retry_attempts = 3
@@ -106,7 +127,7 @@ pub mod data_processing {
         Ok(())
     }
 
-    /// Step 3: Generate summary report
+    /// Writes a summary report of the processed batch to `final_report`.
     #[task(
         dependencies = ["process_data"],
         retry_attempts = 1
