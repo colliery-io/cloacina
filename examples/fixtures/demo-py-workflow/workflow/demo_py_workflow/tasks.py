@@ -5,8 +5,11 @@ Python packaging path end-to-end in the demo (Workflows + Executions). Python
 tasks have no trigger-rule gating, so this fans out + fans in (non-linear) but
 does not skip — the skipped-node demos are the Rust fixtures.
 
-    prepare ──┬─▶ transform ─▶ finish
-              └─▶ validate ───┘
+```mermaid
+graph LR
+  prepare --> transform --> finish
+  prepare --> validate --> finish
+```
 """
 from __future__ import annotations
 

@@ -30,12 +30,6 @@ mod components;
 mod config;
 mod data;
 mod live;
-// The workflow and graph pages use it from CLOACINA-T-1533 and
-// CLOACINA-T-1534. `expect` fails the build once they do, so this goes then.
-#[cfg_attr(
-    not(feature = "e2e-fixtures"),
-    expect(dead_code, reason = "no page uses the Markdown component yet")
-)]
 mod markdown;
 mod ops;
 mod routes;
