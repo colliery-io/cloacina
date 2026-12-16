@@ -4,44 +4,16 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
-import { API_KEY, SERVER_URL, TENANT, seedConnection } from "./env";
+import { seedConnection } from "./env";
+import { DOCS_PY_PACKAGE, DOCS_RUST_PACKAGE, uploadOnce, waitBuilt } from "./docs-packages";
 
 /**
  * Package docs on the workflow page (CLOACINA-T-1533). The lane packs a Rust
  * and a Python package with docs (`examples/fixtures/docs-rust`,
- * `demo-py-workflow`); this spec uploads them through the UI, waits for the
- * build, and checks the Docs section and the task doc panel.
+ * `demo-py-workflow`); this spec uploads them through the UI (unless the
+ * graph docs spec already did), waits for the build, and checks the Docs
+ * section and the task doc panel.
  */
-
-const RUST_PACKAGE = process.env.E2E_DOCS_RUST_PACKAGE ?? "";
-const PY_PACKAGE = process.env.E2E_DOCS_PY_PACKAGE ?? "";
-
-async function upload(page: Page, archive: string) {
-  await page.goto("/workflows/upload");
-  await page.setInputFiles('input[type="file"][accept=".cloacina"]', archive);
-  await page.getByRole("button", { name: "Upload" }).click();
-  await expect(page.getByText(/package registered/i)).toBeVisible({ timeout: 30_000 });
-}
-
-/** Wait until the compiler has built the package and stored its docs. */
-async function waitBuilt(page: Page, name: string) {
-  await expect
-    .poll(
-      async () => {
-        const res = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/workflows/${name}`, {
-          headers: { Authorization: `Bearer ${API_KEY}` },
-        });
-        if (!res.ok()) return `HTTP ${res.status()}`;
-        const d = await res.json();
-        if (String(d.build_status).toLowerCase() === "failed") {
-          throw new Error(`${name} build failed: ${d.build_error}`);
-        }
-        return `${String(d.build_status).toLowerCase()} doc=${d.workflow_doc ? "yes" : "no"}`;
-      },
-      { timeout: 900_000, intervals: [2_000] },
-    )
-    .toBe("success doc=yes");
-}
 
 /** Open the task doc panel of `task` from the task graph. */
 async function openTask(page: Page, task: string) {
@@ -64,12 +36,12 @@ test.describe("workflow docs", () => {
   });
 
   test("a Rust and a Python package show the workflow doc and each task doc", async ({ page }) => {
-    test.skip(!RUST_PACKAGE || !PY_PACKAGE, "no docs packages provided by the harness");
+    test.skip(!DOCS_RUST_PACKAGE || !DOCS_PY_PACKAGE, "no docs packages provided by the harness");
     // The Rust package is a cargo build in the compiler.
     test.setTimeout(1_200_000);
 
-    await upload(page, RUST_PACKAGE);
-    await upload(page, PY_PACKAGE);
+    await uploadOnce(page, DOCS_RUST_PACKAGE, "docs-rust");
+    await uploadOnce(page, DOCS_PY_PACKAGE, "demo-py-workflow");
     await waitBuilt(page, "docs-rust");
     await waitBuilt(page, "demo-py-workflow");
 

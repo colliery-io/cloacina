@@ -79,6 +79,10 @@ The workflow page shows the workflow doc in its Docs section. A click on a
 task in the task graph (Operational history) opens a panel with the task's
 `what` and `why`. A workflow or task with no doc says "No docs".
 
+The graph page shows the graph doc in its Docs section. A click on a reactor
+or accumulator node in the topology (Live) opens a panel with the node's
+`what` and `why`. A graph or node with no doc says "No docs".
+
 Mermaid 12.4.1 (MIT, `vendor/mermaid-12.4.1/LICENSE` and
 `THIRD_PARTY_NOTICES`) is the ESM build of the npm package `mermaid`
 (`dist/mermaid.esm.min.mjs` and `dist/chunks/mermaid.esm.min/*.mjs`, no source
