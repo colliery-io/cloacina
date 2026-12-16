@@ -64,13 +64,16 @@ FIXTURES_DIR = PROJECT_ROOT / "examples" / "fixtures"
 # `.cloacina` in it, so a shared dir let stale archives from other runs decide
 # what the lane tested. (CLOACINA-T-0939)
 FIXTURES_DIST = FIXTURES_DIR / "dist" / "ui-e2e"
-DEMO_FIXTURES = ["demo-slow-rust", "demo-fail-rust"]
+# docs-rust: a workflow and a graph with docs at each level (CLOACINA-T-1534).
+DEMO_FIXTURES = ["demo-slow-rust", "demo-fail-rust", "docs-rust"]
 # Pure-Python packages: no cargo build (the compiler skips them, the server
 # imports them through its embedded cloaca), so a computation graph costs the
 # lane seconds, not a cold CG dylib build. (CLOACINA-T-0939)
 PY_FIXTURES = ["demo-py-graph"]
 # The graph that PY_FIXTURES registers; the lane waits for it before the specs.
 LANE_GRAPH = "demo_py_graph"
+# The graph of docs-rust. A Rust graph loads after its cargo build.
+DOCS_GRAPH = "docs_graph"
 UI_DIR = PROJECT_ROOT / "ui"
 HARNESS_DIR = UI_DIR / "harness"
 SDK_DIR = PROJECT_ROOT / "clients" / "typescript"
@@ -395,6 +398,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
                 # The harness uploaded the Python graph during the seed; it is
                 # normally loaded by now, so this returns at once.
                 _wait_graph(LANE_GRAPH)
+                _wait_graph(DOCS_GRAPH, timeout_s=900)
 
                 bad_pkg = home / "bad.cloacina"
                 bad_pkg.write_text("this is not a valid cloacina package")

@@ -72,6 +72,10 @@ diagram by Mermaid in strict security mode, in the colours of the active theme
 (light, dark or hyper). A diagram that is not valid shows its source and an
 error line.
 
+The graph page (`routes/graph_detail.rs`) shows the graph doc in a Docs
+section. A click on a reactor or accumulator node opens a side panel with its
+`what` and `why`. A graph or node with no doc shows "No docs".
+
 Mermaid 12.4.1 (MIT, `vendor/mermaid-12.4.1/LICENSE` and
 `THIRD_PARTY_NOTICES`) is the ESM build of the npm package `mermaid`
 (`dist/mermaid.esm.min.mjs` and `dist/chunks/mermaid.esm.min/*.mjs`, no source
