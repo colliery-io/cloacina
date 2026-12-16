@@ -359,7 +359,7 @@ pub struct NewUnifiedExecutionEvent {
 /// push delivery for the interservice communication substrate.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = delivery_outbox)]
-pub struct UnifiedDeliveryOutbox {
+pub(crate) struct UnifiedDeliveryOutbox {
     pub id: i64,
     pub recipient: String,
     pub kind: String,
@@ -389,7 +389,7 @@ pub struct NewUnifiedDeliveryOutbox {
 /// An agent report kept for the server replica that waits for it.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_result_inbox)]
-pub struct UnifiedFleetResultInbox {
+pub(crate) struct UnifiedFleetResultInbox {
     pub id: UniversalUuid,
     pub task_execution_id: UniversalUuid,
     pub dispatch_id: Option<String>,
@@ -475,7 +475,7 @@ pub struct NewUnifiedLoginThrottle {
 /// `capabilities` is a JSON string array.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_agents)]
-pub struct UnifiedFleetAgent {
+pub(crate) struct UnifiedFleetAgent {
     pub agent_id: String,
     pub tenant_id: Option<String>,
     pub target_triple: String,
@@ -515,7 +515,7 @@ pub struct NewUnifiedFleetAgent {
     /// (bytes), as it reported them. `None` = it reported none.
     pub cpu_millis: Option<i64>,
     pub memory_bytes: Option<i64>,
-    /// CLOACINA-T-1086: as in [`UnifiedFleetAgent`].
+    /// CLOACINA-T-1086: as in `UnifiedFleetAgent`.
     pub agent_version: Option<String>,
     pub protocol_version: Option<i32>,
     pub plugin_interface_version: Option<i32>,
@@ -549,7 +549,7 @@ pub struct NewUnifiedAgentPool {
 /// object as text.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = audit_events)]
-pub struct UnifiedAuditEvent {
+pub(crate) struct UnifiedAuditEvent {
     pub id: i64,
     pub created_at: UniversalTimestamp,
     pub tenant_id: Option<String>,
@@ -909,7 +909,7 @@ pub struct NewTenantDataKey {
 /// exist only transiently in memory during an internal resolve.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = secrets)]
-pub struct Secret {
+pub(crate) struct Secret {
     pub id: UniversalUuid,
     pub org_id: UniversalUuid,
     pub name: String,
@@ -1007,17 +1007,12 @@ pub struct NewUnifiedPackageSignature {
 
 use crate::models::context::DbContext;
 use crate::models::execution_event::ExecutionEvent;
-use crate::models::key_trust_acl::KeyTrustAcl;
-use crate::models::package_signature::PackageSignature;
 use crate::models::recovery_event::RecoveryEvent;
 use crate::models::schedule::{Schedule, ScheduleExecution};
-use crate::models::signing_key::SigningKey;
 use crate::models::task_execution::TaskExecution;
 use crate::models::task_execution_metadata::TaskExecutionMetadata;
-use crate::models::trusted_key::TrustedKey;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
 use crate::models::workflow_packages::WorkflowPackage;
-use crate::models::workflow_registry::WorkflowRegistryEntry;
 
 impl From<UnifiedDbContext> for DbContext {
     fn from(u: UnifiedDbContext) -> Self {
@@ -1143,16 +1138,6 @@ impl From<UnifiedExecutionEvent> for ExecutionEvent {
     }
 }
 
-impl From<UnifiedWorkflowRegistryEntry> for WorkflowRegistryEntry {
-    fn from(u: UnifiedWorkflowRegistryEntry) -> Self {
-        WorkflowRegistryEntry {
-            id: u.id,
-            created_at: u.created_at,
-            data: u.data.into_inner(),
-        }
-    }
-}
-
 impl From<UnifiedWorkflowPackage> for WorkflowPackage {
     fn from(u: UnifiedWorkflowPackage) -> Self {
         WorkflowPackage {
@@ -1174,60 +1159,6 @@ impl From<UnifiedWorkflowPackage> for WorkflowPackage {
             build_error: u.build_error,
             build_claimed_at: u.build_claimed_at,
             compiled_at: u.compiled_at,
-        }
-    }
-}
-
-impl From<UnifiedSigningKey> for SigningKey {
-    fn from(u: UnifiedSigningKey) -> Self {
-        SigningKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_name: u.key_name,
-            encrypted_private_key: u.encrypted_private_key.into_inner(),
-            public_key: u.public_key.into_inner(),
-            key_fingerprint: u.key_fingerprint,
-            created_at: u.created_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedTrustedKey> for TrustedKey {
-    fn from(u: UnifiedTrustedKey) -> Self {
-        TrustedKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_fingerprint: u.key_fingerprint,
-            public_key: u.public_key.into_inner(),
-            key_name: u.key_name,
-            trusted_at: u.trusted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedKeyTrustAcl> for KeyTrustAcl {
-    fn from(u: UnifiedKeyTrustAcl) -> Self {
-        KeyTrustAcl {
-            id: u.id,
-            parent_org_id: u.parent_org_id,
-            child_org_id: u.child_org_id,
-            granted_at: u.granted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedPackageSignature> for PackageSignature {
-    fn from(u: UnifiedPackageSignature) -> Self {
-        PackageSignature {
-            id: u.id,
-            package_hash: u.package_hash,
-            key_fingerprint: u.key_fingerprint,
-            signature: u.signature.into_inner(),
-            signed_at: u.signed_at,
-            org_id: u.org_id,
         }
     }
 }

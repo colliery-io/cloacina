@@ -51,8 +51,6 @@ pub mod events {
 
     /// Signing key created event type.
     pub(crate) const KEY_SIGNING_CREATED: &str = "key.signing.created";
-    /// Signing key create failure event type.
-    pub const KEY_SIGNING_CREATE_FAILED: &str = "key.signing.create_failed";
     /// Signing key revoked event type.
     pub(crate) const KEY_SIGNING_REVOKED: &str = "key.signing.revoked";
     /// Signing key exported event type.
@@ -127,17 +125,6 @@ pub(crate) fn log_signing_key_created(
         key_fingerprint = %key_fingerprint,
         key_name = %key_name,
         "Signing key created"
-    );
-}
-
-/// Logs a failure to create a signing key.
-pub fn log_signing_key_create_failed(org_id: UniversalUuid, key_name: &str, error: &str) {
-    tracing::error!(
-        event_type = events::KEY_SIGNING_CREATE_FAILED,
-        org_id = %org_id,
-        key_name = %key_name,
-        error = %error,
-        "Failed to create signing key"
     );
 }
 
@@ -601,16 +588,6 @@ mod tests {
         assert!(events::PACKAGE_LOAD_SUCCESS.starts_with("package."));
         assert!(events::KEY_SIGNING_CREATED.starts_with("key."));
         assert!(events::VERIFICATION_SUCCESS.starts_with("verification."));
-    }
-
-    #[test]
-    fn test_log_signing_key_create_failed() {
-        let output = with_captured_logs(|| {
-            log_signing_key_create_failed(UniversalUuid::new_v4(), "bad-key", "encryption error");
-        });
-        assert!(output.contains(events::KEY_SIGNING_CREATE_FAILED));
-        assert!(output.contains("bad-key"));
-        assert!(output.contains("encryption error"));
     }
 
     #[test]

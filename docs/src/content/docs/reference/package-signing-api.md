@@ -88,7 +88,7 @@ Security operations emit structured `tracing` events for a security information 
 
 - `package.load.success` / `package.load.failure`
 - `package.signed` / `package.sign.failure`
-- `key.signing.created` / `key.signing.create_failed` / `key.signing.revoked`
+- `key.signing.created` / `key.signing.revoked`
 - `key.exported`
 - `key.trusted.added` / `key.trusted.revoked`
 - `key.trust_acl.granted` / `key.trust_acl.revoked`

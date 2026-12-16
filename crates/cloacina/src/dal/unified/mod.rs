@@ -94,54 +94,63 @@ pub mod ws_tickets;
 
 // Re-export DAL components
 #[cfg(feature = "postgres")]
-pub use agent_desired::AgentDesiredDAL;
+pub(crate) use agent_desired::AgentDesiredDAL;
 #[cfg(feature = "postgres")]
-pub use agent_limits::AgentLimitsDAL;
+pub(crate) use agent_limits::AgentLimitsDAL;
 #[cfg(feature = "postgres")]
-pub use agent_pool_scale::{AgentPoolScaleDAL, PoolScaleState};
-pub use agent_pools::AgentPoolsDAL;
+pub(crate) use agent_pool_scale::AgentPoolScaleDAL;
 #[cfg(feature = "postgres")]
-pub use api_keys::{ApiKeyDAL, ApiKeyInfo};
-pub use audit_events::{AuditEvent, AuditEventDAL, AuditEventFilter, NewAuditEvent};
-pub use checkpoint::CheckpointDAL;
-pub use context::ContextDAL;
-pub use delivery_outbox::DeliveryOutboxDAL;
-pub use execution_event::ExecutionEventDAL;
-pub use fleet_agent_keys::FleetAgentKeyDAL;
-pub use fleet_agents::{FleetAgent, FleetAgentDAL, FleetAgentRegistration};
-pub use fleet_result_inbox::{FleetResultInboxDAL, StoredFleetResult};
+pub use agent_pool_scale::PoolScaleState;
+pub(crate) use agent_pools::AgentPoolsDAL;
 #[cfg(feature = "postgres")]
-pub use local_accounts::{LocalAccount, LocalAccountDAL, LoginOutcome};
-pub use login_throttle::{LoginThrottleDAL, ThrottlePolicy, ThrottleState};
+pub(crate) use api_keys::ApiKeyDAL;
+pub(crate) use audit_events::AuditEventDAL;
+pub(crate) use checkpoint::CheckpointDAL;
+pub(crate) use context::ContextDAL;
+pub(crate) use delivery_outbox::DeliveryOutboxDAL;
+pub(crate) use execution_event::ExecutionEventDAL;
+pub(crate) use fleet_agent_keys::FleetAgentKeyDAL;
+pub(crate) use fleet_agents::FleetAgentDAL;
+pub use fleet_agents::{FleetAgent, FleetAgentRegistration};
+pub(crate) use fleet_result_inbox::FleetResultInboxDAL;
 #[cfg(feature = "postgres")]
-pub use oidc_login_flows::OidcLoginFlowDAL;
+pub(crate) use local_accounts::LocalAccountDAL;
 #[cfg(feature = "postgres")]
-pub use oidc_sessions::{OidcSessionDAL, RefreshSession};
-pub use priority_grants::{PriorityGrantDAL, PriorityGrantRow, PrioritySetter};
-pub use reactor_subscriptions::{
-    PREDICATE_VARIABLES, ReactorFiring, ReactorSubscription, ReactorSubscriptionsDAL,
-    compile_predicate, lint_predicate_variables, truncate_predicate_text,
-};
-pub use recovery_event::RecoveryEventDAL;
-pub use retention::{RetentionDAL, RunHistoryDeleted};
-pub use schedule::ScheduleDAL;
+pub use local_accounts::{LocalAccount, LoginOutcome};
+pub(crate) use login_throttle::LoginThrottleDAL;
+#[cfg(feature = "postgres")]
+pub(crate) use oidc_login_flows::OidcLoginFlowDAL;
+#[cfg(feature = "postgres")]
+pub(crate) use oidc_sessions::OidcSessionDAL;
+pub use priority_grants::PrioritySetter;
+pub(crate) use priority_grants::{PriorityGrantDAL, PriorityGrantRow};
+pub use reactor_subscriptions::ReactorSubscription;
+pub(crate) use reactor_subscriptions::{ReactorFiring, ReactorSubscriptionsDAL};
+pub(crate) use reactor_subscriptions::{compile_predicate, truncate_predicate_text};
+pub(crate) use recovery_event::RecoveryEventDAL;
+pub(crate) use retention::RetentionDAL;
+pub use retention::RunHistoryDeleted;
+pub(crate) use schedule::ScheduleDAL;
 pub use schedule_execution::{
     RecoveryClaimResult, RecoveryHeartbeatResult, ScheduleExecutionDAL, ScheduleExecutionStats,
 };
-pub use task_execution::{RetryStats, TaskExecutionDAL};
-pub use task_execution_metadata::TaskExecutionMetadataDAL;
+pub(crate) use task_execution::TaskExecutionDAL;
+pub(crate) use task_execution_metadata::TaskExecutionMetadataDAL;
 #[cfg(feature = "postgres")]
-pub use tenant_declarations::{
-    DeclarationStatus, TenantDeclarationRow, TenantDeclarationsDAL, TenantsFileState,
-};
+pub(crate) use tenant_declarations::TenantDeclarationsDAL;
 #[cfg(feature = "postgres")]
-pub use tenant_package_sources::{TenantPackageSourceRow, TenantPackageSourcesDAL};
+pub use tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 #[cfg(feature = "postgres")]
-pub use tenant_settings::{TenantSettings, TenantSettingsDAL};
-pub use workflow_execution::WorkflowExecutionDAL;
-pub use workflow_packages::WorkflowPackagesDAL;
+pub use tenant_package_sources::TenantPackageSourceRow;
+#[cfg(feature = "postgres")]
+pub(crate) use tenant_package_sources::TenantPackageSourcesDAL;
+#[cfg(feature = "postgres")]
+pub(crate) use tenant_settings::TenantSettingsDAL;
+pub(crate) use workflow_execution::WorkflowExecutionDAL;
+pub(crate) use workflow_packages::WorkflowPackagesDAL;
 pub use workflow_registry_storage::UnifiedRegistryStorage;
-pub use ws_tickets::{WsTicketAuth, WsTicketDAL};
+pub use ws_tickets::WsTicketAuth;
+pub(crate) use ws_tickets::WsTicketDAL;
 
 /// The unified Data Access Layer struct.
 ///

@@ -37,7 +37,7 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 /// Hash a password with argon2id (random salt; returns a PHC string).
-pub fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
+pub(crate) fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
     // argon2 0.6 draws the random salt itself.
     Argon2::default()
         .hash_password(plaintext.as_bytes())
@@ -47,7 +47,7 @@ pub fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
 
 /// Verify a password against a stored argon2id PHC string. Returns `false` on
 /// any parse/verify failure (never leaks the reason).
-pub fn verify_password(plaintext: &str, phc: &str) -> bool {
+pub(crate) fn verify_password(plaintext: &str, phc: &str) -> bool {
     match PasswordHash::new(phc) {
         Ok(parsed) => Argon2::default()
             .verify_password(plaintext.as_bytes(), &parsed)

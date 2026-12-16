@@ -86,33 +86,33 @@ pub struct ReactorSubscription {
     /// past it.
     /// The next successful predicate evaluation clears it.
     pub predicate_degraded: UniversalBool,
-    /// CLOACINA-T-1224: the maker of the row. This is [`SOURCE_PACKAGE`] (the
-    /// reconciler, from the declaration of a workflow) or [`SOURCE_API`]
+    /// CLOACINA-T-1224: the maker of the row. This is `SOURCE_PACKAGE` (the
+    /// reconciler, from the declaration of a workflow) or `SOURCE_API`
     /// (`subscribe`). An unload removes only package rows.
     pub source: String,
 }
 
 /// CLOACINA-T-1224: the `source` of a row that the reconciler writes from the
 /// `triggers = [reactor(..)]` declaration of a workflow.
-pub const SOURCE_PACKAGE: &str = "package";
+pub(crate) const SOURCE_PACKAGE: &str = "package";
 /// CLOACINA-T-1224: the `source` of a row made through `subscribe`.
-pub const SOURCE_API: &str = "api";
+pub(crate) const SOURCE_API: &str = "api";
 
 /// CLOACINA-T-0922: the complete set of variables that the reactor predicate
 /// evaluator binds into the CEL context. It lives here, next to the
 /// subscribe-time validation that enforces it. Thus the lint and the
 /// evaluator cannot drift apart. `cron_trigger_scheduler::
 /// reactor_subscriptions::eval_cel_predicate_program` binds exactly these names.
-pub const PREDICATE_VARIABLES: [&str; 3] = ["payload", "reactor", "tenant"];
+pub(crate) const PREDICATE_VARIABLES: [&str; 3] = ["payload", "reactor", "tenant"];
 
 /// Max characters of predicate or error text that the DAL stores or logs.
 /// Users write predicates with no length limit, but log lines and DB columns
 /// have a limit.
-pub const PREDICATE_TEXT_TRUNCATE_LEN: usize = 240;
+pub(crate) const PREDICATE_TEXT_TRUNCATE_LEN: usize = 240;
 
 /// Truncate `s` to `PREDICATE_TEXT_TRUNCATE_LEN` characters (char-safe). Adds
 /// an ellipsis marker when it drops text.
-pub fn truncate_predicate_text(s: &str) -> String {
+pub(crate) fn truncate_predicate_text(s: &str) -> String {
     if s.chars().count() <= PREDICATE_TEXT_TRUNCATE_LEN {
         return s.to_string();
     }
@@ -131,7 +131,7 @@ pub fn truncate_predicate_text(s: &str) -> String {
 /// unwinds the task that subscribes or polls. This function catches the
 /// panic, so a bad predicate stays a *validation error* and does not crash.
 /// CLOACINA-T-0922 applies the same principle to evaluation errors.
-pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String> {
+pub(crate) fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String> {
     match std::panic::catch_unwind(|| cel_interpreter::Program::compile(expr)) {
         Ok(Ok(program)) => Ok(program),
         Ok(Err(e)) => Err(e.to_string()),
@@ -168,7 +168,7 @@ pub fn compile_predicate(expr: &str) -> Result<cel_interpreter::Program, String>
 /// Returns `Ok(())` when every free identifier is in
 /// [`PREDICATE_VARIABLES`]; otherwise an error naming the offenders and
 /// the allowed set.
-pub fn lint_predicate_variables(expr: &str) -> Result<(), String> {
+pub(crate) fn lint_predicate_variables(expr: &str) -> Result<(), String> {
     use cel_parser::ast::{EntryExpr, Expr, IdedExpr};
     use std::collections::BTreeSet;
 
@@ -361,7 +361,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// Create a subscription. Idempotent: a second call with the same
     /// `(reactor, workflow, tenant)` updates the row. The `predicate` of the
     /// second call replaces the stored one, also when it is `None`. The row
-    /// then has the source [`SOURCE_API`], so an unload does not remove it.
+    /// then has the source `SOURCE_API`, so an unload does not remove it.
     ///
     /// `predicate` is an optional CEL expression (CLOACINA-T-0602). When it is
     /// `Some(_)`, this call compiles and lints the expression before it

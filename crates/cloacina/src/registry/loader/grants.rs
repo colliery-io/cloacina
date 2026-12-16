@@ -476,7 +476,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 /// capability that the tenant did **not** grant. The lint only advises: the
 /// enforcement still fails closed at runtime. It shows early that, for
 /// example, a constructor wants `http` that the tenant did not grant.
-pub fn lint_unmet_intents(manifest_caps: &[String], spec: &GrantSpec) -> Vec<String> {
+pub(crate) fn lint_unmet_intents(manifest_caps: &[String], spec: &GrantSpec) -> Vec<String> {
     let mut warnings = Vec::new();
     for cap in manifest_caps {
         let unmet = match cap.as_str() {

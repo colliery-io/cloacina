@@ -82,7 +82,7 @@
 //!     [`WasmReactorConstructor`] implements it. It runs the blocking
 //!     `evaluate` on a `spawn_blocking` thread. The computation graph
 //!     scheduler loads a reactor constructor of a package with
-//!     [`load_reactor_constructor_node_pinned_in`].
+//!     `load_reactor_constructor_node_pinned_in`.
 //!
 //! The `#[constructor]` authoring macro covers all four kinds (task and
 //! trigger in CLOACINA-T-0826, accumulator and reactor in CLOACINA-T-0828).
@@ -101,7 +101,6 @@
 //! [`load_accumulator_constructor`]: <crate::registry::loader::constructor_loader::load_accumulator_constructor>
 //! [`ReactorFireDecider`]: <crate::computation_graph::reactor::ReactorFireDecider>
 //! [`WasmReactorConstructor`]: <crate::registry::loader::constructor_loader::WasmReactorConstructor>
-//! [`load_reactor_constructor_node_pinned_in`]: <crate::registry::loader::constructor_loader::load_reactor_constructor_node_pinned_in>
 
 use std::path::Path;
 use std::sync::Arc;
@@ -188,7 +187,7 @@ fn interface_version_loads(kind: PrimitiveKind, version: u32, expected: u32) -> 
 /// The file name of the provider index in a provider package (CLOACINA-A-0011).
 /// It holds the `ProviderManifest`, which lists each member constructor of the
 /// suite.
-pub const PROVIDER_MANIFEST_FILE: &str = "provider.json";
+pub(crate) const PROVIDER_MANIFEST_FILE: &str = "provider.json";
 
 /// The host wrapper of the **name-in-configure** wire form (CLOACINA-A-0011). A
 /// provider is a suite of N members behind ONE fidius interface for each kind.
@@ -237,7 +236,7 @@ fn plugin_host_with(
 
 /// Read and parse the `provider.json` of a provider package into a
 /// [`ProviderManifest`].
-pub fn read_provider_manifest(package_dir: &Path) -> Result<ProviderManifest, LoaderError> {
+pub(crate) fn read_provider_manifest(package_dir: &Path) -> Result<ProviderManifest, LoaderError> {
     let path = package_dir.join(PROVIDER_MANIFEST_FILE);
     let raw = std::fs::read_to_string(&path).map_err(|e| LoaderError::FileSystem {
         path: path.display().to_string(),
@@ -455,7 +454,7 @@ fn load_native_member<C: Serialize>(
 /// gets a new configured instance for each run (COLLIERY-I-0700, D10). The
 /// loader compiles the component once at load. Each run builds its instance
 /// from it and binds the config again.
-pub struct WasmTaskConstructor {
+pub(crate) struct WasmTaskConstructor {
     id: String,
     member: TaskMember,
     dependencies: Vec<TaskNamespace>,
@@ -924,7 +923,7 @@ impl Default for TriggerBinding {
 /// its config, and the member loses its state in memory. The [`TriggerBinding`] of the
 /// host gives the scheduling metadata that the `Trigger` trait exposes
 /// (`poll_interval`, `workflow_name`, …).
-pub struct WasmTriggerConstructor {
+pub(crate) struct WasmTriggerConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
     binding: TriggerBinding,
@@ -1478,7 +1477,7 @@ pub struct ProviderStreamSource {
 /// Tells the stream of a provider how many of its items the host has stored
 /// (CLOACINA-T-1323). It calls the `durable` of the member with the newest
 /// count, off the path of the events.
-pub struct ProviderStreamAck {
+pub(crate) struct ProviderStreamAck {
     latest: std::sync::atomic::AtomicU64,
     wake: tokio::sync::Notify,
 }
@@ -1757,7 +1756,7 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // CLOACINA-T-0830 (done): the reactor constructor is now threaded through the CG
 // SCHEDULER's package-load path. `ReactorDeclaration` carries an optional
 // `ReactorConstructorRef` (from/constructor/config); `scheduler.rs::load_reactor`
-// resolves it via [`load_reactor_constructor_node`] (below) and installs the
+// resolves it via [`load_reactor_constructor_node_pinned_in`] (below) and installs the
 // loaded `WasmReactorConstructor` on the live `Reactor` via `with_evaluator`. The
 // `#[reactor(from = .., constructor = .., config = { .. })]` authoring form
 // populates the ref (carried on `ReactorRegistration`), and the resolved decider
@@ -1987,7 +1986,7 @@ pub fn load_reactor_constructor<C: Serialize>(
 
 /// The process override of the provider search path, where the `constructor!`
 /// consumer form resolves `from = "..."`. With `None`, the path comes from
-/// [`PROVIDER_PATH_ENV`], then from [`DEFAULT_PROVIDER_DIR`]. Set it once at
+/// `PROVIDER_PATH_ENV`, then from `DEFAULT_PROVIDER_DIR`. Set it once at
 /// start with [`set_provider_search_path`], for example from the config of a
 /// deployment.
 ///
@@ -2000,14 +1999,14 @@ static PROVIDER_SEARCH_PATH: std::sync::RwLock<Option<std::path::PathBuf>> =
 /// The environment variable that names the directory where
 /// `constructor!(from = ...)` resolves provider packages.
 /// [`set_provider_search_path`] overrides it.
-pub const PROVIDER_PATH_ENV: &str = "CLOACINA_PROVIDER_PATH";
+pub(crate) const PROVIDER_PATH_ENV: &str = "CLOACINA_PROVIDER_PATH";
 
 /// The default provider search path, relative to the current directory. It
-/// applies when the process has no override and no [`PROVIDER_PATH_ENV`].
-pub const DEFAULT_PROVIDER_DIR: &str = "providers";
+/// applies when the process has no override and no `PROVIDER_PATH_ENV`.
+pub(crate) const DEFAULT_PROVIDER_DIR: &str = "providers";
 
 /// Set the provider search path of the process, where `constructor!`
-/// `from = "..."` references resolve. It wins over [`PROVIDER_PATH_ENV`].
+/// `from = "..."` references resolve. It wins over `PROVIDER_PATH_ENV`.
 ///
 /// Use it only in an embedded host with one tenant. A host with many tenants
 /// must NOT set it. The reconciler of the server sets a scope for each package
@@ -2066,8 +2065,8 @@ pub enum ProviderScope {
     Staged(std::path::PathBuf),
     /// The package has NO providers. Its `from = ".."` references must not use
     /// what the load of another tenant staged. Thus the resolution SKIPS the
-    /// process override and uses [`PROVIDER_PATH_ENV`] or
-    /// [`DEFAULT_PROVIDER_DIR`]. Before CLOACINA-T-0925, the
+    /// process override and uses `PROVIDER_PATH_ENV` or
+    /// `DEFAULT_PROVIDER_DIR`. Before CLOACINA-T-0925, the
     /// `clear_provider_search_path()` call gave the same directory. This
     /// variant applies it to this load only, and does not change the process.
     Unbundled,
@@ -2076,7 +2075,7 @@ pub enum ProviderScope {
 impl ProviderScope {
     /// `Some(root)` gives [`ProviderScope::Staged`], and `None` gives
     /// [`ProviderScope::Unbundled`].
-    pub fn from_staged_root(root: Option<std::path::PathBuf>) -> Self {
+    pub(crate) fn from_staged_root(root: Option<std::path::PathBuf>) -> Self {
         match root {
             Some(root) => ProviderScope::Staged(root),
             None => ProviderScope::Unbundled,
@@ -2084,7 +2083,7 @@ impl ProviderScope {
     }
 
     /// The directory where this scope resolves.
-    pub fn search_path(&self) -> std::path::PathBuf {
+    pub(crate) fn search_path(&self) -> std::path::PathBuf {
         match self {
             ProviderScope::Staged(root) => root.clone(),
             ProviderScope::Unbundled => provider_search_path_from_env(),
@@ -2153,7 +2152,7 @@ impl Drop for ScopedProviderSearch {
     }
 }
 
-/// [`PROVIDER_PATH_ENV`], else [`DEFAULT_PROVIDER_DIR`]: the directory of the
+/// `PROVIDER_PATH_ENV`, else `DEFAULT_PROVIDER_DIR`: the directory of the
 /// deployment, with no process override and no load scope.
 fn provider_search_path_from_env() -> std::path::PathBuf {
     if let Ok(p) = std::env::var(PROVIDER_PATH_ENV)
@@ -2172,8 +2171,8 @@ fn provider_search_path_from_env() -> std::path::PathBuf {
 ///      ([`ScopedProviderSearch`]): the world of the tenant and the package.
 ///   2. The process override from [`set_provider_search_path`], for an
 ///      embedded host with one tenant.
-///   3. [`PROVIDER_PATH_ENV`].
-///   4. [`DEFAULT_PROVIDER_DIR`].
+///   3. `PROVIDER_PATH_ENV`.
+///   4. `DEFAULT_PROVIDER_DIR`.
 ///
 /// With no scope, the result is exactly the behavior from before CLOACINA-T-0925.
 pub fn provider_search_path() -> std::path::PathBuf {
@@ -2244,7 +2243,7 @@ fn enforce_version_pin(context: &str, from: &str, dir: &Path) -> Result<(), Load
 // was a `tracing::info!` at load.
 //
 // Two rules make that impossible to hit silently, both applied here at the
-// consumer resolution site (`load_constructor_node` / `load_reactor_constructor_node`)
+// consumer resolution site (`load_constructor_node` / `load_reactor_constructor_node_pinned_in`)
 // BEFORE any load work:
 //
 //   1. PIN — `constructor!(.., runtime = "wasm"|"native")` / `#[reactor(.., runtime =
@@ -2269,7 +2268,10 @@ fn runtime_literal(runtime: ProviderRuntime) -> &'static str {
 /// fails closed, for the paths that carry it as a string. One such path is
 /// `ReactorConstructorRef::runtime`. It is a string in a struct, so that the
 /// struct does not need a dependency on the contract crate.
-pub fn parse_runtime_pin(context: &str, literal: &str) -> Result<ProviderRuntime, LoaderError> {
+pub(crate) fn parse_runtime_pin(
+    context: &str,
+    literal: &str,
+) -> Result<ProviderRuntime, LoaderError> {
     match literal {
         "wasm" => Ok(ProviderRuntime::Wasm),
         "native" => Ok(ProviderRuntime::Native),
@@ -2362,7 +2364,7 @@ fn enforce_runtime_pin(
 /// is not the member name of the constructor in `provider.json`. The second
 /// is `dependencies`: the dependencies in the workflow namespace that the
 /// `constructor!` declared. All other calls go to the loaded constructor.
-pub struct ConstructorNode {
+pub(crate) struct ConstructorNode {
     id: String,
     inner: Arc<dyn Task>,
     dependencies: Vec<TaskNamespace>,
@@ -2657,7 +2659,7 @@ fn lint_constructor_grants(node_id: &str, from: &str, dir: &Path, grants: &Grant
 /// and reads its `#[config]` schema. It binds the `config = { name = value }`
 /// kwargs of the author BY NAME (`bind_config_by_name`). Then it loads the
 /// member with the task constructor loader, which binds the ordered config
-/// once. It wraps the result as a [`ConstructorNode`] with the `node_id` of the
+/// once. It wraps the result as a `ConstructorNode` with the `node_id` of the
 /// author and the `dependencies` in the workflow namespace.
 ///
 /// `config` holds the `config = { … }` entries of the author as
@@ -2757,7 +2759,7 @@ pub fn load_constructor_node_in(
 /// [`load_constructor_node_pinned`] against an EXPLICIT provider directory
 /// (CLOACINA-T-0925). See [`load_constructor_node_in`].
 #[allow(clippy::too_many_arguments)]
-pub fn load_constructor_node_pinned_in(
+pub(crate) fn load_constructor_node_pinned_in(
     search_path: &Path,
     node_id: &str,
     from: &str,
@@ -2866,7 +2868,7 @@ pub fn load_constructor_node_pinned_in(
 /// the computation graph scheduler (CLOACINA-T-0830). This is the runtime half
 /// of the `#[reactor(from = .., constructor = .., config = { .. })]` form.
 ///
-/// The function resolves `from` in the [`provider_search_path`]. It selects
+/// The function resolves `from` in `search_path`. It selects
 /// the member `constructor_name` and reads its `#[config]` schema. It binds the
 /// `config = { name = value }` kwargs of the author BY NAME
 /// (`bind_config_by_name`), in the declaration order of the guest. Then it
@@ -2883,42 +2885,18 @@ pub fn load_constructor_node_pinned_in(
 /// provider is missing, or has no member `constructor_name`. The manifest does
 /// not read, or the member is not a `Reactor`. The interface version does not
 /// match. A config kwarg is unknown, duplicated, missing or of the wrong type.
-pub fn load_reactor_constructor_node(
-    from: &str,
-    constructor_name: &str,
-    config: Vec<(String, serde_json::Value)>,
-    grants: GrantSpec,
-) -> Result<Arc<dyn ReactorFireDecider>, LoaderError> {
-    load_reactor_constructor_node_pinned(from, constructor_name, config, grants, None)
-}
-
-/// [`load_reactor_constructor_node`] with the optional trust tier pin of the
-/// author (`#[reactor(.., runtime = "wasm"|"native")]`, CLOACINA-T-0920). It
-/// works as [`load_constructor_node_pinned`] does. That function says why the
-/// host carries the pin and the packaged FFI declaration does not.
-pub fn load_reactor_constructor_node_pinned(
-    from: &str,
-    constructor_name: &str,
-    config: Vec<(String, serde_json::Value)>,
-    grants: GrantSpec,
-    runtime_pin: Option<ProviderRuntime>,
-) -> Result<Arc<dyn ReactorFireDecider>, LoaderError> {
-    load_reactor_constructor_node_pinned_in(
-        &provider_search_path(),
-        from,
-        constructor_name,
-        config,
-        grants,
-        runtime_pin,
-    )
-}
-
-/// [`load_reactor_constructor_node_pinned`] against an EXPLICIT provider
-/// directory (CLOACINA-T-0925). The computation graph scheduler resolves a
+///
+/// `runtime_pin` is the optional trust tier pin of the author
+/// (`#[reactor(.., runtime = "wasm"|"native")]`, CLOACINA-T-0920). It works as
+/// [`load_constructor_node_pinned`] does. That function says why the host
+/// carries the pin and the packaged FFI declaration does not.
+///
+/// The function reads the EXPLICIT provider directory `search_path`
+/// (CLOACINA-T-0925). The computation graph scheduler resolves a
 /// reactor constructor on a `spawn_blocking` thread, off the task of the load.
 /// Thus it must carry the staged root of the package. It must not read process
 /// global state, which the load of another tenant can change.
-pub fn load_reactor_constructor_node_pinned_in(
+pub(crate) fn load_reactor_constructor_node_pinned_in(
     search_path: &Path,
     from: &str,
     constructor_name: &str,
@@ -3061,8 +3039,8 @@ impl Trigger for DeclaredMemberTrigger {
 /// (`#[trigger(from = .., constructor = .., config = {..}, grants = {..})]`,
 /// CLOACINA-T-1292), against an explicit provider directory.
 ///
-/// It is the trigger counterpart of [`load_constructor_node_pinned_in`] (task)
-/// and [`load_reactor_constructor_node_pinned_in`] (reactor). The runtime pin,
+/// It is the trigger counterpart of `load_constructor_node_pinned_in` (task)
+/// and `load_reactor_constructor_node_pinned_in` (reactor). The runtime pin,
 /// grant translation, `@version` pin, member lookup, grant lint and config
 /// binding by name work in the same way.
 /// `trigger_name` is the name that the consumer declared. `binding` carries
@@ -3147,7 +3125,7 @@ pub fn load_trigger_constructor_node_pinned_in(
 /// path of the agent both call it with the package metadata of the trigger.
 /// It fails when the trigger has no member, a config value is not JSON, or the
 /// load fails.
-pub fn load_packaged_member_trigger_in(
+pub(crate) fn load_packaged_member_trigger_in(
     provider_root: &Path,
     trigger: &cloacina_workflow_plugin::TriggerPackageMetadata,
 ) -> Result<Arc<dyn Trigger>, LoaderError> {

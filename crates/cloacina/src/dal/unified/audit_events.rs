@@ -110,7 +110,7 @@ pub struct AuditEventFilter {
     /// Page size; `None` is [`DEFAULT_LIST_LIMIT`]. Capped at
     /// [`MAX_LIST_LIMIT`].
     pub limit: Option<i64>,
-    /// With `tenant_id`: only rows after the newest [`ACTION_TENANT_REMOVED`]
+    /// With `tenant_id`: only rows after the newest `ACTION_TENANT_REMOVED`
     /// row of that tenant. A new tenant can have the name of a removed tenant.
     /// Thus it reads none of the rows of the old tenant (CLOACINA-T-1095).
     pub current_tenant_only: bool,
@@ -119,7 +119,7 @@ pub struct AuditEventFilter {
 /// The action of the row that tenant removal writes in its transaction
 /// (`DatabaseAdmin::remove_tenant`). The rows of the tenant before this row
 /// belong to the removed tenant.
-pub const ACTION_TENANT_REMOVED: &str = "tenant.removed";
+pub(crate) const ACTION_TENANT_REMOVED: &str = "tenant.removed";
 
 fn to_domain(r: UnifiedAuditEvent) -> AuditEvent {
     AuditEvent {
@@ -228,7 +228,7 @@ impl<'a> AuditEventDAL<'a> {
     /// package id and writes a new row; the first uploader stays the answer.
     /// A package with no such row is absent from the map. The function does
     /// not read the rows of a removed tenant of the same name (the rows before
-    /// its [`ACTION_TENANT_REMOVED`] row).
+    /// its `ACTION_TENANT_REMOVED` row).
     pub async fn package_uploaders(
         &self,
         tenant_id: &str,

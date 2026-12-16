@@ -25,8 +25,6 @@ mod dynamic_task;
 mod extraction;
 mod types;
 
-pub use types::{OwnedTaskMetadata, OwnedTaskMetadataCollection};
-
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::Path;

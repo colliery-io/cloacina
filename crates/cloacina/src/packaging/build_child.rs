@@ -242,6 +242,7 @@ impl ChildPolicy {
     }
 
     /// The checkout of [`dev_workspace`](Self::dev_workspace), if any.
+    #[cfg(feature = "constructor-packaging")]
     pub(crate) fn dev_workspace_path(&self) -> Option<&std::path::Path> {
         self.dev_workspace.as_deref()
     }
@@ -259,6 +260,7 @@ impl ChildPolicy {
     /// The value a [`ChildStep::Build`] child sees for `key`: the value the
     /// policy sets, else the parent's value when the child inherits that name.
     /// Used to find where a child wrote (`CARGO_TARGET_DIR`).
+    #[cfg(any(test, feature = "constructor-packaging"))]
     pub(crate) fn env_value(&self, key: &str) -> Option<OsString> {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| k == key) {
             return Some(v.clone());

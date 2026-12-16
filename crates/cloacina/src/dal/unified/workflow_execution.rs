@@ -51,11 +51,11 @@ pub struct ExecutionListFilter {
 }
 
 /// The run statuses a cancel moves to `Cancelled` (CLOACINA-T-1166).
-pub const CANCELLABLE_RUN_STATUSES: [&str; 3] = ["Pending", "Running", "Paused"];
+pub(crate) const CANCELLABLE_RUN_STATUSES: [&str; 3] = ["Pending", "Running", "Paused"];
 
 /// The task statuses of a task that has not ended: a run cancel moves them
 /// to `Cancelled` (CLOACINA-T-1166).
-pub const OPEN_TASK_STATUSES: [&str; 3] = ["NotStarted", "Ready", "Running"];
+pub(crate) const OPEN_TASK_STATUSES: [&str; 3] = ["NotStarted", "Ready", "Running"];
 
 /// A fleet dispatch that a run cancel ended (CLOACINA-T-1166). The caller
 /// tells the agent that has the packet to stop.

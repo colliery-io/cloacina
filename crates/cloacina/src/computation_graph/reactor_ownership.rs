@@ -163,7 +163,8 @@ impl OwnershipState {
         self.held.remove(id);
     }
 
-    pub fn believes_owned(&self, id: &ReactorId) -> bool {
+    #[cfg(test)]
+    pub(crate) fn believes_owned(&self, id: &ReactorId) -> bool {
         self.held.contains(id)
     }
 
@@ -171,7 +172,8 @@ impl OwnershipState {
         self.held.iter()
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
         self.held.len()
     }
 
@@ -320,6 +322,7 @@ impl OwnershipWatchdog {
 /// it". The query joins the 64-bit key again from the `classid` and `objid`
 /// columns. `reactor_lock_key` and `advisory_lock_parts` of the k8s-leader
 /// lane do the same split, on the test side.
+#[cfg(any(test, feature = "postgres"))]
 pub(crate) const SESSION_HELD_LOCKS_SQL: &str = "SELECT (classid::bigint << 32) | objid::bigint AS key \
      FROM pg_locks \
      WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND pid = pg_backend_pid()";
