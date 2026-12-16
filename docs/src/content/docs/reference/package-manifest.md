@@ -395,3 +395,6 @@ The broker address is not in the package: `{{ KAFKA_BROKER }}` reads
 
   A package built before version 3 of the metadata document has none of
   these docs until the compiler describes it again.
+
+  To write these docs, see
+  [Write Package Docs for the Web UI](../../how-to/service/document-a-package/).
