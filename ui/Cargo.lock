@@ -311,9 +311,9 @@ checksum = "2550f75b8cfac212855f6b1885455df8eaee8fe8e246b647d69146142e016084"
 
 [[package]]
 name = "colliery-io-aurora"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec6a45bda4c00d6d0ef014e4c62911c1d273a76828d9912ad9008fa1b619d313"
+checksum = "fb340934e0db168d85deae29c967ea1d0918527835baa910cc5be319c957c8a6"
 dependencies = [
  "js-sys",
  "leptos",
