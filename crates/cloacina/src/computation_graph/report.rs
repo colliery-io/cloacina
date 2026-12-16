@@ -188,6 +188,8 @@ pub async fn runner_report(
             fires: g.fires,
             last_fired_at: g.last_fire_unix_ms.and_then(rfc3339),
             source_package: None,
+            graph_doc: None,
+            node_docs: Vec::new(),
         });
     }
 

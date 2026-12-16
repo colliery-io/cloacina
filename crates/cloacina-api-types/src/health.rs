@@ -213,6 +213,41 @@ pub struct GraphStatus {
     /// leaves it `None`.
     #[serde(default)]
     pub source_package: Option<String>,
+    /// The author's doc of the graph, in markdown: the doc comment or
+    /// docstring that the build reads from the package source. `None` when
+    /// the graph has no doc, or a build before graph docs made its package.
+    /// Only the detail endpoint of one graph sets it.
+    #[serde(default)]
+    pub graph_doc: Option<String>,
+    /// The docs of the reactor and the accumulators of this graph, for each
+    /// one that has a doc. Only the detail endpoint of one graph sets it.
+    #[serde(default)]
+    pub node_docs: Vec<GraphNodeDoc>,
+}
+
+/// The kind of a documented graph node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum GraphNodeKind {
+    Reactor,
+    Accumulator,
+}
+
+/// The doc of one reactor or accumulator, split as a task doc is: `what`
+/// and `why`, each in markdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct GraphNodeDoc {
+    pub kind: GraphNodeKind,
+    /// The name of the reactor or accumulator.
+    pub name: String,
+    /// The "what": a summary of the node. `None` when the doc has none.
+    #[serde(default)]
+    pub doc_what: Option<String>,
+    /// The "why": the reason for the node. `None` when the doc has none.
+    #[serde(default)]
+    pub doc_why: Option<String>,
 }
 
 /// Node/edge topology of a computation graph.

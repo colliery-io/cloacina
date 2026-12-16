@@ -11287,6 +11287,45 @@
           }
         }
       },
+      "GraphNodeDoc": {
+        "type": "object",
+        "description": "The doc of one reactor or accumulator, split as a task doc is: `what`\nand `why`, each in markdown.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "doc_what": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The \"what\": a summary of the node. `None` when the doc has none."
+          },
+          "doc_why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The \"why\": the reason for the node. `None` when the doc has none."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GraphNodeKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the reactor or accumulator."
+          }
+        }
+      },
+      "GraphNodeKind": {
+        "type": "string",
+        "description": "The kind of a documented graph node.",
+        "enum": [
+          "reactor",
+          "accumulator"
+        ]
+      },
       "GraphStatus": {
         "type": "object",
         "description": "One row in `GET /v1/health/graphs`, and the `GET /v1/health/graphs/{name}`\nresponse body.",
@@ -11310,6 +11349,13 @@
             "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
             "minimum": 0
           },
+          "graph_doc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author's doc of the graph, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe graph has no doc, or a build before graph docs made its package.\nOnly the detail endpoint of one graph sets it."
+          },
           "health": {
             "description": "Graph health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON for now."
           },
@@ -11329,6 +11375,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "node_docs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphNodeDoc"
+            },
+            "description": "The docs of the reactor and the accumulators of this graph, for each\none that has a doc. Only the detail endpoint of one graph sets it."
           },
           "paused": {
             "type": "boolean",
@@ -11962,6 +12015,13 @@
                   "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
                   "minimum": 0
                 },
+                "graph_doc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The author's doc of the graph, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe graph has no doc, or a build before graph docs made its package.\nOnly the detail endpoint of one graph sets it."
+                },
                 "health": {
                   "description": "Graph health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON for now."
                 },
@@ -11981,6 +12041,13 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "node_docs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GraphNodeDoc"
+                  },
+                  "description": "The docs of the reactor and the accumulators of this graph, for each\none that has a doc. Only the detail endpoint of one graph sets it."
                 },
                 "paused": {
                   "type": "boolean",
@@ -14900,6 +14967,13 @@
           },
           "version": {
             "type": "string"
+          },
+          "workflow_doc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author's doc of the workflow, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe workflow has no doc, or a build before workflow docs made its\npackage."
           },
           "workflow_name": {
             "type": "string",

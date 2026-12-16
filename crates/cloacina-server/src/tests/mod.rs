@@ -150,6 +150,8 @@ mod wait_reason;
 mod maintenance_fetch_wait;
 /// The build limits of a package at upload (CLOACINA-T-1485).
 mod package_build_limits;
+/// The workflow doc in the workflow detail (CLOACINA-T-1531).
+mod package_docs_routes;
 /// A signed upload end to end, and the signature check at load
 /// (CLOACINA-T-1062).
 mod package_signing;
