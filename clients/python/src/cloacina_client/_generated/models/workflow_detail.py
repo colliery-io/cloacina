@@ -70,6 +70,10 @@ class WorkflowDetail:
             uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or the name of the API
                 key. The server reads it from the audit record. `null` for a package
                 that is older than the audit record.
+            workflow_doc (None | str | Unset): The author's doc of the workflow, in markdown: the doc comment or
+                docstring that the build reads from the package source. `None` when
+                the workflow has no doc, or a build before workflow docs made its
+                package.
     """
 
     build_status: str
@@ -93,6 +97,7 @@ class WorkflowDetail:
     source: None | PackageSource | Unset = UNSET
     task_graph: list[WorkflowTaskNode] | Unset = UNSET
     uploaded_by: None | str | Unset = UNSET
+    workflow_doc: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -198,6 +203,12 @@ class WorkflowDetail:
         else:
             uploaded_by = self.uploaded_by
 
+        workflow_doc: None | str | Unset
+        if isinstance(self.workflow_doc, Unset):
+            workflow_doc = UNSET
+        else:
+            workflow_doc = self.workflow_doc
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -238,6 +249,8 @@ class WorkflowDetail:
             field_dict["task_graph"] = task_graph
         if uploaded_by is not UNSET:
             field_dict["uploaded_by"] = uploaded_by
+        if workflow_doc is not UNSET:
+            field_dict["workflow_doc"] = workflow_doc
 
         return field_dict
 
@@ -402,6 +415,15 @@ class WorkflowDetail:
 
         uploaded_by = _parse_uploaded_by(d.pop("uploaded_by", UNSET))
 
+        def _parse_workflow_doc(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        workflow_doc = _parse_workflow_doc(d.pop("workflow_doc", UNSET))
+
         workflow_detail = cls(
             build_status=build_status,
             created_at=created_at,
@@ -424,6 +446,7 @@ class WorkflowDetail:
             source=source,
             task_graph=task_graph,
             uploaded_by=uploaded_by,
+            workflow_doc=workflow_doc,
         )
 
         workflow_detail.additional_properties = d

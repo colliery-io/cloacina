@@ -658,6 +658,22 @@ async fn not_loaded_reason(
     })
 }
 
+/// The doc of the workflow, from the metadata document of the package
+/// (CLOACINA-T-1531). `None` when the package has no document, or the
+/// document has no workflow doc.
+async fn workflow_doc_of(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    package_id: uuid::Uuid,
+) -> Option<String> {
+    match registry.get_package_description(package_id).await {
+        Ok(stored) => stored?.document?.workflow_doc,
+        Err(e) => {
+            warn!(package = %package_id, error = %e, "could not read the metadata document");
+            None
+        }
+    }
+}
+
 /// GET /tenants/:tenant_id/workflows/:name: the details of a workflow.
 #[utoipa::path(
     get,
@@ -734,6 +750,7 @@ pub async fn get_workflow(
                     workflow_name: ins.metadata.workflow_name,
                     version: ins.metadata.version,
                     description: ins.metadata.description,
+                    workflow_doc: workflow_doc_of(&registry, ins.metadata.id).await,
                     tasks: ins.metadata.tasks,
                     task_graph: ins
                         .metadata
@@ -814,6 +831,7 @@ pub async fn get_workflow(
                                 workflow_name: ins.metadata.workflow_name,
                                 version: ins.metadata.version,
                                 description: ins.metadata.description,
+                                workflow_doc: workflow_doc_of(&registry, ins.metadata.id).await,
                                 tasks: ins.metadata.tasks,
                                 task_graph: ins
                                     .metadata

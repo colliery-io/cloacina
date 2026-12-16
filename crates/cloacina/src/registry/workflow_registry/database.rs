@@ -2670,6 +2670,59 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }))
     }
 
+    /// The docs of the computation graph `graph_name` (CLOACINA-T-1531), from
+    /// the metadata documents of the active packages. The graph doc comes
+    /// from the package that declares the graph. The node docs are the docs of
+    /// `reactor` and `accumulators`. They come from any package, as a
+    /// reactor can be in a package of its own. A document that does not
+    /// parse gives no docs.
+    pub async fn graph_docs(
+        &self,
+        graph_name: &str,
+        reactor: Option<&str>,
+        accumulators: &[String],
+    ) -> Result<(Option<String>, Vec<cloacina_api_types::GraphNodeDoc>), RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+        use cloacina_api_types::GraphNodeKind;
+
+        let dal = self.dal();
+        let documents: Vec<Option<String>> = crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select(workflow_packages::metadata_document)
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut graph_doc = None;
+        let mut node_docs = Vec::new();
+        for json in documents.into_iter().flatten() {
+            let Ok(document) = serde_json::from_str::<
+                crate::registry::package_description::PackageDescription,
+            >(&json) else {
+                continue;
+            };
+            if graph_doc.is_none() && document.declares_graph(graph_name) {
+                graph_doc = document.graph_docs.get(graph_name).cloned();
+            }
+            node_docs.extend(
+                document
+                    .node_docs
+                    .into_iter()
+                    .filter(|node| match node.kind {
+                        GraphNodeKind::Reactor => reactor == Some(node.name.as_str()),
+                        GraphNodeKind::Accumulator => accumulators.contains(&node.name),
+                    }),
+            );
+        }
+        node_docs.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+        node_docs.dedup_by(|a, b| a.kind == b.kind && a.name == b.name);
+        Ok((graph_doc, node_docs))
+    }
+
     /// The `build_status` of one row, superseded or not. `None` when no row
     /// has this ID. A compiler run with `--build-id` reads it before it
     /// builds (CLOACINA-T-1408).
@@ -5020,7 +5073,12 @@ mod tests {
                 why: None,
             },
         )]);
-        document.overlay_source_parse(&docs, &[], &[]);
+        document.overlay_source_parse(
+            &docs,
+            &crate::registry::package_description::PackageDocs::default(),
+            &[],
+            &[],
+        );
 
         registry
             .mark_build_success_described(
