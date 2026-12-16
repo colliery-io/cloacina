@@ -27,6 +27,10 @@
     <!-- Cloacina's own token-based classes (layout and app-specific chrome
          that Aurora has no component for). -->
     <link data-trunk rel="css" href="style/app.css" />
+    <!-- Mermaid (MIT), bundled for the Markdown component (src/markdown.rs).
+         Copied to dist/ as is; markdown.js imports it only when a doc has a
+         diagram, so other pages do not load it. -->
+    <link data-trunk rel="copy-dir" href="vendor/mermaid-12.4.1" />
   </head>
   <body></body>
 </html>

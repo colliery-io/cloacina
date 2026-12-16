@@ -54,6 +54,33 @@ angreal test ui-e2e               # full lane: builds, starts a server, runs Pla
 angreal test ui-e2e --smoke       # @smoke subset
 ```
 
+Component tests (`e2e-component/`) need no server. Playwright starts
+`trunk serve` with the `e2e-fixtures` feature, which adds test pages (such as
+`/e2e/markdown`) to a build in `dist-e2e/`. A shipped build has no test pages.
+
+```bash
+npm run e2e:component             # or: npx playwright test -c playwright.component.config.ts
+```
+
+## Package docs: markdown and Mermaid
+
+`markdown.rs` has the `Markdown` component (`<Markdown source=... />`; a
+`String` or a signal). It renders markdown with `pulldown-cmark`: raw HTML
+shows as text, and a link or image keeps its URL only for `http`, `https`,
+`mailto` or a relative URL. A code block of language `mermaid` is drawn as a
+diagram by Mermaid in strict security mode, in the colours of the active theme
+(light, dark or hyper). A diagram that is not valid shows its source and an
+error line.
+
+Mermaid 12.4.1 (MIT, `vendor/mermaid-12.4.1/LICENSE` and
+`THIRD_PARTY_NOTICES`) is the ESM build of the npm package `mermaid`
+(`dist/mermaid.esm.min.mjs` and `dist/chunks/mermaid.esm.min/*.mjs`, no source
+maps), committed as is. `index.html` copies it to `dist/mermaid-12.4.1/`;
+`markdown.js` imports it from there the first time a doc has a diagram, so it
+works offline and other pages do not load it. To update it, replace the
+directory, and change the version in `index.html` and `markdown.js` (a unit
+test checks that they agree).
+
 ## Layout
 
 ```
@@ -63,10 +90,13 @@ src/
   auth.rs           connection state, API key and tenant
   shell.rs          authenticated shell (nav, connection)
   components.rs     shared components
+  markdown.rs, .js  the Markdown component (package docs, Mermaid)
   data.rs, ops.rs   API calls through cloacina-client
   routes/           one module per view
 style/              app.css
 design/             Aurora design reference
+vendor/             Mermaid, bundled (MIT)
 e2e/                Playwright specs
+e2e-component/      Playwright component tests (no server)
 harness/            seed / demo workload driver
 ```
