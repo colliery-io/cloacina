@@ -442,6 +442,14 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-mermaid__diagram { overflow-x: auto; }
 .app-mermaid__diagram svg { max-width: 100%; height: auto; }
 .app-mermaid__error { margin: 4px 0 0; color: var(--bad); font-size: var(--fs-xs); }
+/* The "What" and "Why" labels of a task doc (workflow_detail.rs). */
+.app-doc-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
 
 /* ---------- Small screens ---------- */
 @media (max-width: 767px) {
