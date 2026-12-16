@@ -376,7 +376,7 @@ pub fn Connect() -> impl IntoView {
     view! {
         <div class="app-connect">
             // The theme choice is on the gate too (there is no top bar here).
-            <div class="app-connect__theme"><ThemeToggle /></div>
+            <div class="app-connect__theme"><ThemeToggle hyper=true /></div>
             <CenterScreen>
                 <Show
                     when=move || sso_picker.get().is_some()

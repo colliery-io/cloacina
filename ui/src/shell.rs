@@ -71,7 +71,7 @@ fn TopBar() -> impl IntoView {
                 {format!("server · v{APP_VERSION}")}
             </span>
             <span class="app-topbar__spacer"></span>
-            <ThemeToggle />
+            <ThemeToggle hyper=true />
         </div>
     }
 }

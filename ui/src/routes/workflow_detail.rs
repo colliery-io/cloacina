@@ -464,7 +464,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                                     <td class="app-mono app-small app-fg">{a.name.clone()}</td>
                                     <td><CountCell n=a.completed color=token::OK /></td>
                                     <td><CountCell n=a.failed color=token::BAD /></td>
-                                    <td><CountCell n=a.skipped color=token::VIOLET /></td>
+                                    <td><CountCell n=a.skipped color=token::SKIP /></td>
                                     <td><CountCell n=a.other color=token::GOLD /></td>
                                     <td><CountCell n=a.retried color=token::GOLD /></td>
                                     <td class="app-count cl-tnum app-fg2">{dur}</td>

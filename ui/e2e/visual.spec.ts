@@ -1,7 +1,7 @@
 /*
  *  Visual-regression suite (CLOACI-T-0771) — pixel gate for the Aurora design
- *  system in its two themes (CLOACINA-T-0943). Captures each route in light
- *  and in dark at a fixed 1440-wide viewport and asserts against committed
+ *  system in its themes (CLOACINA-T-0943, CLOACINA-T-1536). Captures each
+ *  route in light, dark and hyper at a fixed 1440-wide viewport and asserts against committed
  *  baselines via `toHaveScreenshot`.
  *
  *  Run on the seeded e2e stack (the deterministic environment; from the repo
@@ -38,7 +38,7 @@ import { API_KEY, SERVER_URL, TENANT } from "./env";
 
 const STORAGE_KEY = "cloacina.connection";
 const THEME_KEY = "aurora-theme";
-const THEMES = ["light", "dark"] as const;
+const THEMES = ["light", "dark", "hyper"] as const;
 type Theme = (typeof THEMES)[number];
 
 const VISUAL_WORKFLOW = process.env.E2E_VISUAL_WORKFLOW ?? "demo-py-workflow";
@@ -67,7 +67,8 @@ const SHOT = {
 };
 
 async function useTheme(page: import("@playwright/test").Page, theme: Theme) {
-  await page.emulateMedia({ colorScheme: theme });
+  // Hyper is a dark theme: it sets no colour scheme of its own.
+  await page.emulateMedia({ colorScheme: theme === "hyper" ? "dark" : theme });
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key, value),
     [THEME_KEY, theme] as [string, string],
