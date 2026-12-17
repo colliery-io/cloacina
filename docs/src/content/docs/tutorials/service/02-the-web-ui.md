@@ -51,7 +51,8 @@ The UI and the API have the same origin, because `cloacina-server` **embeds the 
 
 Open <http://localhost:8080>. The **Connect** screen opens. It shows the server URL and the tenant (`public`).
 Paste the bootstrap API key from step 1, and click **Connect**.
-The UI keeps the API key in `sessionStorage` for the browser tab only. When you close the tab, the browser deletes the key.
+
+The UI keeps the API key in the `sessionStorage` of the browser tab. A link that you open in a new tab opens connected: the new tab takes the connection from the open tab. When you close the last tab, the browser deletes the key. See [The API key in the browser](../../../explanation/service/security-model/#the-api-key-in-the-browser).
 
 ## A tour of the views
 

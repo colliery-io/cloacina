@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A new tab of the web UI opens connected** (CLOACINA-T-1569). A tab that
+  starts with no connection takes it from a connected tab of the same origin,
+  so a Cmd-click on a row or a pasted link opens the page, on the tenant of
+  the tab it came from. The API key stays in `sessionStorage`. With no
+  connected tab, the connect screen shows, and the sign-in returns to the
+  link. Disconnect is for one tab.
 - **Task docs on the execution page of the web UI** (CLOACINA-T-1546). A
   click on a task of an execution, in the task graph or on its name in the
   task table, opens the doc panel of the workflow page with the task's `what`

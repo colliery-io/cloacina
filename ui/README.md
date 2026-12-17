@@ -132,7 +132,7 @@ test checks that they agree).
 src/
   main.rs, app.rs   entry point and route map
   config.rs         runtime config (server URL, demo prefill)
-  auth.rs           connection state, API key and tenant
+  auth.rs           connection state, API key and tenant, hand-off to a new tab
   shell.rs          authenticated shell (nav, connection)
   nav.rs            links between pages, tabs in the URL, browser title
   components.rs     shared components

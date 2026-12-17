@@ -123,6 +123,25 @@ A removal from a group at the IdP is seen only when the server reads the groups 
 
 Disabling a local account or revoking the key cuts a session off at once, within the 30-second cross-replica window above. Login state and sessions are in Postgres, so the callback and a refresh can reach any replica.
 
+### The API key in the browser
+
+The web UI keeps its connections in the `sessionStorage` of the browser tab: for each saved tenant, the server URL, the tenant, the API key and the role. It writes no key to `localStorage` and sets no cookie.
+
+A browser does not copy `sessionStorage` to a new tab. So a tab that starts with no connection asks the other open tabs of the same origin for theirs:
+
+1. The new tab sends a request on a `BroadcastChannel` named `cloacina.connection`.
+2. Each connected tab answers with its saved tenants and its active tenant. A tab that is not connected does not answer.
+3. The new tab waits at most 200 ms. It takes the answer of the tab in which a key or a pointer button was pressed last, which for a link opened in a new tab is the tab of the link. It stores the answer in its own `sessionStorage` and opens the page of its URL.
+4. With no answer, the tab shows the connect screen. After the sign-in it opens the page of the URL it was opened at.
+
+When a tab refreshes a minted key, it sends the new key on the same channel, and each tab that holds the old key takes the new one.
+
+What this means:
+
+- **Any page of the same origin can ask for the key.** A browser delivers a `BroadcastChannel` message only to pages of the same scheme, host and port. `cloacina-server` serves only this UI and the API there. Do not serve another application from the same origin, for example behind a gateway that routes by path: its pages can ask for the key.
+- **The key is gone when the last tab closes.** A tab that opens later has no tab to ask, and shows the connect screen.
+- **Disconnect is for one tab.** It removes the connections of that tab, and that tab does not ask the other tabs again; it shows the connect screen until a sign-in. The other tabs stay connected. Disconnect does not revoke the key on the server.
+
 ### Brute-force defense on password login
 
 `POST /v1/auth/local/login` is the one endpoint where an attacker can guess. Argon2id makes each guess expensive for the server; it does not limit how many guesses an attacker gets. So failures are counted and locked out in **two independent scopes**: per username in a tenant (an attacker rotating addresses against one account) and per source address (one host spraying many usernames). Username-only lets one host walk a user list, and address-only is defeated by a proxy pool; a combined `(username, address)` key resets for every new address. The address threshold is an order of magnitude looser, so a shared-NAT office does not lock itself out over a few typos.
