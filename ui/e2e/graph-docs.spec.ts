@@ -145,4 +145,7 @@ test("a graph with no doc says how to add one and links to the author guide", as
   await expect(docs).toContainText("#[computation_graph]");
   await expectAuthorGuideLink(docs);
   await expect(docs.locator(".app-markdown")).toHaveCount(0);
+  // The page polls the graph, so a request can still be in the route when
+  // the test ends; without this its error lands on the next test.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
