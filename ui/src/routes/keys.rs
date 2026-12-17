@@ -30,6 +30,7 @@ use leptos::prelude::*;
 use cloacina_api_types::{KeyInfo, KeyRole};
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocsLink, docs_page};
 use crate::data::poll_resource;
 
 fn role_of(s: &str) -> KeyRole {
@@ -138,7 +139,14 @@ pub fn Keys(create_open: RwSignal<bool>) -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <Empty message="No API keys for this tenant yet." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No API keys for this tenant yet."
+                            hint="An admin creates one with + Create key, or with `cloacinactl key create`."
+                        >
+                            <DocsLink page=docs_page::API_KEYS label="Read how to manage API keys" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="API keys">

@@ -23,12 +23,14 @@
 use std::sync::Arc;
 
 use aurora_leptos::components::{
-    Alert, Button, ConfirmDialog, Loading, Modal, PasswordInput, Pill, Select, Table, TextInput,
+    Alert, Button, ConfirmDialog, Empty, Loading, Modal, PasswordInput, Pill, Select, Table,
+    TextInput,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocsLink, docs_page};
 use crate::data::poll_resource;
 
 /// Account row decoded from the (Value-typed) accounts listing.
@@ -210,7 +212,11 @@ pub fn Accounts() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <span class="app-hint">"No local accounts yet."</span> }
+                    fallback=|| view! {
+                        <Empty message="No local accounts yet." hint="An admin creates one with the form above.">
+                            <DocsLink page=docs_page::ACCOUNTS label="Read how to set up local accounts" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Local accounts">

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Computation graphs (Aurora Dark spec 08), parity port of `Graphs.tsx`:
+//! Graphs (Aurora Dark spec 08), parity port of `Graphs.tsx`:
 //! graphs / reactors / accumulators as card rows, with per-name events/min
 //! derived from the monotonic fire counters, reactor force-fire, and the
 //! accumulator inject modal.
@@ -29,7 +29,7 @@ use leptos::prelude::*;
 use cloacina_api_types::{FireReactorRequest, GraphStatus};
 
 use crate::auth::{client_for, use_auth};
-use crate::components::GraphInjectModal;
+use crate::components::{DocsLink, GraphInjectModal, docs_page};
 use crate::data::poll_resource;
 use crate::util::{Throughput, health_color, node_kind_color};
 
@@ -204,25 +204,53 @@ pub fn Graphs() -> impl IntoView {
         }
     };
 
+    // The three lists have loaded, and at least one has an item. A page with
+    // none shows one empty state.
+    let loaded = Signal::derive(move || {
+        graphs.get().is_some() && reactors.get().is_some() && accs.get().is_some()
+    });
+    let has_items = Signal::derive(move || {
+        !graph_items.get().is_empty()
+            || !reactor_items.get().is_empty()
+            || !acc_items.get().is_empty()
+    });
+
     view! {
         <div class="app-page">
             <PageHeader
-                title="Computation graphs"
+                title="Graphs"
                 meta=Box::new(move || view! { <span class="app-meta app-meta--sm">{move || sub.get()}</span> }.into_any())
             />
+
+            <Show when=move || loaded.get() fallback=|| view! { <Loading label="Loading graphs…" /> }>
+            <Show
+                when=move || has_items.get()
+                fallback=|| view! {
+                    <div data-testid="graphs-empty">
+                        <Empty
+                            message="No graphs yet."
+                            hint="Upload a package with a computation graph."
+                            href="/workflows/upload"
+                            link="Upload package"
+                        >
+                            <DocsLink page=docs_page::GRAPH_PACKAGE label="Read how to package a graph" />
+                        </Empty>
+                    </div>
+                }
+            >
 
             {overview}
 
             // ---- Graphs ----
             <div>
                 <SectionLabel label="Graphs" count=Signal::derive(move || Some(graph_items.get().len())) />
-                <Show
-                    when=move || graphs.get().is_some()
-                    fallback=|| view! { <Loading label="Loading graphs…" /> }
-                >
                     <Show
                         when=move || !graph_items.get().is_empty()
-                        fallback=|| view! { <Empty message="No graphs loaded." /> }
+                        fallback=|| view! {
+                            <Empty message="No graphs." hint="Upload a package with a computation graph.">
+                                <DocsLink page=docs_page::GRAPH_PACKAGE label="Read how to package a graph" />
+                            </Empty>
+                        }
                     >
                         <div class="app-col">
                             <For
@@ -261,7 +289,6 @@ pub fn Graphs() -> impl IntoView {
                             />
                         </div>
                     </Show>
-                </Show>
             </div>
 
             // ---- Reactors ----
@@ -269,7 +296,14 @@ pub fn Graphs() -> impl IntoView {
                 <SectionLabel label="Reactors" count=Signal::derive(move || Some(reactor_items.get().len())) />
                 <Show
                     when=move || !reactor_items.get().is_empty()
-                    fallback=|| view! { <Empty message="No reactors." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No reactors."
+                            hint="A package declares a reactor, and its graphs bind to it by name."
+                        >
+                            <DocsLink page=docs_page::REACTOR label="Read about reactors" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Reactors">
@@ -357,7 +391,14 @@ pub fn Graphs() -> impl IntoView {
                 <SectionLabel label="Accumulators" count=Signal::derive(move || Some(acc_items.get().len())) />
                 <Show
                     when=move || !acc_items.get().is_empty()
-                    fallback=|| view! { <Empty message="No accumulators." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No accumulators."
+                            hint="A package declares an accumulator, and a reactor binds it by name."
+                        >
+                            <DocsLink page=docs_page::ACCUMULATOR label="Read about accumulators" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Accumulators">
@@ -418,6 +459,8 @@ pub fn Graphs() -> impl IntoView {
                     </div>
                 </Show>
             </div>
+            </Show>
+            </Show>
 
             <GraphInjectModal open=inject_open accumulator=inject_target />
         </div>

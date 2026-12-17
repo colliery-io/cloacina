@@ -110,20 +110,38 @@ pub fn use_url_tab(tabs: UrlTabs) -> RwSignal<String> {
     tab
 }
 
+/// The URL of the tab `value` of the page at `path`. The first tab is the
+/// page with no `?tab=`.
+pub fn url_tab_href(path: &str, tabs: UrlTabs, value: &str) -> String {
+    if value == tabs[0].0 {
+        path.to_string()
+    } else {
+        format!("{path}?tab={value}")
+    }
+}
+
 /// The tabs of the page at `path`, each a link that puts its value in
 /// `?tab=`. The first tab is the page with no `?tab=`.
 pub fn url_tabs(path: &str, tabs: UrlTabs) -> Vec<TabItem> {
     tabs.iter()
-        .enumerate()
-        .map(|(i, (value, label))| {
-            let href = if i == 0 {
-                path.to_string()
-            } else {
-                format!("{path}?tab={value}")
-            };
-            TabItem::new(*value, *label).href(href)
-        })
+        .map(|(value, label)| TabItem::new(*value, *label).href(url_tab_href(path, tabs, value)))
         .collect()
+}
+
+/// A workflow by its package and its name: "package / workflow", or the
+/// package alone when the two names are the same or the workflow name is not
+/// known.
+pub fn workflow_label(package: &str, workflow: &str) -> String {
+    match workflow_suffix(package, workflow) {
+        Some(suffix) => format!("{package} {suffix}"),
+        None => package.to_string(),
+    }
+}
+
+/// The part of [`workflow_label`] after the package name: "/ workflow", or
+/// `None` when the label is the package alone.
+pub fn workflow_suffix(package: &str, workflow: &str) -> Option<String> {
+    (!workflow.is_empty() && workflow != package).then(|| format!("/ {workflow}"))
 }
 
 /// The browser title of the page at `path`: the page or the item, then
@@ -200,6 +218,21 @@ mod tests {
         );
         assert_eq!(tabs[2].value, "docs");
         assert_eq!(tabs[2].label, "Docs");
+        assert_eq!(url_tab_href("/graphs/g", TABS, "live"), "/graphs/g");
+        assert_eq!(
+            url_tab_href("/graphs/g", TABS, "docs"),
+            "/graphs/g?tab=docs"
+        );
+    }
+
+    #[test]
+    fn a_workflow_label_names_the_package_and_the_workflow() {
+        assert_eq!(
+            workflow_label("demo-slow-rust", "demo_slow_workflow"),
+            "demo-slow-rust / demo_slow_workflow"
+        );
+        assert_eq!(workflow_label("etl", "etl"), "etl");
+        assert_eq!(workflow_label("etl", ""), "etl");
     }
 
     #[test]

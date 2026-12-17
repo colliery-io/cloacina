@@ -188,7 +188,7 @@ pub fn Executions() -> impl IntoView {
                 meta=Box::new(move || view! {
                     <span class="app-meta app-meta--sm">
                         {move || format!(
-                            "{} runs · {} running · {} failed",
+                            "{} executions · {} running · {} failed",
                             total.get(),
                             count_of("running"),
                             count_of("failed")
@@ -219,7 +219,7 @@ pub fn Executions() -> impl IntoView {
                         .collect_view()}
                 </div>
                 <div class="app-filterbar__search">
-                    <TextInput placeholder="Filter by workflow or run id…" value=filter_text />
+                    <TextInput placeholder="Filter by workflow or execution id…" value=filter_text />
                 </div>
             </div>
 
@@ -229,20 +229,29 @@ pub fn Executions() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=move || {
-                        let msg = if offset.get_untracked() > 0 {
-                            "No more executions."
+                    fallback=move || move || {
+                        if offset.get() > 0 {
+                            view! { <Empty message="No more executions." /> }.into_any()
+                        } else if !status.get().is_empty() || !workflow.get().is_empty() {
+                            view! { <Empty message="No executions match." /> }.into_any()
                         } else {
-                            "No executions match."
-                        };
-                        view! { <Empty message=msg /> }
+                            view! {
+                                <Empty
+                                    message="No executions yet."
+                                    hint="Run a workflow, or run `cloacinactl workflow run <workflow>`."
+                                    href="/workflows"
+                                    link="Open workflows"
+                                />
+                            }
+                            .into_any()
+                        }
                     }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Executions">
                             <thead>
                                 <tr>
-                                    <th>"Workflow · run"</th>
+                                    <th>"Workflow · execution"</th>
                                     <th class="app-w-origin"></th>
                                     <th class="app-w-status">"Status"</th>
                                     <th class="app-w-time app-right">"Duration"</th>

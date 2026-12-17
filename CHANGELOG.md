@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Access link. The tab is in the URL (`/access?tab=secrets`,
   `/access?tab=accounts`). `/keys`, `/secrets` and `/accounts` redirect to
   the matching tab.
+- **One vocabulary and empty states that name the next action in the web UI**
+  (CLOACINA-T-1539). "Execution" is the noun on every page and "Run" the
+  verb: the workflow page's "Execute" and the trigger page's "Run now" are
+  "Run", and the execution page's "Re-run" is "Run again". The Triggers page
+  says "triggers" in its empty and loading states, and the graphs page title
+  is "Graphs". A workflow row and the workflow page show `package / workflow`.
+  Each empty list says how to get its first item, with the upload page, the
+  `cloacinactl` command or a link to the docs. The Graphs page with no graphs
+  shows one empty state. The tabs of the Access page are links, as on the
+  Health, workflow and graph pages.
 
 ### Changed (breaking)
 

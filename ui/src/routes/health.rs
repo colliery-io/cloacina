@@ -28,25 +28,26 @@
 
 use aurora_leptos::components::{
     Alert, Button, Dot, LiveIndicator, LiveState, Loading, PageHeader, Pill, SectionLabel,
-    StatTile, TabItem, TabPanel, Table, Tabs,
+    StatTile, TabPanel, Table, Tabs,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
 use leptos_router::components::Redirect;
-use leptos_router::hooks::use_query_map;
 use serde_json::Value;
 
 use crate::auth::{client_for, use_auth};
 use crate::data::{once_resource, poll_resource};
+use crate::nav::{UrlTabs, url_tab_href, url_tabs, use_url_tab};
 use crate::ops::use_ops_metrics;
 
 /// The path of the page. Links to the Health page use this.
 pub const HEALTH_PATH: &str = "/platform/health";
-/// The path of the Agents tab.
-pub const HEALTH_AGENTS_PATH: &str = "/platform/health?tab=agents";
 
 const TAB_COMPONENTS: &str = "components";
 const TAB_AGENTS: &str = "agents";
+
+/// The tabs of the page, in `?tab=`.
+const TABS: UrlTabs = &[(TAB_COMPONENTS, "Components"), (TAB_AGENTS, "Agents")];
 
 /// What no agents means for the tasks of the tenant (CLOACINA-T-1566). It
 /// depends on where the server runs tasks: `server.tasks_run_in_process` of
@@ -95,15 +96,6 @@ impl NoAgents {
                 "No agents registered. The server does not report where tasks run."
             }
         }
-    }
-}
-
-/// The tab that a `tab` query value selects. An unknown value selects the
-/// first tab.
-fn tab_from_query(value: Option<&str>) -> &'static str {
-    match value {
-        Some(TAB_AGENTS) => TAB_AGENTS,
-        _ => TAB_COMPONENTS,
     }
 }
 
@@ -276,7 +268,7 @@ pub fn OperationsRedirect() -> impl IntoView {
 /// `/fleet`: the old path of the agent fleet.
 #[component]
 pub fn FleetRedirect() -> impl IntoView {
-    view! { <Redirect path=HEALTH_AGENTS_PATH /> }
+    view! { <Redirect path=url_tab_href(HEALTH_PATH, TABS, TAB_AGENTS) /> }
 }
 
 /// The component rows of the connected server: the one source of component
@@ -568,7 +560,6 @@ fn AgentsTab() -> impl IntoView {
 #[component]
 pub fn Health() -> impl IntoView {
     let ops = use_ops_metrics();
-    let query = use_query_map();
     let live_state = Signal::derive(move || {
         if ops.get().is_some() {
             LiveState::Live
@@ -577,15 +568,8 @@ pub fn Health() -> impl IntoView {
         }
     });
 
-    // The URL owns the tab: the tabs are links, and this signal follows the
-    // query, so Reload, Back and a shared link give the same tab.
-    let tab = RwSignal::new(TAB_COMPONENTS.to_string());
-    Effect::new(move |_| {
-        let wanted = tab_from_query(query.read().get("tab").as_deref());
-        if tab.get_untracked() != wanted {
-            tab.set(wanted.to_string());
-        }
-    });
+    // The tab is in `?tab=`.
+    let tab = use_url_tab(TABS);
 
     view! {
         <div class="app-page">
@@ -597,14 +581,7 @@ pub fn Health() -> impl IntoView {
                 }.into_any())
             />
 
-            <Tabs
-                tabs=vec![
-                    TabItem::new(TAB_COMPONENTS, "Components").href(HEALTH_PATH),
-                    TabItem::new(TAB_AGENTS, "Agents").href(HEALTH_AGENTS_PATH),
-                ]
-                value=tab
-                label="Health views"
-            >
+            <Tabs tabs=url_tabs(HEALTH_PATH, TABS) value=tab label="Health views">
                 <TabPanel value=TAB_COMPONENTS><ComponentsTab /></TabPanel>
                 <TabPanel value=TAB_AGENTS><AgentsTab /></TabPanel>
             </Tabs>
@@ -636,22 +613,6 @@ mod tests {
             .find(|r| r.key == key)
             .unwrap_or_else(|| panic!("no row {key}"))
             .clone()
-    }
-
-    #[test]
-    fn the_tab_comes_from_the_query() {
-        assert_eq!(tab_from_query(None), TAB_COMPONENTS);
-        assert_eq!(tab_from_query(Some("components")), TAB_COMPONENTS);
-        assert_eq!(tab_from_query(Some("agents")), TAB_AGENTS);
-        assert_eq!(tab_from_query(Some("nope")), TAB_COMPONENTS);
-    }
-
-    #[test]
-    fn the_agents_path_selects_the_agents_tab() {
-        assert_eq!(
-            HEALTH_AGENTS_PATH,
-            format!("{HEALTH_PATH}?tab={TAB_AGENTS}")
-        );
     }
 
     #[test]
