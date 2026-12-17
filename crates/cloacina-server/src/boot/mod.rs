@@ -26,7 +26,7 @@ pub(crate) mod database;
 pub(crate) mod fleet;
 pub(crate) mod loops;
 pub(crate) mod metrics;
-pub(crate) mod reactive;
+pub(crate) mod graphs;
 pub(crate) mod serve;
 pub(crate) mod settings;
 pub(crate) mod state;
@@ -47,9 +47,9 @@ pub(crate) struct Core {
     /// The admin pool: the global tables.
     pub(crate) admin_database: Database,
     /// The graph scheduler and the tenant pools.
-    pub(crate) reactive: reactive::Reactive,
+    pub(crate) graphs: graphs::GraphLayer,
     /// The delivery substrate and the shutdown channel of the loops.
-    pub(crate) substrate: reactive::Substrate,
+    pub(crate) substrate: graphs::Substrate,
     /// The fleet roster and the result coordinator.
     pub(crate) roster: fleet::FleetRoster,
 }
