@@ -98,7 +98,8 @@ revokes the keys of the account's sign-ins, so its sessions end at once, on
 each server. When you enable the account again, those keys stay revoked.
 
 A password reset does not revoke the current keys of the account. The UI
-gives the same operations on the **Accounts** page.
+gives the same operations on the **Accounts** tab of the **Access** page
+(`/access?tab=accounts`).
 
 ## 4. Refresh a session and end it
 

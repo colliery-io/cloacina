@@ -108,14 +108,14 @@ test("walk the UI and screenshot everything @audit", async ({ page }) => {
     await shot(page, "10-graph-detail");
   } catch {}
 
-  // 11) Keys.
-  await page.goto("/keys");
+  // 11) Access: the API keys tab.
+  await page.goto("/access");
   await shot(page, "11-keys");
 
-  // 11b-d) Admin surfaces (I-0141 Wave 4).
-  await page.goto("/secrets");
+  // 11b-e) The other Access tabs, the fleet and operations.
+  await page.goto("/access?tab=secrets");
   await shot(page, "11b-secrets");
-  await page.goto("/accounts");
+  await page.goto("/access?tab=accounts");
   await shot(page, "11c-accounts");
   await page.goto("/fleet");
   await shot(page, "11d-fleet");

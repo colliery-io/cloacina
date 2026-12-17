@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Aurora 0.7.2, whose skipped colour no longer looks like failed. The
   skipped count on the workflow page uses the skipped colour, not the
   scheduled one.
+- **One Access page in the web UI** (CLOACINA-T-1541). API keys, Secrets and
+  Accounts are the tabs of one page, `/access`, and the sidebar has one
+  Access link. The tab is in the URL (`/access?tab=secrets`,
+  `/access?tab=accounts`). `/keys`, `/secrets` and `/accounts` redirect to
+  the matching tab.
 
 ### Changed (breaking)
 

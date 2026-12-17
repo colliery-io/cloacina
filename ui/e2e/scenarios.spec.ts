@@ -92,7 +92,7 @@ test("workflow upload — success and rejected-package paths", async ({ page }) 
  * UC-4: API key lifecycle — create (one-time plaintext shown once) → revoke.
  */
 test("API key create (one-time plaintext) then revoke", async ({ page }) => {
-  await page.goto("/keys");
+  await page.goto("/access");
 
   const keyName = "e2e-key";
   await page.getByRole("button", { name: "Create key" }).click();

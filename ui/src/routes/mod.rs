@@ -18,6 +18,7 @@
 //! feature views land per wave — T-0933 (core), T-0934 (graph/operate),
 //! T-0935 (admin + charts) — replacing the [`stubs`] placeholders.
 
+pub mod access;
 pub mod accounts;
 pub mod connect;
 pub mod execution_detail;

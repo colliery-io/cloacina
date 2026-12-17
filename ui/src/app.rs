@@ -23,17 +23,15 @@ use leptos_router::components::{ParentRoute, Redirect, Route, Router, Routes};
 use leptos_router::path;
 
 use crate::auth::{provide_auth, use_auth};
-use crate::routes::accounts::Accounts;
+use crate::routes::access::{Access, redirect_to};
 use crate::routes::connect::Connect;
 use crate::routes::execution_detail::ExecutionDetail;
 use crate::routes::executions::Executions;
 use crate::routes::fleet::Fleet;
 use crate::routes::graph_detail::GraphDetail;
 use crate::routes::graphs::Graphs;
-use crate::routes::keys::Keys;
 use crate::routes::operations::Operations;
 use crate::routes::overview::Overview;
-use crate::routes::secrets::Secrets;
 use crate::routes::settings::Settings;
 use crate::routes::trigger_detail::TriggerDetail;
 use crate::routes::triggers::Triggers;
@@ -90,9 +88,10 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("graphs") view=Graphs />
                     <Route path=path!("graphs/:name") view=GraphDetail />
                     <Route path=path!("operations") view=Operations />
-                    <Route path=path!("keys") view=Keys />
-                    <Route path=path!("secrets") view=Secrets />
-                    <Route path=path!("accounts") view=Accounts />
+                    <Route path=path!("access") view=Access />
+                    <Route path=path!("keys") view=|| redirect_to("keys") />
+                    <Route path=path!("secrets") view=|| redirect_to("secrets") />
+                    <Route path=path!("accounts") view=|| redirect_to("accounts") />
                     <Route path=path!("fleet") view=Fleet />
                     <Route path=path!("settings") view=Settings />
                 </ParentRoute>
