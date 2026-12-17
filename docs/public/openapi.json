@@ -6544,7 +6544,7 @@
           "triggers"
         ],
         "summary": "Read a schedule",
-        "description": "The schedule and its recent executions.",
+        "description": "The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.",
         "operationId": "get_trigger",
         "parameters": [
           {
@@ -6559,7 +6559,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6840,7 +6840,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6927,7 +6927,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -11173,7 +11173,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule."
           },
           "schedule_type": {
             "type": "string",
@@ -11184,7 +11184,7 @@
               "string",
               "null"
             ],
-            "description": "The name of a `trigger` schedule. `GET\n/tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow\nname for a schedule with no trigger name."
+            "description": "The name of a `trigger` schedule."
           },
           "workflow_name": {
             "type": "string",
@@ -13969,7 +13969,7 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "Schedule UUID."
+                  "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
                 },
                 "last_poll_at": {
                   "type": [
@@ -14574,7 +14574,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name in the request path (trigger or workflow name)."
+            "description": "The key in the request path (schedule id, trigger name or workflow\nname)."
           },
           "paused": {
             "type": "boolean",
@@ -14679,7 +14679,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
           },
           "last_poll_at": {
             "type": [

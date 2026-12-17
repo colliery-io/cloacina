@@ -176,6 +176,8 @@ mod tenants_file_apply;
 mod tenants_file_guard;
 /// The members of the tenants file as OIDC rules (CLOACINA-T-1521).
 mod tenants_file_members;
+/// Each schedule opens by its own id (CLOACINA-T-1570).
+mod trigger_by_id;
 /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
 mod trusted_key_routes;
 /// Workflow secrets of the tenants file (CLOACINA-T-1518).

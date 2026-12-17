@@ -295,7 +295,7 @@ fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> A
             continue;
         };
         let name = t.trigger_name.as_deref().unwrap_or(&t.workflow_name);
-        let mut links = vec![Link::to(name, trigger_href(name))];
+        let mut links = vec![Link::to(name, trigger_href(&t.id))];
         if t.trigger_name.is_some() {
             links.push(Link {
                 text: t.workflow_name.clone(),
@@ -858,7 +858,7 @@ mod tests {
 
     fn trigger(name: Option<&str>, workflow: &str, error: Option<&str>) -> TriggerScheduleSummary {
         serde_json::from_value(json!({
-            "id": "t-1",
+            "id": format!("id-{}", name.unwrap_or(workflow)),
             "schedule_type": "trigger",
             "workflow_name": workflow,
             "enabled": true,
@@ -1145,15 +1145,16 @@ mod tests {
         assert_eq!(
             named.links,
             [
-                Link::to("nightly load", "/triggers/nightly%20load"),
+                Link::to("nightly load", "/triggers/id-nightly%20load"),
                 Link::to("wf", "/workflows/pkg"),
             ]
         );
         assert_eq!(named.detail, "last poll: no agent took the poll");
-        // A schedule with no trigger name has the name of its workflow.
+        // A schedule with no trigger name has the name of its workflow. Each
+        // link opens the schedule by its id.
         assert_eq!(
             list.items[1].links,
-            [Link::to("cron_wf", "/triggers/cron_wf")]
+            [Link::to("cron_wf", "/triggers/id-cron_wf")]
         );
     }
 
