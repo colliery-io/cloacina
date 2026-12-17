@@ -29,7 +29,7 @@ use ed25519_dalek::SigningKey;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BoundarySender,
     accumulator_runtime_with_source, shutdown_signal,
 };

@@ -2866,7 +2866,7 @@ impl RegistryReconciler {
         view: &PackageLoadView,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
         provider_root: Option<&std::path::Path>,
-        graph_reactor: Option<(&str, crate::computation_graph::reactor::InputStrategy)>,
+        graph_reactor: Option<(&str, crate::reactor::runtime::InputStrategy)>,
         library: Option<&Arc<crate::computation_graph::packaging_bridge::LoadedGraphPlugin>>,
     ) -> Result<(), RegistryError> {
         if view.reactors.is_empty() {

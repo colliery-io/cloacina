@@ -23,23 +23,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use cloacina::DefaultRunner;
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ComputationGraphScheduler, ReactorDeclaration,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::endpoints::EndpointRegistry;
+use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 struct Passthrough;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for Passthrough {
+impl cloacina::accumulator::Accumulator for Passthrough {
     type Output = Vec<u8>;
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
         Some(event)

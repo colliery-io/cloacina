@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, mpsc, watch};
 
-use super::types::{GraphResult, InputCache, SourceName};
+use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
 
 /// The queue of the `sequential` strategy: a shared buffer of boundaries that
 /// the executor drains in the order they came in. Each entry is
@@ -602,7 +602,7 @@ pub struct ReactorRuntime {
     graph_name: String,
     /// The store of the state of the reactor, and of its firings. `None`
     /// when the reactor has no store, for example in embedded use.
-    store: Option<super::state_store::StateHandle>,
+    store: Option<crate::reactor::state_store::StateHandle>,
     /// The tenant scope of the package of the reactor. It is the
     /// `reactor_firings.tenant_id` key of each firing row. `None` for a
     /// reactor across tenants, or an embedded reactor.
@@ -617,7 +617,7 @@ pub struct ReactorRuntime {
     /// wait at start, and to detect the degraded state.
     accumulator_health_rxs: Vec<(
         String,
-        watch::Receiver<super::accumulator::AccumulatorHealth>,
+        watch::Receiver<crate::accumulator::AccumulatorHealth>,
     )>,
     /// The live fire counters, shared with the `ReactorHandle`.
     stats: Arc<ReactorStats>,
@@ -702,7 +702,10 @@ impl ReactorRuntime {
     /// Sets where the reactor keeps its state and writes its firings
     /// (CLOACINA-T-1318): the database, or the memory store of a graph
     /// runner.
-    pub(crate) fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
+    pub(crate) fn with_state_store(
+        mut self,
+        store: crate::reactor::state_store::StateHandle,
+    ) -> Self {
         self.store = Some(store);
         self
     }
@@ -753,7 +756,7 @@ impl ReactorRuntime {
         mut self,
         rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )>,
     ) -> Self {
         self.accumulator_health_rxs = rxs;
@@ -968,8 +971,8 @@ impl ReactorRuntime {
     #[allow(clippy::cognitive_complexity)]
     async fn restore_row(
         &self,
-        format: super::state_store::ReactorStateFormat,
-        (cache_data, dirty_data, seq_data): super::state_store::ReactorStateRow,
+        format: crate::reactor::state_store::ReactorStateFormat,
+        (cache_data, dirty_data, seq_data): crate::reactor::state_store::ReactorStateRow,
     ) -> RestoredState {
         let mut restored = RestoredState::default();
         if let Ok(entries) = format.decode::<HashMap<SourceName, Vec<u8>>>(&cache_data) {
@@ -1036,7 +1039,7 @@ impl ReactorRuntime {
     ///
     /// Gives false when the shutdown signal comes first.
     async fn wait_for_accumulators(&self) -> bool {
-        use super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         if self.accumulator_health_rxs.is_empty() {
             return true;
         }
@@ -1114,12 +1117,12 @@ async fn watch_accumulator_health(
     health_tx: watch::Sender<ReactorHealth>,
     acc_rxs: Vec<(
         String,
-        watch::Receiver<super::accumulator::AccumulatorHealth>,
+        watch::Receiver<crate::accumulator::AccumulatorHealth>,
     )>,
     mut shutdown: watch::Receiver<bool>,
     graph_name: String,
 ) {
-    use super::accumulator::AccumulatorHealth;
+    use crate::accumulator::AccumulatorHealth;
     if acc_rxs.is_empty() {
         let _ = shutdown.changed().await;
         return;
@@ -1153,7 +1156,7 @@ async fn watch_accumulator_health(
 /// executor each have a copy, and share the count of failures in a row.
 #[derive(Clone)]
 struct StateWriter {
-    store: Option<super::state_store::StateHandle>,
+    store: Option<crate::reactor::state_store::StateHandle>,
     graph_name: String,
     cache: Arc<RwLock<InputCache>>,
     dirty: Arc<RwLock<DirtyFlags>>,
@@ -1582,7 +1585,7 @@ impl FireExecutor {
 /// runner. A reactor with no tenant writes under the tenant of the runner
 /// (CLOACINA-T-1224).
 async fn write_reactor_firing(
-    dal: &Option<super::state_store::StateHandle>,
+    dal: &Option<crate::reactor::state_store::StateHandle>,
     tenant_id: &Option<String>,
     reactor_name: &str,
     snapshot: &cloacina_computation_graph::InputCache,
@@ -1645,7 +1648,7 @@ const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 // Cognitive complexity 47 (limit 25): CLOACINA-T-1549 splits this function.
 #[allow(clippy::cognitive_complexity)]
 async fn persist_reactor_state(
-    dal: &Option<super::state_store::StateHandle>,
+    dal: &Option<crate::reactor::state_store::StateHandle>,
     graph_name: &str,
     cache: &Arc<RwLock<InputCache>>,
     dirty: &Arc<RwLock<DirtyFlags>>,
@@ -1886,7 +1889,7 @@ mod tests {
         let handle = tokio::spawn(reactor.run());
 
         // Push a boundary
-        let bytes = super::super::types::serialize(&42u32).unwrap();
+        let bytes = crate::computation_graph::types::serialize(&42u32).unwrap();
         acc_tx
             .send((SourceName::new("alpha"), bytes))
             .await
@@ -1973,7 +1976,7 @@ mod tests {
         acc_tx
             .send((
                 SourceName::new("alpha"),
-                super::super::types::serialize(&1u32).unwrap(),
+                crate::computation_graph::types::serialize(&1u32).unwrap(),
             ))
             .await
             .unwrap();
@@ -2027,7 +2030,7 @@ mod tests {
     async fn send_u32(tx: &mpsc::Sender<(SourceName, Vec<u8>)>, source: &str, value: u32) {
         tx.send((
             SourceName::new(source),
-            super::super::types::serialize(&value).unwrap(),
+            crate::computation_graph::types::serialize(&value).unwrap(),
         ))
         .await
         .unwrap();
@@ -2264,7 +2267,7 @@ mod tests {
     /// value as its bytes. A reactor that starts from the store reads it.
     #[tokio::test]
     async fn test_a_runners_store_keeps_the_cache_as_bytes() {
-        use super::super::state_store::{MemoryStateStore, StateStore};
+        use crate::reactor::state_store::{MemoryStateStore, StateStore};
         let store = MemoryStateStore::new();
         let value = vec![200u8; 1000];
 
@@ -2486,7 +2489,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingStore {
         fail: AtomicBool,
-        saves: std::sync::Mutex<Vec<super::super::state_store::ReactorStateRow>>,
+        saves: std::sync::Mutex<Vec<crate::reactor::state_store::ReactorStateRow>>,
         firings: std::sync::Mutex<Vec<(String, String)>>,
     }
 
@@ -2509,7 +2512,7 @@ mod tests {
     type SeqItems = VecDeque<(SourceName, Vec<u8>)>;
 
     #[async_trait::async_trait]
-    impl super::super::state_store::StateStore for RecordingStore {
+    impl crate::reactor::state_store::StateStore for RecordingStore {
         async fn save_checkpoint(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), String> {
             Ok(())
         }
@@ -2551,7 +2554,7 @@ mod tests {
         async fn load_reactor_state(
             &self,
             _: &str,
-        ) -> Result<Option<super::super::state_store::ReactorStateRow>, String> {
+        ) -> Result<Option<crate::reactor::state_store::ReactorStateRow>, String> {
             Ok(None)
         }
         async fn insert_firing(
@@ -2568,8 +2571,8 @@ mod tests {
         }
     }
 
-    fn store_handle(store: &Arc<RecordingStore>) -> super::super::state_store::StateHandle {
-        super::super::state_store::StateHandle::new(store.clone())
+    fn store_handle(store: &Arc<RecordingStore>) -> crate::reactor::state_store::StateHandle {
+        crate::reactor::state_store::StateHandle::new(store.clone())
     }
 
     /// A paused `latest` reactor fires on no boundary and on no manual
@@ -2843,7 +2846,7 @@ mod tests {
     /// return puts it back in `Live`.
     #[tokio::test]
     async fn the_reactor_follows_the_health_of_its_accumulators() {
-        use super::super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         let (acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Starting);
         let (graph, _runs) = byte_graph();
         let (health_tx, mut health_rx) = reactor_health_channel();
@@ -2892,7 +2895,7 @@ mod tests {
     /// The graph never runs.
     #[tokio::test]
     async fn a_shutdown_while_warming_ends_run() {
-        use super::super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         let (_acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Connecting);
         let (graph, runs) = byte_graph();
         let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);

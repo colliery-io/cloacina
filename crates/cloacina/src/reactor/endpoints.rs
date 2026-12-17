@@ -27,8 +27,8 @@ use tokio::sync::{RwLock, mpsc};
 
 use serde::{Deserialize, Serialize};
 
-use super::accumulator::{AccumulatorHealth, FreshnessHandle};
-use super::reactor::{ManualCommand, ReactorHandle};
+use crate::accumulator::{AccumulatorHealth, FreshnessHandle};
+use crate::reactor::runtime::{ManualCommand, ReactorHandle};
 use tokio::sync::watch;
 
 /// An error of the endpoint registry.
@@ -878,7 +878,7 @@ impl EndpointRegistry {
     /// # Errors
     /// `AccumulatorNotFound` when no accumulator has the name `name`.
     /// `AccumulatorSendFailed` when no channel took the bytes, because each is
-    /// full or closed. [`super::reactor_routing::inject_event`] then forwards
+    /// full or closed. [`crate::reactor::routing::inject_event`] then forwards
     /// the event to the outbox (CLOACINA-T-1478).
     pub async fn send_to_accumulator(
         &self,
@@ -1200,9 +1200,11 @@ mod tests {
 
     fn dummy_handle() -> ReactorHandle {
         ReactorHandle {
-            cache: Arc::new(RwLock::new(super::super::types::InputCache::new())),
+            cache: Arc::new(RwLock::new(
+                crate::computation_graph::types::InputCache::new(),
+            )),
             paused: Arc::new(AtomicBool::new(false)),
-            stats: Arc::new(crate::computation_graph::reactor::ReactorStats::default()),
+            stats: Arc::new(crate::reactor::runtime::ReactorStats::default()),
             barriers: Default::default(),
         }
     }

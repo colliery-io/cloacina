@@ -117,7 +117,7 @@ FLEET_LOCK_KEY = 8110127
 
 
 def reactor_lock_key(tenant, name):
-    """Python port of `cloacina::computation_graph::reactor_lock_key`.
+    """Python port of `cloacina::reactor::lock_key`.
 
     Must agree bit-for-bit with the Rust implementation — a divergent key here
     would make the harness watch a lock nobody holds, and (per the

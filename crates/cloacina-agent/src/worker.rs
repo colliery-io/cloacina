@@ -507,7 +507,7 @@ pub(crate) enum WorkerEvent {
     /// A reactor's worker: what it recorded as metrics since the event
     /// before (CLOACINA-T-1367).
     Metrics {
-        delta: cloacina::computation_graph::metrics_relay::MetricsDelta,
+        delta: cloacina::reactor::metrics_relay::MetricsDelta,
     },
     /// A reactor's worker: all its state at one moment (CLOACINA-T-1318).
     /// `state` is the base64 of a `StateSnapshot`; `version` rises with each
@@ -517,7 +517,7 @@ pub(crate) enum WorkerEvent {
         state: String,
         /// The firings since the checkpoint before (CLOACINA-T-1319).
         #[serde(default)]
-        firings: Vec<cloacina::computation_graph::state_store::FiringRecord>,
+        firings: Vec<cloacina::reactor::state_store::FiringRecord>,
         /// The pushes of the injected events this checkpoint covers
         /// (CLOACINA-T-1320).
         #[serde(default)]

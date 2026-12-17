@@ -68,7 +68,7 @@
 
 use std::collections::HashSet;
 
-use crate::computation_graph::reactor_lock_key::reactor_lock_key;
+use crate::reactor::lock_key::reactor_lock_key;
 
 /// A reactor, as the owner sees it: the tenant scope of the reactor (`None`
 /// for no tenant, or the admin) and its name.

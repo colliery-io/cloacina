@@ -33,8 +33,8 @@
 
 use serde::Serialize;
 
-use super::registry::EndpointRegistry;
-use super::scheduler::{ComputationGraphDeclaration, ComputationGraphScheduler};
+use crate::computation_graph::scheduler::{ComputationGraphDeclaration, ComputationGraphScheduler};
+use crate::reactor::endpoints::EndpointRegistry;
 
 /// A computation graph that runs in embedded use: its accumulators and its
 /// reactor run, and [`push`](Self::push) sends events to them. A drop of the
@@ -53,21 +53,21 @@ impl EmbeddedGraph {
     /// function.
     ///
     /// The reactor has the default size limits
-    /// ([`ReactorLimits::DEFAULT`](super::limits::ReactorLimits::DEFAULT),
+    /// ([`ReactorLimits::DEFAULT`](crate::reactor::limits::ReactorLimits::DEFAULT),
     /// CLOACINA-T-1380): one value 8 KiB, the queue of a `sequential`
     /// reactor 1 MiB. Use [`spawn_with_limits`](Self::spawn_with_limits) to
     /// change them.
     pub async fn spawn(decl: ComputationGraphDeclaration) -> Result<Self, String> {
-        Self::spawn_with_limits(decl, super::limits::ReactorLimits::DEFAULT).await
+        Self::spawn_with_limits(decl, crate::reactor::limits::ReactorLimits::DEFAULT).await
     }
 
     /// [`spawn`](Self::spawn) with `limits` in place of the defaults. A
     /// field of 0 turns that limit off;
-    /// [`ReactorLimits::OFF`](super::limits::ReactorLimits::OFF) turns all
+    /// [`ReactorLimits::OFF`](crate::reactor::limits::ReactorLimits::OFF) turns all
     /// of them off.
     pub async fn spawn_with_limits(
         decl: ComputationGraphDeclaration,
-        limits: super::limits::ReactorLimits,
+        limits: crate::reactor::limits::ReactorLimits,
     ) -> Result<Self, String> {
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone()).with_limits(limits);
@@ -92,7 +92,7 @@ impl EmbeddedGraph {
         self.registry
             .send_to_accumulator(
                 accumulator,
-                super::registry::EndpointScope::of(self.tenant_id.as_deref()),
+                crate::reactor::endpoints::EndpointScope::of(self.tenant_id.as_deref()),
                 bytes,
             )
             .await
@@ -116,8 +116,8 @@ impl EmbeddedGraph {
 mod tests {
     use super::*;
     use crate::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
-    use crate::computation_graph::reactor::{InputStrategy, ReactionMode};
     use crate::computation_graph::scheduler::{AccumulatorDeclaration, ReactorDeclaration};
+    use crate::reactor::runtime::{InputStrategy, ReactionMode};
     use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};

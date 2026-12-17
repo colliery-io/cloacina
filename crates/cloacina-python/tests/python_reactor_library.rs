@@ -33,8 +33,8 @@ use std::sync::Arc;
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::tenant_scope::TenantScope;
 
 use cloacina_python::reactor as py_reactor;
@@ -238,8 +238,8 @@ class CrossPkgRx: pass
 /// of the reconciler works.
 #[test]
 fn test_python_reactor_only_workflow_package_loads_and_dispatches() {
-    use cloacina::computation_graph::registry::EndpointRegistry;
     use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+    use cloacina::reactor::endpoints::EndpointRegistry;
     use cloacina_python::loader::import_and_register_python_workflow_named;
     use tempfile::TempDir;
 

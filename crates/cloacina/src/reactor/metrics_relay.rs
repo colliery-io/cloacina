@@ -626,10 +626,10 @@ mod tests {
     #[test]
     fn the_list_has_each_metric_the_graph_code_records() {
         let sources = [
-            include_str!("accumulator.rs"),
+            include_str!("../accumulator/mod.rs"),
             include_str!("limits.rs"),
-            include_str!("reactor.rs"),
-            include_str!("scheduler.rs"),
+            include_str!("runtime.rs"),
+            include_str!("../computation_graph/scheduler.rs"),
         ];
         let mut names = std::collections::HashSet::new();
         for (kind, name, mut keys) in sources.iter().flat_map(|source| recorded(source)) {

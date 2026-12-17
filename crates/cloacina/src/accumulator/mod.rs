@@ -27,7 +27,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::{mpsc, watch};
 
-use super::types::{self, SourceName};
+use crate::computation_graph::types::{self, SourceName};
+
+pub mod stream_backend;
 
 // =============================================================================
 // Accumulator Health
@@ -107,7 +109,7 @@ pub enum AccumulatorError {
     #[error(
         "the value of {bytes} bytes is over the limit of {limit} bytes. Pass large data as a \
          pointer, or raise {}",
-        super::limits::VALUE_SETTING
+        crate::reactor::limits::VALUE_SETTING
     )]
     ValueTooLarge { bytes: usize, limit: u64 },
 }
@@ -168,7 +170,7 @@ pub trait Accumulator: Send + 'static {
 /// the same time as the processor, with no borrow conflict.
 ///
 /// For a source on a stream broker, see also
-/// [`StreamBackend`](super::stream_backend::StreamBackend).
+/// [`StreamBackend`](crate::accumulator::stream_backend::StreamBackend).
 #[async_trait::async_trait]
 pub trait EventSource: Send + 'static {
     /// Runs the event loop. Push raw event bytes into `events` until the
@@ -206,19 +208,19 @@ pub trait SourceAck: Send + Sync {
 /// It holds one checkpoint value for each (graph_name, accumulator_name).
 /// The values use the bincode wire format.
 ///
-/// [`StateStore`]: super::state_store::StateStore
+/// [`StateStore`]: crate::reactor::state_store::StateStore
 #[derive(Clone)]
 pub struct CheckpointHandle {
-    store: super::state_store::StateHandle,
+    store: crate::reactor::state_store::StateHandle,
     graph_name: String,
     accumulator_name: String,
 }
 
 impl CheckpointHandle {
     /// Makes a checkpoint handle for the graph and the accumulator. `store` is
-    /// a DAL or a [`StateHandle`](super::state_store::StateHandle).
+    /// a DAL or a [`StateHandle`](crate::reactor::state_store::StateHandle).
     pub fn new(
-        store: impl Into<super::state_store::StateHandle>,
+        store: impl Into<crate::reactor::state_store::StateHandle>,
         graph_name: String,
         accumulator_name: String,
     ) -> Self {
@@ -271,7 +273,7 @@ impl CheckpointHandle {
     }
 
     /// The store, for other checkpoint operations.
-    pub fn store(&self) -> &super::state_store::StateHandle {
+    pub fn store(&self) -> &crate::reactor::state_store::StateHandle {
         &self.store
     }
 
@@ -458,7 +460,7 @@ impl BoundarySender {
     pub async fn send<T: Serialize>(&self, boundary: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(boundary)
             .map_err(|e| AccumulatorError::Send(format!("serialization failed: {}", e)))?;
-        if super::limits::over(bytes.len(), self.value_max_bytes) {
+        if crate::reactor::limits::over(bytes.len(), self.value_max_bytes) {
             count_value_over_limit(self.source_name.as_str(), "emit");
             return Err(AccumulatorError::ValueTooLarge {
                 bytes: bytes.len(),
@@ -1143,7 +1145,7 @@ pub fn record_dropped_event(accumulator: &str, kind: &'static str, error: &dyn s
 /// and counts the event.
 fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static str) -> bool {
     let limit = ctx.output.value_max_bytes;
-    if !super::limits::over(bytes, limit) {
+    if !crate::reactor::limits::over(bytes, limit) {
         return false;
     }
     tracing::warn!(
@@ -1156,7 +1158,7 @@ fn drops_oversized_event(ctx: &AccumulatorContext, bytes: usize, at: &'static st
         ctx.name,
         bytes,
         limit,
-        super::limits::VALUE_SETTING
+        crate::reactor::limits::VALUE_SETTING
     );
     count_value_over_limit(&ctx.name, at);
     true
@@ -2356,7 +2358,7 @@ mod tests {
     /// a graph runner. It gets `socket` events on its socket and `source`
     /// events from a stream source, and runs until it has taken them all.
     fn run_limited(grow: usize, socket: Vec<Vec<u8>>, source: Vec<Vec<u8>>) -> LimitedRun {
-        use super::super::state_store::MemoryStateStore;
+        use crate::reactor::state_store::MemoryStateStore;
         let recorder = metrics_util::debugging::DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let rt = tokio::runtime::Builder::new_current_thread()

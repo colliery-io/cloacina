@@ -32,9 +32,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cloacina::Runtime;
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{PackageLoadMode, ReconcilerConfig, RegistryReconciler};
 use cloacina_compiler::{BuildOutcome, BuildRlimits, CompilerConfig};

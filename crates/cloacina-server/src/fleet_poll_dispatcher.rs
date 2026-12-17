@@ -574,7 +574,7 @@ pub fn tenants_with_reactors(
 ) -> std::collections::HashSet<String> {
     rows.iter()
         .filter(|row| {
-            cloacina::computation_graph::reactor_host::ReactorSpec::from_json(&row.spec)
+            cloacina::reactor::host::ReactorSpec::from_json(&row.spec)
                 .is_ok_and(|spec| spec.runnable())
         })
         .map(|row| row.tenant_id.clone())
@@ -795,8 +795,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_tenant_with_a_reactor_keeps_one_agent() {
-        use cloacina::computation_graph::reactor_host::{HostedReactorPart, ReactorSpec};
         use cloacina::database::Database;
+        use cloacina::reactor::host::{HostedReactorPart, ReactorSpec};
 
         let url = format!(
             "file:poll_floor_test_{}?mode=memory&cache=shared",

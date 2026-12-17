@@ -72,12 +72,12 @@
 //! connects them in a different way from a task or a trigger:
 //!
 //!   * ACCUMULATOR: [`WasmAccumulatorConstructor`] implements
-//!     [`Accumulator`](crate::computation_graph::accumulator::Accumulator)
+//!     [`Accumulator`](crate::accumulator::Accumulator)
 //!     directly. [`load_accumulator_constructor`] returns it, and
 //!     `accumulator_runtime` drives it. `Accumulator::process` is SYNC, so the
 //!     bridge calls the blocking wasmtime `ingest` directly (no `spawn_blocking`).
 //!   * REACTOR: the [`ReactorFireDecider`] seam of
-//!     [`ReactorRuntime`](crate::computation_graph::reactor::ReactorRuntime)
+//!     [`ReactorRuntime`](crate::reactor::runtime::ReactorRuntime)
 //!     (`with_evaluator`) makes the fire decision of the reactor pluggable.
 //!     [`WasmReactorConstructor`] implements it. It runs the blocking
 //!     `evaluate` on a `spawn_blocking` thread. The computation graph
@@ -99,7 +99,7 @@
 //! [`Runtime::register_trigger`]: <crate::runtime::Runtime::register_trigger>
 //! [`WasmAccumulatorConstructor`]: <crate::registry::loader::constructor_loader::WasmAccumulatorConstructor>
 //! [`load_accumulator_constructor`]: <crate::registry::loader::constructor_loader::load_accumulator_constructor>
-//! [`ReactorFireDecider`]: <crate::computation_graph::reactor::ReactorFireDecider>
+//! [`ReactorFireDecider`]: <crate::reactor::runtime::ReactorFireDecider>
 //! [`WasmReactorConstructor`]: <crate::registry::loader::constructor_loader::WasmReactorConstructor>
 
 use std::path::Path;
@@ -122,11 +122,11 @@ use fidius_host::PluginHost;
 
 use super::grants::{GrantSpec, ResolvedGrants, lint_unmet_intents, translate};
 
-use crate::computation_graph::accumulator::{Accumulator, AccumulatorError, EventSource};
-use crate::computation_graph::reactor::ReactorFireDecider;
+use crate::accumulator::{Accumulator, AccumulatorError, EventSource};
 use crate::computation_graph::types::InputCache;
 use crate::context::Context;
 use crate::error::TaskError;
+use crate::reactor::runtime::ReactorFireDecider;
 use crate::registry::error::LoaderError;
 use crate::runtime::Runtime;
 use crate::task::{Task, TaskNamespace};
@@ -1260,7 +1260,7 @@ pub trait AccumulatorConstructor: Send + Sync {
 /// the JSON **bytes** of the boundary (`Vec<u8>`). The `BoundarySender` then
 /// serializes them with bincode to `bincode(json_bytes)`. That is the
 /// canonical boundary frame that the FFI bridge of the reactor and
-/// [`capture_fire_inputs`](crate::computation_graph::reactor) decode. A
+/// [`capture_fire_inputs`](crate::reactor::runtime) decode. A
 /// `serde_json::Value` would NOT round-trip, because bincode does not describe
 /// itself. Thus the JSON bytes are the correct shape for the readers after it.
 #[doc(hidden)] // Not API: only the integration tests use it.
@@ -1359,7 +1359,7 @@ impl Accumulator for WasmAccumulatorConstructor {
 /// Load a WASM **accumulator** constructor and return it as a runnable
 /// [`Accumulator`].
 ///
-/// [`accumulator_runtime`](crate::computation_graph::accumulator::accumulator_runtime)
+/// [`accumulator_runtime`](crate::accumulator::accumulator_runtime)
 /// drives the returned value. Give it to that runtime with an
 /// `AccumulatorContext` that holds the `BoundarySender` to the reactor. Then
 /// each socket or source event goes through the configured WASM `ingest`.
@@ -1491,7 +1491,7 @@ pub(crate) struct ProviderStreamAck {
     wake: tokio::sync::Notify,
 }
 
-impl crate::computation_graph::accumulator::SourceAck for ProviderStreamAck {
+impl crate::accumulator::SourceAck for ProviderStreamAck {
     fn durable(&self, count: u64) {
         self.latest
             .fetch_max(count, std::sync::atomic::Ordering::SeqCst);
@@ -1546,7 +1546,7 @@ impl ProviderStreamAck {
 
 #[async_trait]
 impl EventSource for ProviderStreamSource {
-    fn ack(&self) -> Option<Arc<dyn crate::computation_graph::accumulator::SourceAck>> {
+    fn ack(&self) -> Option<Arc<dyn crate::accumulator::SourceAck>> {
         Some(self.ack.clone())
     }
 
@@ -1793,7 +1793,7 @@ pub trait ReactorConstructor: Send + Sync {
 ///   * The [`ReactorFireDecider`] impl: a live [`ReactorRuntime`] asks it through
 ///     `with_evaluator`. Thus the WASM guest IS the fire criteria.
 ///
-/// [`ReactorRuntime`]: <crate::computation_graph::reactor::ReactorRuntime>
+/// [`ReactorRuntime`]: <crate::reactor::runtime::ReactorRuntime>
 #[doc(hidden)] // Not API: only the integration tests use it.
 pub struct WasmReactorConstructor {
     name: String,
@@ -1854,7 +1854,7 @@ impl ReactorFireDecider for WasmReactorConstructor {
         // `bincode(json_bytes)`; fall back to raw JSON, then null) — the same
         // shape the reactor's fire log captures.
         let boundaries: std::collections::HashMap<String, serde_json::Value> =
-            crate::computation_graph::reactor::capture_fire_inputs(snapshot);
+            crate::reactor::runtime::capture_fire_inputs(snapshot);
         let boundaries_json = match serde_json::to_string(&boundaries) {
             Ok(s) => s,
             Err(e) => {
@@ -1883,7 +1883,7 @@ impl ReactorFireDecider for WasmReactorConstructor {
 /// fire decision.
 ///
 /// Give the returned [`WasmReactorConstructor`] to
-/// [`ReactorRuntime::with_evaluator`](crate::computation_graph::reactor::ReactorRuntime::with_evaluator)
+/// [`ReactorRuntime::with_evaluator`](crate::reactor::runtime::ReactorRuntime::with_evaluator)
 /// as an `Arc<dyn ReactorFireDecider>`. The running reactor then asks the
 /// `evaluate` of the WASM guest for its fire decision. `config` binds the WASM
 /// configuration of the constructor instance once at load.
@@ -2889,7 +2889,7 @@ pub(crate) fn load_constructor_node_pinned_in(
 /// (`bind_config_by_name`), in the declaration order of the guest. Then it
 /// loads the member with [`load_reactor_constructor`], which binds the ordered
 /// config once. It returns an `Arc<dyn ReactorFireDecider>` for
-/// [`ReactorRuntime::with_evaluator`](crate::computation_graph::reactor::ReactorRuntime::with_evaluator).
+/// [`ReactorRuntime::with_evaluator`](crate::reactor::runtime::ReactorRuntime::with_evaluator).
 ///
 /// `config` holds the `config = { … }` entries of the author as
 /// `(name, value)` pairs in the WRITTEN order. The order and the conversion

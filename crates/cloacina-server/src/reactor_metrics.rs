@@ -28,7 +28,7 @@
 //! agent. The graph code gives its metrics no tenant, and two tenants can
 //! have a reactor with the same name.
 
-use cloacina::computation_graph::metrics_relay::{
+use cloacina::reactor::metrics_relay::{
     MAX_OBSERVATIONS, MAX_SERIES, MetricKind, MetricsDelta, RELAYED_METRICS, Series,
 };
 use metrics::Label;

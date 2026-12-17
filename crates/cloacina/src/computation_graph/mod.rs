@@ -16,46 +16,28 @@
 
 //! # Computation Graph Runtime
 //!
-//! The runtime of computation graphs: accumulators, reactors, the scheduler
-//! that runs them, and the types between the code of the
-//! `#[computation_graph]` macro and the reactor.
+//! The parts of a computation graph that are not its reactor: the scheduler
+//! that runs graphs, the types between the code of the `#[computation_graph]`
+//! macro and the reactor, trigger-less graphs and graphs in a workflow.
 //!
-//! - [`accumulator`]: the accumulator traits and their runtimes.
-//! - [`reactor`]: the reactor, which fires a graph from its accumulators.
 //! - [`scheduler`]: loads, supervises and stops reactors and graphs.
-//! - [`registry`]: the endpoints of accumulators and reactors, by tenant.
-//! - [`state_store`] and [`limits`]: where a reactor keeps its state, and its
-//!   size limits.
+//! - [`triggerless`]: graphs that run only inside a workflow task.
+//! - [`embedded`]: graphs in a workflow.
 //! - [`InputCache`]: the last boundary of each source, which the reactor
 //!   holds.
 //! - [`GraphResult`]: what the compiled graph function gives.
 //! - [`SourceName`]: the name of an accumulator source.
+//!
+//! The reactor is in [`crate::reactor`], and the accumulators are in
+//! [`crate::accumulator`].
 
-pub mod accumulator;
 pub mod embedded;
 pub mod global_registry;
-pub mod limits;
-pub mod metrics_relay;
 pub mod packaging_bridge;
-pub mod reactor;
-pub mod reactor_host;
-pub mod reactor_lock_key;
-pub mod reactor_ownership;
-pub mod reactor_routing;
-pub mod registry;
-pub mod report;
 pub mod scheduler;
-pub mod state_store;
-pub mod stream_backend;
 pub mod triggerless;
 pub mod types;
 
-pub use accumulator::{
-    Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BatchAccumulator,
-    BatchAccumulatorConfig, BoundarySender, EventSource, PollingAccumulator, accumulator_runtime,
-    accumulator_runtime_with_source, batch_accumulator_runtime, flush_signal,
-    polling_accumulator_runtime, shutdown_signal,
-};
 pub use global_registry::ComputationGraphRegistration;
 pub use triggerless::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGraphRegistration};
 pub use types::{GraphError, GraphResult, InputCache, SourceName};

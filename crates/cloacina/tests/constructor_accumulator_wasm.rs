@@ -16,7 +16,7 @@
 
 //! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = accumulator)]`-AUTHORED WASM
 //! accumulator constructor runs as a cloacina
-//! [`Accumulator`](cloacina::computation_graph::accumulator::Accumulator), driven
+//! [`Accumulator`](cloacina::accumulator::Accumulator), driven
 //! by `accumulator_runtime`.
 //!
 //! Proves the WHOLE generated + bridged surface:
@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };

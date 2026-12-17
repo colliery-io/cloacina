@@ -38,7 +38,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::computation_graph::limits::ReactorLimits;
+use crate::reactor::limits::ReactorLimits;
 use cloacina_fleet_protocol::ArtifactRef;
 use cloacina_workflow_plugin::types::AccumulatorConfig;
 use cloacina_workflow_plugin::{GraphPackageMetadata, ReactorPackageMetadata};

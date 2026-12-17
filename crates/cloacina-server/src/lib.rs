@@ -190,9 +190,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::{info, warn};
 
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::database::Database;
+use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::runner::DefaultRunner;
 use cloacina::security::SecurityConfig;
 

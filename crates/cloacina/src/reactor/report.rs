@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use cloacina_api_types::{AccumulatorStatus, GraphStatus, ReactorFire, ReactorStatus};
 use serde::{Deserialize, Serialize};
 
-use super::registry::{EndpointRegistry, EndpointScope};
-use super::scheduler::ComputationGraphScheduler;
+use crate::computation_graph::scheduler::ComputationGraphScheduler;
+use crate::reactor::endpoints::{EndpointRegistry, EndpointScope};
 
 /// How many of a reactor's last fires a report carries.
 pub(crate) const REPORTED_FIRES: usize = 20;
@@ -65,7 +65,7 @@ impl RunnerReport {
     /// Shows every reactor of the report as degraded, with the size of the
     /// checkpoint that the worker did not send and its largest accumulators
     /// (CLOACINA-T-1327). See [`health_over_checkpoint_max`].
-    pub fn mark_checkpoint_over_max(&mut self, over: &super::limits::CheckpointOverMax) {
+    pub fn mark_checkpoint_over_max(&mut self, over: &crate::reactor::limits::CheckpointOverMax) {
         for reactor in &mut self.reactors {
             reactor.health = health_over_checkpoint_max(&reactor.health, over);
         }
@@ -82,7 +82,7 @@ impl RunnerReport {
 /// [{"name", "bytes"}]}}`.
 pub fn health_over_checkpoint_max(
     health: &serde_json::Value,
-    over: &super::limits::CheckpointOverMax,
+    over: &crate::reactor::limits::CheckpointOverMax,
 ) -> serde_json::Value {
     let disconnected = health
         .get("disconnected")
@@ -99,7 +99,10 @@ fn rfc3339(unix_ms: i64) -> Option<String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(unix_ms).map(|dt| dt.to_rfc3339())
 }
 
-fn health_json(health: Option<&super::reactor::ReactorHealth>, running: bool) -> serde_json::Value {
+fn health_json(
+    health: Option<&crate::reactor::runtime::ReactorHealth>,
+    running: bool,
+) -> serde_json::Value {
     health
         .map(|h| serde_json::to_value(h).unwrap_or(serde_json::json!("unknown")))
         .unwrap_or(serde_json::json!({"state": if running { "running" } else { "stopped" }}))
@@ -220,7 +223,7 @@ pub async fn runner_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computation_graph::limits::{AccumulatorBytes, CheckpointOverMax};
+    use crate::reactor::limits::{AccumulatorBytes, CheckpointOverMax};
 
     fn reactor(health: serde_json::Value) -> ReactorStatus {
         ReactorStatus {
@@ -275,7 +278,7 @@ mod tests {
             serde_json::json!(["a"])
         );
         // The health still reads as a reactor health.
-        let health: crate::computation_graph::reactor::ReactorHealth =
+        let health: crate::reactor::runtime::ReactorHealth =
             serde_json::from_value(report.reactors[0].health.clone()).unwrap();
         assert_eq!(health.as_state_label(), "degraded");
     }

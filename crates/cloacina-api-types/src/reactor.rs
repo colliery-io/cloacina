@@ -17,7 +17,7 @@
 //! Reactor WebSocket command protocol (`GET /v1/ws/reactor/{name}`) and the
 //! REST manual-fire surface (`POST /v1/health/reactors/{name}/fire`).
 //!
-//! The WS types came here from `cloacina::computation_graph::reactor` in
+//! The WS types came here from `cloacina::reactor::runtime` in
 //! CLOACINA-T-0642. They are the operator commands of the client, not engine
 //! internals. The REST request/response types wrap the same
 //! `FireWith` / `ForceFire` mechanics in typed JSON. Thus an operator never

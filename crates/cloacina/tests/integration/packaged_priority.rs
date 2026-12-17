@@ -29,12 +29,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::dal::{DAL, UnifiedRegistryStorage};
 use cloacina::dispatcher::{DefaultDispatcher, Dispatcher};
 use cloacina::execution_planner::TaskScheduler;
 use cloacina::executor::{ExecutorConfig, ThreadTaskExecutor};
+use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;

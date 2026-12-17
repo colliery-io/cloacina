@@ -39,10 +39,10 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use cloacina::computation_graph::reactor::{
+use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::runtime::{
     CompiledGraphFn, InputStrategy, ManualCommand, ReactionMode, ReactorFireDecider, ReactorRuntime,
 };
-use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::registry::loader::constructor_loader::load_reactor_constructor;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
 use serde::Serialize;

@@ -29,17 +29,17 @@ use tokio::task::JoinHandle;
 
 use cloacina_workflow_plugin::{GraphExecutionRequest, GraphPackageMetadata};
 
-use super::accumulator::{
+use crate::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BatchAccumulator, BatchAccumulatorConfig,
     BoundarySender, StateAccumulator, accumulator_runtime, batch_accumulator_runtime, flush_signal,
     state_accumulator_runtime,
 };
-use super::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
-use super::scheduler::{
+use crate::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ReactorDeclaration,
 };
-use super::types::{GraphError, GraphResult, InputCache, SourceName};
+use crate::computation_graph::types::{GraphError, GraphResult, InputCache, SourceName};
+use crate::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
 /// A handle to a loaded FFI graph plugin, which stays loaded.
 ///
@@ -565,7 +565,7 @@ pub struct PassthroughAccumulatorFactory;
 struct GenericPassthroughAccumulator;
 
 #[async_trait::async_trait]
-impl super::Accumulator for GenericPassthroughAccumulator {
+impl crate::accumulator::Accumulator for GenericPassthroughAccumulator {
     type Output = Vec<u8>;
 
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
@@ -584,7 +584,7 @@ impl AccumulatorFactory for PassthroughAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(64);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
 
         let sender = BoundarySender::with_freshness(
@@ -701,7 +701,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -748,7 +748,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                      [metadata.providers] (e.g. cloacina-provider-kafka)"
                 );
                 if let Some(tx) = &health_tx {
-                    let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                    let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                 }
                 return;
             }
@@ -774,7 +774,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                              '{k}': {names}"
                         );
                         if let Some(tx) = &health_tx {
-                            let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                            let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                         }
                         return;
                     }
@@ -798,7 +798,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                         constructor = %constructor,
                         "provider-backed stream accumulator started (native, trusted)"
                     );
-                    super::accumulator::accumulator_runtime_with_source(
+                    crate::accumulator::accumulator_runtime_with_source(
                         GenericPassthroughAccumulator,
                         ctx,
                         socket_rx,
@@ -818,7 +818,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                         "provider stream accumulator FAILED to load: {e}"
                     );
                     if let Some(tx) = &health_tx {
-                        let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                        let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                     }
                 }
             }
@@ -880,7 +880,7 @@ impl AccumulatorFactory for StateAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
 
         let sender = BoundarySender::with_freshness(
@@ -970,7 +970,7 @@ impl AccumulatorFactory for BatchAccumulatorFactory {
         let (flush_tx, flush_rx) = flush_signal();
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -1074,7 +1074,7 @@ struct ClosurePollingAccumulator {
 const POLL_LIMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[async_trait::async_trait]
-impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
+impl crate::accumulator::PollingAccumulator for ClosurePollingAccumulator {
     type Output = Vec<u8>;
 
     async fn poll(&mut self) -> Option<Vec<u8>> {
@@ -1188,7 +1188,7 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -1210,7 +1210,7 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             name: name.clone(),
         };
-        let handle = tokio::spawn(super::accumulator::polling_accumulator_runtime(
+        let handle = tokio::spawn(crate::accumulator::polling_accumulator_runtime(
             poller, ctx, socket_rx,
         ));
         (socket_tx, handle)
@@ -1352,7 +1352,7 @@ fn accumulator_factory_for(
 /// the first error.
 pub async fn dispatch_runtime_reactors_into_scheduler(
     runtime: &crate::Runtime,
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
 ) -> Result<Vec<String>, String> {
@@ -1372,7 +1372,7 @@ pub async fn dispatch_runtime_reactors_into_scheduler(
 /// with a provider both resolve there.
 pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
     runtime: &crate::Runtime,
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1495,7 +1495,7 @@ pub(crate) fn reactor_constructor_ref(
 /// reactor loads with `latest`.
 pub async fn dispatch_package_reactors_into_scheduler_in(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1543,7 +1543,7 @@ pub fn declares_polling_accumulator(
 /// registered resolver (the Python extension).
 pub async fn dispatch_package_reactors_from_library(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1646,7 +1646,7 @@ mod tests {
     /// When it has returned, the next poll gives a value.
     #[tokio::test]
     async fn a_poll_past_its_limit_gives_nothing_and_a_later_poll_gives_a_value() {
-        use super::super::accumulator::PollingAccumulator;
+        use crate::accumulator::PollingAccumulator;
         use std::sync::atomic::{AtomicU32, Ordering};
 
         let calls = Arc::new(AtomicU32::new(0));
@@ -1698,7 +1698,7 @@ mod tests {
     /// next poll runs.
     #[tokio::test]
     async fn a_poll_closure_that_panics_gives_nothing_and_the_next_poll_runs() {
-        use super::super::accumulator::PollingAccumulator;
+        use crate::accumulator::PollingAccumulator;
         use std::sync::atomic::{AtomicU32, Ordering};
 
         let calls = Arc::new(AtomicU32::new(0));
@@ -1889,8 +1889,8 @@ mod tests {
             accumulator_type: "polling".to_string(),
             config: Default::default(),
         };
-        let scheduler = super::super::scheduler::ComputationGraphScheduler::new(
-            super::super::registry::EndpointRegistry::new(),
+        let scheduler = crate::computation_graph::scheduler::ComputationGraphScheduler::new(
+            crate::reactor::endpoints::EndpointRegistry::new(),
         );
         let error = dispatch_package_reactors_into_scheduler_in(
             std::slice::from_ref(&reactor),
@@ -1990,13 +1990,13 @@ mod commit_mode_tests {
     use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
 
     use super::ProviderStreamAccumulatorFactory;
-    use crate::computation_graph::reactor::{InputStrategy, ReactionMode};
-    use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, ComputationGraphDeclaration,
         ComputationGraphScheduler, ReactorDeclaration,
     };
-    use crate::computation_graph::state_store::MemoryStateStore;
+    use crate::reactor::endpoints::EndpointRegistry;
+    use crate::reactor::runtime::{InputStrategy, ReactionMode};
+    use crate::reactor::state_store::MemoryStateStore;
 
     fn factory(commit: Option<&str>) -> ProviderStreamAccumulatorFactory {
         let mut config: HashMap<String, String> = [

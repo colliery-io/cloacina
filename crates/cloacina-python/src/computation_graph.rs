@@ -1107,10 +1107,10 @@ pub fn build_python_graph_declaration(
     use cloacina::computation_graph::packaging_bridge::{
         PassthroughAccumulatorFactory, ProviderStreamAccumulatorFactory, StateAccumulatorFactory,
     };
-    use cloacina::computation_graph::reactor::{InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphDeclaration, ReactorDeclaration,
     };
+    use cloacina::reactor::runtime::{InputStrategy, ReactionMode};
     use cloacina_computation_graph::InputCache;
 
     let executor = get_graph_executor(graph_name)?;

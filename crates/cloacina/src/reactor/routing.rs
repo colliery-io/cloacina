@@ -76,11 +76,11 @@ pub(crate) fn parse_accumulator_recipient(recipient: &str) -> Option<&str> {
 /// Delivers the events of a reactor into the accumulators of this replica,
 /// when it has them.
 pub struct AccumulatorDeliverySink {
-    registry: super::registry::EndpointRegistry,
+    registry: crate::reactor::endpoints::EndpointRegistry,
 }
 
 impl AccumulatorDeliverySink {
-    pub fn new(registry: super::registry::EndpointRegistry) -> Self {
+    pub fn new(registry: crate::reactor::endpoints::EndpointRegistry) -> Self {
         Self { registry }
     }
 }
@@ -97,8 +97,8 @@ impl DeliverySink for AccumulatorDeliverySink {
         };
 
         let scope = match row.tenant_id.as_deref() {
-            Some(t) => super::registry::EndpointScope::tenant(t),
-            None => super::registry::EndpointScope::untenanted(),
+            Some(t) => crate::reactor::endpoints::EndpointScope::tenant(t),
+            None => crate::reactor::endpoints::EndpointScope::untenanted(),
         };
 
         match self
@@ -111,13 +111,13 @@ impl DeliverySink for AccumulatorDeliverySink {
             // Registered, but no channel took the event (each is full or
             // closed). Not delivered: the row stays pending and is tried again,
             // not dropped (CLOACINA-T-1478).
-            Err(super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }) => {
-                Ok(DeliveryOutcome::NoRoute)
-            }
+            Err(crate::reactor::endpoints::EndpointRegistryError::AccumulatorSendFailed {
+                ..
+            }) => Ok(DeliveryOutcome::NoRoute),
             // We do not host this accumulator, so we are not the owner. This is
             // the ordinary case on every non-owning replica and is exactly what
             // NoRoute means.
-            Err(super::registry::EndpointRegistryError::AccumulatorNotFound(_)) => {
+            Err(crate::reactor::endpoints::EndpointRegistryError::AccumulatorNotFound(_)) => {
                 Ok(DeliveryOutcome::NoRoute)
             }
             // Ambiguity is a real misconfiguration (the same accumulator name
@@ -157,15 +157,15 @@ pub enum InjectOutcome {
 /// a full one gives `AccumulatorSendFailed`. A deployment with no peer must not
 /// hear that its event was "forwarded".
 pub async fn inject_event(
-    registry: &super::registry::EndpointRegistry,
+    registry: &crate::reactor::endpoints::EndpointRegistry,
     dal: Option<&crate::dal::unified::DAL>,
     name: &str,
     tenant_id: Option<&str>,
     bytes: Vec<u8>,
-) -> Result<InjectOutcome, super::registry::EndpointRegistryError> {
+) -> Result<InjectOutcome, crate::reactor::endpoints::EndpointRegistryError> {
     let scope = match tenant_id {
-        Some(t) => super::registry::EndpointScope::tenant(t),
-        None => super::registry::EndpointScope::untenanted(),
+        Some(t) => crate::reactor::endpoints::EndpointScope::tenant(t),
+        None => crate::reactor::endpoints::EndpointScope::untenanted(),
     };
 
     match registry
@@ -177,8 +177,8 @@ pub async fn inject_event(
         // Both mean the event has NOT been consumed on this replica, so it
         // must go to the outbox rather than be reported as accepted.
         Err(
-            e @ (super::registry::EndpointRegistryError::AccumulatorNotFound(_)
-            | super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }),
+            e @ (crate::reactor::endpoints::EndpointRegistryError::AccumulatorNotFound(_)
+            | crate::reactor::endpoints::EndpointRegistryError::AccumulatorSendFailed { .. }),
         ) => {
             let Some(dal) = dal else {
                 // No outbox: embedded/single-replica. The original error is the
@@ -187,7 +187,7 @@ pub async fn inject_event(
             };
             let full = matches!(
                 e,
-                super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }
+                crate::reactor::endpoints::EndpointRegistryError::AccumulatorSendFailed { .. }
             );
             let row = crate::models::delivery_outbox::NewDeliveryOutbox {
                 recipient: accumulator_recipient(name),
@@ -196,7 +196,7 @@ pub async fn inject_event(
                 payload: bytes,
             };
             dal.delivery_outbox().enqueue(row).await.map_err(|e| {
-                super::registry::EndpointRegistryError::AccumulatorNotFound(format!(
+                crate::reactor::endpoints::EndpointRegistryError::AccumulatorNotFound(format!(
                     "{name}: not hosted here and forwarding to the owning replica failed: {e}"
                 ))
             })?;
@@ -266,14 +266,14 @@ mod tests {
     /// A registry with the accumulator `alpha` on one channel of room 1,
     /// already full. Keep the receiver: dropping it closes the channel.
     async fn full_accumulator() -> (
-        super::super::registry::EndpointRegistry,
+        crate::reactor::endpoints::EndpointRegistry,
         tokio::sync::mpsc::Receiver<Vec<u8>>,
     ) {
-        let registry = super::super::registry::EndpointRegistry::new();
+        let registry = crate::reactor::endpoints::EndpointRegistry::new();
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         registry
             .register_accumulator(
-                &super::super::registry::EndpointOwner::embedded("g"),
+                &crate::reactor::endpoints::EndpointOwner::embedded("g"),
                 "alpha".to_string(),
                 tx,
             )
@@ -282,7 +282,7 @@ mod tests {
         registry
             .send_to_accumulator(
                 "alpha",
-                super::super::registry::EndpointScope::untenanted(),
+                crate::reactor::endpoints::EndpointScope::untenanted(),
                 vec![0],
             )
             .await
@@ -322,7 +322,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(super::super::registry::EndpointRegistryError::AccumulatorSendFailed { .. })
+                Err(crate::reactor::endpoints::EndpointRegistryError::AccumulatorSendFailed { .. })
             ),
             "got {result:?}"
         );

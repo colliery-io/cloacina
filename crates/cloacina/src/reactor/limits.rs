@@ -33,17 +33,17 @@
 //! and the queue cap. [`CheckpointWatch`] checks the checkpoint sizes. A graph
 //! runner asks it before it gives a checkpoint to the agent. A scheduler with
 //! a database asks it before each write of the rows of the reactor
-//! (`super::state_store::LimitedStateStore`).
+//! (`crate::reactor::state_store::LimitedStateStore`).
 //!
-//! [`ComputationGraphScheduler`]: super::scheduler::ComputationGraphScheduler
-//! [`ComputationGraphScheduler::with_limits`]: super::scheduler::ComputationGraphScheduler::with_limits
+//! [`ComputationGraphScheduler`]: crate::computation_graph::scheduler::ComputationGraphScheduler
+//! [`ComputationGraphScheduler::with_limits`]: crate::computation_graph::scheduler::ComputationGraphScheduler::with_limits
 
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::state_store::StateSnapshot;
+use crate::reactor::state_store::StateSnapshot;
 
 /// Default limit on one value: 8 KiB.
 pub const DEFAULT_REACTOR_VALUE_MAX_BYTES: u64 = 8 * 1024;
@@ -374,7 +374,7 @@ mod tests {
             .or_default()
             .insert(
                 "big".to_string(),
-                super::super::state_store::AccumulatorState {
+                crate::reactor::state_store::AccumulatorState {
                     checkpoint: Some(vec![0; accumulator]),
                     boundary: None,
                     state_buffer: None,

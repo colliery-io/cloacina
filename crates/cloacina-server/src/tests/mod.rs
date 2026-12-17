@@ -1211,17 +1211,17 @@ async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
 #[tokio::test]
 #[serial]
 async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
-    use cloacina::computation_graph::accumulator::{
+    use cloacina::accumulator::{
         Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender,
         CheckpointHandle, accumulator_runtime,
     };
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// A passthrough accumulator. It is a copy of the test factory of the scheduler.
@@ -1313,7 +1313,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
     registry
         .send_to_accumulator(
             "t0916_alpha",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             b"{\"v\":1}".to_vec(),
         )
         .await
@@ -1381,13 +1381,13 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
 #[tokio::test]
 #[serial]
 async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// An accumulator that reads its socket and emits nothing.
@@ -1583,13 +1583,13 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
 #[tokio::test]
 #[serial]
 async fn t1195_interface_routes_refuse_another_tenant() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// An accumulator that reads its socket and emits nothing.

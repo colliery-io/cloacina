@@ -45,15 +45,15 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use cloacina::accumulator::Accumulator;
 use cloacina::cloacina_computation_graph::ReactorConstructorRef;
-use cloacina::computation_graph::Accumulator;
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ComputationGraphScheduler, ReactorDeclaration,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::endpoints::EndpointRegistry;
+use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
 // ---------------------------------------------------------------------------
 // Fixture build + staging (mirrors constructor_reactor_wasm.rs)
@@ -138,7 +138,7 @@ impl AccumulatorFactory for PassthroughFactory {
         shutdown_rx: watch::Receiver<bool>,
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
-        use cloacina::computation_graph::accumulator::{
+        use cloacina::accumulator::{
             AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
         };
 
@@ -232,7 +232,7 @@ async fn reactor_constructor_fires_via_scheduler() {
     registry
         .send_to_accumulator(
             "x",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 1.0 })).unwrap(),
         )
         .await
@@ -248,7 +248,7 @@ async fn reactor_constructor_fires_via_scheduler() {
     registry
         .send_to_accumulator(
             "x",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 9.0 })).unwrap(),
         )
         .await

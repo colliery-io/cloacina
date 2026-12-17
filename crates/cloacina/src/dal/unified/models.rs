@@ -1314,7 +1314,7 @@ pub struct NewUnifiedStateAccumulatorBuffer {
 // =====================================================================// Reactor Owner Address Models (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3)
 // =====================================================================
 /// Where to reach the replica that owns a reactor. It is ONLY A ROUTING HINT.
-/// The advisory lock in `computation_graph::reactor_lock_key` alone decides
+/// The advisory lock in `reactor::lock_key` alone decides
 /// ownership. A stale row here can cost a wasted redirect, never a wrong
 /// ownership decision.
 #[derive(Debug, Clone, Queryable, Selectable)]

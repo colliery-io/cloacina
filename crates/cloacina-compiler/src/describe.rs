@@ -425,7 +425,7 @@ fn add_python_graph_declaration(
     package_name: &str,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
 ) {
-    use cloacina::computation_graph::reactor::{InputStrategy, ReactionMode};
+    use cloacina::reactor::runtime::{InputStrategy, ReactionMode};
     use cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 
     // CLOACINA-T-1078: the authored kinds, as the graph's reactor entry has

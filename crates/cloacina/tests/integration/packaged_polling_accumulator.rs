@@ -35,8 +35,8 @@ use cloacina::computation_graph::packaging_bridge::{
     LoadedGraphPlugin, PollClosure, call_get_reactor_metadata, declaration_from_plugin,
     dispatch_package_reactors_from_library,
 };
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina_workflow_plugin::types::AccumulatorConfig;
 
 const FIXTURE: &str = "tenant-code-polling-rust";

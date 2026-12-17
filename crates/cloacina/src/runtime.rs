@@ -80,9 +80,7 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use crate::computation_graph::stream_backend::{
-    StreamBackendFactory, StreamBackendFuture, StreamConfig,
-};
+use crate::accumulator::stream_backend::{StreamBackendFactory, StreamBackendFuture, StreamConfig};
 use crate::computation_graph::triggerless::TriggerlessGraphRegistration;
 use crate::task::{Task, TaskNamespace};
 use crate::tenant_scope::{TenantKey, TenantOwner, TenantScope, resolve_tenant_key, visible_keys};

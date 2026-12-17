@@ -25,15 +25,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
-use cloacina::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionMode};
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig, ComputationGraphScheduler,
 };
 use cloacina::computation_graph::types::SourceName;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
+use cloacina::reactor::runtime::{InputStrategy, ManualCommand, ReactionMode};
 use cloacina::runner::DefaultRunner;
 use cloacina::*;
 use serde_json::Value;
@@ -68,7 +68,7 @@ impl Task for CountTask {
 struct Passthrough;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for Passthrough {
+impl cloacina::accumulator::Accumulator for Passthrough {
     type Output = Vec<u8>;
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
         Some(event)

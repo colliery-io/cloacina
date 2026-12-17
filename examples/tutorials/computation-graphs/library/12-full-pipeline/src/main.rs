@@ -32,14 +32,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime,
-};
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName, serialize};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -143,7 +141,7 @@ pub mod market_pipeline {
 struct OrderBookAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for OrderBookAccumulator {
+impl cloacina::accumulator::Accumulator for OrderBookAccumulator {
     type Output = OrderBookUpdate;
 
     fn process(&mut self, event: Vec<u8>) -> Option<OrderBookUpdate> {
@@ -154,7 +152,7 @@ impl cloacina::computation_graph::Accumulator for OrderBookAccumulator {
 struct PricingAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for PricingAccumulator {
+impl cloacina::accumulator::Accumulator for PricingAccumulator {
     type Output = PricingUpdate;
 
     fn process(&mut self, event: Vec<u8>) -> Option<PricingUpdate> {

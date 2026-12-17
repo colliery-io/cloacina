@@ -34,9 +34,9 @@ use serde::Deserialize;
 use tracing::{debug, info, warn};
 
 use cloacina::computation_graph::SourceName;
-use cloacina::computation_graph::reactor::{ManualCommand, ReactorCommand, ReactorResponse};
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope, KeyContext};
 use cloacina::computation_graph::types::InputCache;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope, KeyContext};
+use cloacina::reactor::runtime::{ManualCommand, ReactorCommand, ReactorResponse};
 
 use super::auth::AuthenticatedKey;
 use crate::AppState;
@@ -471,7 +471,7 @@ async fn handle_accumulator_socket(
                 // 4404 close fires, and the client's reconnect handshake
                 // performs the redirect — which is the correct recovery.
                 if let Some(foreign) = &known_foreign {
-                    match cloacina::computation_graph::reactor_routing::inject_event(
+                    match cloacina::reactor::routing::inject_event(
                         &registry,
                         Some(&dal),
                         &name,
@@ -717,8 +717,8 @@ async fn runner_reactor_command(
 }
 
 /// Maps a ReactorCommand to its ReactorOp, for the authorization checks.
-fn command_to_op(cmd: &ReactorCommand) -> cloacina::computation_graph::registry::ReactorOp {
-    use cloacina::computation_graph::registry::ReactorOp;
+fn command_to_op(cmd: &ReactorCommand) -> cloacina::reactor::endpoints::ReactorOp {
+    use cloacina::reactor::endpoints::ReactorOp;
     match cmd {
         ReactorCommand::ForceFire => ReactorOp::ForceFire,
         ReactorCommand::FireWith { .. } => ReactorOp::FireWith,
@@ -733,7 +733,7 @@ async fn process_reactor_command(
     name: &str,
     cmd: ReactorCommand,
     registry: &EndpointRegistry,
-    handle: &Option<cloacina::computation_graph::reactor::ReactorHandle>,
+    handle: &Option<cloacina::reactor::runtime::ReactorHandle>,
     key_id: uuid::Uuid,
     key_tenant_id: Option<String>,
     key_is_admin: bool,

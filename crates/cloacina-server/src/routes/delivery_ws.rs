@@ -1177,7 +1177,7 @@ mod tests {
     /// this thread. Thus the test runs its own current-thread runtime.
     #[test]
     fn metrics_are_recorded_only_from_the_owner_of_the_reactor() {
-        use cloacina::computation_graph::metrics_relay::{MetricsDelta, Series};
+        use cloacina::reactor::metrics_relay::{MetricsDelta, Series};
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         let frame = |epoch: i64, by: u64| {
