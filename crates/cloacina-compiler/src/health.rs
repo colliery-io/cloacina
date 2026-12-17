@@ -27,7 +27,7 @@ use metrics_exporter_prometheus::PrometheusHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-type Registry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
+type PackageRegistry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
 
 /// The shared HTTP state. The registry serves `/v1/status`, and the
 /// Prometheus handle renders `/metrics`. Both endpoints use one listener, so
@@ -35,7 +35,7 @@ type Registry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
 /// to its own listener (CLOACINA-T-1025).
 #[derive(Clone)]
 struct HttpState {
-    registry: Registry,
+    registry: PackageRegistry,
     metrics_handle: PrometheusHandle,
 }
 
@@ -43,7 +43,7 @@ struct HttpState {
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn serve(
     bind: SocketAddr,
-    registry: Registry,
+    registry: PackageRegistry,
     metrics_handle: PrometheusHandle,
     serve_metrics: bool,
     shutdown: CancellationToken,
