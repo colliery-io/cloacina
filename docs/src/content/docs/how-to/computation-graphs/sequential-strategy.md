@@ -35,12 +35,12 @@ The source names in `when_all(...)` must agree with the `accumulators` list of t
 For `when_all`, the reactor must know the full set of expected source names at startup, so that all flags start at `false`. If the reactor does not know the sources, it has only the flags of the sources that it saw. Then `all_set()` returns `true` when the first source emits.
 :::
 
-When the scheduler loads a graph, it gives the expected sources to the reactor. If you make the reactor yourself with `Reactor::new`, give them with `with_expected_sources`:
+When the scheduler loads a graph, it gives the expected sources to the reactor. If you make the reactor yourself with `ReactorRuntime::new`, give them with `with_expected_sources`:
 
 ```rust
-let reactor = Reactor::new(
+let reactor = ReactorRuntime::new(
     graph_fn,
-    ReactionCriteria::WhenAll,
+    ReactionMode::WhenAll,
     InputStrategy::Latest,
     boundary_rx,
     manual_rx,
@@ -67,9 +67,9 @@ In a package, set `input_strategy = "sequential"` in the `[metadata]` of `packag
 The `#[reactor(...)]` macro has no `input_strategy` argument. In embedded use, set the strategy on the runtime constructor:
 
 ```rust
-let reactor = Reactor::new(
+let reactor = ReactorRuntime::new(
     graph_fn,
-    ReactionCriteria::WhenAny,
+    ReactionMode::WhenAny,
     InputStrategy::Sequential,   // process every boundary
     boundary_rx,
     manual_rx,

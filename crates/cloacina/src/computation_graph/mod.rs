@@ -16,9 +16,8 @@
 
 //! # Computation Graph Runtime
 //!
-//! The parts of a computation graph that are not its reactor: the scheduler
-//! that runs graphs, the types between the code of the `#[computation_graph]`
-//! macro and the reactor, trigger-less graphs and graphs in a workflow.
+//! The parts of a computation graph that are not its reactor. The reactor is
+//! in [`crate::reactor`], and the accumulators are in [`crate::accumulator`].
 //!
 //! - [`scheduler`]: loads, supervises and stops reactors and graphs.
 //! - [`triggerless`]: graphs that run only inside a workflow task.
@@ -27,9 +26,6 @@
 //!   holds.
 //! - [`GraphResult`]: what the compiled graph function gives.
 //! - [`SourceName`]: the name of an accumulator source.
-//!
-//! The reactor is in [`crate::reactor`], and the accumulators are in
-//! [`crate::accumulator`].
 
 pub mod embedded;
 pub mod global_registry;

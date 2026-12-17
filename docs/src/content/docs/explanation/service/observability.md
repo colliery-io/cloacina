@@ -58,7 +58,7 @@ a panic in the handler still decrements it.
 component's current state and `0` on the others. A reactor goes to
 `degraded` after 5 failed writes of its state in a row
 (`PERSIST_FAILURE_DEGRADE_THRESHOLD` in
-`crates/cloacina/src/computation_graph/reactor.rs`) and back to `healthy`
+`crates/cloacina/src/reactor/runtime.rs`) and back to `healthy`
 on the next write that succeeds. One failure is a passing database blip and
 should not page anyone; five in a row is a real fault. An alert on the
 gauge's value needs no rate window.
