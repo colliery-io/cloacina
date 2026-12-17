@@ -17,18 +17,132 @@
 //! App-specific shared components (CLOACI-T-0933): run-history dots and the
 //! Run-workflow modal. Generic rendering comes from the pack; these carry
 //! cloacina vocabulary (execution statuses, declared-input slots).
+//!
+//! Package docs (CLOACINA-T-1546): the doc panel of a task or a graph node,
+//! which the workflow, execution and graph pages share, the empty Docs tab,
+//! and the link to the author guide.
 
 use std::sync::Arc;
 
-use aurora_leptos::components::{Button, Modal, Switch, TextInput};
+use aurora_leptos::components::{Button, Empty, Modal, Switch, TextInput};
+use aurora_leptos::frame::Drawer;
 use aurora_leptos::tokens::status_color;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 
-use cloacina_api_types::ExecutionSummary;
+use cloacina_api_types::{ExecutionSummary, WorkflowTaskNode};
 
 use crate::auth::{client_for, use_auth};
 use crate::data::once_resource;
+use crate::markdown::Markdown;
+
+/// The author guide for package docs, on the published docs site: the page
+/// `how-to/service/document-a-package` of `docs/`. The server serves the UI
+/// and has no docs site of its own, so the link is absolute.
+pub const AUTHOR_GUIDE_URL: &str =
+    "https://colliery-io.github.io/cloacina/how-to/service/document-a-package/";
+
+/// The `what` and the `why` of a task or a graph node doc. A part is `None`
+/// when the doc does not have it.
+pub type DocParts = (Option<String>, Option<String>);
+
+/// A doc, or `None` when it is missing or blank.
+pub fn doc_text(doc: Option<String>) -> Option<String> {
+    doc.filter(|d| !d.trim().is_empty())
+}
+
+/// The `what` and `why` docs of the task `id` in the task graph.
+pub fn task_doc(graph: &[WorkflowTaskNode], id: &str) -> DocParts {
+    graph
+        .iter()
+        .find(|n| n.id == id)
+        .map(|n| (doc_text(n.doc_what.clone()), doc_text(n.doc_why.clone())))
+        .unwrap_or_default()
+}
+
+/// A link to the author guide. It opens in a new tab, so the page stays.
+#[component]
+pub fn AuthorGuideLink(label: &'static str) -> impl IntoView {
+    view! {
+        <a
+            class="app-link"
+            href=AUTHOR_GUIDE_URL
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="author-guide-link"
+        >
+            {label}
+            " ↗"
+        </a>
+    }
+}
+
+/// The Docs tab of a workflow or a graph with no doc: `message` says that
+/// there is none, `hint` says where to write one, and a link opens the author
+/// guide.
+#[component]
+pub fn NoDocs(message: &'static str, hint: &'static str) -> impl IntoView {
+    view! {
+        <Empty message=message hint=hint>
+            <AuthorGuideLink label="Read the author guide" />
+        </Empty>
+    }
+}
+
+/// One part of a doc: a label over the rendered markdown.
+#[component]
+fn DocPart(label: &'static str, source: String) -> impl IntoView {
+    view! {
+        <section class="app-col" data-testid=format!("doc-{}", label.to_lowercase())>
+            <span class="app-doc-label">{label}</span>
+            <Markdown source=source />
+        </section>
+    }
+}
+
+/// The side panel with the doc of a task or a graph node: its `what` and its
+/// `why`. With no doc, one line says so and links to the author guide.
+#[component]
+pub fn DocPanel(
+    open: RwSignal<bool>,
+    /// The name of the task or the node.
+    #[prop(into)]
+    title: Signal<String>,
+    #[prop(into)] docs: Signal<DocParts>,
+    /// Why the panel cannot show the docs. When it is `Some`, the panel shows
+    /// this line and not `docs`.
+    #[prop(optional, into)]
+    unavailable: Signal<Option<String>>,
+) -> impl IntoView {
+    let body = move || {
+        if let Some(reason) = unavailable.get() {
+            return view! { <p class="app-hint" data-testid="doc-unavailable">{reason}</p> }
+                .into_any();
+        }
+        let (what, why) = docs.get();
+        if what.is_none() && why.is_none() {
+            return view! {
+                <p class="app-hint" data-testid="doc-none">
+                    "No doc. To write one, read the "
+                    <AuthorGuideLink label="author guide" />
+                </p>
+            }
+            .into_any();
+        }
+        view! {
+            <div class="app-col app-col--loose" data-testid="doc-parts">
+                {what.map(|s| view! { <DocPart label="What" source=s /> })}
+                {why.map(|s| view! { <DocPart label="Why" source=s /> })}
+            </div>
+        }
+        .into_any()
+    };
+    view! {
+        <Drawer open=open title=title>
+            {body}
+        </Drawer>
+    }
+}
 
 /// Last-N run dots for a workflow (React `RunCircles`): newest first, colored
 /// by status, capped at 7. Each dot is a link to its execution.
@@ -649,5 +763,60 @@ pub fn GraphInjectModal(
                 </div>
             </Modal>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, what: Option<&str>, why: Option<&str>) -> WorkflowTaskNode {
+        WorkflowTaskNode {
+            id: id.into(),
+            dependencies: vec![],
+            description: None,
+            doc_what: what.map(Into::into),
+            doc_why: why.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_blank_doc_is_no_doc() {
+        assert_eq!(doc_text(None), None);
+        assert_eq!(doc_text(Some("  \n".into())), None);
+        assert_eq!(doc_text(Some("# Doc".into())).as_deref(), Some("# Doc"));
+    }
+
+    #[test]
+    fn task_doc_finds_the_task_by_id() {
+        let graph = vec![
+            node(
+                "extract",
+                Some("stages the batch."),
+                Some("the load needs it."),
+            ),
+            node("load", Some("loads it."), Some(" ")),
+        ];
+        assert_eq!(
+            task_doc(&graph, "extract"),
+            (
+                Some("stages the batch.".into()),
+                Some("the load needs it.".into())
+            )
+        );
+        assert_eq!(task_doc(&graph, "load"), (Some("loads it.".into()), None));
+        assert_eq!(task_doc(&graph, "missing"), (None, None));
+    }
+
+    #[test]
+    fn the_author_guide_link_is_a_page_of_the_docs_site() {
+        // The path of the link is the path of the page under
+        // `docs/src/content/docs`.
+        let page = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../docs/src/content/docs/how-to/service/document-a-package.md"
+        );
+        assert!(std::path::Path::new(page).exists());
+        assert!(AUTHOR_GUIDE_URL.ends_with("/how-to/service/document-a-package/"));
     }
 }

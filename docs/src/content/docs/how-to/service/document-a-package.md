@@ -25,6 +25,14 @@ The workflow page shows the workflow doc in its Docs tab. The graph page
 shows the graph doc in its Docs tab. A click on a task, a reactor or an
 accumulator opens a panel with its doc.
 
+The execution page opens the same panel for a task: click the task in the
+task graph, or its name in the task table. The panel shows the docs of the
+package version in service. If the execution ran another version, the panel
+says that the docs of that version are not available.
+
+A workflow, a graph, a task, a reactor or an accumulator with no doc shows a
+link to this page in place of the doc.
+
 ## Keep the description as the summary
 
 The one-line `description` stays the summary. The workflow list shows it.
