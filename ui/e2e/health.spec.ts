@@ -6,6 +6,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { API_KEY, SERVER_URL, TENANT, seedConnection } from "./env";
+import { feedOpsSnapshot } from "./ops-snapshot";
 
 /**
  * CLOACINA-T-1540: the Health page at `/platform/health`. It has the tab
@@ -142,45 +143,27 @@ test("no agents on a server that runs tasks in process is a neutral state", asyn
   // A neutral line, not an alert.
   await expect(page.getByRole("alert")).toHaveCount(0);
 
+  // Overview shows the same row, and no fault in its list.
   await page.goto("/");
-  await expect(page.getByText("0 online · tasks run in process")).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toHaveAttribute("data-tone", "neutral");
+  await expect(overviewExecutor(page)).toContainText(
+    "No agents registered. Work runs on the in-process executor.",
+  );
+  await expect(overviewComponentItems(page)).toHaveCount(0);
 });
 
-/**
- * CLOACINA-T-1566: the lane's server runs tasks in its process, so these two
- * cases give the page the ops snapshot of another server. The page's ops
- * socket gets a `welcome` frame and one `push` frame from the test, not from
- * the server. Each other request goes to the server.
- */
-async function feedOpsSnapshot(page: Page, server: Record<string, unknown>): Promise<void> {
-  const snapshot = {
-    server,
-    compiler: {
-      status: "idle",
-      pending: 0,
-      building: 0,
-      seconds_since_heartbeat: null,
-      last_success_at: null,
-      last_failure_at: null,
-    },
-    fleet: [],
-    reconciler: { status: "ok", built: 0, failed: 0, last_built_at: null },
-    ts: new Date().toISOString(),
-  };
-  await page.routeWebSocket(/\/v1\/ws\/delivery\/ops_metrics/, (ws) => {
-    ws.send(JSON.stringify({ type: "welcome", protocol_version: 1, max_known_id: 0 }));
-    ws.send(
-      JSON.stringify({
-        type: "push",
-        protocol_version: 1,
-        id: 1,
-        kind: "ops_metrics",
-        recipient: "ops_metrics:global",
-        tenant_id: null,
-        payload_b64: Buffer.from(JSON.stringify(snapshot)).toString("base64"),
-      }),
-    );
-  });
+// CLOACINA-T-1566: the lane's server runs tasks in its process, so the next
+// two cases give the page the ops snapshot of another server.
+
+/** The executor row of the platform rows of Overview. */
+function overviewExecutor(page: Page) {
+  return page.getByTestId("platform-row-executor");
+}
+
+/** The components in the "Needs attention" list of Overview. */
+function overviewComponentItems(page: Page) {
+  return page.locator('[data-testid="attention-item"][data-kind="component"]');
 }
 
 test("no agents on a server that runs no tasks in process is a fault", async ({ page }) => {
@@ -208,8 +191,19 @@ test("no agents on a server that runs no tasks in process is a fault", async ({ 
     "No agents registered. Tasks wait for an agent.",
   );
 
+  // Overview shows the same row, and the fault is in its list.
   await page.goto("/");
-  await expect(page.getByText("0 online · tasks wait")).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toHaveAttribute("data-tone", "bad");
+  await expect(overviewExecutor(page)).toContainText("No agents registered. Tasks wait for an agent.");
+  const item = overviewComponentItems(page);
+  await expect(item).toHaveCount(1);
+  await expect(item).toHaveAttribute("data-tone", "bad");
+  await expect(item).toContainText("No agents registered. Tasks wait for an agent.");
+  await expect(item.getByRole("link", { name: "Executor" })).toHaveAttribute(
+    "href",
+    "/platform/health",
+  );
 });
 
 test("no agents on a server that does not report where tasks run claims neither", async ({
@@ -238,7 +232,12 @@ test("no agents on a server that does not report where tasks run claims neither"
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   await page.goto("/");
-  await expect(page.getByText("0 online · mode not reported")).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toBeVisible({ timeout: 20_000 });
+  await expect(overviewExecutor(page)).toHaveAttribute("data-tone", "neutral");
+  await expect(overviewExecutor(page)).toContainText(
+    "No agents registered. The server does not report where tasks run.",
+  );
+  await expect(overviewComponentItems(page)).toHaveCount(0);
 });
 
 test("tenant-admin scales the agent fleet up then down @smoke", async ({ page }) => {

@@ -96,27 +96,6 @@ impl NoAgents {
             }
         }
     }
-
-    /// The short line of the Agents tile of Overview.
-    fn tile(self) -> &'static str {
-        match self {
-            NoAgents::InProcess => "0 online · tasks run in process",
-            NoAgents::TasksWait => "0 online · tasks wait",
-            NoAgents::NotReported => "0 online · mode not reported",
-        }
-    }
-}
-
-/// The Agents health tile of Overview, from one ops snapshot: whether the
-/// tile is healthy (`None`: neither healthy nor a fault) and its detail line.
-pub fn agents_tile(m: &Value) -> (Option<bool>, String) {
-    let online = m["fleet"].as_array().map_or(0, Vec::len);
-    if online > 0 {
-        return (Some(true), format!("{online} online"));
-    }
-    let no_agents = NoAgents::of(m);
-    let healthy = (no_agents.tone() == Tone::Bad).then_some(false);
-    (healthy, no_agents.tile().to_string())
 }
 
 /// The tab that a `tab` query value selects. An unknown value selects the
@@ -130,7 +109,7 @@ fn tab_from_query(value: Option<&str>) -> &'static str {
 
 /// How a component row reads: the colour of its state.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Tone {
+pub(crate) enum Tone {
     Ok,
     Busy,
     Warn,
@@ -139,7 +118,7 @@ enum Tone {
 }
 
 impl Tone {
-    fn color(self) -> &'static str {
+    pub(crate) fn color(self) -> &'static str {
         match self {
             Tone::Ok => token::OK,
             Tone::Busy => token::ICE,
@@ -150,7 +129,7 @@ impl Tone {
     }
 
     /// The value of the row's `data-tone` attribute.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tone::Ok => "ok",
             Tone::Busy => "busy",
@@ -162,12 +141,12 @@ impl Tone {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ComponentRow {
-    key: &'static str,
-    name: &'static str,
-    state: String,
-    tone: Tone,
-    detail: String,
+pub(crate) struct ComponentRow {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) state: String,
+    pub(crate) tone: Tone,
+    pub(crate) detail: String,
 }
 
 fn fmt_time(ts: Option<&str>) -> String {
@@ -300,9 +279,10 @@ pub fn FleetRedirect() -> impl IntoView {
     view! { <Redirect path=HEALTH_AGENTS_PATH /> }
 }
 
-/// Tab "Components": one row per component.
-#[component]
-fn ComponentsTab() -> impl IntoView {
+/// The component rows of the connected server: the one source of component
+/// health, for this page and for Overview. `None` until the first ops
+/// snapshot arrives.
+pub(crate) fn use_component_rows() -> Signal<Option<Vec<ComponentRow>>> {
     let ops = use_ops_metrics();
     // The server's release, from its liveness route. The ops snapshot has none.
     let health = once_resource(|c| async move { c.get_json::<Value>("/health").await });
@@ -312,10 +292,20 @@ fn ComponentsTab() -> impl IntoView {
             .and_then(|r| r.ok())
             .and_then(|h| h["version"].as_str().map(str::to_string))
     });
+    Signal::derive(move || {
+        ops.get()
+            .map(|m| component_rows(&m, version.get().as_deref()))
+    })
+}
+
+/// Tab "Components": one row per component.
+#[component]
+fn ComponentsTab() -> impl IntoView {
+    let rows = use_component_rows();
 
     view! {
         <Show
-            when=move || ops.get().is_some()
+            when=move || rows.get().is_some()
             fallback=|| view! { <span class="app-hint">"Subscribing to operational metrics…"</span> }
         >
             <div class="app-panel app-panel--flush">
@@ -329,8 +319,8 @@ fn ComponentsTab() -> impl IntoView {
                     </thead>
                     <tbody>
                         {move || {
-                            let m = ops.get().unwrap_or_default();
-                            component_rows(&m, version.get().as_deref())
+                            rows.get()
+                                .unwrap_or_default()
                                 .into_iter()
                                 .map(|row| view! {
                                     <tr data-testid=format!("health-row-{}", row.key) data-tone=row.tone.name()>
@@ -709,31 +699,6 @@ mod tests {
         assert_eq!(executor.state, "not reported");
         assert!(!executor.detail.contains("in-process"));
         assert!(!executor.detail.contains("wait"));
-    }
-
-    #[test]
-    fn the_agents_tile_follows_where_tasks_run() {
-        assert_eq!(
-            agents_tile(&no_agents_snapshot(true)),
-            (None, "0 online · tasks run in process".to_string())
-        );
-        assert_eq!(
-            agents_tile(&no_agents_snapshot(false)),
-            (Some(false), "0 online · tasks wait".to_string())
-        );
-        assert_eq!(
-            agents_tile(&snapshot(json!([]))),
-            (None, "0 online · mode not reported".to_string())
-        );
-    }
-
-    #[test]
-    fn the_agents_tile_is_healthy_with_an_agent_in_each_mode() {
-        let fleet = json!([{ "agent_id": "a", "in_flight": 0, "max_concurrency": 4 }]);
-        let mut m = snapshot(fleet);
-        assert_eq!(agents_tile(&m), (Some(true), "1 online".to_string()));
-        m["server"]["tasks_run_in_process"] = json!(false);
-        assert_eq!(agents_tile(&m), (Some(true), "1 online".to_string()));
     }
 
     #[test]

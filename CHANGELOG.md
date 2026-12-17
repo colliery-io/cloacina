@@ -28,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when each task goes to the agent fleet. The field is an addition: a client
   that ignores unknown fields needs no change. `ServerHealthLite` of
   `cloacina-api-types` has the field as `Option<bool>`. The web UI reads it:
-  with no agents, the Health page and the Agents tile of Overview show a
-  fault when the tasks wait for an agent.
+  with no agents, the Health page and Overview show a fault when the tasks
+  wait for an agent.
 
 ### Changed
 
@@ -37,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Aurora 0.7.2, whose skipped colour no longer looks like failed. The
   skipped count on the workflow page uses the skipped colour, not the
   scheduled one.
+- **Overview of the web UI opens with what needs attention**
+  (CLOACINA-T-1545). The page starts with a "Needs attention" list: the
+  executions that failed in the last 24 hours with the failed task and its
+  error (the five newest, and a link to all failed executions), the running
+  executions with a task that waits and the reason, the triggers whose last
+  poll failed, the components and graphs that are not healthy, and the paused
+  workflows. Each name is a link. With no item, one line says so. "Running
+  now" and "Recently finished" follow, each with a link to Executions with a
+  status filter. The platform rows are the component rows of the Health page
+  and link to it. The four count tiles, the search link, the health strip of
+  six tiles and the "Computation graphs" section are removed.
 - **One Health page in the web UI** (CLOACINA-T-1540). The page
   `/platform/health` replaces Operations and Agent fleet. Its Components tab
   has one row per component and shows the server's version. Its Agents tab
@@ -48,8 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row of the Executions, Workflows and Triggers lists is a link, so the
   browser can open it in a new tab. The execution page links its workflow and
   has a Started by field. Trigger rows and the trigger page link the
-  workflow. The Running and Failed tiles of the Overview open Executions with
-  that filter. The workflow and graph pages keep the selected tab in the URL
+  workflow. The workflow and graph pages keep the selected tab in the URL
   (`?tab=`), and their docs are in a Docs tab. The browser title names the
   page or the item.
 - **One Access page in the web UI** (CLOACINA-T-1541). API keys, Secrets and
