@@ -22,13 +22,12 @@ pub mod accounts;
 pub mod connect;
 pub mod execution_detail;
 pub mod executions;
-pub mod fleet;
 pub mod graph_detail;
 pub mod graphs;
+pub mod health;
 pub mod keys;
 #[cfg(feature = "e2e-fixtures")]
 pub mod markdown_fixture;
-pub mod operations;
 pub mod overview;
 pub mod secrets;
 pub mod settings;

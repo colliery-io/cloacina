@@ -27,11 +27,10 @@ use crate::routes::accounts::Accounts;
 use crate::routes::connect::Connect;
 use crate::routes::execution_detail::ExecutionDetail;
 use crate::routes::executions::Executions;
-use crate::routes::fleet::Fleet;
 use crate::routes::graph_detail::GraphDetail;
 use crate::routes::graphs::Graphs;
+use crate::routes::health::{FleetRedirect, Health, OperationsRedirect};
 use crate::routes::keys::Keys;
-use crate::routes::operations::Operations;
 use crate::routes::overview::Overview;
 use crate::routes::secrets::Secrets;
 use crate::routes::settings::Settings;
@@ -89,11 +88,12 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("triggers/:name") view=TriggerDetail />
                     <Route path=path!("graphs") view=Graphs />
                     <Route path=path!("graphs/:name") view=GraphDetail />
-                    <Route path=path!("operations") view=Operations />
+                    <Route path=path!("platform/health") view=Health />
+                    <Route path=path!("operations") view=OperationsRedirect />
                     <Route path=path!("keys") view=Keys />
                     <Route path=path!("secrets") view=Secrets />
                     <Route path=path!("accounts") view=Accounts />
-                    <Route path=path!("fleet") view=Fleet />
+                    <Route path=path!("fleet") view=FleetRedirect />
                     <Route path=path!("settings") view=Settings />
                 </ParentRoute>
             </Routes>
