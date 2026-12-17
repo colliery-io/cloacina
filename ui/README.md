@@ -77,11 +77,26 @@ error line.
 
 The workflow page shows the workflow doc in its Docs tab. A click on a
 task in the task graph (Operational history) opens a panel with the task's
-`what` and `why`. A workflow or task with no doc says "No docs".
+`what` and `why`.
+
+The execution page opens the same panel: a click on a task in its task
+graph, or on the task name in its task table. The API gives the docs of the
+package version in service only. So the panel shows the docs when the
+execution ran that version (the `package_id` in `packages` of the execution
+is the `id` of the workflow). For another version, the panel says that the
+docs of that version are not available.
 
 The graph page shows the graph doc in its Docs tab. A click on a reactor
-or accumulator node in the topology (Live) opens a panel with the node's
-`what` and `why`. A graph or node with no doc says "No docs".
+or accumulator node in the topology (Live) opens the panel with the node's
+`what` and `why`.
+
+The panel is `DocPanel` in `components.rs`. For a task or a node with no doc,
+it shows one line with a link to the author guide. A workflow or a graph with
+no doc shows `NoDocs` in its Docs tab: where to write the doc, and the same
+link. The link is `AUTHOR_GUIDE_URL` in `components.rs`: the address of the
+page `how-to/service/document-a-package` on the published docs site. The
+server does not serve the docs, so the link is absolute and opens in a new
+tab.
 
 Mermaid 12.4.1 (MIT, `vendor/mermaid-12.4.1/LICENSE` and
 `THIRD_PARTY_NOTICES`) is the ESM build of the npm package `mermaid`

@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tab it came from. The API key stays in `sessionStorage`. With no
   connected tab, the connect screen shows, and the sign-in returns to the
   link. Disconnect is for one tab.
+- **Task docs on the execution page of the web UI** (CLOACINA-T-1546). A
+  click on a task of an execution, in the task graph or on its name in the
+  task table, opens the doc panel of the workflow page with the task's `what`
+  and `why`. The panel shows the docs when the execution ran the package
+  version in service. For another version it says that the docs of that
+  version are not available. A task, a reactor or an accumulator with no doc
+  shows one line with a link to the author guide, and a workflow or a graph
+  with no doc says in its Docs tab where to write one, with the same link.
+  These places said "No docs" before.
 - **Skipped is orange in the web UI** (CLOACINA-T-1537). The web UI uses
   Aurora 0.7.2, whose skipped colour no longer looks like failed. The
   skipped count on the workflow page uses the skipped colour, not the

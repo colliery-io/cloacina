@@ -272,7 +272,7 @@ test("the workflow page keeps its tab in the URL, and Docs is a tab", async ({ p
 
   await tab("Docs").click();
   await expect(page).toHaveURL(/\/workflows\/demo-slow-rust\?tab=docs$/);
-  await expect(page.getByTestId("workflow-docs")).toContainText("No docs");
+  await expect(page.getByTestId("workflow-docs")).toContainText("This workflow has no doc.");
   await expect(page.getByText("Task outcomes")).toHaveCount(0);
 
   await page.goBack();
