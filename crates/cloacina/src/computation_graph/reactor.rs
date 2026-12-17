@@ -139,14 +139,11 @@ pub fn reactor_health_channel() -> (watch::Sender<ReactorHealth>, watch::Receive
     watch::channel(ReactorHealth::Starting)
 }
 
-/// The reaction criteria: when to fire the graph.
+/// When the reactor fires the graph: `WhenAny` or `WhenAll`.
 ///
-/// This is the SAME type as [`cloacina_computation_graph::ReactionMode`], on
-/// the authoring side. Before, two enums had the same variants and a `From`
-/// between them. Now one type remains (BREAKING). To migrate, replace a
-/// `ReactionCriteria::from(mode)` or `.into()` call with the value itself. A
-/// match on `WhenAny` or `WhenAll` does not change.
-pub use cloacina_computation_graph::ReactionMode as ReactionCriteria;
+/// The `#[reactor]` macro writes the same type as the `REACTION_MODE` of the
+/// `Reactor` trait.
+pub use cloacina_computation_graph::ReactionMode;
 
 /// The input strategy: how the reactor handles data between two fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -582,7 +579,7 @@ pub struct ReactorRuntime {
     /// The compiled graph function that a fire calls.
     graph: CompiledGraphFn,
     /// The reaction criteria.
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     /// The input strategy.
     input_strategy: InputStrategy,
     /// The channel of the boundaries from the accumulators.
@@ -639,7 +636,7 @@ pub struct ReactorRuntime {
 impl ReactorRuntime {
     pub fn new(
         graph: CompiledGraphFn,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         input_strategy: InputStrategy,
         accumulator_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
@@ -923,8 +920,8 @@ impl ReactorRuntime {
     fn strategy_label(&self) -> &'static str {
         match (&self.input_strategy, &self.criteria) {
             (InputStrategy::Sequential, _) => "sequential",
-            (InputStrategy::Latest, ReactionCriteria::WhenAny) => "when_any",
-            (InputStrategy::Latest, ReactionCriteria::WhenAll) => "when_all",
+            (InputStrategy::Latest, ReactionMode::WhenAny) => "when_any",
+            (InputStrategy::Latest, ReactionMode::WhenAll) => "when_all",
         }
     }
 
@@ -1329,7 +1326,7 @@ impl BoundaryReceiver {
 /// decides each fire and calls the compiled graph function.
 struct FireExecutor {
     graph: CompiledGraphFn,
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     input_strategy: InputStrategy,
     /// CLOACINA-T-0828, CLOACINA-T-1257: when set, it decides each fire in
     /// place of the criteria.
@@ -1383,8 +1380,8 @@ impl FireExecutor {
     /// Whether the dirty flags meet the reaction criteria.
     fn criteria_met(&self, dirty: &DirtyFlags) -> bool {
         match self.criteria {
-            ReactionCriteria::WhenAny => dirty.any_set(),
-            ReactionCriteria::WhenAll => dirty.all_set(),
+            ReactionMode::WhenAny => dirty.any_set(),
+            ReactionMode::WhenAll => dirty.all_set(),
         }
     }
 
@@ -1879,7 +1876,7 @@ mod tests {
 
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -1923,7 +1920,7 @@ mod tests {
 
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -1963,7 +1960,7 @@ mod tests {
 
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -2017,7 +2014,7 @@ mod tests {
         });
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAll,
+            ReactionMode::WhenAll,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2122,7 +2119,7 @@ mod tests {
         });
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2182,7 +2179,7 @@ mod tests {
         // Each value is 4 bytes: the queue holds two.
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2241,7 +2238,7 @@ mod tests {
         let (graph, runs) = gated_graph(gate.clone());
         let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2288,7 +2285,7 @@ mod tests {
             });
             let reactor = ReactorRuntime::new(
                 graph,
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 acc_rx,
                 manual_rx,
@@ -2458,7 +2455,7 @@ mod tests {
 
     fn rig_reactor(
         graph: CompiledGraphFn,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
     ) -> (ReactorRuntime, Rig) {
         let (acc_tx, acc_rx) = mpsc::channel(10);
@@ -2580,7 +2577,7 @@ mod tests {
     #[tokio::test]
     async fn a_paused_latest_reactor_fires_only_after_resume() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let handle_r = reactor.handle();
         handle_r.pause();
         let handle = tokio::spawn(reactor.run());
@@ -2611,8 +2608,7 @@ mod tests {
     #[tokio::test]
     async fn a_paused_sequential_reactor_keeps_its_queue_until_resume() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let handle_r = reactor.handle();
         handle_r.pause();
         let handle = tokio::spawn(reactor.run());
@@ -2642,7 +2638,7 @@ mod tests {
     #[tokio::test]
     async fn fire_with_replaces_the_cache_and_fires() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAll, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAll, InputStrategy::Latest);
         // `when_all(a, b)`: the boundary of `b` alone does not fire.
         let reactor =
             reactor.with_expected_sources(vec![SourceName::new("a"), SourceName::new("b")]);
@@ -2680,7 +2676,7 @@ mod tests {
     #[tokio::test]
     async fn a_latest_evaluator_decides_and_a_force_fire_overrides_it() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor.with_evaluator(Arc::new(GateDecider { gate: 5 }));
         let handle = tokio::spawn(reactor.run());
 
@@ -2706,8 +2702,7 @@ mod tests {
     #[tokio::test]
     async fn a_sequential_force_fire_with_an_empty_queue_runs_nothing() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let handle = tokio::spawn(reactor.run());
         rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
         tokio::time::sleep(WAIT).await;
@@ -2722,7 +2717,7 @@ mod tests {
     async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
         let store = Arc::new(RecordingStore::default());
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store))
@@ -2766,7 +2761,7 @@ mod tests {
         store.fail.store(true, Ordering::SeqCst);
         let (graph, _runs) = byte_graph();
         let (health_tx, health_rx) = reactor_health_channel();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store))
@@ -2809,8 +2804,7 @@ mod tests {
     async fn a_persist_barrier_stores_the_state_and_answers_its_waiter() {
         let store = Arc::new(RecordingStore::default());
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store));
@@ -2853,7 +2847,7 @@ mod tests {
         let (acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Starting);
         let (graph, _runs) = byte_graph();
         let (health_tx, mut health_rx) = reactor_health_channel();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_health(health_tx)
             .with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
@@ -2901,7 +2895,7 @@ mod tests {
         use super::super::accumulator::AccumulatorHealth;
         let (_acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Connecting);
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor.with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
         let handle = tokio::spawn(reactor.run());
         rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
@@ -2915,8 +2909,7 @@ mod tests {
     async fn shutdown_stores_the_sequential_queue() {
         let store = Arc::new(RecordingStore::default());
         let (graph, _runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store));

@@ -30,7 +30,7 @@ use tracing::{error, info, warn};
 
 use super::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
 use super::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorFireDecider, ReactorHandle,
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorFireDecider, ReactorHandle,
     ReactorRuntime, reactor_health_channel,
 };
 use super::registry::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
@@ -143,7 +143,7 @@ pub struct ReactorDeclaration {
     /// The reactor does not read them when `constructor` is `Some(..)`. Then
     /// the WASM `evaluate` of a reactor constructor replaces the criteria over
     /// the dirty flags.
-    pub criteria: ReactionCriteria,
+    pub criteria: ReactionMode,
     /// The input strategy (`latest` or `sequential`).
     pub strategy: InputStrategy,
     /// The compiled graph function.
@@ -417,7 +417,7 @@ fn make_subscriber_dispatcher(
 struct PendingForeignLoad {
     reactor_name: String,
     accumulators: Vec<AccumulatorDeclaration>,
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     strategy: InputStrategy,
     tenant_id: Option<String>,
     register_aliases: Vec<String>,
@@ -901,7 +901,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -933,7 +933,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -963,7 +963,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -1130,7 +1130,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -2200,8 +2200,8 @@ impl ComputationGraphScheduler {
                     topology: topologies.get(graph_key).cloned(),
                     reactor: running.declaration.reactor_name.clone(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -2238,8 +2238,8 @@ impl ComputationGraphScheduler {
                         .map(|(n, _)| n.clone())
                         .collect(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -3086,7 +3086,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3138,7 +3138,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3198,7 +3198,7 @@ mod tests {
             name: "dup".to_string(),
             accumulators: vec![],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3235,7 +3235,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn: nop_graph_fn(),
                 constructor: None,
@@ -3833,7 +3833,7 @@ mod tests {
                     name: "alpha".to_string(),
                     factory: Arc::new(TestAccumulatorFactory),
                 }],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],
@@ -3912,7 +3912,7 @@ mod tests {
             .load_reactor(
                 "rx".to_string(),
                 vec![],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],

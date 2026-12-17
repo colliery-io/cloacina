@@ -183,7 +183,7 @@ fn graph(
     reactor: &str,
     accumulator: &str,
 ) -> cloacina::computation_graph::scheduler::ComputationGraphDeclaration {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphDeclaration, ReactorDeclaration,
     };
@@ -199,7 +199,7 @@ fn graph(
             factory: Arc::new(DrainFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,

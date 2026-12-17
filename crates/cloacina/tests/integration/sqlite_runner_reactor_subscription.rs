@@ -28,7 +28,7 @@ use std::time::Duration;
 use cloacina::computation_graph::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
-use cloacina::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionCriteria};
+use cloacina::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionMode};
 use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig, ComputationGraphScheduler,
@@ -148,7 +148,7 @@ async fn a_live_reactor_firing_starts_the_subscribed_workflow() {
                 name: "quote".to_string(),
                 factory: Arc::new(PassthroughFactory),
             }],
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             None,
             vec![],

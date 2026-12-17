@@ -116,7 +116,7 @@ impl EmbeddedGraph {
 mod tests {
     use super::*;
     use crate::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
-    use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use crate::computation_graph::reactor::{InputStrategy, ReactionMode};
     use crate::computation_graph::scheduler::{AccumulatorDeclaration, ReactorDeclaration};
     use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
     use std::sync::Arc;
@@ -144,7 +144,7 @@ mod tests {
                 factory: Arc::new(PassthroughAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,

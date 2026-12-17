@@ -1215,7 +1215,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
         Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender,
         CheckpointHandle, accumulator_runtime,
     };
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
@@ -1294,7 +1294,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
             factory: Arc::new(PassthroughFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,
@@ -1381,7 +1381,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
 #[tokio::test]
 #[serial]
 async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
@@ -1431,7 +1431,7 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
                 factory: Arc::new(DrainFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -1583,7 +1583,7 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
 #[tokio::test]
 #[serial]
 async fn t1195_interface_routes_refuse_another_tenant() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
@@ -1632,7 +1632,7 @@ async fn t1195_interface_routes_refuse_another_tenant() {
             factory: Arc::new(DrainFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,

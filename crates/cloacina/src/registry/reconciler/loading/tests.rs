@@ -1040,7 +1040,7 @@ async fn step_load_cron_triggers_carries_the_declared_catchup_policy() {
 // and reverse-order unload pipeline e2e (in-crate scaffolding).
 // -----------------------------------------------------------------------
 
-use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+use crate::computation_graph::reactor::{InputStrategy, ReactionMode};
 use crate::computation_graph::registry::EndpointRegistry;
 use crate::computation_graph::scheduler::{AccumulatorDeclaration, ComputationGraphScheduler};
 
@@ -1090,7 +1090,7 @@ async fn load_publishing_reactor_into_scheduler(
         .load_reactor(
             reactor_name.to_string(),
             acc_decls,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             Some("public".to_string()),
             vec![],

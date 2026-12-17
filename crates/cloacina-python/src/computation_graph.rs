@@ -1107,7 +1107,7 @@ pub fn build_python_graph_declaration(
     use cloacina::computation_graph::packaging_bridge::{
         PassthroughAccumulatorFactory, ProviderStreamAccumulatorFactory, StateAccumulatorFactory,
     };
-    use cloacina::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use cloacina::computation_graph::reactor::{InputStrategy, ReactionMode};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphDeclaration, ReactorDeclaration,
     };
@@ -1124,8 +1124,8 @@ pub fn build_python_graph_declaration(
     }
 
     let criteria = match executor.react_mode.as_str() {
-        "when_all" => ReactionCriteria::WhenAll,
-        _ => ReactionCriteria::WhenAny,
+        "when_all" => ReactionMode::WhenAll,
+        _ => ReactionMode::WhenAny,
     };
 
     let accumulator_names = executor.accumulators.clone();

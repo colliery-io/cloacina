@@ -47,7 +47,7 @@ use tokio::task::JoinHandle;
 
 use cloacina::cloacina_computation_graph::ReactorConstructorRef;
 use cloacina::computation_graph::Accumulator;
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
 use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
@@ -206,7 +206,7 @@ async fn reactor_constructor_fires_via_scheduler() {
         }],
         reactor: ReactorDeclaration {
             // criteria is vestigial here — the WASM evaluate replaces it.
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             // The CLOACINA-T-0830 reactor-constructor reference: gate = 5.0, bound BY NAME.
@@ -289,7 +289,7 @@ async fn reactor_constructor_name_mismatch_fails_closed() {
             factory: Arc::new(PassthroughFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: Some(ReactorConstructorRef {

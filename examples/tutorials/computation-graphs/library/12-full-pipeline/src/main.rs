@@ -24,7 +24,7 @@
 //!
 //! Concepts covered:
 //! - Multiple accumulators feeding one reactor
-//! - `ReactionCriteria::WhenAny` — fire when any source has new data
+//! - `ReactionMode::WhenAny` — fire when any source has new data
 //! - `InputStrategy::Latest` — cache overwrites intermediate values
 //! - Multiple boundary senders sharing one boundary channel
 //! - Pushing to different sources and watching the reactor fire each time
@@ -37,7 +37,7 @@ use cloacina::computation_graph::accumulator::{
     shutdown_signal,
 };
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorRuntime,
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName, serialize};
 use serde::{Deserialize, Serialize};
@@ -240,7 +240,7 @@ async fn main() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,

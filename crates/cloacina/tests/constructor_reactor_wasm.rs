@@ -40,8 +40,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ManualCommand, ReactionCriteria, ReactorFireDecider,
-    ReactorRuntime,
+    CompiledGraphFn, InputStrategy, ManualCommand, ReactionMode, ReactorFireDecider, ReactorRuntime,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::registry::loader::constructor_loader::load_reactor_constructor;
@@ -207,7 +206,7 @@ async fn reactor_with_wasm_evaluator_fires_when_guest_says_so() {
 
     let reactor = ReactorRuntime::new(
         graph,
-        ReactionCriteria::WhenAny, // ignored — the evaluator replaces the criteria.
+        ReactionMode::WhenAny, // ignored — the evaluator replaces the criteria.
         InputStrategy::Latest,
         acc_rx,
         manual_rx,
@@ -292,7 +291,7 @@ fn sequential_wasm_reactor(
     });
     let reactor = ReactorRuntime::new(
         graph,
-        ReactionCriteria::WhenAny, // not read: the evaluator decides.
+        ReactionMode::WhenAny, // not read: the evaluator decides.
         InputStrategy::Sequential,
         acc_rx,
         manual_rx,

@@ -210,7 +210,7 @@ use cloacina::computation_graph::accumulator::{
     shutdown_signal,
 };
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorRuntime,
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime,
 };
 use std::sync::Arc;
 
@@ -277,7 +277,7 @@ async fn test_end_to_end_accumulator_reactor_graph() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,
@@ -416,7 +416,7 @@ async fn test_computation_graph_scheduler_end_to_end() {
             factory: Arc::new(TestAccumulatorFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,
@@ -579,7 +579,7 @@ async fn test_polling_accumulator_to_reactor() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,
@@ -680,7 +680,7 @@ async fn test_batch_accumulator_to_reactor() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,
@@ -813,7 +813,7 @@ async fn test_when_all_waits_for_both_sources() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAll,
+        ReactionMode::WhenAll,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,
@@ -926,7 +926,7 @@ async fn test_sequential_input_strategy() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Sequential,
         boundary_rx,
         manual_rx,
@@ -1276,7 +1276,7 @@ mod resilience_tests {
 
         let reactor = ReactorRuntime::new(
             graph_fn.clone(),
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             boundary_rx,
             manual_rx,
@@ -1338,7 +1338,7 @@ mod resilience_tests {
 
         let reactor2 = ReactorRuntime::new(
             graph_fn2,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             boundary_rx2,
             manual_rx2,
@@ -1399,7 +1399,7 @@ mod resilience_tests {
 
         let reactor = ReactorRuntime::new(
             graph_fn,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             boundary_rx,
             manual_rx,
@@ -1898,7 +1898,7 @@ mod resilience_tests {
                 }),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -2070,7 +2070,7 @@ mod resilience_tests {
                 factory: Arc::new(PassthroughFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -2208,7 +2208,7 @@ mod resilience_tests {
 
         let reactor = ReactorRuntime::new(
             graph_fn,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             boundary_rx,
             manual_rx,
@@ -2295,7 +2295,7 @@ mod resilience_tests {
 
         let reactor = ReactorRuntime::new(
             graph_fn,
-            ReactionCriteria::WhenAll,
+            ReactionMode::WhenAll,
             InputStrategy::Latest,
             boundary_rx,
             manual_rx,
@@ -2412,7 +2412,7 @@ pub mod cloaci_t_0538_triggerless_graph {
 
 #[tokio::test]
 async fn test_cloaci_t_0538_reactor_trait_constants() {
-    use cloacina::{ComputationReactionMode, Reactor};
+    use cloacina::{ReactionMode, Reactor};
     assert_eq!(
         <CloaciT0538SplitReactor as Reactor>::NAME,
         "cloaci_t_0538_reactor_split"
@@ -2423,7 +2423,7 @@ async fn test_cloaci_t_0538_reactor_trait_constants() {
     );
     assert_eq!(
         <CloaciT0538SplitReactor as Reactor>::REACTION_MODE,
-        ComputationReactionMode::WhenAny
+        ReactionMode::WhenAny
     );
 }
 
@@ -2527,7 +2527,7 @@ async fn test_cloaci_t_0538_split_form_scheduler_end_to_end() {
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
     use cloacina::tenant_scope::TenantScope;
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -2548,7 +2548,7 @@ async fn test_cloaci_t_0538_split_form_scheduler_end_to_end() {
         name: "cloaci_t_0538_reactor_split".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -2631,7 +2631,7 @@ async fn test_cloaci_t_0540_triggerless_runtime_registry() {
 async fn test_cloaci_t_0538_split_missing_accumulator_fails() {
     use cloacina::computation_graph::registry::EndpointRegistry;
     use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
 
     let registry = EndpointRegistry::new();
@@ -2645,7 +2645,7 @@ async fn test_cloaci_t_0538_split_missing_accumulator_fails() {
         name: "cloaci_t_0538_broken_reactor".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -2679,7 +2679,7 @@ async fn test_cloaci_t_0544_two_graphs_share_one_reactor_via_split_form() {
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
     use cloacina::tenant_scope::TenantScope;
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -2711,7 +2711,7 @@ async fn test_cloaci_t_0544_two_graphs_share_one_reactor_via_split_form() {
         name: "cloaci_t_0544_shared_reactor".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -2807,7 +2807,7 @@ async fn test_cloaci_t_0544_contract_mismatch_rejected() {
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
 
     let registry = EndpointRegistry::new();
@@ -2821,7 +2821,7 @@ async fn test_cloaci_t_0544_contract_mismatch_rejected() {
         name: "cloaci_t_0544_clash".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -2844,7 +2844,7 @@ async fn test_cloaci_t_0544_contract_mismatch_rejected() {
         name: "cloaci_t_0544_clash".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAll,
+        reaction_mode: ReactionMode::WhenAll,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -2884,7 +2884,7 @@ async fn test_cloaci_t_0544_dispatch_is_concurrent() {
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
     use cloacina::tenant_scope::TenantScope;
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -2941,7 +2941,7 @@ async fn test_cloaci_t_0544_dispatch_is_concurrent() {
         name: "cloaci_t_0544_concurrent_reactor".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -3026,7 +3026,7 @@ async fn test_cloaci_t_0545_load_reactor_then_bind_graph() {
                 name: "alpha".to_string(),
                 factory: Arc::new(TestAccumulatorFactory),
             }],
-            cloacina::computation_graph::reactor::ReactionCriteria::WhenAny,
+            cloacina::computation_graph::reactor::ReactionMode::WhenAny,
             cloacina::computation_graph::reactor::InputStrategy::Latest,
             None,
             vec![],
@@ -3059,7 +3059,7 @@ async fn test_cloaci_t_0545_load_reactor_then_bind_graph() {
                 name: "alpha".to_string(),
                 factory: Arc::new(TestAccumulatorFactory),
             }],
-            cloacina::computation_graph::reactor::ReactionCriteria::WhenAny,
+            cloacina::computation_graph::reactor::ReactionMode::WhenAny,
             cloacina::computation_graph::reactor::InputStrategy::Latest,
             None,
             vec![],
@@ -3076,7 +3076,7 @@ async fn test_cloaci_t_0545_load_reactor_then_bind_graph() {
                 name: "alpha".to_string(),
                 factory: Arc::new(TestAccumulatorFactory),
             }],
-            cloacina::computation_graph::reactor::ReactionCriteria::WhenAll,
+            cloacina::computation_graph::reactor::ReactionMode::WhenAll,
             cloacina::computation_graph::reactor::InputStrategy::Latest,
             None,
             vec![],
@@ -3163,7 +3163,7 @@ async fn test_cloaci_t_0544_unbind_keeps_reactor_running() {
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
     use cloacina::tenant_scope::TenantScope;
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -3193,7 +3193,7 @@ async fn test_cloaci_t_0544_unbind_keeps_reactor_running() {
         name: "cloaci_t_0544_unbind_reactor".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -3264,7 +3264,7 @@ async fn test_cloaci_t_0544_unload_reactor_rejects_with_subscribers() {
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphScheduler,
     };
-    use cloacina::{ComputationReactionMode, ReactorRegistration};
+    use cloacina::{ReactionMode, ReactorRegistration};
     use cloacina_computation_graph::CompiledGraphFn;
 
     let registry = EndpointRegistry::new();
@@ -3277,7 +3277,7 @@ async fn test_cloaci_t_0544_unload_reactor_rejects_with_subscribers() {
         name: "cloaci_t_0544_busy_reactor".to_string(),
         accumulator_names: vec!["alpha".to_string()],
         accumulator_specs: vec![],
-        reaction_mode: ComputationReactionMode::WhenAny,
+        reaction_mode: ReactionMode::WhenAny,
         criteria_accumulators: vec![],
         constructor: None,
     };
@@ -3345,7 +3345,7 @@ async fn test_cloaci_t_0538_runtime_reactor_registry_shape() {
             name: "cloaci_t_0538_reactor_split".to_string(),
             accumulator_names: vec!["alpha".to_string()],
             accumulator_specs: vec![],
-            reaction_mode: cloacina::ComputationReactionMode::WhenAny,
+            reaction_mode: cloacina::ReactionMode::WhenAny,
             criteria_accumulators: vec![],
             constructor: None,
         }
@@ -3358,10 +3358,7 @@ async fn test_cloaci_t_0538_runtime_reactor_registry_shape() {
 
     let reactor = rt.get_reactor("cloaci_t_0538_reactor_split").unwrap();
     assert_eq!(reactor.accumulator_names, vec!["alpha".to_string()]);
-    assert_eq!(
-        reactor.reaction_mode,
-        cloacina::ComputationReactionMode::WhenAny
-    );
+    assert_eq!(reactor.reaction_mode, cloacina::ReactionMode::WhenAny);
 }
 
 // =============================================================================
@@ -3563,7 +3560,7 @@ async fn test_cloaci_t_0921_cross_tenant_accumulator_isolation() {
                     name: "t0921_shared".to_string(),
                     factory: Arc::new(TestAccumulatorFactory),
                 }],
-                cloacina::computation_graph::reactor::ReactionCriteria::WhenAny,
+                cloacina::computation_graph::reactor::ReactionMode::WhenAny,
                 cloacina::computation_graph::reactor::InputStrategy::Latest,
                 Some(tenant.to_string()),
                 vec![],
@@ -3695,7 +3692,7 @@ async fn test_cloaci_t_0921_same_tenant_duplicate_accumulator_rejected() {
                         name: "t0921_contended".to_string(),
                         factory: Arc::new(TestAccumulatorFactory),
                     }],
-                    cloacina::computation_graph::reactor::ReactionCriteria::WhenAny,
+                    cloacina::computation_graph::reactor::ReactionMode::WhenAny,
                     cloacina::computation_graph::reactor::InputStrategy::Latest,
                     Some("acme".to_string()),
                     vec![],

@@ -26,7 +26,7 @@ use cloacina::DefaultRunner;
 use cloacina::computation_graph::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
 use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
@@ -102,7 +102,7 @@ async fn default_runner_restarts_a_crashed_accumulator() {
                 }),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,

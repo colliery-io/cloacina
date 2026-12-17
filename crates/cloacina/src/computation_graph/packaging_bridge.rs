@@ -34,7 +34,7 @@ use super::accumulator::{
     BoundarySender, StateAccumulator, accumulator_runtime, batch_accumulator_runtime, flush_signal,
     state_accumulator_runtime,
 };
-use super::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+use super::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
 use super::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ReactorDeclaration,
@@ -409,8 +409,8 @@ fn declaration_with(
     library: Option<&Arc<LoadedGraphPlugin>>,
 ) -> Result<ComputationGraphDeclaration, String> {
     let criteria = match graph_meta.reaction_mode.as_str() {
-        "when_all" => ReactionCriteria::WhenAll,
-        _ => ReactionCriteria::WhenAny,
+        "when_all" => ReactionMode::WhenAll,
+        _ => ReactionMode::WhenAny,
     };
 
     let strategy = input_strategy_named(&graph_meta.input_strategy);
@@ -1958,10 +1958,7 @@ mod tests {
             graph_data_json: None,
         };
         let decl_any = build_declaration_from_ffi(&meta_any, vec![]).expect("a declaration");
-        assert!(matches!(
-            decl_any.reactor.criteria,
-            ReactionCriteria::WhenAny
-        ));
+        assert!(matches!(decl_any.reactor.criteria, ReactionMode::WhenAny));
 
         let meta_all = GraphPackageMetadata {
             graph_name: "g".to_string(),
@@ -1973,10 +1970,7 @@ mod tests {
             graph_data_json: None,
         };
         let decl_all = build_declaration_from_ffi(&meta_all, vec![]).expect("a declaration");
-        assert!(matches!(
-            decl_all.reactor.criteria,
-            ReactionCriteria::WhenAll
-        ));
+        assert!(matches!(decl_all.reactor.criteria, ReactionMode::WhenAll));
         assert!(matches!(
             decl_all.reactor.strategy,
             InputStrategy::Sequential
@@ -1996,7 +1990,7 @@ mod commit_mode_tests {
     use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
 
     use super::ProviderStreamAccumulatorFactory;
-    use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use crate::computation_graph::reactor::{InputStrategy, ReactionMode};
     use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, ComputationGraphDeclaration,
@@ -2031,7 +2025,7 @@ mod commit_mode_tests {
                 factory: Arc::new(factory(commit)),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,

@@ -32,7 +32,7 @@ use cloacina::computation_graph::accumulator::{
     shutdown_signal,
 };
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorRuntime,
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime,
 };
 use cloacina::computation_graph::types::{InputCache, SourceName, serialize};
 use serde::{Deserialize, Serialize};
@@ -319,7 +319,7 @@ async fn main() {
 
     let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,

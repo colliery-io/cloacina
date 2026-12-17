@@ -1716,7 +1716,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_declared_reactor_subscription_is_written_at_load_fires_and_goes_at_unload() {
-        use crate::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionCriteria};
+        use crate::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionMode};
         use crate::computation_graph::registry::{EndpointRegistry, EndpointScope};
         use crate::computation_graph::scheduler::{
             AccumulatorDeclaration, ComputationGraphScheduler,
@@ -1748,7 +1748,7 @@ mod tests {
                     name: "quote".to_string(),
                     factory: Arc::new(PassthroughFactory),
                 }],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],

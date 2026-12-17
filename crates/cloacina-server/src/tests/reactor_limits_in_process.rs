@@ -29,7 +29,7 @@ use super::*;
 use cloacina::computation_graph::InputCache;
 use cloacina::computation_graph::limits::ReactorLimits;
 use cloacina::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
+use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionMode};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, ComputationGraphDeclaration, ComputationGraphScheduler,
     ReactorDeclaration,
@@ -77,7 +77,7 @@ async fn single_trust_state(limits: ReactorLimits, names: &Names) -> AppState {
                 factory: Arc::new(PassthroughAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
