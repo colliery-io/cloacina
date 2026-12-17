@@ -217,6 +217,14 @@ mod key_revocation_notice;
 /// A disabled local account's keys fail on each server (CLOACINA-T-1423).
 mod local_account_disable;
 
+/// The local account DAL sets the status and the password of one account
+/// of one tenant (CLOACINA-T-1456).
+mod local_account_updates;
+
+/// A replica publishes and removes its reactor owner address
+/// (CLOACINA-T-1456).
+mod owner_address_publication;
+
 /// Platform admin keys: make, refuse, rotate (CLOACINA-T-1065).
 mod platform_admin_keys;
 
