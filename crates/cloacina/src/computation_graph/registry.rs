@@ -31,9 +31,9 @@ use super::accumulator::{AccumulatorHealth, FreshnessHandle};
 use super::reactor::{ManualCommand, ReactorHandle};
 use tokio::sync::watch;
 
-/// An error of the registry.
+/// An error of the endpoint registry.
 #[derive(Debug, thiserror::Error)]
-pub enum RegistryError {
+pub enum EndpointRegistryError {
     #[error("no accumulator registered for '{0}'")]
     AccumulatorNotFound(String),
 
@@ -534,7 +534,7 @@ impl EndpointRegistry {
     /// A registry for a server with many tenants (CLOACINA-T-1053).
     ///
     /// - The registry refuses an endpoint with no tenant
-    ///   ([`RegistryError::TenantRequired`]). So no allow-all endpoint exists.
+    ///   ([`EndpointRegistryError::TenantRequired`]). So no allow-all endpoint exists.
     /// - A caller that is not an admin finds a name in its own tenant only.
     /// - A caller with no tenant that is not an admin finds nothing, and no
     ///   check lets it in.
@@ -582,16 +582,16 @@ impl EndpointRegistry {
     /// Many accumulator *instances* of the same owner can share a name. Each
     /// of them gets each message, and a restart adds the accumulator again in
     /// this way. A *different* owner that claims a `(tenant, name)` that has
-    /// an owner gets [`RegistryError::EndpointOwnershipConflict`]. Without that
+    /// an owner gets [`EndpointRegistryError::EndpointOwnershipConflict`]. Without that
     /// check, two packages sent into the channels of each other.
     pub async fn register_accumulator(
         &self,
         owner: &EndpointOwner,
         name: String,
         sender: mpsc::Sender<Vec<u8>>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         if self.tenants_required && owner.tenant_id.is_none() {
-            return Err(RegistryError::TenantRequired {
+            return Err(EndpointRegistryError::TenantRequired {
                 kind: "accumulator",
                 name,
             });
@@ -601,7 +601,7 @@ impl EndpointRegistry {
         match inner.accumulators.get_mut(&key) {
             Some(entry) => {
                 if &entry.owner != owner {
-                    return Err(RegistryError::EndpointOwnershipConflict {
+                    return Err(EndpointRegistryError::EndpointOwnershipConflict {
                         kind: "accumulator",
                         name,
                         tenant: key.tenant_label().to_string(),
@@ -634,9 +634,9 @@ impl EndpointRegistry {
         name: String,
         sender: mpsc::Sender<ManualCommand>,
         handle: ReactorHandle,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         if self.tenants_required && owner.tenant_id.is_none() {
-            return Err(RegistryError::TenantRequired {
+            return Err(EndpointRegistryError::TenantRequired {
                 kind: "reactor",
                 name,
             });
@@ -646,7 +646,7 @@ impl EndpointRegistry {
         if let Some(existing) = inner.reactors.get(&key)
             && &existing.owner != owner
         {
-            return Err(RegistryError::EndpointOwnershipConflict {
+            return Err(EndpointRegistryError::EndpointOwnershipConflict {
                 kind: "reactor",
                 name,
                 tenant: key.tenant_label().to_string(),
@@ -784,7 +784,7 @@ impl EndpointRegistry {
         &self,
         name: &str,
         ctx: &KeyContext<'_>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         let inner = self.inner.read().await;
         let scope = EndpointScope::from_key_context(ctx);
         // CLOACINA-T-0921: an unresolvable name (including another tenant's) is
@@ -796,15 +796,21 @@ impl EndpointRegistry {
             name,
             self.tenants_required,
         ) else {
-            return Err(RegistryError::AccumulatorUnauthorized(name.to_string()));
+            return Err(EndpointRegistryError::AccumulatorUnauthorized(
+                name.to_string(),
+            ));
         };
         match inner.accumulator_policies.get(&key) {
-            None => Err(RegistryError::AccumulatorUnauthorized(name.to_string())),
+            None => Err(EndpointRegistryError::AccumulatorUnauthorized(
+                name.to_string(),
+            )),
             Some(policy) => {
                 if policy.is_authorized(ctx) {
                     Ok(())
                 } else {
-                    Err(RegistryError::AccumulatorUnauthorized(name.to_string()))
+                    Err(EndpointRegistryError::AccumulatorUnauthorized(
+                        name.to_string(),
+                    ))
                 }
             }
         }
@@ -815,20 +821,20 @@ impl EndpointRegistry {
         &self,
         name: &str,
         ctx: &KeyContext<'_>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         let inner = self.inner.read().await;
         let scope = EndpointScope::from_key_context(ctx);
         let Ok(key) = resolve_key(&inner.reactor_policies, scope, name, self.tenants_required)
         else {
-            return Err(RegistryError::ReactorUnauthorized(name.to_string()));
+            return Err(EndpointRegistryError::ReactorUnauthorized(name.to_string()));
         };
         match inner.reactor_policies.get(&key) {
-            None => Err(RegistryError::ReactorUnauthorized(name.to_string())),
+            None => Err(EndpointRegistryError::ReactorUnauthorized(name.to_string())),
             Some(policy) => {
                 if policy.is_authorized(ctx) {
                     Ok(())
                 } else {
-                    Err(RegistryError::ReactorUnauthorized(name.to_string()))
+                    Err(EndpointRegistryError::ReactorUnauthorized(name.to_string()))
                 }
             }
         }
@@ -840,20 +846,20 @@ impl EndpointRegistry {
         name: &str,
         ctx: &KeyContext<'_>,
         op: &ReactorOp,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         let inner = self.inner.read().await;
         let scope = EndpointScope::from_key_context(ctx);
         let Ok(key) = resolve_key(&inner.reactor_policies, scope, name, self.tenants_required)
         else {
-            return Err(RegistryError::ReactorUnauthorized(name.to_string()));
+            return Err(EndpointRegistryError::ReactorUnauthorized(name.to_string()));
         };
         match inner.reactor_policies.get(&key) {
-            None => Err(RegistryError::ReactorUnauthorized(name.to_string())),
+            None => Err(EndpointRegistryError::ReactorUnauthorized(name.to_string())),
             Some(policy) => {
                 if policy.is_operation_permitted(ctx, op) {
                     Ok(())
                 } else {
-                    Err(RegistryError::OperationNotPermitted {
+                    Err(EndpointRegistryError::OperationNotPermitted {
                         name: name.to_string(),
                         op: format!("{:?}", op),
                     })
@@ -879,15 +885,15 @@ impl EndpointRegistry {
         name: &str,
         scope: EndpointScope<'_>,
         bytes: Vec<u8>,
-    ) -> Result<usize, RegistryError> {
+    ) -> Result<usize, EndpointRegistryError> {
         let mut inner = self.inner.write().await;
         let key = match resolve_key(&inner.accumulators, scope, name, self.tenants_required) {
             Ok(k) => k,
             Err(ResolveMiss::NotFound) => {
-                return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+                return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
             }
             Err(ResolveMiss::Ambiguous(tenants)) => {
-                return Err(RegistryError::AmbiguousEndpoint {
+                return Err(EndpointRegistryError::AmbiguousEndpoint {
                     kind: "accumulator",
                     name: name.to_string(),
                     tenants,
@@ -897,11 +903,11 @@ impl EndpointRegistry {
         let senders = &mut inner
             .accumulators
             .get_mut(&key)
-            .ok_or_else(|| RegistryError::AccumulatorNotFound(name.to_string()))?
+            .ok_or_else(|| EndpointRegistryError::AccumulatorNotFound(name.to_string()))?
             .senders;
 
         if senders.is_empty() {
-            return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+            return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
         }
 
         let mut sent = 0;
@@ -927,7 +933,7 @@ impl EndpointRegistry {
         }
 
         if sent == 0 {
-            return Err(RegistryError::AccumulatorSendFailed {
+            return Err(EndpointRegistryError::AccumulatorSendFailed {
                 name: name.to_string(),
             });
         }
@@ -946,17 +952,17 @@ impl EndpointRegistry {
         name: &str,
         scope: EndpointScope<'_>,
         bytes: Vec<u8>,
-    ) -> Result<usize, RegistryError> {
+    ) -> Result<usize, EndpointRegistryError> {
         // The lock is not held while the send waits.
         let senders = {
             let inner = self.inner.read().await;
             let key = match resolve_key(&inner.accumulators, scope, name, self.tenants_required) {
                 Ok(k) => k,
                 Err(ResolveMiss::NotFound) => {
-                    return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+                    return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
                 }
                 Err(ResolveMiss::Ambiguous(tenants)) => {
-                    return Err(RegistryError::AmbiguousEndpoint {
+                    return Err(EndpointRegistryError::AmbiguousEndpoint {
                         kind: "accumulator",
                         name: name.to_string(),
                         tenants,
@@ -970,7 +976,7 @@ impl EndpointRegistry {
                 .unwrap_or_default()
         };
         if senders.is_empty() {
-            return Err(RegistryError::AccumulatorNotFound(name.to_string()));
+            return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
         }
         let mut sent = 0;
         for sender in &senders {
@@ -979,7 +985,7 @@ impl EndpointRegistry {
             }
         }
         if sent == 0 {
-            return Err(RegistryError::AccumulatorSendFailed {
+            return Err(EndpointRegistryError::AccumulatorSendFailed {
                 name: name.to_string(),
             });
         }
@@ -992,15 +998,15 @@ impl EndpointRegistry {
         name: &str,
         scope: EndpointScope<'_>,
         command: ManualCommand,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<(), EndpointRegistryError> {
         let inner = self.inner.read().await;
         let key = match resolve_key(&inner.reactors, scope, name, self.tenants_required) {
             Ok(k) => k,
             Err(ResolveMiss::NotFound) => {
-                return Err(RegistryError::ReactorNotFound(name.to_string()));
+                return Err(EndpointRegistryError::ReactorNotFound(name.to_string()));
             }
             Err(ResolveMiss::Ambiguous(tenants)) => {
-                return Err(RegistryError::AmbiguousEndpoint {
+                return Err(EndpointRegistryError::AmbiguousEndpoint {
                     kind: "reactor",
                     name: name.to_string(),
                     tenants,
@@ -1010,13 +1016,13 @@ impl EndpointRegistry {
         let sender = &inner
             .reactors
             .get(&key)
-            .ok_or_else(|| RegistryError::ReactorNotFound(name.to_string()))?
+            .ok_or_else(|| EndpointRegistryError::ReactorNotFound(name.to_string()))?
             .sender;
 
         sender
             .send(command)
             .await
-            .map_err(|_| RegistryError::ReactorSendFailed {
+            .map_err(|_| EndpointRegistryError::ReactorSendFailed {
                 name: name.to_string(),
             })
     }
@@ -1284,7 +1290,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             registry.send_to_accumulator("alpha", GLOBAL, vec![9]).await,
-            Err(RegistryError::AccumulatorSendFailed { .. })
+            Err(EndpointRegistryError::AccumulatorSendFailed { .. })
         ));
 
         // The waiting sends arrive, each one, in their order.
@@ -1313,7 +1319,7 @@ mod tests {
             registry
                 .send_to_accumulator_waiting("alpha", GLOBAL, vec![4])
                 .await,
-            Err(RegistryError::AccumulatorSendFailed { .. })
+            Err(EndpointRegistryError::AccumulatorSendFailed { .. })
         ));
     }
 
@@ -1344,7 +1350,7 @@ mod tests {
             .send_to_accumulator("alpha", GLOBAL, vec![4, 5])
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::AccumulatorNotFound(_)));
+        assert!(matches!(err, EndpointRegistryError::AccumulatorNotFound(_)));
     }
 
     #[tokio::test]
@@ -1383,7 +1389,7 @@ mod tests {
             .send_to_accumulator("nonexistent", GLOBAL, vec![1])
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::AccumulatorNotFound(_)));
+        assert!(matches!(err, EndpointRegistryError::AccumulatorNotFound(_)));
     }
 
     #[tokio::test]
@@ -1411,7 +1417,7 @@ mod tests {
             .send_to_reactor("market_maker", GLOBAL, ManualCommand::ForceFire)
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::ReactorNotFound(_)));
+        assert!(matches!(err, EndpointRegistryError::ReactorNotFound(_)));
     }
 
     #[tokio::test]
@@ -1421,7 +1427,7 @@ mod tests {
             .send_to_reactor("nonexistent", GLOBAL, ManualCommand::ForceFire)
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::ReactorNotFound(_)));
+        assert!(matches!(err, EndpointRegistryError::ReactorNotFound(_)));
     }
 
     #[tokio::test]
@@ -1497,7 +1503,10 @@ mod tests {
             .check_accumulator_auth("alpha", &ctx)
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::AccumulatorUnauthorized(_)));
+        assert!(matches!(
+            err,
+            EndpointRegistryError::AccumulatorUnauthorized(_)
+        ));
     }
 
     #[tokio::test]
@@ -1539,7 +1548,10 @@ mod tests {
             .check_accumulator_auth("alpha", &other_ctx)
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::AccumulatorUnauthorized(_)));
+        assert!(matches!(
+            err,
+            EndpointRegistryError::AccumulatorUnauthorized(_)
+        ));
     }
 
     #[tokio::test]
@@ -1646,7 +1658,10 @@ mod tests {
             .check_reactor_op_auth("mm", &ctx, &ReactorOp::Pause)
             .await
             .unwrap_err();
-        assert!(matches!(err, RegistryError::OperationNotPermitted { .. }));
+        assert!(matches!(
+            err,
+            EndpointRegistryError::OperationNotPermitted { .. }
+        ));
     }
 
     // -----------------------------------------------------------------
@@ -1721,7 +1736,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, RegistryError::AccumulatorNotFound(_)),
+                matches!(err, EndpointRegistryError::AccumulatorNotFound(_)),
                 "cross-tenant/global lookup must not resolve, got {err:?}"
             );
         }
@@ -1754,7 +1769,7 @@ mod tests {
             .await
             .unwrap_err();
         match err {
-            RegistryError::AmbiguousEndpoint {
+            EndpointRegistryError::AmbiguousEndpoint {
                 name, mut tenants, ..
             } => {
                 assert_eq!(name, "ticks");
@@ -1788,7 +1803,7 @@ mod tests {
         let msg = err.to_string();
         assert!(matches!(
             err,
-            RegistryError::EndpointOwnershipConflict { .. }
+            EndpointRegistryError::EndpointOwnershipConflict { .. }
         ));
         assert!(
             msg.contains("pkg-one") && msg.contains("pkg-two") && msg.contains("acme"),
@@ -1823,7 +1838,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            RegistryError::EndpointOwnershipConflict { .. }
+            EndpointRegistryError::EndpointOwnershipConflict { .. }
         ));
     }
 
@@ -1967,7 +1982,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            RegistryError::TenantRequired {
+            EndpointRegistryError::TenantRequired {
                 kind: "accumulator",
                 ..
             }
@@ -1979,7 +1994,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err,
-            RegistryError::TenantRequired {
+            EndpointRegistryError::TenantRequired {
                 kind: "reactor",
                 ..
             }
@@ -2027,13 +2042,13 @@ mod tests {
         let scope = EndpointScope::from_key_context(&nobody);
         assert!(matches!(
             registry.send_to_accumulator("ticks", scope, vec![1]).await,
-            Err(RegistryError::AccumulatorNotFound(_))
+            Err(EndpointRegistryError::AccumulatorNotFound(_))
         ));
         assert!(matches!(
             registry
                 .send_to_reactor("rx", scope, ManualCommand::ForceFire)
                 .await,
-            Err(RegistryError::ReactorNotFound(_))
+            Err(EndpointRegistryError::ReactorNotFound(_))
         ));
         assert!(registry.get_reactor_handle("rx", scope).await.is_none());
         for rx in receivers.iter_mut() {

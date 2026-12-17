@@ -111,13 +111,13 @@ impl DeliverySink for AccumulatorDeliverySink {
             // Registered, but no channel took the event (each is full or
             // closed). Not delivered: the row stays pending and is tried again,
             // not dropped (CLOACINA-T-1478).
-            Err(super::registry::RegistryError::AccumulatorSendFailed { .. }) => {
+            Err(super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }) => {
                 Ok(DeliveryOutcome::NoRoute)
             }
             // We do not host this accumulator, so we are not the owner. This is
             // the ordinary case on every non-owning replica and is exactly what
             // NoRoute means.
-            Err(super::registry::RegistryError::AccumulatorNotFound(_)) => {
+            Err(super::registry::EndpointRegistryError::AccumulatorNotFound(_)) => {
                 Ok(DeliveryOutcome::NoRoute)
             }
             // Ambiguity is a real misconfiguration (the same accumulator name
@@ -162,7 +162,7 @@ pub async fn inject_event(
     name: &str,
     tenant_id: Option<&str>,
     bytes: Vec<u8>,
-) -> Result<InjectOutcome, super::registry::RegistryError> {
+) -> Result<InjectOutcome, super::registry::EndpointRegistryError> {
     let scope = match tenant_id {
         Some(t) => super::registry::EndpointScope::tenant(t),
         None => super::registry::EndpointScope::untenanted(),
@@ -177,8 +177,8 @@ pub async fn inject_event(
         // Both mean the event has NOT been consumed on this replica, so it
         // must go to the outbox rather than be reported as accepted.
         Err(
-            e @ (super::registry::RegistryError::AccumulatorNotFound(_)
-            | super::registry::RegistryError::AccumulatorSendFailed { .. }),
+            e @ (super::registry::EndpointRegistryError::AccumulatorNotFound(_)
+            | super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }),
         ) => {
             let Some(dal) = dal else {
                 // No outbox: embedded/single-replica. The original error is the
@@ -187,7 +187,7 @@ pub async fn inject_event(
             };
             let full = matches!(
                 e,
-                super::registry::RegistryError::AccumulatorSendFailed { .. }
+                super::registry::EndpointRegistryError::AccumulatorSendFailed { .. }
             );
             let row = crate::models::delivery_outbox::NewDeliveryOutbox {
                 recipient: accumulator_recipient(name),
@@ -196,7 +196,7 @@ pub async fn inject_event(
                 payload: bytes,
             };
             dal.delivery_outbox().enqueue(row).await.map_err(|e| {
-                super::registry::RegistryError::AccumulatorNotFound(format!(
+                super::registry::EndpointRegistryError::AccumulatorNotFound(format!(
                     "{name}: not hosted here and forwarding to the owning replica failed: {e}"
                 ))
             })?;
@@ -322,7 +322,7 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(super::super::registry::RegistryError::AccumulatorSendFailed { .. })
+                Err(super::super::registry::EndpointRegistryError::AccumulatorSendFailed { .. })
             ),
             "got {result:?}"
         );
