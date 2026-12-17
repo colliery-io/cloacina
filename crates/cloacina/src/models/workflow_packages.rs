@@ -60,6 +60,7 @@ impl std::fmt::Display for StorageType {
 
 /// Domain model for workflow package metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct WorkflowPackage {
     pub id: UniversalUuid,
     pub registry_id: UniversalUuid,

@@ -83,6 +83,7 @@ impl AccumulatorHealth {
 }
 
 /// Makes the channel on which an accumulator reports its health.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn health_channel() -> (
     watch::Sender<AccumulatorHealth>,
     watch::Receiver<AccumulatorHealth>,
@@ -433,6 +434,7 @@ impl BoundarySender {
 
     /// Makes a sender with a given first sequence number, to recover after a
     /// restart.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn with_sequence(
         sender: mpsc::Sender<(SourceName, Vec<u8>)>,
         source_name: SourceName,
@@ -479,6 +481,7 @@ impl BoundarySender {
     }
 
     /// The current sequence number: the number of the last send.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn sequence_number(&self) -> u64 {
         self.sequence.load(Ordering::SeqCst)
     }
@@ -1264,6 +1267,7 @@ fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
 ///
 /// At start, it loads the buffer from the store and sends the current list to
 /// the reactor.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
     mut acc: StateAccumulator<T>,
     ctx: AccumulatorContext,

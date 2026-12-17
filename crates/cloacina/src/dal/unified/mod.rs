@@ -375,6 +375,7 @@ impl DAL {
     }
 
     /// Returns a recovery event DAL for recovery operations.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn recovery_event(&self) -> RecoveryEventDAL<'_> {
         RecoveryEventDAL::new(self)
     }

@@ -242,6 +242,7 @@ impl<'a> ApiKeyDAL<'a> {
 
     /// Check if any non-revoked API keys exist.
     #[cfg(feature = "postgres")]
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn has_any_keys(&self) -> Result<bool, ValidationError> {
         crud::has_any_keys(self.dal).await
     }

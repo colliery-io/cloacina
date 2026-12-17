@@ -772,6 +772,7 @@ impl<'a> ScheduleDAL<'a> {
     /// exists, with its `next_run_at` and `last_run_at`. An example is each
     /// reconcile re-load. It does not insert a duplicate. Returns the
     /// resulting schedule.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn upsert_cron(
         &self,
         new_schedule: NewSchedule,

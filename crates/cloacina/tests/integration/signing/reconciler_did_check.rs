@@ -66,7 +66,12 @@ mod postgres_tests {
     #[serial]
     async fn test_find_signature_present_and_absent() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let mut fixture = fixture
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Run the migrations here: the test must not depend on an earlier
+        // test of the same process.
+        fixture.initialize().await;
         let database = fixture.get_database();
         let registry = build_registry(database.clone());
 

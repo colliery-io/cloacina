@@ -242,6 +242,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// of the other pass changes nothing. Without the guard, the task goes back
     /// to Ready, a second dispatch claims it and its body runs again. A task of
     /// a cancelled run stays cancelled (CLOACINA-T-1166).
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn mark_ready(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
@@ -464,6 +465,7 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// This operation is transactional. It writes an execution event only when
     /// the task goes into or out of `Deferred`.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn set_sub_status(
         &self,
         task_id: UniversalUuid,

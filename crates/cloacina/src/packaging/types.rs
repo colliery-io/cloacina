@@ -45,30 +45,14 @@ impl Default for CompileOptions {
 
 /// The parsed structure of `Cargo.toml`.
 #[derive(Debug, Clone, Deserialize)]
-pub struct CargoToml {
-    pub package: Option<CargoPackage>,
-    pub lib: Option<CargoLib>,
-    pub dependencies: Option<toml::Value>,
-}
-
-/// The `[package]` section of `Cargo.toml`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct CargoPackage {
-    pub name: String,
-    pub version: String,
-    pub description: Option<String>,
-    pub authors: Option<Vec<String>>,
-    pub keywords: Option<Vec<String>>,
-    #[serde(rename = "rust-version")]
-    pub rust_version: Option<String>,
+pub(crate) struct CargoToml {
+    pub(crate) lib: Option<CargoLib>,
+    pub(crate) dependencies: Option<toml::Value>,
 }
 
 /// The `[lib]` section of `Cargo.toml`.
 #[derive(Debug, Clone, Deserialize)]
-pub struct CargoLib {
+pub(crate) struct CargoLib {
     #[serde(rename = "crate-type")]
-    pub crate_type: Option<Vec<String>>,
+    pub(crate) crate_type: Option<Vec<String>>,
 }
-
-/// The version of this crate.
-pub const CLOACINA_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -86,6 +86,7 @@ impl GrantSpec {
     /// Build a [`GrantSpec`] from the grant lists, the shape that the macro
     /// lowers to. Generated code calls this function and not the struct
     /// literal. Thus a new field does not break the generated code.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn from_lists(
         http: Vec<String>,
         tcp: Vec<String>,
@@ -138,6 +139,7 @@ impl GrantSpec {
 
 /// A grant that [`translate`] cannot translate. The load fails, closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct GrantError(pub String);
 
 impl std::fmt::Display for GrantError {
@@ -152,6 +154,7 @@ impl std::error::Error for GrantError {}
 /// optional [`EgressPolicy`] (the key for each HTTP request and TCP peer).
 /// Give both to [`fidius_host::PluginHost::load_wasm_configured_with_grants`].
 #[derive(Clone)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct ResolvedGrants {
     /// The fidius capability allow-list. It overrides the
     /// `[wasm].capabilities` of the package manifest. When it is empty, the
@@ -176,6 +179,7 @@ impl ResolvedGrants {
     /// egress policy and no secrets. A constructor that loads with this value
     /// reaches nothing. Each load site that gets no explicit tenant grants uses
     /// it.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn deny_all() -> Self {
         Self {
             capabilities: Vec::new(),
@@ -197,6 +201,7 @@ impl Default for ResolvedGrants {
 /// egress. A grant of the wrong form gives a [`GrantError`]. For example: an
 /// `fs` grant without an `ro:` or `rw:` prefix, an empty env or secret name,
 /// or a `tcp` pattern without a port.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
     let mut capabilities: Vec<String> = Vec::new();
 

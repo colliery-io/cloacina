@@ -62,6 +62,7 @@ pub struct ExecutionEvent {
 
 /// Structure for creating new execution event records (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct NewExecutionEvent {
     /// The workflow execution this event belongs to
     pub workflow_execution_id: UniversalUuid,

@@ -32,6 +32,7 @@ use diesel::prelude::*;
 /// This DAL creates and queries recovery events. A recovery event records a
 /// recovery operation on a task or a workflow execution.
 #[derive(Clone)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct RecoveryEventDAL<'a> {
     dal: &'a DAL,
 }

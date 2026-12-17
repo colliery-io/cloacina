@@ -55,24 +55,27 @@ mod tests {
         assert!(parse_duration_str("5d").is_err());
     }
 
+    /// The parts of `Cargo.toml` that the packaging reads: the crate type
+    /// of `[lib]` and the dependencies.
     #[test]
-    fn test_constants() {
-        assert!(!types::CLOACINA_VERSION.is_empty());
+    fn test_cargo_toml_parsing() {
+        let cargo_toml: types::CargoToml = toml::from_str(
+            r#"
+            [package]
+            name = "test-workflow"
+            version = "1.0.0"
 
-        // Verify version follows semver format
-        let version_parts: Vec<&str> = types::CLOACINA_VERSION.split('.').collect();
-        assert!(
-            version_parts.len() >= 2,
-            "Version should have at least major.minor"
-        );
+            [lib]
+            crate-type = ["cdylib"]
 
-        // Each part should be numeric
-        for part in version_parts.iter().take(2) {
-            assert!(
-                part.parse::<u32>().is_ok(),
-                "Version parts should be numeric: {}",
-                part
-            );
-        }
+            [dependencies]
+            cloacina = "0.1"
+            "#,
+        )
+        .unwrap();
+
+        let crate_types = cargo_toml.lib.unwrap().crate_type.unwrap();
+        assert!(crate_types.contains(&"cdylib".to_string()));
+        assert!(cargo_toml.dependencies.unwrap().get("cloacina").is_some());
     }
 }

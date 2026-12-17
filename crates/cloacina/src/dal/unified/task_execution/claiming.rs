@@ -740,6 +740,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A terminal row can also keep a claim: a crash after the terminal write,
     /// before the release. Such a row must NOT go back to `Ready`. Thus the
     /// query uses a status list, not only the presence of a claim.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn find_stale_claims(
         &self,
         threshold: std::time::Duration,

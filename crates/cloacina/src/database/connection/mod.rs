@@ -225,6 +225,7 @@ pub fn set_strict_search_path(enabled: bool) {
 }
 
 /// Reads the strict search path flag of the process. CLOACINA-T-0582.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn is_strict_search_path() -> bool {
     STRICT_SEARCH_PATH.load(std::sync::atomic::Ordering::Relaxed)
 }

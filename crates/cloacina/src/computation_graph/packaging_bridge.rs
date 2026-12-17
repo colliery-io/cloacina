@@ -238,6 +238,7 @@ pub(crate) use cloacina_workflow_plugin::{
 /// trait v2, or `_ffi` blocks of each macro with empty stubs. Both mean that
 /// "the package declares no reactors". The reconciler then skips the reactor
 /// step for that package.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn call_get_reactor_metadata(
     handle: &fidius_host::PluginHandle,
 ) -> Result<Vec<cloacina_workflow_plugin::ReactorPackageMetadata>, String> {

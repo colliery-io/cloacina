@@ -40,7 +40,7 @@ pub mod validation;
 #[cfg(test)]
 mod tests;
 pub use platform::{SUPPORTED_TARGETS, detect_current_platform};
-pub use types::{CargoToml, CompileOptions};
+pub use types::CompileOptions;
 
 use anyhow::{Result, bail};
 use std::path::PathBuf;

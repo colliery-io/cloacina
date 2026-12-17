@@ -103,6 +103,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Retrieve package metadata from the database.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn get_package_metadata(
         &self,
         package_name: &str,
@@ -155,6 +156,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// List all packages in the registry.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn list_all_packages(&self) -> Result<Vec<WorkflowPackage>, RegistryError> {
         let results: Vec<UnifiedWorkflowPackage> = crate::interact_on_backend!(self.dal, |conn| {
             workflow_packages::table.load::<UnifiedWorkflowPackage>(conn)
@@ -223,6 +225,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// The server dispatches the later tasks of that execution from this row and
     /// its artifacts. A pin of a finished execution does not count. A pin of an
     /// execution that retention removed (CLOACINA-T-1023) does not count.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn delete_package_metadata(
         &self,
         package_name: &str,
@@ -950,6 +953,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// `WorkPacket`, so the agent loads the package the right way (dlopen or
     /// PyO3 import). The active-row filter is that of
     /// `get_active_row_for_package`.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn get_active_dispatch_for_package(
         &self,
         package_name: &str,

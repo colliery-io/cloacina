@@ -203,6 +203,7 @@ impl CronRecoveryService {
     /// Integration tests (and ad-hoc operator scripts) use it to drive the
     /// recovery logic deterministically, without a wait for the background
     /// `check_interval` tick (CLOACINA-T-0914).
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_recover_lost_executions().await
     }
@@ -696,6 +697,7 @@ impl CronRecoveryService {
     /// Returns 0 if it cannot read the row. Callers use this for reports, never
     /// as the cap check. The cap check reads the value inside the same claimed
     /// critical section that increments it.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn get_recovery_attempts(&self, execution_id: UniversalUuid) -> usize {
         match self.dal.schedule_execution().get_by_id(execution_id).await {
             Ok(row) => row.recovery_attempts.max(0) as usize,

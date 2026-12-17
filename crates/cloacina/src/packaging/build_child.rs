@@ -181,6 +181,7 @@ pub struct ChildPolicy {
 impl ChildPolicy {
     /// The caller's own code on the caller's own machine: the child gets the
     /// whole environment, no time limit and no resource limit.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn inherit() -> Self {
         Self {
             confined: false,

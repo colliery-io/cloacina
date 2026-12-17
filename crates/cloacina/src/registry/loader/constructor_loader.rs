@@ -683,6 +683,7 @@ fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
 /// is not a `Task`, or the interface version does not match the contract. The
 /// `fidius-interface-hash` export of fidius also checks the ABI integrity in
 /// `load_wasm_configured_with_grants`.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_task_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -852,6 +853,7 @@ pub fn unpack_provider_archive(
 /// when one is necessary. It also fails when the package is missing, or the
 /// manifest does not read or is not a `Task`. It fails when the interface
 /// version does not match the contract.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_task_constructor_from_package<C: Serialize>(
     archive: impl AsRef<Path>,
     dest: impl AsRef<Path>,
@@ -1056,6 +1058,7 @@ impl Trigger for WasmTriggerConstructor {
 /// and target workflow. The function fails closed when the package is missing
 /// or the manifest does not read. It also fails when the primitive is not a
 /// `Trigger`, or the interface version does not match the trigger contract.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_trigger_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1146,6 +1149,7 @@ pub fn load_trigger_constructor<C: Serialize>(
 /// The binding of a primitive that the caller gives to [`load_constructor`].
 /// The variant must match the `primitive_kind` of the loaded constructor, or
 /// the load fails closed.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub enum ConstructorBinding {
     /// Register the loaded constructor as a [`Task`] in this namespace.
     Task {
@@ -1171,6 +1175,7 @@ pub enum ConstructorBinding {
 /// The function fails closed when the [`ConstructorBinding`] variant does not
 /// match the declared `primitive_kind` of the constructor. It also fails on
 /// any error of the load below it.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_constructor<C: Serialize>(
     runtime: &Runtime,
     search_path: impl AsRef<Path>,
@@ -1258,6 +1263,7 @@ pub trait AccumulatorConstructor: Send + Sync {
 /// [`capture_fire_inputs`](crate::computation_graph::reactor) decode. A
 /// `serde_json::Value` would NOT round-trip, because bincode does not describe
 /// itself. Thus the JSON bytes are the correct shape for the readers after it.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct WasmAccumulatorConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
@@ -1361,6 +1367,7 @@ impl Accumulator for WasmAccumulatorConstructor {
 /// The function fails closed when the package is missing or the manifest does
 /// not read. It also fails when the primitive is not an `Accumulator`, or the
 /// interface version does not match the accumulator contract.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_accumulator_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1662,6 +1669,7 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// That directory is the root that the caller captured when it built the
 /// declaration of the accumulator. It is not the value of the process global
 /// at the time that the spawned stream task runs.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub async fn load_stream_accumulator_source_from_config_in(
     search_path: &Path,
     provider_name: &str,
@@ -1784,6 +1792,7 @@ pub trait ReactorConstructor: Send + Sync {
 ///     `with_evaluator`. Thus the WASM guest IS the fire criteria.
 ///
 /// [`Reactor`]: <crate::computation_graph::reactor::Reactor>
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct WasmReactorConstructor {
     name: String,
     handle: Arc<fidius_host::PluginHandle>,
@@ -1793,6 +1802,7 @@ impl WasmReactorConstructor {
     /// The bridge of the fire decision. It takes `boundaries_json`, which the
     /// caller already serialized, and returns a [`ReactorOutcome`]. It runs the
     /// blocking wasmtime `evaluate` on a `spawn_blocking` thread.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn evaluate(&self, boundaries_json: String) -> Result<ReactorOutcome, LoaderError> {
         let name = self.name.clone();
         let inv_json =
@@ -1879,6 +1889,7 @@ impl ReactorFireDecider for WasmReactorConstructor {
 /// The function fails closed when the package is missing or the manifest does
 /// not read. It also fails when the primitive is not a `Reactor`, or the
 /// interface version does not match the reactor contract.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_reactor_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -2127,6 +2138,7 @@ pub struct ScopedProviderSearch {
 
 impl ScopedProviderSearch {
     /// Install `scope` on this thread until the guard drops.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn enter(scope: ProviderScope) -> Self {
         Self::enter_opt(Some(scope))
     }
@@ -2735,6 +2747,7 @@ pub fn load_constructor_node_pinned(
 /// explicit directory form. Such callers are the reconciler, the computation
 /// graph scheduler and the stream accumulators of providers. They resolve from
 /// spawned tasks that can live longer than any process global of the load.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub fn load_constructor_node_in(
     search_path: &Path,
     node_id: &str,

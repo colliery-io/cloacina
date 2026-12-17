@@ -131,14 +131,3 @@ async fn test_package_inspection_error_handling() {
 
     assert!(result.is_err(), "Should fail with invalid project path");
 }
-
-#[test]
-fn test_packaging_constants_integration() {
-    use cloacina::packaging::types::CLOACINA_VERSION;
-
-    assert!(!CLOACINA_VERSION.is_empty());
-
-    // Verify version format
-    let version_parts: Vec<&str> = CLOACINA_VERSION.split('.').collect();
-    assert!(version_parts.len() >= 2, "Version should be semver format");
-}

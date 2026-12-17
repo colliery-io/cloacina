@@ -243,6 +243,7 @@ impl<'a> AgentPoolScaleDAL<'a> {
     /// Remove the state of every pool of a tenant, after the removal of the
     /// tenant. Idempotent.
     #[cfg(feature = "postgres")]
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<(), ValidationError> {
         use crate::database::schema::postgres::agent_pool_scale as t;
         let tenant = tenant_id.to_string();
