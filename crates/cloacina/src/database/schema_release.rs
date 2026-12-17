@@ -607,4 +607,22 @@ mod tests {
         .await
         .expect("interact");
     }
+
+    /// SQLite: with no release table, a write writes nothing and the status
+    /// has no row and each migration pending.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_write_without_the_table_writes_nothing() {
+        let db = crate::Database::new("sqlite://:memory:", "", 1);
+        let conn = db.get_sqlite_connection().await.expect("connection");
+        conn.interact(|conn| {
+            assert_eq!(sqlite::write(conn, "0.15.0"), Ok(()));
+            assert_eq!(sqlite::read(conn), Ok(None));
+            let status = sqlite::status(conn).expect("status");
+            assert_eq!(status.written_by, None);
+            assert!(status.pending > 40, "{status:?}");
+        })
+        .await
+        .expect("interact");
+    }
 }
