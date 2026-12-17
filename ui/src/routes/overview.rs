@@ -268,10 +268,7 @@ pub fn Overview() -> impl IntoView {
             },
         )
     });
-    let agents = ops_field(|o| {
-        let n = o["fleet"].as_array().map(|a| a.len()).unwrap_or(0);
-        (Some(n > 0), format!("{n} online"))
-    });
+    let agents = ops_field(crate::routes::health::agents_tile);
 
     let tenant_line = move || {
         format!(
