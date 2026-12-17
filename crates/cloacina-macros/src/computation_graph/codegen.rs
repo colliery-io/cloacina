@@ -26,7 +26,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Ident, ItemFn, ItemMod};
 
-use super::graph_ir::{GraphEdge, GraphIR, GraphNode};
+use super::graph_ir::{GraphIR, IrEdge, IrNode};
 use super::parser::TriggerSpec;
 
 /// The path to `serde_json` for the generated code (CLOACINA-T-0805). Thus a
@@ -747,7 +747,7 @@ fn generate_cache_reads(ir: &GraphIR, is_cloacina_crate: bool) -> TokenStream {
 /// Generate the code that runs one node.
 fn generate_node_execution(
     ir: &GraphIR,
-    node: &GraphNode,
+    node: &IrNode,
     functions: &HashMap<String, ItemFn>,
     blocking_nodes: &HashSet<String>,
     generated: &mut HashSet<String>,
@@ -834,11 +834,11 @@ fn generate_node_execution(
         })
     } else if node.edges_out.len() == 1 {
         match &node.edges_out[0] {
-            GraphEdge::Linear { .. } => {
+            IrEdge::Linear { .. } => {
                 // Linear: call node, result available for downstream
                 Ok(call)
             }
-            GraphEdge::Routing { variants } => {
+            IrEdge::Routing { variants } => {
                 // Routing: generate match arms
                 let match_arms = generate_routing_match(
                     ir,
@@ -864,7 +864,7 @@ fn generate_node_execution(
 }
 
 /// Generate the argument list for a node function call.
-fn generate_call_args(_ir: &GraphIR, node: &GraphNode, is_triggerless: bool) -> TokenStream {
+fn generate_call_args(_ir: &GraphIR, node: &IrNode, is_triggerless: bool) -> TokenStream {
     let mut args = Vec::new();
 
     // Trigger-less entry nodes receive the workflow context directly.
@@ -963,7 +963,7 @@ fn generate_routing_use_stmts(
         let has_routing = node
             .edges_out
             .iter()
-            .any(|e| matches!(e, GraphEdge::Routing { .. }));
+            .any(|e| matches!(e, IrEdge::Routing { .. }));
         if !has_routing {
             continue;
         }
@@ -1003,12 +1003,12 @@ pub(super) fn graph_topology_json(ir: &GraphIR) -> String {
         if let Some(node) = ir.nodes.get(name) {
             for edge in &node.edges_out {
                 match edge {
-                    GraphEdge::Linear { target } => edges.push(json!({
+                    IrEdge::Linear { target } => edges.push(json!({
                         "from": node.name,
                         "to": target,
                         "label": Value::Null,
                     })),
-                    GraphEdge::Routing { variants } => {
+                    IrEdge::Routing { variants } => {
                         for v in variants {
                             edges.push(json!({
                                 "from": node.name,
@@ -1031,11 +1031,11 @@ mod topology_tests {
     //! the nodes and edges of the `GraphIR` into the JSON that the API and the
     //! UI draw as a DAG.
     use super::super::graph_ir::GraphRoutingVariant;
-    use super::{GraphEdge, GraphIR, GraphNode, TriggerSpec, graph_topology_json};
+    use super::{GraphIR, IrEdge, IrNode, TriggerSpec, graph_topology_json};
     use std::collections::HashMap;
 
-    fn node(name: &str, inputs: &[&str], edges: Vec<GraphEdge>, terminal: bool) -> GraphNode {
-        GraphNode {
+    fn node(name: &str, inputs: &[&str], edges: Vec<IrEdge>, terminal: bool) -> IrNode {
+        IrNode {
             name: name.to_string(),
             cache_inputs: inputs.iter().map(|s| s.to_string()).collect(),
             edges_out: edges,
@@ -1053,7 +1053,7 @@ mod topology_tests {
             node(
                 "compute",
                 &["alpha"],
-                vec![GraphEdge::Linear {
+                vec![IrEdge::Linear {
                     target: "output".to_string(),
                 }],
                 false,
@@ -1087,7 +1087,7 @@ mod topology_tests {
             node(
                 "decision",
                 &["alpha"],
-                vec![GraphEdge::Routing {
+                vec![IrEdge::Routing {
                     variants: vec![
                         GraphRoutingVariant {
                             variant_name: "Trade".to_string(),

@@ -35,7 +35,7 @@ use crate::{Scheduler, SchedulerConfig};
 use super::DefaultRunner;
 use super::service_manager::{
     CronRecoveryServiceWrapper, RegistryReconcilerService, ServiceManager,
-    StaleClaimSweeperService, TaskSchedulerService, UnifiedSchedulerService,
+    StaleClaimSweeperService, TaskSchedulerService, TriggerSchedulerService,
 };
 
 impl DefaultRunner {
@@ -142,7 +142,7 @@ impl DefaultRunner {
         let unified_scheduler = Arc::new(unified_scheduler);
 
         manager.unified_scheduler = Some(unified_scheduler.clone());
-        manager.register(Box::new(UnifiedSchedulerService::new(
+        manager.register(Box::new(TriggerSchedulerService::new(
             unified_scheduler,
             inner_tx,
             self.create_runner_span("unified_scheduler"),

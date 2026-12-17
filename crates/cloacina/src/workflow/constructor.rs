@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-//! Workflow registry types.
+//! The workflow constructor type.
 //!
 //! CLOACINA-T-0509 removed the process-global workflow registry. Now
 //! [`crate::Runtime`] owns the workflow constructors. The `#[workflow]` macro

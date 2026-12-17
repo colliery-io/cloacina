@@ -34,7 +34,7 @@ use crate::{
 
 /// The graph scheduler and the handles that the computation graph layer
 /// shares with the rest of the server.
-pub(crate) struct Reactive {
+pub(crate) struct GraphLayer {
     /// The registry of graph endpoints. Each endpoint has a tenant.
     pub(crate) endpoint_registry: EndpointRegistry,
     /// The DAL of the global tables, on the admin pool.
@@ -57,7 +57,7 @@ pub(crate) async fn build_graph_scheduler(
     config: &ServerRunConfig,
     admin_database: &Database,
     public_database: &Database,
-) -> Result<Reactive> {
+) -> Result<GraphLayer> {
     // CLOACINA-T-1053: the server's registry requires a tenant on every
     // graph endpoint. The reconciler of each runner stamps its tenant
     // (`public` for the admin runner), so no graph loads with the allow-all
@@ -147,7 +147,7 @@ pub(crate) async fn build_graph_scheduler(
     }
 
     let graph_scheduler = Arc::new(graph_scheduler_inner);
-    Ok(Reactive {
+    Ok(GraphLayer {
         endpoint_registry,
         unified_dal,
         tenant_database_cache,
@@ -171,7 +171,7 @@ pub(crate) struct Substrate {
 
 /// Starts the delivery relay, its Postgres `LISTEN` task, and the delivery
 /// sweeper.
-pub(crate) fn start_substrate(config: &ServerRunConfig, reactive: &Reactive) -> Substrate {
+pub(crate) fn start_substrate(config: &ServerRunConfig, graphs: &GraphLayer) -> Substrate {
     // Substrate startup (COLLIERY-I-0114, tasks CLOACINA-T-0626/T-0627): construct the
     // WS delivery sink and the per-replica DeliveryRelay; spawn the relay's
     // event-driven drain loop and (on Postgres) the LISTEN task that forwards
@@ -186,7 +186,7 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, reactive: &Reactive) -> 
     // to know about the other.
     let accumulator_sink = Arc::new(
         cloacina::computation_graph::reactor_routing::AccumulatorDeliverySink::new(
-            reactive.endpoint_registry.clone(),
+            graphs.endpoint_registry.clone(),
         ),
     );
     let composite_sink = Arc::new(cloacina::delivery::CompositeDeliverySink::new(vec![
@@ -194,7 +194,7 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, reactive: &Reactive) -> 
         accumulator_sink,
     ]));
     let delivery_relay =
-        cloacina::delivery::DeliveryRelay::new(reactive.unified_dal.clone(), composite_sink);
+        cloacina::delivery::DeliveryRelay::new(graphs.unified_dal.clone(), composite_sink);
     let delivery_wake = delivery_relay.wake_handle();
     let (substrate_shutdown_tx, substrate_shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(delivery_relay.run(substrate_shutdown_rx.clone()));
@@ -208,10 +208,8 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, reactive: &Reactive) -> 
     // Safety-net sweeper (CLOACINA-T-0628): periodic backstop for missed NOTIFYs,
     // disconnects, and replica crashes between commit and ack. Default
     // 30s/60s cadence/threshold; backend-agnostic.
-    let delivery_sweeper = cloacina::delivery::DeliverySweeper::new(
-        reactive.unified_dal.clone(),
-        delivery_wake.clone(),
-    );
+    let delivery_sweeper =
+        cloacina::delivery::DeliverySweeper::new(graphs.unified_dal.clone(), delivery_wake.clone());
     tokio::spawn(delivery_sweeper.run(substrate_shutdown_rx.clone()));
     Substrate {
         delivery_sink,
@@ -223,7 +221,7 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, reactive: &Reactive) -> 
 
 /// Starts the reactor-ownership watchdog when the graph scheduler has
 /// ownership coordination. The watchdog stops when the substrate shuts down.
-pub(crate) fn spawn_ownership_watchdog(reactive: &Reactive, substrate: &Substrate) {
+pub(crate) fn spawn_ownership_watchdog(graphs: &GraphLayer, substrate: &Substrate) {
     // CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 1: reactor-ownership watchdog.
     //
     // Advisory locks auto-release when a replica DIES, which handles failover.
@@ -238,8 +236,8 @@ pub(crate) fn spawn_ownership_watchdog(reactive: &Reactive, substrate: &Substrat
     // double-processing, long enough that an ordinary blip does not stop
     // healthy reactors — a reactive workload that flaps on every transient
     // error is worse than one that takes ~15s to notice a real partition.
-    if reactive.graph_scheduler.has_ownership_coordination() {
-        let scheduler_for_watchdog = reactive.graph_scheduler.clone();
+    if graphs.graph_scheduler.has_ownership_coordination() {
+        let scheduler_for_watchdog = graphs.graph_scheduler.clone();
         let mut watchdog_shutdown = substrate.shutdown_rx.clone();
         tokio::spawn(async move {
             use cloacina::computation_graph::reactor_ownership::OwnershipWatchdog;

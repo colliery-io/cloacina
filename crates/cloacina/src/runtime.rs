@@ -87,7 +87,7 @@ use crate::computation_graph::triggerless::TriggerlessGraphRegistration;
 use crate::task::{Task, TaskNamespace};
 use crate::tenant_scope::{TenantKey, TenantOwner, TenantScope, resolve_tenant_key, visible_keys};
 use crate::trigger::Trigger;
-use crate::workflow::Workflow;
+use crate::workflow::{Workflow, WorkflowConstructor};
 use cloacina_computation_graph::{
     ComputationGraphConstructor, ComputationGraphRegistration, ReactorConstructor,
     ReactorRegistration,
@@ -101,9 +101,6 @@ pub(crate) type TriggerlessGraphConstructor =
 /// can release the registry before it calls the constructor: see "Lock order"
 /// in the module docs.
 pub(crate) type TaskConstructorFn = Arc<dyn Fn() -> Arc<dyn Task> + Send + Sync>;
-
-/// Type alias for workflow constructor functions.
-pub(crate) type WorkflowConstructorFn = Box<dyn Fn() -> Workflow + Send + Sync>;
 
 /// Type alias for trigger constructor functions.
 pub(crate) type TriggerConstructorFn = Box<dyn Fn() -> Arc<dyn Trigger> + Send + Sync>;
@@ -330,7 +327,7 @@ struct RuntimeInner {
     /// reconciler sets it for the tasks of a package that it loads. A task that
     /// registers any other way (macros, embedded use) has none.
     task_versions: RwLock<HashMap<TaskNamespace, LoadedTaskVersion>>,
-    workflows: ScopedRegistry<WorkflowConstructorFn>,
+    workflows: ScopedRegistry<WorkflowConstructor>,
     triggers: ScopedRegistry<TriggerConstructorFn>,
     computation_graphs: ScopedRegistry<ComputationGraphConstructor>,
     triggerless_graphs: ScopedRegistry<TriggerlessGraphConstructor>,

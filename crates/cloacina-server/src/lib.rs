@@ -674,21 +674,21 @@ pub async fn run(config: ServerRunConfig) -> Result<()> {
     let public =
         boot::database::start_public_runner(&config, runner_config, &admin_database).await?;
 
-    let reactive =
-        boot::reactive::build_graph_scheduler(&config, &admin_database, &public.database).await?;
-    let substrate = boot::reactive::start_substrate(&config, &reactive);
-    boot::reactive::spawn_ownership_watchdog(&reactive, &substrate);
+    let graphs =
+        boot::graphs::build_graph_scheduler(&config, &admin_database, &public.database).await?;
+    let substrate = boot::graphs::start_substrate(&config, &graphs);
+    boot::graphs::spawn_ownership_watchdog(&graphs, &substrate);
     // Wire graph scheduler into the runner so the reconciler can route CG packages
     public
         .runner
-        .set_graph_scheduler(reactive.graph_scheduler.clone())
+        .set_graph_scheduler(graphs.graph_scheduler.clone())
         .await;
-    let roster = boot::fleet::start_roster(&config, &plan, &admin_database, &reactive, &substrate);
+    let roster = boot::fleet::start_roster(&config, &plan, &admin_database, &graphs, &substrate);
     let core = boot::Core {
         plan,
         metrics_handle,
         admin_database,
-        reactive,
+        graphs,
         substrate,
         roster,
     };

@@ -69,15 +69,15 @@
 //! `inventory`.
 
 mod builder;
+mod constructor;
 mod graph;
 mod metadata;
-mod registry;
 
 // Re-export public types
 pub use builder::WorkflowBuilder;
+pub use constructor::WorkflowConstructor;
 pub use graph::DependencyGraph;
 pub use metadata::WorkflowMetadata;
-pub use registry::WorkflowConstructor;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
