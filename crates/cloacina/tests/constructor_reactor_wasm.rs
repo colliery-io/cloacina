@@ -15,7 +15,7 @@
  */
 
 //! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = reactor)]`-AUTHORED WASM
-//! reactor constructor drives a [`Reactor`]'s firing decision.
+//! reactor constructor drives a [`ReactorRuntime`]'s firing decision.
 //!
 //! Proves:
 //!   1. build the macro fixture to a wasm32-wasip2 component + materialize its
@@ -23,7 +23,7 @@
 //!   2. load through the cloacina `constructors-wasm` loader → `WasmReactorConstructor`;
 //!   3. the bridge: `WasmReactorConstructor::evaluate(boundaries_json)` returns
 //!      the config-bound fire/hold decision across the sandbox;
-//!   4. the scheduler seam: a live `Reactor::with_evaluator(<loaded>)` consults the
+//!   4. the scheduler seam: a live `ReactorRuntime::with_evaluator(<loaded>)` consults the
 //!      WASM guest for its firing decision and fires the graph only when the guest
 //!      says so.
 //!
@@ -40,7 +40,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ManualCommand, ReactionCriteria, Reactor, ReactorFireDecider,
+    CompiledGraphFn, InputStrategy, ManualCommand, ReactionCriteria, ReactorFireDecider,
+    ReactorRuntime,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::registry::loader::constructor_loader::load_reactor_constructor;
@@ -204,7 +205,7 @@ async fn reactor_with_wasm_evaluator_fires_when_guest_says_so() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph,
         ReactionCriteria::WhenAny, // ignored — the evaluator replaces the criteria.
         InputStrategy::Latest,
@@ -271,7 +272,7 @@ fn sequential_wasm_reactor(
     acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
     manual_rx: mpsc::Receiver<ManualCommand>,
     shutdown_rx: watch::Receiver<bool>,
-) -> (Reactor, Arc<AtomicU32>) {
+) -> (ReactorRuntime, Arc<AtomicU32>) {
     let evaluator = load_reactor_constructor(
         root,
         "reactor-constructor-pkg",
@@ -289,7 +290,7 @@ fn sequential_wasm_reactor(
             GraphResult::completed(vec![])
         })
     });
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph,
         ReactionCriteria::WhenAny, // not read: the evaluator decides.
         InputStrategy::Sequential,

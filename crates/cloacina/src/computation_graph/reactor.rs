@@ -493,7 +493,7 @@ impl ReactorStats {
 /// The handle of a running reactor. It gives the shared state of the reactor
 /// to the WebSocket handlers.
 ///
-/// `Reactor::handle()` gives it, before the call of `run()`.
+/// `ReactorRuntime::handle()` gives it, before the call of `run()`.
 #[derive(Clone)]
 pub struct ReactorHandle {
     /// The shared cache. The WebSocket handlers read it for GetState.
@@ -537,9 +537,9 @@ impl ReactorHandle {
     }
 }
 
-/// A hook that decides when a [`Reactor`] fires.
+/// A hook that decides when a [`ReactorRuntime`] fires.
 ///
-/// Give it to a reactor with [`with_evaluator`](Reactor::with_evaluator).
+/// Give it to a reactor with [`with_evaluator`](ReactorRuntime::with_evaluator).
 /// The executor then asks this decider on each boundary, INSTEAD of the
 /// `WhenAny` or `WhenAll` criteria over the dirty flags. So an external
 /// evaluator decides if the graph fires. An example is the sync `evaluate` of
@@ -560,7 +560,7 @@ pub trait ReactorFireDecider: Send + Sync {
 pub use cloacina_computation_graph::CompiledGraphFn;
 
 /// A reactor: the trigger that takes the boundaries of its accumulators and
-/// fires a computation graph. At start, [`Reactor::run`] restores the cache,
+/// fires a computation graph. At start, [`ReactorRuntime::run`] restores the cache,
 /// the dirty flags and the `sequential` queue from its state store, when it
 /// has one.
 /// With the health receivers of its accumulators, it waits until each one is
@@ -576,9 +576,9 @@ pub use cloacina_computation_graph::CompiledGraphFn;
 /// barrier, the reactor stores its state. Its [`ReactorHandle`] shares the
 /// cache, the pause flag and the fire counters.
 ///
-/// The doc of [`Reactor::run`] gives the steps of a run, its invariants, its
+/// The doc of [`ReactorRuntime::run`] gives the steps of a run, its invariants, its
 /// errors and its locking.
-pub struct Reactor {
+pub struct ReactorRuntime {
     /// The compiled graph function that a fire calls.
     graph: CompiledGraphFn,
     /// The reaction criteria.
@@ -636,7 +636,7 @@ pub struct Reactor {
     queue_max_bytes: u64,
 }
 
-impl Reactor {
+impl ReactorRuntime {
     pub fn new(
         graph: CompiledGraphFn,
         criteria: ReactionCriteria,
@@ -1098,7 +1098,7 @@ impl Reactor {
     }
 }
 
-/// What [`Reactor::restore_state`] read from the store.
+/// What [`ReactorRuntime::restore_state`] read from the store.
 #[derive(Default)]
 struct RestoredState {
     /// Whether the restored cache has a value.
@@ -1877,7 +1877,7 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -1921,7 +1921,7 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -1961,7 +1961,7 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -2003,7 +2003,7 @@ mod tests {
         acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
         shutdown_rx: watch::Receiver<bool>,
-    ) -> (Reactor, SeenRuns) {
+    ) -> (ReactorRuntime, SeenRuns) {
         let runs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let runs_inner = runs.clone();
         let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
@@ -2015,7 +2015,7 @@ mod tests {
                 GraphResult::completed(vec![])
             })
         });
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAll,
             InputStrategy::Sequential,
@@ -2120,7 +2120,7 @@ mod tests {
                 GraphResult::completed(vec![])
             })
         });
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Sequential,
@@ -2180,7 +2180,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (graph, runs) = gated_graph(gate.clone());
         // Each value is 4 bytes: the queue holds two.
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Sequential,
@@ -2239,7 +2239,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (graph, runs) = gated_graph(gate.clone());
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
             ReactionCriteria::WhenAny,
             InputStrategy::Sequential,
@@ -2286,7 +2286,7 @@ mod tests {
                     GraphResult::completed(vec![])
                 })
             });
-            let reactor = Reactor::new(
+            let reactor = ReactorRuntime::new(
                 graph,
                 ReactionCriteria::WhenAny,
                 InputStrategy::Latest,
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(stats.recent_fires(10).len(), 3);
     }
 
-    // CLOACINA-T-1441: the tests below fix the behaviour of `Reactor::run`
+    // CLOACINA-T-1441: the tests below fix the behaviour of `ReactorRuntime::run`
     // before its split into steps.
 
     const WAIT: std::time::Duration = std::time::Duration::from_millis(150);
@@ -2460,11 +2460,12 @@ mod tests {
         graph: CompiledGraphFn,
         criteria: ReactionCriteria,
         strategy: InputStrategy,
-    ) -> (Reactor, Rig) {
+    ) -> (ReactorRuntime, Rig) {
         let (acc_tx, acc_rx) = mpsc::channel(10);
         let (manual_tx, manual_rx) = mpsc::channel(10);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let reactor = Reactor::new(graph, criteria, strategy, acc_rx, manual_rx, shutdown_rx);
+        let reactor =
+            ReactorRuntime::new(graph, criteria, strategy, acc_rx, manual_rx, shutdown_rx);
         (
             reactor,
             Rig {

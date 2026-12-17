@@ -77,7 +77,7 @@
 //!     `accumulator_runtime` drives it. `Accumulator::process` is SYNC, so the
 //!     bridge calls the blocking wasmtime `ingest` directly (no `spawn_blocking`).
 //!   * REACTOR: the [`ReactorFireDecider`] seam of
-//!     [`Reactor`](crate::computation_graph::reactor::Reactor)
+//!     [`ReactorRuntime`](crate::computation_graph::reactor::ReactorRuntime)
 //!     (`with_evaluator`) makes the fire decision of the reactor pluggable.
 //!     [`WasmReactorConstructor`] implements it. It runs the blocking
 //!     `evaluate` on a `spawn_blocking` thread. The computation graph
@@ -1751,10 +1751,10 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // REACTOR primitive (CLOACINA-T-0828)
 // ===========================================================================
 //
-// A reactor is NOT a callable in the runtime: the `Reactor` is a concrete struct
+// A reactor is NOT a callable in the runtime: the `ReactorRuntime` is a concrete struct
 // whose firing decision is hardcoded (`WhenAny`/`WhenAll` over `DirtyFlags`) in
 // its executor loop. To let a WASM `evaluate` make that decision, CLOACINA-T-0828 added a
-// pluggable [`ReactorFireDecider`] seam to `Reactor` (`with_evaluator`): when a
+// pluggable [`ReactorFireDecider`] seam to `ReactorRuntime` (`with_evaluator`): when a
 // decider is present the executor consults IT instead of the dirty-flag criteria.
 // `WasmReactorConstructor` implements that seam, bridging the firing decision to
 // the sync WASM `evaluate`.
@@ -1767,7 +1767,7 @@ pub async fn load_stream_accumulator_source_from_config_in(
 // SCHEDULER's package-load path. `ReactorDeclaration` carries an optional
 // `ReactorConstructorRef` (from/constructor/config); `scheduler.rs::load_reactor`
 // resolves it via [`load_reactor_constructor_node_pinned_in`] (below) and installs the
-// loaded `WasmReactorConstructor` on the live `Reactor` via `with_evaluator`. The
+// loaded `WasmReactorConstructor` on the live `ReactorRuntime` via `with_evaluator`. The
 // `#[reactor(from = .., constructor = .., config = { .. })]` authoring form
 // populates the ref (carried on `ReactorRegistration`), and the resolved decider
 // is reused across reactor restarts. Threading the ref through the FFI
@@ -1790,10 +1790,10 @@ pub trait ReactorConstructor: Send + Sync {
 ///   * [`WasmReactorConstructor::evaluate`]: a direct call of the bridge with
 ///     boundaries JSON that the caller serialized. Tests and the
 ///     [`ReactorFireDecider`] impl call it.
-///   * The [`ReactorFireDecider`] impl: a live [`Reactor`] asks it through
+///   * The [`ReactorFireDecider`] impl: a live [`ReactorRuntime`] asks it through
 ///     `with_evaluator`. Thus the WASM guest IS the fire criteria.
 ///
-/// [`Reactor`]: <crate::computation_graph::reactor::Reactor>
+/// [`ReactorRuntime`]: <crate::computation_graph::reactor::ReactorRuntime>
 #[doc(hidden)] // Not API: only the integration tests use it.
 pub struct WasmReactorConstructor {
     name: String,
@@ -1883,7 +1883,7 @@ impl ReactorFireDecider for WasmReactorConstructor {
 /// fire decision.
 ///
 /// Give the returned [`WasmReactorConstructor`] to
-/// [`Reactor::with_evaluator`](crate::computation_graph::reactor::Reactor::with_evaluator)
+/// [`ReactorRuntime::with_evaluator`](crate::computation_graph::reactor::ReactorRuntime::with_evaluator)
 /// as an `Arc<dyn ReactorFireDecider>`. The running reactor then asks the
 /// `evaluate` of the WASM guest for its fire decision. `config` binds the WASM
 /// configuration of the constructor instance once at load.
@@ -2870,7 +2870,7 @@ pub(crate) fn load_constructor_node_pinned_in(
 // the CG SCHEDULER's firing engine. So a packaged reactor constructor is consumed
 // differently from the `constructor!(...)` node form: instead of producing an
 // `Arc<dyn Task>` for the workflow DAG, it produces an `Arc<dyn ReactorFireDecider>`
-// that the scheduler installs on the live `Reactor` via `with_evaluator`.
+// that the scheduler installs on the live `ReactorRuntime` via `with_evaluator`.
 //
 // This is the runtime half of the `#[reactor(from = .., constructor = .., config =
 // { .. })]` authoring form: the CG scheduler (`load_reactor`) calls this to resolve
@@ -2889,7 +2889,7 @@ pub(crate) fn load_constructor_node_pinned_in(
 /// (`bind_config_by_name`), in the declaration order of the guest. Then it
 /// loads the member with [`load_reactor_constructor`], which binds the ordered
 /// config once. It returns an `Arc<dyn ReactorFireDecider>` for
-/// [`Reactor::with_evaluator`](crate::computation_graph::reactor::Reactor::with_evaluator).
+/// [`ReactorRuntime::with_evaluator`](crate::computation_graph::reactor::ReactorRuntime::with_evaluator).
 ///
 /// `config` holds the `config = { … }` entries of the author as
 /// `(name, value)` pairs in the WRITTEN order. The order and the conversion

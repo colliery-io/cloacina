@@ -27,7 +27,7 @@
 //! - `accumulator_runtime()` — spawning the 3-task merge channel model
 //! - `shutdown_signal()` for graceful shutdown
 //! - Channel plumbing: socket, boundary, manual, shutdown
-//! - `Reactor` with `WhenAny` + `Latest`
+//! - `ReactorRuntime` with `WhenAny` + `Latest`
 //! - Pushing serialized events and watching the graph fire
 
 use std::sync::Arc;
@@ -38,7 +38,7 @@ use cloacina::computation_graph::accumulator::{
     shutdown_signal,
 };
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
+    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorRuntime,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName, serialize};
 use serde::{Deserialize, Serialize};
@@ -206,7 +206,7 @@ async fn main() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAny,
         InputStrategy::Latest,

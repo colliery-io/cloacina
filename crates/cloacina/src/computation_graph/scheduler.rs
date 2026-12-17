@@ -30,8 +30,8 @@ use tracing::{error, info, warn};
 
 use super::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
 use super::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor, ReactorFireDecider, ReactorHandle,
-    reactor_health_channel,
+    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorFireDecider, ReactorHandle,
+    ReactorRuntime, reactor_health_channel,
 };
 use super::registry::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
 use super::types::{GraphResult, InputCache, SourceName};
@@ -154,7 +154,7 @@ pub struct ReactorDeclaration {
     /// each fire of the reactor.
     /// [`load_reactor`](ComputationGraphScheduler::load_reactor) resolves it on
     /// the provider search path, and sets it with
-    /// [`Reactor::with_evaluator`], in place of `criteria`. `None` (the default)
+    /// [`ReactorRuntime::with_evaluator`], in place of `criteria`. `None` (the default)
     /// is the native reactor, with criteria over the dirty flags.
     pub constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
 }
@@ -277,7 +277,7 @@ fn dummy_graph_fn() -> CompiledGraphFn {
 /// through the provider seam. It resolves `from` on the provider search path,
 /// binds `config` BY NAME, and checks the resolved `constructor` name. It
 /// gives the result as an `Arc<dyn ReactorFireDecider>` for
-/// [`Reactor::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
+/// [`ReactorRuntime::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
 /// loads and configures the wasmtime component), so it runs on
 /// `spawn_blocking`.
 ///
@@ -350,7 +350,7 @@ async fn resolve_reactor_evaluator(
 /// that name the same reactor share one instance, also across packages.
 type ReactorSubscribers = Arc<RwLock<HashMap<String, CompiledGraphFn>>>;
 
-/// Builds the dispatcher [`CompiledGraphFn`] that [`Reactor::new`] gets.
+/// Builds the dispatcher [`CompiledGraphFn`] that [`ReactorRuntime::new`] gets.
 ///
 /// On a fire, it reads the current subscriber map and runs all subscribers
 /// at the same time, with `futures::future::join_all`. A slow subscriber does
@@ -907,7 +907,7 @@ impl ComputationGraphScheduler {
         register_aliases: Vec<String>,
         // CLOACINA-T-0830: optional packaged reactor-constructor reference. When
         // `Some(..)`, the named WASM constructor's `evaluate` becomes the
-        // reactor's firing decider (via `Reactor::with_evaluator`), replacing
+        // reactor's firing decider (via `ReactorRuntime::with_evaluator`), replacing
         // the `criteria`. Resolved once here and reused across restarts.
         constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
     ) -> Result<(), String> {
@@ -1266,7 +1266,7 @@ impl ComputationGraphScheduler {
         let subscribers: ReactorSubscribers = Arc::new(RwLock::new(HashMap::new()));
         let dispatcher = make_subscriber_dispatcher(reactor_name.clone(), subscribers.clone());
 
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             dispatcher,
             criteria,
             strategy.clone(),
@@ -2587,7 +2587,7 @@ impl ComputationGraphScheduler {
         // bound mid-life don't get dropped when the reactor restarts.
         let restart_dispatcher =
             make_subscriber_dispatcher(reactor_name.to_string(), running.subscribers.clone());
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             restart_dispatcher,
             running.declaration.reactor.criteria,
             running.declaration.reactor.strategy.clone(),

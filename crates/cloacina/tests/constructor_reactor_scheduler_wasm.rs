@@ -16,7 +16,7 @@
 
 //! CLOACINA-T-0830 — end-to-end: a reactor authored as a WASM **constructor** fires
 //! via the CG SCHEDULER's package-load path, not just via a direct
-//! `Reactor::with_evaluator(...)` harness (that direct seam is proven in
+//! `ReactorRuntime::with_evaluator(...)` harness (that direct seam is proven in
 //! `constructor_reactor_wasm.rs`).
 //!
 //! Proves the gap CLOACINA-T-0830 closed:

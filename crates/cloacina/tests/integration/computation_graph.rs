@@ -210,7 +210,7 @@ use cloacina::computation_graph::accumulator::{
     shutdown_signal,
 };
 use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
+    CompiledGraphFn, InputStrategy, ReactionCriteria, ReactorRuntime,
 };
 use std::sync::Arc;
 
@@ -275,7 +275,7 @@ async fn test_end_to_end_accumulator_reactor_graph() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAny,
         InputStrategy::Latest,
@@ -577,7 +577,7 @@ async fn test_polling_accumulator_to_reactor() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAny,
         InputStrategy::Latest,
@@ -678,7 +678,7 @@ async fn test_batch_accumulator_to_reactor() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAny,
         InputStrategy::Latest,
@@ -811,7 +811,7 @@ async fn test_when_all_waits_for_both_sources() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAll,
         InputStrategy::Latest,
@@ -924,7 +924,7 @@ async fn test_sequential_input_strategy() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
         ReactionCriteria::WhenAny,
         InputStrategy::Sequential,
@@ -1274,7 +1274,7 @@ mod resilience_tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph_fn.clone(),
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -1336,7 +1336,7 @@ mod resilience_tests {
             })
         });
 
-        let reactor2 = Reactor::new(
+        let reactor2 = ReactorRuntime::new(
             graph_fn2,
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -1397,7 +1397,7 @@ mod resilience_tests {
         let (alpha_health_tx, alpha_health_rx) = health_channel();
         let (beta_health_tx, beta_health_rx) = health_channel();
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph_fn,
             ReactionCriteria::WhenAny,
             InputStrategy::Latest,
@@ -2156,7 +2156,7 @@ mod resilience_tests {
     }
 
     /// CLOACINA-T-0915 finding 2: a sequential queue persisted before a crash
-    /// mid-drain must come back on a fresh `Reactor::run` and drain ahead of
+    /// mid-drain must come back on a fresh `ReactorRuntime::run` and drain ahead of
     /// new boundaries, in order.
     #[tokio::test]
     async fn test_reactor_restart_restores_sequential_queue() {
@@ -2206,7 +2206,7 @@ mod resilience_tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph_fn,
             ReactionCriteria::WhenAny,
             InputStrategy::Sequential,
@@ -2243,7 +2243,7 @@ mod resilience_tests {
     }
 
     /// CLOACINA-T-0915 finding 2 (dirty flags): persisted dirty flags must
-    /// overlay the expected-source seed on a fresh `Reactor::run`, so a
+    /// overlay the expected-source seed on a fresh `ReactorRuntime::run`, so a
     /// WhenAll graph that had seen `alpha` before the crash fires when only
     /// `beta` arrives in the new life. A stale flag for a source that is no
     /// longer expected must be dropped (it would otherwise wedge `all_set()`
@@ -2293,7 +2293,7 @@ mod resilience_tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph_fn,
             ReactionCriteria::WhenAll,
             InputStrategy::Latest,
