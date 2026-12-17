@@ -75,7 +75,7 @@ The page of a workflow has three tabs: its current execution, an operational his
 <img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
 
 The page of an execution shows the task graph in status colors, the task table, a timeline and the live **Event log**. A skipped task is on a branch that the execution did not take.
-The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution with no recorded origin, it links each trigger of the workflow.
+The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution that a trigger or a cron schedule started, it links that trigger. It shows a dash when the server names neither.
 
 <img src="../../../images/web-ui/05-execution-detail.png" alt="Execution detail — status-colored DAG, tasks, timeline, event log" />
 

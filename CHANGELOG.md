@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An execution names the trigger that started it** (CLOACINA-T-1568).
+  `GET /v1/tenants/{tenant_id}/executions/{exec_id}` has two new fields.
+  `trigger` is the schedule that started the execution (`id`,
+  `schedule_type`, `workflow_name`, `cron_expression`, `trigger_name`), or
+  `null` for a manual execution, for an execution that no schedule started,
+  and after a delete of the schedule. `trigger_origin` is `"manual"` or
+  `null`, as in a row of the executions list. The Started by field of the
+  execution page in the web UI links that one trigger. It no longer lists
+  each trigger of the workflow.
 - **Hyper theme in the web UI** (CLOACINA-T-1536). The theme toggle and the
   Settings page offer Aurora's hyper theme (neon on dark), next to light,
   dark and system.

@@ -74,9 +74,9 @@ pub use error::ErrorBody;
 pub use executions::{
     CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionContextResponse,
     ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionPackage, ExecutionSummary,
-    ExecutionTasksResponse, ListExecutionsQuery, StoredContext, TaskAttemptErrorDetail,
-    TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail, TaskOutputQuery,
-    TaskOutputResponse, TaskWaitReason,
+    ExecutionTasksResponse, ExecutionTrigger, ListExecutionsQuery, StoredContext,
+    TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail,
+    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,
