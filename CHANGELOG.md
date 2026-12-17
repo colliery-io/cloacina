@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deprovision. `/operations` and `/fleet` redirect to it. A tenant with no
   agents shows as a neutral state on a server that runs tasks in its own
   process, and as a fault on a server that does not.
+- **Links, URL state and page titles in the web UI** (CLOACINA-T-1538). A
+  row of the Executions, Workflows and Triggers lists is a link, so the
+  browser can open it in a new tab. The execution page links its workflow and
+  has a Started by field. Trigger rows and the trigger page link the
+  workflow. The Running and Failed tiles of the Overview open Executions with
+  that filter. The workflow and graph pages keep the selected tab in the URL
+  (`?tab=`), and their docs are in a Docs tab. The browser title names the
+  page or the item.
 - **One Access page in the web UI** (CLOACINA-T-1541). API keys, Secrets and
   Accounts are the tabs of one page, `/access`, and the sidebar has one
   Access link. The tab is in the URL (`/access?tab=secrets`,

@@ -3,7 +3,7 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 
 // Wiring from `angreal test ui-e2e` (which stands up its own stack and sets
 // these). The defaults let a developer also point the specs at any running
@@ -27,10 +27,12 @@ const STORAGE_KEY = "cloacina.connection";
  * Pre-seed the SPA's connection into sessionStorage so authenticated specs
  * skip the connect form. AuthContext restores from this key on load without
  * re-validating, so this lands the app authenticated. addInitScript re-runs
- * on every navigation, so it survives reloads within the context.
+ * on every navigation, so it survives reloads within the context. Given a
+ * browser context, it seeds each page of the context: a tab that a test
+ * opens from a link has its own sessionStorage.
  */
-export async function seedConnection(page: Page): Promise<void> {
-  await page.addInitScript(
+export async function seedConnection(target: Page | BrowserContext): Promise<void> {
+  await target.addInitScript(
     ([key, value]) => {
       window.sessionStorage.setItem(key, value);
     },

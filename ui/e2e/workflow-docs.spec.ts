@@ -12,7 +12,7 @@ import { DOCS_PY_PACKAGE, DOCS_RUST_PACKAGE, uploadOnce, waitBuilt } from "./doc
  * and a Python package with docs (`examples/fixtures/docs-rust`,
  * `demo-py-workflow`); this spec uploads them through the UI (unless the
  * graph docs spec already did), waits for the build, and checks the Docs
- * section and the task doc panel.
+ * tab (`?tab=docs`, CLOACINA-T-1538) and the task doc panel.
  */
 
 /** Open the task doc panel of `task` from the task graph. */
@@ -46,7 +46,7 @@ test.describe("workflow docs", () => {
     await waitBuilt(page, "demo-py-workflow");
 
     // Rust: the `///` doc of the #[workflow] item, with its Mermaid diagram.
-    await page.goto("/workflows/docs-rust");
+    await page.goto("/workflows/docs-rust?tab=docs");
     const docs = page.getByTestId("workflow-docs");
     await expect(docs.locator(".app-markdown h1")).toHaveText("Docs workflow");
     await expect(docs).toContainText("Extracts a batch, then loads it.");
@@ -72,7 +72,7 @@ test.describe("workflow docs", () => {
     await closePanel(page);
 
     // Python: the module docstring of the entry module.
-    await page.goto("/workflows/demo-py-workflow");
+    await page.goto("/workflows/demo-py-workflow?tab=docs");
     const pyDocs = page.getByTestId("workflow-docs");
     await expect(pyDocs).toContainText("A branching Python workflow");
     const pyDiagram = pyDocs.locator(".app-mermaid");
@@ -101,6 +101,7 @@ test.describe("workflow docs", () => {
   test("a workflow with no doc says No docs", async ({ page }) => {
     // The seeded demo-slow-rust has no doc on its #[workflow] item.
     await page.goto("/workflows/demo-slow-rust");
+    await page.getByRole("tab", { name: "Docs" }).click();
     const docs = page.getByTestId("workflow-docs");
     await expect(docs).toContainText("No docs");
     await expect(docs.locator(".app-markdown")).toHaveCount(0);

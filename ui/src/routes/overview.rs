@@ -295,9 +295,14 @@ pub fn Overview() -> impl IntoView {
             // Metrics
             <div class="app-grid-4">
                 <StatTile label="Workflows" value=count(wf_count) sub="registered".to_string() />
-                <StatTile label="Running" value=count(running_count) color=token::ICE sub="in flight".to_string() />
+                // Running and Failed open Executions with that filter.
+                <a class="app-tilelink" href="/executions?status=Running">
+                    <StatTile label="Running" value=count(running_count) color=token::ICE sub="in flight".to_string() />
+                </a>
                 <StatTile label="Completed" value=count(completed_count) color=token::OK sub="recent".to_string() />
-                <StatTile label="Failed" value=count(failed_count) color=token::BAD sub="recent".to_string() />
+                <a class="app-tilelink" href="/executions?status=Failed">
+                    <StatTile label="Failed" value=count(failed_count) color=token::BAD sub="recent".to_string() />
+                </a>
             </div>
 
             // Health strip

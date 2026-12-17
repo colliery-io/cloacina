@@ -77,6 +77,12 @@ LANE_GRAPH = "demo_py_graph"
 DOCS_DIST = FIXTURES_DIR / "dist" / "ui-e2e-docs"
 DOCS_RUST_FIXTURE = "docs-rust"
 DOCS_PY_FIXTURE = "demo-py-workflow"
+# A package with a cron trigger (CLOACINA-T-1538). The seed harness does not
+# upload it: the navigation spec uploads it through the UI and pauses its
+# trigger at the end, so its executions stay out of the other specs and out
+# of the visual suite. Pure Python, so no cargo build.
+TRIGGER_DIST = FIXTURES_DIR / "dist" / "ui-e2e-trigger"
+TRIGGER_PY_FIXTURE = "demo-py-cron"
 UI_DIR = PROJECT_ROOT / "ui"
 HARNESS_DIR = UI_DIR / "harness"
 SDK_DIR = PROJECT_ROOT / "clients" / "typescript"
@@ -133,7 +139,7 @@ def _build():
 
 def _pack_fixtures(home: Path):
     """Stage (rewrite __WORKSPACE__ → repo) + pack the demo fixtures."""
-    for dist in (FIXTURES_DIST, DOCS_DIST):
+    for dist in (FIXTURES_DIST, DOCS_DIST, TRIGGER_DIST):
         if dist.exists():
             shutil.rmtree(dist)
         dist.mkdir(parents=True)
@@ -143,6 +149,9 @@ def _pack_fixtures(home: Path):
         _pack_python(FIXTURES_DIR / fx, FIXTURES_DIST / f"{fx}.cloacina")
     _pack_rust(home, DOCS_RUST_FIXTURE, DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina")
     _pack_python(FIXTURES_DIR / DOCS_PY_FIXTURE, DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina")
+    _pack_python(
+        FIXTURES_DIR / TRIGGER_PY_FIXTURE, TRIGGER_DIST / f"{TRIGGER_PY_FIXTURE}.cloacina"
+    )
 
 
 def _pack_rust(home: Path, fx: str, archive: Path):
@@ -270,6 +279,7 @@ def _run_playwright(
         "E2E_BAD_PACKAGE": str(bad_pkg),
         "E2E_DOCS_RUST_PACKAGE": str(DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina"),
         "E2E_DOCS_PY_PACKAGE": str(DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina"),
+        "E2E_TRIGGER_PY_PACKAGE": str(TRIGGER_DIST / f"{TRIGGER_PY_FIXTURE}.cloacina"),
         "CI": os.environ.get("CI", ""),
     }
     # The @visual suite (CLOACINA-T-0771) is a pixel gate with its own committed

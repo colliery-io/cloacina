@@ -16,11 +16,12 @@
 
 //! Executions list (Aurora Dark spec 03), parity port of `Executions.tsx`:
 //! URL-reflected status chips + a workflow filter; rows are dark cards with
-//! status dot, run id, pill, duration, and started-ago. Page size 50.
+//! status dot, run id, pill, duration, and started-ago. Page size 50. Each
+//! row is a link to its execution (CLOACINA-T-1538).
 
 use aurora_leptos::components::{
     Chip, Dot, Empty, Loading, PageHeader, Pagination, Pill, RelativeTime, StatusBadge, Table,
-    TableRow, TextInput,
+    TextInput,
 };
 use aurora_leptos::tokens::{status_color, token};
 use leptos::prelude::*;
@@ -29,6 +30,7 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use cloacina_api_types::ListExecutionsQuery;
 
 use crate::data::poll_resource;
+use crate::nav::execution_href;
 use crate::util::format_duration;
 
 const PAGE_SIZE: i64 = 50;
@@ -143,22 +145,26 @@ pub fn Executions() -> impl IntoView {
         parts.join("&")
     };
 
-    let filter_text = RwSignal::new(String::new());
-    // Seed the filter box from the URL once.
-    Effect::new(move |prev: Option<()>| {
-        if prev.is_none() {
-            filter_text.set(workflow.get_untracked());
+    let filter_text = RwSignal::new(workflow.get_untracked());
+    // The filter box follows the URL (Back, or a link with `?workflow=`).
+    // While an edit of the box is on its way to the URL, the box is ahead of
+    // the URL and keeps its text.
+    Effect::new(move |seen: Option<String>| {
+        let url = workflow.get();
+        if let Some(seen) = seen
+            && seen != url
+            && filter_text.get_untracked() == seen
+        {
+            filter_text.set(url.clone());
         }
+        url
     });
     // Push filter edits into the URL (replace).
-    Effect::new(move |prev: Option<String>| {
+    Effect::new(move |_| {
         let v = filter_text.get();
-        if let Some(p) = prev
-            && p != v
-        {
+        if v != workflow.get_untracked() {
             navigate.with_value(|n| set_param(n, &current_qs(), "workflow", &v));
         }
-        v
     });
 
     // Aurora Pagination drives these; the URL stays the source of truth
@@ -248,22 +254,19 @@ pub fn Executions() -> impl IntoView {
                                     each=move || items.get()
                                     key=|e| (e.id.clone(), e.status.clone())
                                     children=move |e| {
-                                        let id = e.id.clone();
                                         let running = e.status.eq_ignore_ascii_case("running");
                                         let manual = e.trigger_origin.as_deref() == Some("manual");
                                         view! {
-                                            <TableRow on_click=Callback::new(move |_| {
-                                                navigate.with_value(|n| n(&format!("/executions/{id}"), Default::default()))
-                                            })>
+                                            <tr class="cl-table__row--click app-linkrow">
                                                 <td>
                                                     <span class="app-row">
                                                         <span class="app-none" class:cl-pulse=running>
                                                             <Dot color=status_color(&e.status) />
                                                         </span>
-                                                        <span class="app-grow">
+                                                        <a class="app-grow app-rowlink" href=execution_href(&e.id)>
                                                             <span class="app-name app-ellipsis app-block">{e.workflow_name.clone()}</span>
                                                             <span class="app-meta app-block">{e.id.clone()}</span>
-                                                        </span>
+                                                        </a>
                                                     </span>
                                                 </td>
                                                 <td>
@@ -278,7 +281,7 @@ pub fn Executions() -> impl IntoView {
                                                 <td class="app-num app-meta">
                                                     <RelativeTime iso=e.started_at.clone() />
                                                 </td>
-                                            </TableRow>
+                                            </tr>
                                         }
                                     }
                                 />

@@ -1,0 +1,380 @@
+/*
+ *  Copyright 2026 Colliery Software
+ *  SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+
+import { uploadOnce } from "./docs-packages";
+import { API_KEY, FAILED_ID, SERVER_URL, TENANT, seedConnection } from "./env";
+
+/**
+ * CLOACINA-T-1538: names and rows are links, tabs and filters are in the URL,
+ * and each page sets the browser title.
+ *
+ * The seeded lane gives `demo-slow-rust` (workflow `demo_slow_workflow`),
+ * `demo-fail-rust` (`demo_fail_workflow`, one failed execution that the
+ * harness started through the API) and the graph `demo_py_graph`. The lane
+ * also packs `demo-py-cron`, a package with a cron trigger; the trigger test
+ * uploads it and pauses its trigger at the end.
+ */
+
+const TRIGGER_PACKAGE = process.env.E2E_TRIGGER_PY_PACKAGE ?? "";
+const CRON_PACKAGE = "demo-py-cron";
+const CRON_WORKFLOW = "demo_py_cron_workflow";
+
+const auth = { Authorization: `Bearer ${API_KEY}` };
+
+type Trigger = { workflow_name: string; trigger_name: string | null };
+type Execution = { id: string; trigger_origin: string | null };
+
+async function items<T>(page: Page, path: string): Promise<T[]> {
+  const res = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/${path}`, {
+    headers: auth,
+  });
+  if (!res.ok()) return [];
+  return ((await res.json()).items ?? []) as T[];
+}
+
+/** The trigger that starts `workflow`, once the server has it. */
+async function triggerOf(page: Page, workflow: string): Promise<Trigger> {
+  let found: Trigger | undefined;
+  await expect
+    .poll(
+      async () => {
+        found = (await items<Trigger>(page, "triggers")).find((t) => t.workflow_name === workflow);
+        return found !== undefined;
+      },
+      { timeout: 180_000, intervals: [2_000] },
+    )
+    .toBe(true);
+  return found!;
+}
+
+/**
+ * A cell of a row that has no link or button of its own. The link of the row
+ * covers it, so the click is forced: Playwright does not click an element
+ * that another one covers.
+ */
+function plainCell(row: Locator, index: number): Locator {
+  return row.locator("td").nth(index);
+}
+
+/** Cmd-click (Ctrl-click) `cell`, and give the tab that opens. */
+async function openInNewTab(context: BrowserContext, cell: Locator): Promise<Page> {
+  const [tab] = await Promise.all([
+    context.waitForEvent("page"),
+    cell.click({ modifiers: ["ControlOrMeta"], force: true }),
+  ]);
+  return tab;
+}
+
+test.beforeEach(async ({ context }) => {
+  // The context, not the page: a tab opened from a link is a new page.
+  await seedConnection(context);
+});
+
+test("the browser title names the page or the item", async ({ page }) => {
+  test.skip(!FAILED_ID, "no failed execution id provided by the harness");
+
+  await page.goto("/");
+  await expect(page).toHaveTitle("Overview | Cloacina");
+  await page.goto("/executions");
+  await expect(page).toHaveTitle("Executions | Cloacina");
+  await page.goto(`/executions/${FAILED_ID}`);
+  await expect(page).toHaveTitle(`Execution ${FAILED_ID.slice(0, 8)} | Cloacina`);
+  await page.goto("/workflows");
+  await expect(page).toHaveTitle("Workflows | Cloacina");
+  await page.goto("/workflows/demo-slow-rust");
+  await expect(page).toHaveTitle("demo-slow-rust | Cloacina");
+  await page.goto("/triggers");
+  await expect(page).toHaveTitle("Triggers | Cloacina");
+  await page.goto("/graphs");
+  await expect(page).toHaveTitle("Graphs | Cloacina");
+  await page.goto("/graphs/demo_py_graph");
+  await expect(page).toHaveTitle("demo_py_graph | Cloacina");
+  await page.goto("/platform/health");
+  await expect(page).toHaveTitle("Health | Cloacina");
+  await page.goto("/access");
+  await expect(page).toHaveTitle("Access | Cloacina");
+
+  // A move inside the app sets it too.
+  await page.locator("nav").getByRole("link", { name: "Executions" }).click();
+  await expect(page).toHaveTitle("Executions | Cloacina");
+});
+
+test("list rows are links, and Cmd-click opens the item in a new tab", async ({ page, context }) => {
+  test.skip(!FAILED_ID, "no failed execution id provided by the harness");
+
+  // Executions.
+  await page.goto("/executions");
+  const execution = page.getByRole("link", { name: new RegExp(FAILED_ID) });
+  await expect(execution).toHaveAttribute("href", `/executions/${FAILED_ID}`);
+  const executionRow = page.locator("tbody tr", { has: execution });
+
+  // The status cell.
+  let tab = await openInNewTab(context, plainCell(executionRow, 2));
+  await expect(tab).toHaveURL(new RegExp(`/executions/${FAILED_ID}$`));
+  await expect(tab.getByTestId("execution-status")).toBeVisible();
+  await expect(page).toHaveURL(/\/executions$/);
+  await tab.close();
+
+  // A plain click on the row opens it in this tab.
+  await plainCell(executionRow, 2).click({ force: true });
+  await expect(page).toHaveURL(new RegExp(`/executions/${FAILED_ID}$`));
+
+  // Workflows.
+  await page.goto("/workflows");
+  const workflow = page.getByRole("link", { name: "demo-slow-rust", exact: true });
+  await expect(workflow).toHaveAttribute("href", "/workflows/demo-slow-rust");
+  const workflowRow = page.locator("tbody tr", { has: workflow });
+
+  // The Updated cell.
+  tab = await openInNewTab(context, plainCell(workflowRow, 3));
+  await expect(tab).toHaveURL(/\/workflows\/demo-slow-rust$/);
+  await expect(tab.getByRole("heading", { name: "demo-slow-rust" })).toBeVisible();
+  await expect(page).toHaveURL(/\/workflows$/);
+  await tab.close();
+
+  // Each dot of the recent executions is a link to its execution.
+  await expect(workflowRow.locator("a.app-rundot").first()).toHaveAttribute(
+    "href",
+    /^\/executions\/[0-9a-f-]{36}$/,
+  );
+
+  // A button of the row does its own action and does not open the row.
+  await workflowRow.getByRole("button", { name: "Run workflow" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page).toHaveURL(/\/workflows$/);
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await plainCell(workflowRow, 3).click({ force: true });
+  await expect(page).toHaveURL(/\/workflows\/demo-slow-rust$/);
+});
+
+test("the Overview tiles for running and failed open Executions with that filter", async ({ page }) => {
+  await page.goto("/");
+  const running = page.locator("a.app-tilelink", { hasText: "Running" });
+  const failed = page.locator("a.app-tilelink", { hasText: "Failed" });
+  await expect(running).toHaveAttribute("href", "/executions?status=Running");
+  await expect(failed).toHaveAttribute("href", "/executions?status=Failed");
+
+  await failed.click();
+  await expect(page).toHaveURL(/\/executions\?status=Failed$/);
+  await expect(page.getByRole("button", { name: "Failed" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("demo_fail_workflow").first()).toBeVisible();
+  await expect(page.getByText("demo_slow_workflow")).toHaveCount(0);
+
+  await page.goBack();
+  await running.click();
+  await expect(page).toHaveURL(/\/executions\?status=Running$/);
+  await expect(page.getByRole("button", { name: "Running" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the Executions filters are in the URL, and Reload and Back keep them", async ({ page }) => {
+  test.skip(!FAILED_ID, "no failed execution id provided by the harness");
+  const filter = page.locator(".app-filterbar__search input");
+  const onlyFailWorkflow = async () => {
+    await expect(filter).toHaveValue("demo_fail_workflow");
+    await expect(page.getByText("demo_fail_workflow").first()).toBeVisible();
+    await expect(page.getByText("demo_slow_workflow")).toHaveCount(0);
+  };
+
+  // The workflow filter comes from the URL.
+  await page.goto("/executions?workflow=demo_fail_workflow");
+  await onlyFailWorkflow();
+
+  await page.reload();
+  await onlyFailWorkflow();
+
+  // Open an execution and come back.
+  await page.getByRole("link", { name: new RegExp(FAILED_ID) }).click();
+  await expect(page).toHaveURL(new RegExp(`/executions/${FAILED_ID}$`));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/executions\?workflow=demo_fail_workflow$/);
+  await onlyFailWorkflow();
+
+  // A status filter joins the workflow filter in the URL.
+  await page.getByRole("button", { name: "Failed" }).click();
+  await expect(page).toHaveURL(/workflow=demo_fail_workflow/);
+  await expect(page).toHaveURL(/status=Failed/);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Failed" })).toHaveAttribute("aria-pressed", "true");
+  await onlyFailWorkflow();
+
+  // An edit of the box goes to the URL.
+  await filter.fill("demo_slow_workflow");
+  await expect(page).toHaveURL(/workflow=demo_slow_workflow/);
+
+  // The box follows the URL: the Executions link has no filter.
+  await page.locator("nav").getByRole("link", { name: "Executions" }).click();
+  await expect(page).toHaveURL(/\/executions$/);
+  await expect(filter).toHaveValue("");
+  await expect(page.getByText("demo_slow_workflow").first()).toBeVisible();
+  await expect(page.getByText("demo_fail_workflow").first()).toBeVisible();
+});
+
+test("the workflow page keeps its tab in the URL, and Docs is a tab", async ({ page }) => {
+  const tab = (name: string) => page.getByRole("tab", { name });
+  const selected = (name: string) => expect(tab(name)).toHaveAttribute("aria-selected", "true");
+
+  await page.goto("/workflows/demo-slow-rust");
+  await selected("Current execution");
+  await expect(tab("Docs")).toHaveAttribute("href", "/workflows/demo-slow-rust?tab=docs");
+
+  await tab("Operational history").click();
+  await expect(page).toHaveURL(/\/workflows\/demo-slow-rust\?tab=history$/);
+  await expect(page.getByText("Task outcomes").first()).toBeVisible();
+
+  await page.reload();
+  await selected("Operational history");
+  await expect(page.getByText("Task outcomes").first()).toBeVisible();
+
+  await tab("Docs").click();
+  await expect(page).toHaveURL(/\/workflows\/demo-slow-rust\?tab=docs$/);
+  await expect(page.getByTestId("workflow-docs")).toContainText("No docs");
+  await expect(page.getByText("Task outcomes")).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\?tab=history$/);
+  await selected("Operational history");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workflows\/demo-slow-rust$/);
+  await selected("Current execution");
+  await page.goForward();
+  await selected("Operational history");
+
+  // A link with the tab opens on it; a tab the page does not have gives the
+  // first tab.
+  await page.goto("/workflows/demo-slow-rust?tab=docs");
+  await selected("Docs");
+  await expect(page.getByTestId("workflow-docs")).toBeVisible();
+  await page.goto("/workflows/demo-slow-rust?tab=nope");
+  await selected("Current execution");
+});
+
+test("the graph page keeps its tab in the URL, and Docs is a tab", async ({ page }) => {
+  const tab = (name: string) => page.getByRole("tab", { name });
+  const selected = (name: string) => expect(tab(name)).toHaveAttribute("aria-selected", "true");
+
+  await page.goto("/graphs/demo_py_graph");
+  await selected("Live");
+  await expect(page.getByTestId("graph-dag")).toBeVisible();
+
+  await tab("Docs").click();
+  await expect(page).toHaveURL(/\/graphs\/demo_py_graph\?tab=docs$/);
+  await expect(page.getByTestId("graph-docs")).toContainText("Demo Python computation graph");
+  await expect(page.getByTestId("graph-dag")).toHaveCount(0);
+
+  await page.reload();
+  await selected("Docs");
+  await expect(page.getByTestId("graph-docs")).toContainText("Demo Python computation graph");
+
+  await tab("Operational history").click();
+  await expect(page).toHaveURL(/\?tab=history$/);
+  await expect(page.getByText("Fire activity", { exact: true })).toBeVisible();
+
+  await page.goBack();
+  await selected("Docs");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/graphs\/demo_py_graph$/);
+  await selected("Live");
+  await expect(page.getByTestId("graph-dag")).toBeVisible();
+});
+
+test("the execution page links its workflow, and a manual execution says manual", async ({ page }) => {
+  test.skip(!FAILED_ID, "no failed execution id provided by the harness");
+
+  await page.goto(`/executions/${FAILED_ID}`);
+  const workflow = page.getByRole("link", { name: "demo_fail_workflow", exact: true });
+  await expect(workflow).toHaveAttribute("href", "/workflows/demo-fail-rust");
+  // The harness started it through the API.
+  await expect(page.getByTestId("execution-started-by")).toHaveText("manual");
+
+  await workflow.click();
+  await expect(page).toHaveURL(/\/workflows\/demo-fail-rust$/);
+  await expect(page.getByRole("heading", { name: "demo-fail-rust" })).toBeVisible();
+});
+
+test.describe("a workflow with a trigger", () => {
+  test.afterAll(async ({ browser }) => {
+    if (!TRIGGER_PACKAGE) return;
+    // Stop the cron, so its executions do not fill the list of the specs
+    // that run after this one.
+    const page = await browser.newPage();
+    const trigger = (await items<Trigger>(page, "triggers")).find(
+      (t) => t.workflow_name === CRON_WORKFLOW,
+    );
+    if (trigger) {
+      const name = trigger.trigger_name ?? trigger.workflow_name;
+      const res = await page.request.post(
+        `${SERVER_URL}/v1/tenants/${TENANT}/triggers/${encodeURIComponent(name)}/pause`,
+        { headers: auth },
+      );
+      expect(res.ok(), `pause ${name}: HTTP ${res.status()}`).toBeTruthy();
+    }
+    await page.close();
+  });
+
+  test("trigger rows and the trigger page link the workflow, and an execution links its trigger", async ({
+    page,
+    context,
+  }) => {
+    test.skip(!TRIGGER_PACKAGE, "no trigger package provided by the harness");
+    test.setTimeout(420_000);
+
+    await uploadOnce(page, TRIGGER_PACKAGE, CRON_PACKAGE);
+    const trigger = await triggerOf(page, CRON_WORKFLOW);
+    const name = trigger.trigger_name ?? trigger.workflow_name;
+    const triggerUrl = new RegExp(`/triggers/${encodeURIComponent(name)}$`);
+
+    // The row: the workflow name opens the workflow, the row opens the trigger.
+    await page.goto("/triggers");
+    const row = page.locator("tbody tr", { hasText: CRON_WORKFLOW });
+    const rowLink = row.getByRole("link", { name: `Open trigger ${name}`, exact: true });
+    await expect(rowLink).toHaveAttribute("href", `/triggers/${encodeURIComponent(name)}`);
+    const workflow = row.getByRole("link", { name: CRON_WORKFLOW, exact: true });
+    await expect(workflow).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
+
+    await workflow.click();
+    await expect(page).toHaveURL(new RegExp(`/workflows/${CRON_PACKAGE}$`));
+    await page.goBack();
+
+    // The State cell.
+    const tab = await openInNewTab(context, plainCell(row, 2));
+    await expect(tab).toHaveURL(triggerUrl);
+    await expect(page).toHaveURL(/\/triggers$/);
+    await tab.close();
+
+    await plainCell(row, 2).click({ force: true });
+    await expect(page).toHaveURL(triggerUrl);
+    await expect(page).toHaveTitle(`${name} | Cloacina`);
+
+    // The trigger page links the workflow it starts.
+    const fires = page.getByRole("link", { name: CRON_WORKFLOW, exact: true });
+    await expect(fires).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
+
+    // An execution that the cron started links the trigger.
+    let started: Execution | undefined;
+    await expect
+      .poll(
+        async () => {
+          started = (await items<Execution>(page, `executions?workflow=${CRON_WORKFLOW}`)).find(
+            (e) => !e.trigger_origin,
+          );
+          return started !== undefined;
+        },
+        { timeout: 180_000, intervals: [3_000] },
+      )
+      .toBe(true);
+    await page.goto(`/executions/${started!.id}`);
+    const startedBy = page.getByTestId("execution-started-by").getByRole("link");
+    await expect(startedBy).toHaveAttribute("href", `/triggers/${encodeURIComponent(name)}`);
+    await expect(
+      page.getByRole("link", { name: CRON_WORKFLOW, exact: true }),
+    ).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
+    await startedBy.click();
+    await expect(page).toHaveURL(triggerUrl);
+  });
+});

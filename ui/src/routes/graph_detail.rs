@@ -21,19 +21,20 @@
 //! page into a Live view (topology + accumulators) and an Operational-history
 //! view (fire activity sparkline + recent fires table).
 //!
-//! Package docs (CLOACINA-T-1534): a Docs section renders the graph doc, and a
+//! Package docs (CLOACINA-T-1534): the Docs tab renders the graph doc, and a
 //! click on a reactor or accumulator node opens a side panel with its doc.
+//! The selected tab is in `?tab=` (CLOACINA-T-1538).
 
 use aurora_leptos::components::{
-    Button, Dot, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabItem,
-    TabPanel, Table, Tabs,
+    Button, Dot, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabPanel, Table,
+    Tabs,
 };
 use aurora_leptos::data::use_now;
 use aurora_leptos::frame::Drawer;
 use aurora_leptos::graph::{Graph, GraphEdge, GraphNode};
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_location, use_params_map};
 
 use cloacina_api_types::{FireReactorRequest, GraphNodeDoc, GraphNodeKind};
 
@@ -41,8 +42,16 @@ use crate::auth::{client_for, use_auth};
 use crate::components::GraphInjectModal;
 use crate::data::poll_resource;
 use crate::markdown::Markdown;
+use crate::nav::{UrlTabs, url_tabs, use_url_tab};
 use crate::routes::graphs::health_state;
 use crate::util::{ago, health_color, node_kind_color};
+
+/// The tabs of the page. Live is the tab of the plain URL.
+const TABS: UrlTabs = &[
+    ("live", "Live"),
+    ("history", "Operational history"),
+    ("docs", "Docs"),
+];
 
 /// Last-event age label (UAT round 4): activity info only — the dot's color
 /// comes from the accumulator's availability STATE (live/socket_only/…),
@@ -150,8 +159,9 @@ pub fn GraphDetail() -> impl IntoView {
             .collect::<Vec<_>>()
     });
 
-    // Dual views (UAT round 1, T-0938).
-    let view_mode = RwSignal::new("live".to_string());
+    // Views (UAT round 1, T-0938). The tab is in `?tab=` (CLOACINA-T-1538).
+    let view_mode = use_url_tab(TABS);
+    let path = use_location().pathname;
     let reactor_name = Signal::derive(move || data.get().and_then(|d| d.reactor));
     let fires = poll_resource(move |c| {
         let reactor = reactor_name.get();
@@ -541,25 +551,23 @@ pub fn GraphDetail() -> impl IntoView {
                 when=move || !loading.get()
                 fallback=|| view! { <Loading label="Loading graph…" /> }
             >
-                <Tabs
-                    tabs=vec![TabItem::new("live", "Live"), TabItem::new("history", "Operational history")]
-                    value=view_mode
-                    label="Graph views"
-                >
-                    <TabPanel value="live">{live}</TabPanel>
-                    <TabPanel value="history">{history}</TabPanel>
-                </Tabs>
-
-                <div data-testid="graph-docs">
-                    <Panel title="Docs">
-                        <Show
-                            when=move || graph_doc.with(Option::is_some)
-                            fallback=|| view! { <Empty message="No docs" /> }
-                        >
-                            <Markdown source=Signal::derive(move || graph_doc.get().unwrap_or_default()) />
-                        </Show>
-                    </Panel>
-                </div>
+                // Each tab is a link (CLOACINA-T-1538).
+                {move || view! {
+                    <Tabs tabs=url_tabs(&path.get(), TABS) value=view_mode label="Graph views">
+                        <TabPanel value="live">{live}</TabPanel>
+                        <TabPanel value="history">{history}</TabPanel>
+                        <TabPanel value="docs">
+                            <div class="app-panel" data-testid="graph-docs">
+                                <Show
+                                    when=move || graph_doc.with(Option::is_some)
+                                    fallback=|| view! { <Empty message="No docs" /> }
+                                >
+                                    <Markdown source=Signal::derive(move || graph_doc.get().unwrap_or_default()) />
+                                </Show>
+                            </div>
+                        </TabPanel>
+                    </Tabs>
+                }}
             </Show>
 
             <GraphInjectModal open=inject_open accumulator=inject_target />
