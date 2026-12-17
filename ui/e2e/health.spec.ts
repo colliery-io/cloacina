@@ -3,7 +3,7 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { API_KEY, SERVER_URL, TENANT, seedConnection } from "./env";
 
@@ -115,11 +115,9 @@ test("the sidebar has one Health link", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Health" })).toBeVisible();
 });
 
-test("no agents registered is a neutral state that names the in-process executor", async ({
-  page,
-}) => {
-  // The seeded lane runs tasks in the server and has no agents. The demo
-  // stack has agents: skip there.
+test("no agents on a server that runs tasks in process is a neutral state", async ({ page }) => {
+  // The seeded lane's server has `--single-trust`: it runs tasks in its
+  // process, and it has no agents. The demo stack has agents: skip there.
   const res = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/fleet`, {
     headers: { Authorization: `Bearer ${API_KEY}` },
   });
@@ -139,9 +137,108 @@ test("no agents registered is a neutral state that names the in-process executor
   await page.goto(AGENTS);
   const empty = page.getByTestId("health-no-agents");
   await expect(empty).toBeVisible({ timeout: 20_000 });
+  await expect(empty).toHaveAttribute("data-tone", "neutral");
   await expect(empty).toHaveText("No agents registered. Work runs on the in-process executor.");
   // A neutral line, not an alert.
   await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.goto("/");
+  await expect(page.getByText("0 online · tasks run in process")).toBeVisible({ timeout: 20_000 });
+});
+
+/**
+ * CLOACINA-T-1566: the lane's server runs tasks in its process, so these two
+ * cases give the page the ops snapshot of another server. The page's ops
+ * socket gets a `welcome` frame and one `push` frame from the test, not from
+ * the server. Each other request goes to the server.
+ */
+async function feedOpsSnapshot(page: Page, server: Record<string, unknown>): Promise<void> {
+  const snapshot = {
+    server,
+    compiler: {
+      status: "idle",
+      pending: 0,
+      building: 0,
+      seconds_since_heartbeat: null,
+      last_success_at: null,
+      last_failure_at: null,
+    },
+    fleet: [],
+    reconciler: { status: "ok", built: 0, failed: 0, last_built_at: null },
+    ts: new Date().toISOString(),
+  };
+  await page.routeWebSocket(/\/v1\/ws\/delivery\/ops_metrics/, (ws) => {
+    ws.send(JSON.stringify({ type: "welcome", protocol_version: 1, max_known_id: 0 }));
+    ws.send(
+      JSON.stringify({
+        type: "push",
+        protocol_version: 1,
+        id: 1,
+        kind: "ops_metrics",
+        recipient: "ops_metrics:global",
+        tenant_id: null,
+        payload_b64: Buffer.from(JSON.stringify(snapshot)).toString("base64"),
+      }),
+    );
+  });
+}
+
+test("no agents on a server that runs no tasks in process is a fault", async ({ page }) => {
+  await feedOpsSnapshot(page, {
+    alive: true,
+    ready: true,
+    reason: null,
+    tasks_run_in_process: false,
+  });
+  await seedConnection(page);
+
+  await page.goto(HEALTH);
+  const executor = page.getByTestId("health-row-executor");
+  await expect(executor).toBeVisible({ timeout: 20_000 });
+  await expect(executor).toHaveAttribute("data-tone", "bad");
+  await expect(executor).toContainText("no agents");
+  await expect(executor).toContainText("No agents registered. Tasks wait for an agent.");
+  await expect(executor).not.toContainText("in-process");
+
+  await page.goto(AGENTS);
+  const empty = page.getByTestId("health-no-agents");
+  await expect(empty).toBeVisible({ timeout: 20_000 });
+  await expect(empty).toHaveAttribute("data-tone", "bad");
+  await expect(empty.getByRole("alert")).toHaveText(
+    "No agents registered. Tasks wait for an agent.",
+  );
+
+  await page.goto("/");
+  await expect(page.getByText("0 online · tasks wait")).toBeVisible({ timeout: 20_000 });
+});
+
+test("no agents on a server that does not report where tasks run claims neither", async ({
+  page,
+}) => {
+  // The snapshot of a server from before `server.tasks_run_in_process`.
+  await feedOpsSnapshot(page, { alive: true, ready: true, reason: null });
+  await seedConnection(page);
+
+  await page.goto(HEALTH);
+  const executor = page.getByTestId("health-row-executor");
+  await expect(executor).toBeVisible({ timeout: 20_000 });
+  await expect(executor).toHaveAttribute("data-tone", "neutral");
+  await expect(executor).toContainText("not reported");
+  await expect(executor).toContainText(
+    "No agents registered. The server does not report where tasks run.",
+  );
+
+  await page.goto(AGENTS);
+  const empty = page.getByTestId("health-no-agents");
+  await expect(empty).toBeVisible({ timeout: 20_000 });
+  await expect(empty).toHaveAttribute("data-tone", "neutral");
+  await expect(empty).toHaveText(
+    "No agents registered. The server does not report where tasks run.",
+  );
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.goto("/");
+  await expect(page.getByText("0 online · mode not reported")).toBeVisible({ timeout: 20_000 });
 });
 
 test("tenant-admin scales the agent fleet up then down @smoke", async ({ page }) => {

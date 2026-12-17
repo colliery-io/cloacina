@@ -59,6 +59,12 @@ pub struct ServerHealthLite {
     pub ready: bool,
     /// Why not ready, when `ready == false`.
     pub reason: Option<String>,
+    /// Where this server runs tasks (CLOACINA-T-1566). `true`: in its own
+    /// process, on the in-process executor, so a tenant needs no agent.
+    /// `false`: on the agent fleet, so with no agent each task waits. A
+    /// server from before this field sends no value: `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks_run_in_process: Option<bool>,
 }
 
 /// Registry reconciler status. v1 reports package availability from the DB:

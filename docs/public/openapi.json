@@ -3694,7 +3694,7 @@
           "executions"
         ],
         "summary": "Read an execution",
-        "description": "One execution, its status, and the package versions it runs on with the source of each.",
+        "description": "One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.",
         "operationId": "get_execution",
         "parameters": [
           {
@@ -10964,6 +10964,24 @@
           },
           "tenant_id": {
             "type": "string"
+          },
+          "trigger": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionTrigger",
+                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution, for an execution that no schedule started, and\nafter a delete of the schedule."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger_origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What started the execution, as in a row of the executions list.\n`\"manual\"`: an operator started it with the REST execute endpoint, or\nfired a trigger by hand. `null`: a cron schedule, a trigger or a\nreactor started it, or code did."
           }
         }
       },
@@ -11134,6 +11152,43 @@
           },
           "tenant_id": {
             "type": "string"
+          }
+        }
+      },
+      "ExecutionTrigger": {
+        "type": "object",
+        "description": "The schedule that started an execution (CLOACINA-T-1568). The fields have\nthe names of the trigger list.",
+        "required": [
+          "id",
+          "schedule_type",
+          "workflow_name"
+        ],
+        "properties": {
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cron expression of a `cron` schedule."
+          },
+          "id": {
+            "type": "string",
+            "description": "Schedule UUID."
+          },
+          "schedule_type": {
+            "type": "string",
+            "description": "`cron`, `trigger` or `backfill`."
+          },
+          "trigger_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of a `trigger` schedule. `GET\n/tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow\nname for a schedule with no trigger name."
+          },
+          "workflow_name": {
+            "type": "string",
+            "description": "The workflow that the schedule starts."
           }
         }
       },

@@ -76,7 +76,7 @@ The page of a workflow has three tabs: its current execution, an operational his
 <img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
 
 The page of an execution shows the task graph in status colors, the task table, a timeline and the live **Event log**. A skipped task is on a branch that the execution did not take.
-The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution with no recorded origin, it links each trigger of the workflow.
+The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution that a trigger or a cron schedule started, it links that trigger. It shows a dash when the server names neither.
 
 <img src="../../../images/web-ui/05-execution-detail.png" alt="Execution detail — status-colored DAG, tasks, timeline, event log" />
 
@@ -98,6 +98,12 @@ The page of a graph shows its topology, its accumulators and its recent fires. I
 
 **Health** has two tabs. **Components** shows one row for each component, with its state.
 The rows are the server and its version, the database and the graphs, the compiler, the reconciler and the executor.
+
+When the tenant has no agents, the executor row and the **Agents** tab say what that means on this server.
+On a server that runs tasks in its own process (`--single-trust` with the in-process executor), the row is neutral and names the in-process executor.
+On each other server, the row is a fault: the tasks wait for an agent.
+If the server is older and does not report where tasks run, the row says so.
+The **Agents** tile of **Overview** follows the same rule.
 
 **Agents** shows the agents of the tenant and the agent limit of the tenant. A tenant admin can provision or deprovision an agent there. See
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#capacity-limits--autoscaling).

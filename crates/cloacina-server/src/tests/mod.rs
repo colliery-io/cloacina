@@ -127,10 +127,14 @@ mod backfill_routes;
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).
 mod execution_context;
+/// The execution detail names the schedule that started it (CLOACINA-T-1568).
+mod execution_trigger;
 /// The server replicas share the one-time key pool (CLOACINA-T-1172).
 mod fleet_key_pool;
 /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
 mod json_body_routes;
+/// The ops metrics snapshot says where tasks run (CLOACINA-T-1566).
+mod ops_metrics_mode;
 /// The package delete in each build state (CLOACINA-T-1122).
 mod package_delete;
 /// The pool Secret fields through the pool routes (CLOACINA-T-1510).
@@ -371,6 +375,7 @@ async fn test_state() -> AppState {
         // that read `fleet_actuator` constructible without a Docker daemon.
         fleet_actuator: Arc::new(crate::actuator::NoopActuator),
         package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
+        tasks_run_in_process: true,
         build_policy: None,
     }
 }

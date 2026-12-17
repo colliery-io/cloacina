@@ -9,9 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An execution names the trigger that started it** (CLOACINA-T-1568).
+  `GET /v1/tenants/{tenant_id}/executions/{exec_id}` has two new fields.
+  `trigger` is the schedule that started the execution (`id`,
+  `schedule_type`, `workflow_name`, `cron_expression`, `trigger_name`), or
+  `null` for a manual execution, for an execution that no schedule started,
+  and after a delete of the schedule. `trigger_origin` is `"manual"` or
+  `null`, as in a row of the executions list. The Started by field of the
+  execution page in the web UI links that one trigger. It no longer lists
+  each trigger of the workflow.
 - **Hyper theme in the web UI** (CLOACINA-T-1536). The theme toggle and the
   Settings page offer Aurora's hyper theme (neon on dark), next to light,
   dark and system.
+- **The ops metrics snapshot says where tasks run** (CLOACINA-T-1566). The
+  `server` object of an `ops_metrics:global` snapshot has a new field,
+  `tasks_run_in_process`. It is `true` when the server runs each task in its
+  own process (`--single-trust` with the in-process executor), and `false`
+  when each task goes to the agent fleet. The field is an addition: a client
+  that ignores unknown fields needs no change. `ServerHealthLite` of
+  `cloacina-api-types` has the field as `Option<bool>`. The web UI reads it:
+  with no agents, the Health page and the Agents tile of Overview show a
+  fault when the tasks wait for an agent.
 
 ### Changed
 
@@ -30,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has one row per component and shows the server's version. Its Agents tab
   (`?tab=agents`) has the agents, the tenant's agent limit and provision /
   deprovision. `/operations` and `/fleet` redirect to it. A tenant with no
-  agents shows as a neutral state.
+  agents shows as a neutral state on a server that runs tasks in its own
+  process, and as a fault on a server that does not.
 - **Links, URL state and page titles in the web UI** (CLOACINA-T-1538). A
   row of the Executions, Workflows and Triggers lists is a link, so the
   browser can open it in a new tab. The execution page links its workflow and

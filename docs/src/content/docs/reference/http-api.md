@@ -444,6 +444,22 @@ workflow is in service and the replica still cannot load it. Two causes give
 this answer: the server refused the package at load, or its load did not end
 within 10 seconds.
 
+### What started an execution
+
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}` has two fields that say
+what started the execution:
+
+- `trigger_origin` is `"manual"` for an execution that an operator started
+  with the execute route or with a fire of a trigger by hand. It is `null`
+  for each other execution. A row of the executions list has the same field.
+- `trigger` is the schedule that started the execution: `id`,
+  `schedule_type` (`cron`, `trigger` or `backfill`), `workflow_name`,
+  `cron_expression` and `trigger_name`. The trigger routes take
+  `trigger_name`, or `workflow_name` for a schedule with no trigger name.
+
+`trigger` is `null` for a manual execution and for an execution that no
+schedule started. It is also `null` after a delete of the schedule.
+
 ### Priority
 
 The execute route, an instance and a backfill take `priority`, 0 (the highest)
