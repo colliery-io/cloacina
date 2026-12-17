@@ -56,7 +56,7 @@ The UI keeps the API key in `sessionStorage` for the browser tab only. When you 
 ## A tour of the views
 
 The console has two sections. **Orchestration** has Workflows, Triggers and Graphs.
-**System** has Operations, Agent fleet, Access and Settings.
+**System** has Health, Access and Settings.
 
 **Overview** shows the execution counts, a live service health row, and the recent executions.
 
@@ -94,8 +94,12 @@ The page of a graph shows its topology, its accumulators and its recent fires.
 
 <img src="../../../images/web-ui/09-inject-modal.png" alt="Typed inject form for an accumulator" />
 
-**Agent fleet** shows the agent pool of the tenant. A tenant admin can change its size. See
+**Health** has two tabs. **Components** shows one row for each component, with its state.
+The rows are the server and its version, the database and the graphs, the compiler, the reconciler and the executor.
+
+**Agents** shows the agents of the tenant and the agent limit of the tenant. A tenant admin can provision or deprovision an agent there. See
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#capacity-limits--autoscaling).
+The page is at `/platform/health`, and `/platform/health?tab=agents` opens the Agents tab.
 
 **Access** has three tabs: **API keys**, **Secrets** and **Accounts**. The URL keeps the tab
 (`/access`, `/access?tab=secrets`, `/access?tab=accounts`). Only an admin can create, rotate,

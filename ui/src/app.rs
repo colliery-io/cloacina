@@ -27,10 +27,9 @@ use crate::routes::access::{Access, redirect_to};
 use crate::routes::connect::Connect;
 use crate::routes::execution_detail::ExecutionDetail;
 use crate::routes::executions::Executions;
-use crate::routes::fleet::Fleet;
 use crate::routes::graph_detail::GraphDetail;
 use crate::routes::graphs::Graphs;
-use crate::routes::operations::Operations;
+use crate::routes::health::{FleetRedirect, Health, OperationsRedirect};
 use crate::routes::overview::Overview;
 use crate::routes::settings::Settings;
 use crate::routes::trigger_detail::TriggerDetail;
@@ -87,12 +86,13 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("triggers/:name") view=TriggerDetail />
                     <Route path=path!("graphs") view=Graphs />
                     <Route path=path!("graphs/:name") view=GraphDetail />
-                    <Route path=path!("operations") view=Operations />
+                    <Route path=path!("platform/health") view=Health />
+                    <Route path=path!("operations") view=OperationsRedirect />
                     <Route path=path!("access") view=Access />
                     <Route path=path!("keys") view=|| redirect_to("keys") />
                     <Route path=path!("secrets") view=|| redirect_to("secrets") />
                     <Route path=path!("accounts") view=|| redirect_to("accounts") />
-                    <Route path=path!("fleet") view=Fleet />
+                    <Route path=path!("fleet") view=FleetRedirect />
                     <Route path=path!("settings") view=Settings />
                 </ParentRoute>
             </Routes>
