@@ -378,6 +378,20 @@ impl Client {
         Self::parse(response).await
     }
 
+    /// `path` with the query `limit` and `offset`, each one only when given.
+    /// The paged list methods use it.
+    fn paged(mut path: String, limit: Option<i64>, offset: Option<i64>) -> String {
+        let mut sep = '?';
+        if let Some(l) = limit {
+            path.push_str(&format!("{sep}limit={l}"));
+            sep = '&';
+        }
+        if let Some(o) = offset {
+            path.push_str(&format!("{sep}offset={o}"));
+        }
+        path
+    }
+
     fn tenant_of<'a>(&'a self, tenant: Option<&'a str>) -> &'a str {
         tenant.unwrap_or_else(|| self.tenant_segment())
     }
@@ -924,16 +938,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<TriggerScheduleSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/triggers");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/triggers"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     pub async fn get_trigger(
@@ -972,16 +982,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<WorkflowInstanceSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/workflows/{workflow}/instances");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/workflows/{workflow}/instances"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     pub async fn get_instance(
@@ -1037,16 +1043,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<BackfillSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/workflows/{workflow}/backfills");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/workflows/{workflow}/backfills"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     /// One backfill, with its progress and its failed intervals.
