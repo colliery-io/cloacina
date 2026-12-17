@@ -66,15 +66,16 @@ The console has two sections. **Orchestration** has Workflows, Triggers and Grap
 
 <img src="../../../images/web-ui/02-workflows.png" alt="Workflows list" />
 
-The page of a workflow shows its current execution, and an operational history of its recent executions.
+The page of a workflow has three tabs: its current execution, an operational history of its recent executions, and the docs of the workflow. The URL keeps the selected tab.
 
 <img src="../../../images/web-ui/03-workflow-detail.png" alt="Workflow detail — operational view" />
 
-**Executions** lists all executions, newest first.
+**Executions** lists all executions, newest first. The URL keeps the status filter and the workflow filter.
 
 <img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
 
 The page of an execution shows the task graph in status colors, the task table, a timeline and the live **Event log**. A skipped task is on a branch that the execution did not take.
+The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution with no recorded origin, it links each trigger of the workflow.
 
 <img src="../../../images/web-ui/05-execution-detail.png" alt="Execution detail — status-colored DAG, tasks, timeline, event log" />
 
@@ -86,7 +87,7 @@ The page of an execution shows the task graph in status colors, the task table, 
 
 <img src="../../../images/web-ui/07-graphs.png" alt="Graphs list" />
 
-The page of a graph shows its topology, its accumulators and its recent fires.
+The page of a graph shows its topology, its accumulators and its recent fires. Its **Docs** tab shows the docs of the graph.
 
 <img src="../../../images/web-ui/08-graph-detail.png" alt="Graph detail — operational view" />
 

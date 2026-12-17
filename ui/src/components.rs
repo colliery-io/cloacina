@@ -31,7 +31,7 @@ use crate::auth::{client_for, use_auth};
 use crate::data::once_resource;
 
 /// Last-N run dots for a workflow (React `RunCircles`): newest first, colored
-/// by status, capped at 7.
+/// by status, capped at 7. Each dot is a link to its execution.
 #[component]
 pub fn RunCircles(runs: Vec<ExecutionSummary>) -> impl IntoView {
     view! {
@@ -40,13 +40,16 @@ pub fn RunCircles(runs: Vec<ExecutionSummary>) -> impl IntoView {
                 .into_iter()
                 .take(7)
                 .map(|r| {
+                    let label = format!("{} · {}", r.status.to_lowercase(), crate::util::short_id(&r.id));
                     view! {
                         // The colour is the run status (data).
-                        <span
+                        <a
                             class="app-rundot"
-                            title=format!("{} · {}", r.status.to_lowercase(), crate::util::short_id(&r.id))
+                            href=crate::nav::execution_href(&r.id)
+                            title=label.clone()
+                            aria-label=label
                             style:background=status_color(&r.status)
-                        ></span>
+                        ></a>
                     }
                 })
                 .collect_view()}

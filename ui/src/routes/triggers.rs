@@ -20,9 +20,11 @@
 //! run from `last_poll_at` + `poll_interval_ms` (never blank once the
 //! scheduler has polled). Actions live in HEADED, left-justified columns
 //! ("Fire", "Run") with real icons so the clickables are self-explanatory.
+//! Each row is a link to its trigger, and the workflow name in it is a link
+//! to the workflow (CLOACINA-T-1538).
 
 use aurora_leptos::components::{
-    Button, Dot, Empty, IconBolt, IconPlay, Loading, PageHeader, SectionLabel, Table, TableRow,
+    Button, Dot, Empty, IconBolt, IconPlay, Loading, PageHeader, SectionLabel, Table,
 };
 use aurora_leptos::data::use_now;
 use aurora_leptos::tokens::token;
@@ -34,6 +36,7 @@ use cloacina_api_types::TriggerScheduleSummary;
 use crate::auth::{client_for, use_auth};
 use crate::components::TriggerFireModal;
 use crate::data::poll_resource;
+use crate::nav::{WorkflowLink, trigger_href, use_workflow_packages};
 use crate::util::ago;
 
 fn fmt_poll_interval(ms: i64) -> String {
@@ -129,6 +132,7 @@ pub fn Triggers() -> impl IntoView {
     let auth = use_auth();
     let navigate = StoredValue::new(use_navigate());
     let now = use_now();
+    let packages = use_workflow_packages();
 
     let list = poll_resource(|c| async move { c.list_triggers(Some(200), Some(0), None).await });
     let items = Signal::derive(move || {
@@ -223,14 +227,22 @@ pub fn Triggers() -> impl IntoView {
         let wf_for_run = t.workflow_name.clone();
         let trig_for_fire = t.trigger_name.clone();
         view! {
-            <TableRow on_click=Callback::new(move |_| {
-                navigate.with_value(|n| n(
-                    &format!("/triggers/{}", urlencoding::encode(&detail_name)),
-                    Default::default(),
-                ))
-            })>
+            <tr class="cl-table__row--click app-linkrow">
                 <td>
-                    <span class="app-name app-block app-ellipsis">{t.workflow_name.clone()}</span>
+                    // The row opens the trigger; the workflow name opens the
+                    // workflow.
+                    <a
+                        class="app-rowlink"
+                        href=trigger_href(&detail_name)
+                        aria-label=format!("Open trigger {detail_name}")
+                    ></a>
+                    <span class="app-block app-ellipsis">
+                        <WorkflowLink
+                            workflow=t.workflow_name.clone()
+                            packages=packages
+                            class="app-name app-quietlink"
+                        />
+                    </span>
                     {t.trigger_name.clone().map(|n| view! { <span class="app-meta app-block app-ellipsis">{n}</span> })}
                     // CLOACINA-T-1077: why the last poll gave no answer.
                     {t.last_poll_error.clone().map(|e| view! {
@@ -257,7 +269,6 @@ pub fn Triggers() -> impl IntoView {
                                     size="xs"
                                     aria_label="Fire trigger"
                                     title="Fire this trigger → all subscribed workflows"
-                                    stop_propagation=true
                                     on_click=Callback::new(move |_| {
                                         fire_target.set(trig.clone());
                                         fire_open.set(true);
@@ -281,7 +292,6 @@ pub fn Triggers() -> impl IntoView {
                                     aria_label="Run workflow"
                                     title="Run the workflow now (bypasses the schedule)"
                                     disabled=running
-                                    stop_propagation=true
                                     on_click=Callback::new(move |_| run_now(wf.clone()))
                                 >
                                     <span class="app-hue app-ice"><IconPlay size=18 /></span>
@@ -290,7 +300,7 @@ pub fn Triggers() -> impl IntoView {
                         }
                     </Show>
                 </td>
-            </TableRow>
+            </tr>
         }
     };
 

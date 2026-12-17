@@ -15,7 +15,8 @@
  */
 
 //! Trigger detail (T-0654 / WS-6), parity port of `TriggerDetail.tsx`:
-//! schedule fields + recent executions + Run now. Enable/disable stays
+//! schedule fields + recent executions + Run now. The workflow it fires is a
+//! link to the workflow page (CLOACINA-T-1538). Enable/disable stays
 //! read-only (no server toggle endpoint — an I-0124 non-goal), and recent
 //! executions stay unlinked (rows carry a schedule-execution id, not a
 //! workflow-execution id — the SDK/server gap noted in the task).
@@ -29,6 +30,7 @@ use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::auth::{client_for, use_auth};
 use crate::data::poll_resource;
+use crate::nav::{WorkflowLink, use_workflow_packages};
 
 #[component]
 pub fn TriggerDetail() -> impl IntoView {
@@ -43,6 +45,7 @@ pub fn TriggerDetail() -> impl IntoView {
     });
     let data = Signal::derive(move || detail.get().and_then(|r| r.ok()));
     let loading = Signal::derive(move || detail.get().is_none());
+    let packages = use_workflow_packages();
 
     let running = RwSignal::new(false);
     let error = RwSignal::new(String::new());
@@ -123,7 +126,13 @@ pub fn TriggerDetail() -> impl IntoView {
                                     </span>
                                 </div>
                                 <DetailList mono=true>
-                                    <KeyValue label="Fires workflow">{d.schedule.workflow_name.clone()}</KeyValue>
+                                    <KeyValue label="Fires workflow">
+                                        <WorkflowLink
+                                            workflow=d.schedule.workflow_name.clone()
+                                            packages=packages
+                                            class="app-link"
+                                        />
+                                    </KeyValue>
                                     {d.schedule.cron_expression.clone().map(|c| view! {
                                         <KeyValue label="Cron">{c}</KeyValue>
                                     })}

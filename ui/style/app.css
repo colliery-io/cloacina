@@ -451,6 +451,26 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
   color: var(--faint);
 }
 
+/* ---------- Links (CLOACINA-T-1538) ---------- */
+/* A table row that is a link. The link of the row covers the whole row, so a
+   click anywhere on the row opens it, and the browser can open it in a new
+   tab. The other links and the buttons of the row sit above it. */
+.app-linkrow { position: relative; }
+a.app-rowlink { text-decoration: none; }
+a.app-rowlink::after { content: ""; position: absolute; inset: 0; }
+a.app-rowlink:focus-visible { outline: none; }
+a.app-rowlink:focus-visible::after { outline: 2px solid var(--ice); outline-offset: -2px; }
+.app-linkrow a:not(.app-rowlink),
+.app-linkrow button { position: relative; z-index: 1; }
+/* A link that keeps the look of the text it replaces. */
+a.app-quietlink { text-decoration: none; }
+a.app-quietlink:hover { text-decoration: underline; }
+/* A stat tile that is a link. */
+a.app-tilelink { display: block; text-decoration: none; color: inherit; border-radius: var(--radius-panel); }
+a.app-tilelink > .cl-stat { height: 100%; box-sizing: border-box; }
+a.app-tilelink:hover > .cl-stat { background: var(--panel-2); border-color: var(--border-control); }
+a.app-tilelink:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
+
 /* ---------- Small screens ---------- */
 @media (max-width: 767px) {
   .app-topbar__server { display: none; }

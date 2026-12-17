@@ -16,22 +16,24 @@
 
 //! Workflow detail — operational view (CLOACI-T-0764), parity port of
 //! `WorkflowDetail.tsx`: header with build badge + execute/pause/delete,
-//! build-error alert, the workflow doc, task graph (pack graph.rs), named
-//! instances (CLOACI-T-0927, read-only). A click on a task of the graph opens
+//! build-error alert, task graph (pack graph.rs), named instances
+//! (CLOACI-T-0927, read-only). The tabs are Current execution, Operational
+//! history and Docs (the workflow doc); the selected one is in `?tab=`
+//! (CLOACINA-T-1538). A click on a task of the graph opens
 //! a panel with the task doc (CLOACINA-T-1533). The reliability overlays and chart panels
 //! (StatusStrip, RunHeatmap, TaskHealthTable, CombinedTimeline, ScheduleCard,
 //! InputsCard, TaskCodeModal) are Wave-4 work (CLOACI-T-0935).
 
 use aurora_leptos::components::{
     Alert, Button, ConfirmDialog, Empty, List, ListItem, Loading, PageHeader, Panel, Pill,
-    RelativeTime, StatTile, TabItem, TabPanel, Table, Tabs,
+    RelativeTime, StatTile, TabPanel, Table, Tabs,
 };
 use aurora_leptos::frame::Drawer;
 use aurora_leptos::graph::{Graph, GraphEdge, GraphNode};
 use aurora_leptos::tokens::token;
 use aurora_leptos::widgets::BuildStatusBadge;
 use leptos::prelude::*;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 
 use cloacina_api_types::{ExecutionTasksResponse, WorkflowTaskNode};
 
@@ -39,7 +41,15 @@ use crate::auth::{client_for, use_auth};
 use crate::components::RunWorkflowModal;
 use crate::data::poll_resource;
 use crate::markdown::Markdown;
+use crate::nav::{UrlTabs, url_tabs, use_url_tab};
 use crate::routes::execution_detail::ExecutionView;
+
+/// The tabs of the page. The current execution is the tab of the plain URL.
+const TABS: UrlTabs = &[
+    ("current", "Current execution"),
+    ("history", "Operational history"),
+    ("docs", "Docs"),
+];
 
 fn ts_ms(ts: &str) -> Option<f64> {
     let v = js_sys::Date::parse(ts);
@@ -289,7 +299,9 @@ pub fn WorkflowDetail() -> impl IntoView {
     // Dual views (UAT round 1, T-0938): current/most-recent execution is the
     // DEFAULT view (UAT round 2); operational history sits behind the second
     // tab, same orientation as GraphDetail. Prefer a live run.
-    let view_mode = RwSignal::new("current".to_string());
+    // The tab is in `?tab=` (CLOACINA-T-1538).
+    let view_mode = use_url_tab(TABS);
+    let path = use_location().pathname;
     let current_exec_id = Signal::derive(move || {
         let runs = recent_runs.get();
         runs.iter()
@@ -714,13 +726,11 @@ pub fn WorkflowDetail() -> impl IntoView {
 
     let docs = move || {
         view! {
-            <div data-testid="workflow-docs">
-                <Panel title="Docs">
-                    {move || match workflow_doc.get() {
-                        Some(doc) => view! { <Markdown source=doc /> }.into_any(),
-                        None => view! { <Empty message="No docs" /> }.into_any(),
-                    }}
-                </Panel>
+            <div class="app-panel" data-testid="workflow-docs">
+                {move || match workflow_doc.get() {
+                    Some(doc) => view! { <Markdown source=doc /> }.into_any(),
+                    None => view! { <Empty message="No docs" /> }.into_any(),
+                }}
             </div>
         }
     };
@@ -794,21 +804,16 @@ pub fn WorkflowDetail() -> impl IntoView {
                         </Alert>
                     </Show>
 
-                    {docs}
-
-                    // Dual views (UAT round 1, T-0938): the current execution
-                    // is the default; operational history is the second tab.
-                    <Tabs
-                        tabs=vec![
-                            TabItem::new("current", "Current execution"),
-                            TabItem::new("history", "Operational history"),
-                        ]
-                        value=view_mode
-                        label="Workflow views"
-                    >
-                        <TabPanel value="current">{current}</TabPanel>
-                        <TabPanel value="history">{history}</TabPanel>
-                    </Tabs>
+                    // Views (UAT round 1, T-0938): the current execution is
+                    // the default; operational history is the second tab,
+                    // and the workflow doc the third. Each tab is a link.
+                    {move || view! {
+                        <Tabs tabs=url_tabs(&path.get(), TABS) value=view_mode label="Workflow views">
+                            <TabPanel value="current">{current}</TabPanel>
+                            <TabPanel value="history">{history}</TabPanel>
+                            <TabPanel value="docs">{docs}</TabPanel>
+                        </Tabs>
+                    }}
 
                     // Modals
                     <Drawer

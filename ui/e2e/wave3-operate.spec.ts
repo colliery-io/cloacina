@@ -71,7 +71,9 @@ test("triggers table and operations live tiles render", async ({ page }) => {
   await connect(page);
 
   await page.goto("/triggers");
-  await expect(page.getByRole("heading", { name: "Triggers" })).toBeVisible();
+  // Exact: with a trigger on the stack, the page also has section headings
+  // such as "Polling triggers".
+  await expect(page.getByRole("heading", { name: "Triggers", exact: true })).toBeVisible();
 
   await page.goto("/operations");
   await expect(page.getByRole("heading", { name: "Operations" })).toBeVisible();
