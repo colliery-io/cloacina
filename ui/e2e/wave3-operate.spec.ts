@@ -71,7 +71,8 @@ test("triggers table and the live Health rows render", async ({ page }) => {
   await connect(page);
 
   await page.goto("/triggers");
-  await expect(page.getByRole("heading", { name: "Triggers" })).toBeVisible();
+  // exact: the section heading "Polling triggers" also has the word.
+  await expect(page.getByRole("heading", { name: "Triggers", exact: true })).toBeVisible();
 
   await page.goto("/platform/health");
   await expect(page.getByRole("heading", { name: "Health" })).toBeVisible();
