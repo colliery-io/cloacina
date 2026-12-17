@@ -117,10 +117,10 @@ test("walk the UI and screenshot everything @audit", async ({ page }) => {
   await shot(page, "11b-secrets");
   await page.goto("/accounts");
   await shot(page, "11c-accounts");
-  await page.goto("/fleet");
-  await shot(page, "11d-fleet");
-  await page.goto("/operations");
-  await shot(page, "11e-operations");
+  await page.goto("/platform/health?tab=agents");
+  await shot(page, "11d-health-agents");
+  await page.goto("/platform/health");
+  await shot(page, "11e-health");
 
   // 12) Settings (placeholder).
   await page.goto("/settings");

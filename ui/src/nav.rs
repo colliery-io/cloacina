@@ -136,20 +136,25 @@ pub fn page_title(path: &str) -> String {
         (Some("workflows"), Some(name)) if name == "upload" => "Upload workflow".to_string(),
         (Some("executions"), Some(id)) => format!("Execution {}", short_id(&id)),
         (Some("workflows" | "triggers" | "graphs"), Some(name)) => name,
-        (Some("fleet"), _) => "Agent fleet".to_string(),
         (Some("keys"), _) => "API Keys".to_string(),
         (Some("accounts"), _) => "Local accounts".to_string(),
+        // A page of the Platform group has the name of its own segment:
+        // /platform/health is "Health".
+        (Some("platform"), Some(page)) => capitalised(&page),
         // The other pages have the name of their path: /executions is
         // "Executions".
-        (Some(page), _) => {
-            let mut chars = page.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        }
+        (Some(page), _) => capitalised(page),
     };
     format!("{page} | Cloacina")
+}
+
+/// `word` with its first letter in upper case.
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// Keeps the browser title on the page of the current URL.
@@ -216,7 +221,7 @@ mod tests {
         );
         assert_eq!(page_title("/graphs/docs_graph"), "docs_graph | Cloacina");
         assert_eq!(page_title("/keys"), "API Keys | Cloacina");
-        assert_eq!(page_title("/fleet"), "Agent fleet | Cloacina");
+        assert_eq!(page_title("/platform/health"), "Health | Cloacina");
         assert_eq!(page_title("/accounts"), "Local accounts | Cloacina");
         assert_eq!(page_title("/connect"), "Connect | Cloacina");
     }

@@ -28,11 +28,11 @@ test("regenerate doc-site web-ui screenshots @audit", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await seedConnection(page);
 
-  // Land, hop to Operations via CLIENT-SIDE nav (same shell → same warm ops
+  // Land, hop to Health via CLIENT-SIDE nav (same shell → same warm ops
   // WS), wait for the live pill, then hop back — the overview health tiles
   // read the connected feed instead of "connecting…".
   await page.goto("/");
-  await page.getByRole("link", { name: "Operations" }).click();
+  await page.getByRole("link", { name: "Health", exact: true }).click();
   try {
     await page.getByText("live", { exact: true }).first().waitFor({ timeout: 30_000 });
   } catch {}

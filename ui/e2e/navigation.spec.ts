@@ -93,6 +93,8 @@ test("the browser title names the page or the item", async ({ page }) => {
   await expect(page).toHaveTitle("Graphs | Cloacina");
   await page.goto("/graphs/demo_py_graph");
   await expect(page).toHaveTitle("demo_py_graph | Cloacina");
+  await page.goto("/platform/health");
+  await expect(page).toHaveTitle("Health | Cloacina");
 
   // A move inside the app sets it too.
   await page.locator("nav").getByRole("link", { name: "Executions" }).click();
