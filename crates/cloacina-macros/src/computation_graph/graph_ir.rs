@@ -31,18 +31,18 @@ pub struct GraphIR {
     /// The nodes in topological order: the entry nodes first, the terminal nodes last.
     pub sorted_nodes: Vec<String>,
     /// The node details, by name.
-    pub nodes: HashMap<String, GraphNode>,
+    pub nodes: HashMap<String, IrNode>,
 }
 
 /// A node in the graph IR.
 #[derive(Debug, Clone)]
-pub struct GraphNode {
+pub struct IrNode {
     /// The name of the node function.
     pub name: String,
     /// The cache inputs: the accumulator names in the parentheses of the topology.
     pub cache_inputs: Vec<String>,
     /// The outgoing edges.
-    pub edges_out: Vec<GraphEdge>,
+    pub edges_out: Vec<IrEdge>,
     /// The incoming edges. The IR build fills them.
     pub edges_in: Vec<IncomingEdge>,
     /// True if this node is terminal: it has no outgoing edges.
@@ -51,7 +51,7 @@ pub struct GraphNode {
 
 /// An outgoing edge of a node.
 #[derive(Debug, Clone)]
-pub enum GraphEdge {
+pub enum IrEdge {
     /// `node -> target`: a direct linear edge.
     Linear { target: String },
     /// `node => { Variant -> target, ... }`: routing on an enum.
@@ -87,7 +87,7 @@ impl GraphIR {
     /// The build resolves each node reference and makes the adjacency lists.
     /// It calculates the topological order and finds the terminal nodes.
     pub fn from_parsed(parsed: ParsedTopology) -> Result<Self, GraphIRError> {
-        let mut nodes: HashMap<String, GraphNode> = HashMap::new();
+        let mut nodes: HashMap<String, IrNode> = HashMap::new();
 
         // First pass: collect all node names and their cache inputs from edges
         for edge in &parsed.edges {
@@ -95,7 +95,7 @@ impl GraphIR {
             let from_inputs: Vec<String> =
                 edge.from_inputs().iter().map(|i| i.to_string()).collect();
 
-            let node = nodes.entry(from_name.clone()).or_insert_with(|| GraphNode {
+            let node = nodes.entry(from_name.clone()).or_insert_with(|| IrNode {
                 name: from_name.clone(),
                 cache_inputs: Vec::new(),
                 edges_out: Vec::new(),
@@ -112,7 +112,7 @@ impl GraphIR {
             match edge {
                 ParsedEdge::Linear { to, .. } => {
                     let to_name = to.to_string();
-                    nodes.entry(to_name).or_insert_with(|| GraphNode {
+                    nodes.entry(to_name).or_insert_with(|| IrNode {
                         name: to.to_string(),
                         cache_inputs: Vec::new(),
                         edges_out: Vec::new(),
@@ -123,7 +123,7 @@ impl GraphIR {
                 ParsedEdge::Routing { variants, .. } => {
                     for v in variants {
                         let target_name = v.target.to_string();
-                        nodes.entry(target_name).or_insert_with(|| GraphNode {
+                        nodes.entry(target_name).or_insert_with(|| IrNode {
                             name: v.target.to_string(),
                             cache_inputs: Vec::new(),
                             edges_out: Vec::new(),
@@ -148,7 +148,7 @@ impl GraphIR {
                         .get_mut(&from_name)
                         .unwrap()
                         .edges_out
-                        .push(GraphEdge::Linear {
+                        .push(IrEdge::Linear {
                             target: to_name.clone(),
                         });
 
@@ -188,7 +188,7 @@ impl GraphIR {
                         .get_mut(&from_name)
                         .unwrap()
                         .edges_out
-                        .push(GraphEdge::Routing {
+                        .push(IrEdge::Routing {
                             variants: graph_variants,
                         });
                 }
@@ -211,14 +211,14 @@ impl GraphIR {
     }
 
     /// Get all terminal nodes, the leaves of the graph. Only the tests use
-    /// it. The production code reads `GraphNode::is_terminal` directly.
+    /// it. The production code reads `IrNode::is_terminal` directly.
     #[cfg(test)]
-    pub fn terminal_nodes(&self) -> Vec<&GraphNode> {
+    pub fn terminal_nodes(&self) -> Vec<&IrNode> {
         self.nodes.values().filter(|n| n.is_terminal).collect()
     }
 
     /// Get all entry nodes (nodes with no incoming edges).
-    pub fn entry_nodes(&self) -> Vec<&GraphNode> {
+    pub fn entry_nodes(&self) -> Vec<&IrNode> {
         self.nodes
             .values()
             .filter(|n| n.edges_in.is_empty())
@@ -226,23 +226,23 @@ impl GraphIR {
     }
 
     /// Get a node by name.
-    pub fn get_node(&self, name: &str) -> Option<&GraphNode> {
+    pub fn get_node(&self, name: &str) -> Option<&IrNode> {
         self.nodes.get(name)
     }
 }
 
 /// Sort the nodes in topological order with Kahn's algorithm, and find cycles.
-fn topological_sort(nodes: &HashMap<String, GraphNode>) -> Result<Vec<String>, GraphIRError> {
+fn topological_sort(nodes: &HashMap<String, IrNode>) -> Result<Vec<String>, GraphIRError> {
     // Compute in-degree for each node
     let mut in_degree: HashMap<String, usize> = HashMap::new();
     for node in nodes.values() {
         in_degree.entry(node.name.clone()).or_insert(0);
         for edge in &node.edges_out {
             match edge {
-                GraphEdge::Linear { target } => {
+                IrEdge::Linear { target } => {
                     *in_degree.entry(target.clone()).or_insert(0) += 1;
                 }
-                GraphEdge::Routing { variants } => {
+                IrEdge::Routing { variants } => {
                     for v in variants {
                         *in_degree.entry(v.target.clone()).or_insert(0) += 1;
                     }
@@ -272,7 +272,7 @@ fn topological_sort(nodes: &HashMap<String, GraphNode>) -> Result<Vec<String>, G
             let mut next_candidates = Vec::new();
             for edge in &node.edges_out {
                 match edge {
-                    GraphEdge::Linear { target } => {
+                    IrEdge::Linear { target } => {
                         if let Some(deg) = in_degree.get_mut(target) {
                             *deg -= 1;
                             if *deg == 0 {
@@ -280,7 +280,7 @@ fn topological_sort(nodes: &HashMap<String, GraphNode>) -> Result<Vec<String>, G
                             }
                         }
                     }
-                    GraphEdge::Routing { variants } => {
+                    IrEdge::Routing { variants } => {
                         for v in variants {
                             if let Some(deg) = in_degree.get_mut(&v.target) {
                                 *deg -= 1;

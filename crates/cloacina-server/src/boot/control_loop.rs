@@ -101,7 +101,7 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
         );
         let ctx = ControlLoop {
             actuator: fleet_actuator.clone(),
-            dal: core.reactive.unified_dal.clone(),
+            dal: core.graphs.unified_dal.clone(),
             db: state.database.clone(),
             registry: core.roster.agent_registry.clone(),
             builds,
