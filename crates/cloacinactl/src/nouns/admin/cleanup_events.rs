@@ -123,6 +123,8 @@ fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Res
 ///   nothing.
 /// * `tenant` - The tenant of the schema to clean (CLOACINA-T-1223). `None` or
 ///   `public` means the default schema.
+// Cognitive complexity 41 (limit 25): CLOACINA-T-1558 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     database_url: &str,
     older_than: &str,

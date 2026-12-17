@@ -625,6 +625,8 @@ impl RegistryReconciler {
     /// Runs the background reconcile loop of a shared reconciler: a pass at
     /// start, then one pass each `reconcile_interval`. A holder of a different
     /// `Arc` can ask for a pass between them with [`Self::reconcile_now`].
+    // Cognitive complexity 99 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run_reconciliation_loop(self: Arc<Self>) -> Result<(), RegistryError> {
         let mut timer: Interval = interval(self.config.reconcile_interval);
         let mut shutdown_rx = self.shutdown_rx.clone();
@@ -789,6 +791,8 @@ impl RegistryReconciler {
         result
     }
 
+    // Cognitive complexity 109 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn reconcile_inner(&self) -> Result<ReconcileResult, RegistryError> {
         let start_time = std::time::Instant::now();
 
@@ -1053,6 +1057,8 @@ impl RegistryReconciler {
     /// [`Self::refuse_after_revoke`] refuses the package for good. A check
     /// that cannot run refuses nothing. It keeps the marker unread, so the next
     /// pass checks again.
+    // Cognitive complexity 33 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn recheck_after_revoke(&self) -> Vec<WorkflowPackageId> {
         if !self.config.require_signatures {
             return Vec::new();
@@ -1154,6 +1160,8 @@ impl RegistryReconciler {
     /// Only the replica whose update changed the row writes the warn line and
     /// the audit row, so there is one of each. The other replicas only unload
     /// and cancel.
+    // Cognitive complexity 52 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn refuse_after_revoke(
         &self,
         id: WorkflowPackageId,

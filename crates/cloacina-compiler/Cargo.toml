@@ -73,3 +73,6 @@ cloacina-build = { workspace = true }
 serial_test = "4"
 serde = "1.0"
 async-trait = "0.1"
+
+[lints]
+workspace = true

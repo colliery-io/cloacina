@@ -299,6 +299,8 @@ impl<'a> SchedulerLoop<'a> {
     /// 3. Marks the completed workflow executions
     /// 4. Dispatches the Ready tasks, when it has a dispatcher
     /// 5. Waits for the next tick at the configured poll interval
+    // Cognitive complexity 64 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn run(&mut self) -> Result<(), ValidationError> {
         info!(
             "Starting task scheduler loop (instance: {}, poll_interval: {:?})",
@@ -760,6 +762,8 @@ impl<'a> SchedulerLoop<'a> {
     /// Two scheduler ticks can both see the workflow execution as complete and both
     /// try to finish it. To guard against this race, the method reads the status first.
     /// It returns early when the status is already "Completed", "Failed" or "Cancelled".
+    // Cognitive complexity 38 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn complete_execution(
         &self,
         execution: &WorkflowExecutionRecord,

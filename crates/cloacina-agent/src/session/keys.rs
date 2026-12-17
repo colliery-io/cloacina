@@ -124,6 +124,8 @@ pub(crate) fn log_key_expiry(raw: Option<&str>) -> Option<tokio::task::JoinHandl
 /// endpoint. Then keeps at most [`KEY_POOL_MAX_HELD`] private keys
 /// (CLOACINA-T-1172). Best-effort: after a failed top-up, the server asks
 /// again on the next heartbeat.
+// Cognitive complexity 36 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn maybe_replenish_keys(session: &Session, requested: usize) {
     let fresh: Vec<EphemeralKeyEntry> = {
         let mut pool = session.key_pool.lock().await;

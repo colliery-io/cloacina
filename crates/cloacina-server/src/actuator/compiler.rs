@@ -2240,6 +2240,8 @@ impl KubeBuilds {
     /// For a package whose `[metadata.build]` is over a cap now, the start
     /// makes nothing and returns [`ActuatorError::BuildRefused`]
     /// (CLOACINA-T-1485).
+    // Cognitive complexity 32 (limit 25): CLOACINA-T-1563 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
         let build = match &start.run {
             BuildRun::Package { limits, .. } => self
@@ -3958,6 +3960,8 @@ mod tests {
     /// the hand-off is, and the caches. A maintenance build gets the same
     /// two containers (CLOACINA-T-1496).
     #[test]
+    // Cognitive complexity 30 (limit 25): CLOACINA-T-1565 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
         const SOURCES: [&str; 2] = [
             "cloacina-package-sources-operator",

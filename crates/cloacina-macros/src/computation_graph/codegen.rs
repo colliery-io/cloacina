@@ -45,6 +45,8 @@ fn sj_path(is_cloacina: bool) -> TokenStream {
 }
 
 /// Check the graph against the functions of the module, and generate the compiled output.
+// Cognitive complexity 39 (limit 25): CLOACINA-T-1556 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     // Extract functions from the module
     let functions = extract_functions(module)?;

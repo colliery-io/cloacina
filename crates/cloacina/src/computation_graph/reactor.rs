@@ -963,6 +963,8 @@ impl Reactor {
     /// Decodes one stored state row. It writes the cache entries to the
     /// cache, and gives the dirty flags and the queue. A part that does not
     /// decode stays empty.
+    // Cognitive complexity 36 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn restore_row(
         &self,
         format: super::state_store::ReactorStateFormat,
@@ -1639,6 +1641,8 @@ const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 /// `ReactorHealth::Degraded`. The next successful write sets the count back to
 /// zero, and the reactor reports `Live` again. So operators see write problems
 /// on `/v1/health/graphs/{name}`, with no need to read the logs.
+// Cognitive complexity 47 (limit 25): CLOACINA-T-1549 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn persist_reactor_state(
     dal: &Option<super::state_store::StateHandle>,
     graph_name: &str,

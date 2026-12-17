@@ -289,6 +289,8 @@ impl Scheduler {
     /// at once on a cron change.
     ///
     /// The loop continues until a shutdown signal arrives.
+    // Cognitive complexity 71 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run_polling_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(
             "Starting unified scheduler (cron interval: {:?}, trigger base interval: {:?})",

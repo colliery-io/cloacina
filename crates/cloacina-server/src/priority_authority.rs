@@ -139,6 +139,8 @@ fn in_tenant(key_tenant: Option<&str>, tenant: &str) -> bool {
 }
 
 /// The highest priority that `setter` can set in `tenant` now.
+// Cognitive complexity 42 (limit 25): CLOACINA-T-1563 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn limit_now(lookup: &PrincipalLookup, tenant: &str, setter: &PrioritySetter) -> u8 {
     let recorded = role_limit(&setter.role);
     let dal = cloacina::dal::DAL::new(lookup.admin.clone());

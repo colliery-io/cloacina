@@ -159,6 +159,8 @@ pub(crate) enum OidcScope {
 /// allowlist on the claims of the login, after the hourly IdP group check when
 /// that check is due (CLOACINA-T-1082). A row with no claims keeps the role of
 /// its key.
+// Cognitive complexity 49 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn oidc_scope_at_refresh(
     state: &AppState,
     checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
@@ -323,6 +325,8 @@ pub async fn refresh(
 
 /// The refresh, with the IdP group check as a parameter (CLOACINA-T-1082):
 /// the configured provider in the route, a mock in tests.
+// Cognitive complexity 85 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn refresh_with(
     state: &AppState,
     auth: AuthenticatedKey,

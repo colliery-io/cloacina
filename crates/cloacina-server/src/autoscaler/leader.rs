@@ -128,6 +128,8 @@ where
 /// key, so the loops do not block each other. The return value and the
 /// fail-safe behavior are those of [`with_fleet_leadership`].
 #[cfg(feature = "postgres")]
+// Cognitive complexity 50 (limit 25): CLOACINA-T-1563 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn with_advisory_leadership<F, Fut, T>(
     db: &Database,
     key: i64,

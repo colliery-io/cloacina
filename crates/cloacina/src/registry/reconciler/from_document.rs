@@ -296,6 +296,8 @@ impl RegistryReconciler {
     /// the module docs. The schedule ids that it makes go into
     /// `created_schedule_ids`, as for the in-process load. So a later failure
     /// in the load rolls them back.
+    // Cognitive complexity 33 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn load_package_from_document(
         &self,
         metadata: &WorkflowMetadata,

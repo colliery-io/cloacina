@@ -158,6 +158,8 @@ fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
 /// admin view, or a tenant for the Operations page of a tenant. Thus each
 /// tenant sees its own build queue, reconciler, fleet and graph health, and
 /// never those of a different tenant.
+// Cognitive complexity 29 (limit 25): CLOACINA-T-1563 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
     // The database for this view: the tenant's schema, or admin for the global
     // view. `resolve("public")` returns the admin (public-schema) db.

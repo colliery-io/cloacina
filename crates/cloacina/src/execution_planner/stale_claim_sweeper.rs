@@ -120,6 +120,8 @@ impl StaleClaimSweeper {
     }
 
     /// Do one sweep pass.
+    // Cognitive complexity 91 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn sweep(&self) {
         // Startup grace period: don't sweep until we've been running for
         // at least one full stale_threshold duration. This prevents false

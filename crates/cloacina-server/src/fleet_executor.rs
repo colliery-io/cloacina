@@ -255,6 +255,8 @@ fn cancel_row(
 /// reactor's stop id, for the log. `dispatch_id` is what the agent stops; for
 /// a reactor, it is the stop id.
 #[allow(clippy::too_many_arguments)]
+// Cognitive complexity 35 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn send_cancel(
     outbox_dal: &cloacina::dal::DAL,
     delivery_wake: &cloacina::delivery::WakeHandle,
@@ -917,6 +919,8 @@ impl FleetExecutor {
     /// `fetch_wait_since` is `Some` when the agent refused because it cannot fetch
     /// the package artifact (CLOACINA-T-1064). Then the task row records when the
     /// wait for the artifact started, if it does not record that already.
+    // Cognitive complexity 35 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn defer_refused(
         &self,
         event: &TaskReadyEvent,
@@ -2321,6 +2325,8 @@ pub(crate) enum LateWaitOf {
 /// only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
 /// answered. An acked row gets one more step, for a report that comes from
 /// another replica. Returns `None` when the wait ends with no report.
+// Cognitive complexity 32 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn wait_on_held_packet(
     outbox_dal: &cloacina::dal::DAL,
     task_id: UniversalUuid,
@@ -2437,6 +2443,8 @@ impl FleetExecutor {
     /// for a dispatch renews its claim heartbeat first. A failure during the
     /// hold starts the outage again. The dispatch of a replica that stopped
     /// during the outage gets a takeover one hold later.
+    // Cognitive complexity 29 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn take_over_stale_dispatches(self: &Arc<Self>) -> Vec<(UniversalUuid, Takeover)> {
         let hold = *self.takeover_hold.lock().unwrap_or_else(|e| e.into_inner());
         let stale = match self
@@ -2500,6 +2508,8 @@ impl FleetExecutor {
 
     /// Take over one stale dispatch. `Ok(None)`: another replica was first,
     /// or the runner came back.
+    // Cognitive complexity 28 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn take_over(
         self: &Arc<Self>,
         task: cloacina::models::task_execution::TaskExecution,
@@ -2626,6 +2636,8 @@ impl FleetExecutor {
     /// The wait of a dispatch that this executor took over from a replica that
     /// stopped. The wait runs under this executor's claim. It ends as the wait of
     /// `execute` does (steps 7 to 9). Then the executor releases the claim.
+    // Cognitive complexity 46 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn finish_taken_over(
         self: Arc<Self>,
         task: cloacina::models::task_execution::TaskExecution,
@@ -2830,6 +2842,8 @@ impl FleetExecutor {
     /// `waiting_before` and `fetch_wait_before` are the values of the task row
     /// before the start. A refusal that puts the task back uses them.
     #[allow(clippy::too_many_arguments)]
+    // Cognitive complexity 43 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn reconcile_report(
         &self,
         event: &TaskReadyEvent,

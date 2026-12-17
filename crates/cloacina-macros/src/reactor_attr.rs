@@ -371,6 +371,8 @@ pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
+// Cognitive complexity 37 (limit 25): CLOACINA-T-1556 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) fn reactor_impl(
     args: proc_macro2::TokenStream,
     input: proc_macro2::TokenStream,

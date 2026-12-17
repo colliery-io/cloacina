@@ -63,6 +63,8 @@ pub(crate) fn collect_watch_dirs(
 ///
 /// It returns the new set of watch directories. On a failure it logs a
 /// warning, but it never returns an error, so the daemon keeps running.
+// Cognitive complexity 35 (limit 25): CLOACINA-T-1558 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) fn apply_watch_dir_changes(
     watcher: &mut PackageWatcher,
     current: &[PathBuf],
@@ -233,6 +235,8 @@ pub(crate) async fn handle_reconcile(
 /// 4. Make the `FilesystemWorkflowRegistry` for all watch directories.
 /// 5. Start the `RegistryReconciler` (first scan and background loop).
 /// 6. Wait until Ctrl+C.
+// Cognitive complexity 309 (limit 25): CLOACINA-T-1558 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
@@ -555,6 +559,8 @@ pub(crate) async fn run(
 /// After a reconcile loads new packages, register their triggers with the
 /// trigger scheduler. Then the scheduler polls them, and they make
 /// TriggerSchedule rows in the database.
+// Cognitive complexity 60 (limit 25): CLOACINA-T-1558 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn register_triggers_from_reconcile(
     runner: &DefaultRunner,
     registry: &Arc<FilesystemWorkflowRegistry>,
