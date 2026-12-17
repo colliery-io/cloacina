@@ -1273,7 +1273,8 @@ fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
 ///
 /// At start, it loads the buffer from the store and sends the current list to
 /// the reactor.
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[doc(hidden)]
+// Not API: only the integration tests use it.
 // Cognitive complexity 111 (limit 25): CLOACINA-T-1548 splits this function.
 #[allow(clippy::cognitive_complexity)]
 pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + Clone + 'static>(

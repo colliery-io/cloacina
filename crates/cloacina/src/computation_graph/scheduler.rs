@@ -2273,7 +2273,8 @@ impl ComputationGraphScheduler {
     /// the readers (`list_graphs`, `/v1/health/graphs`, package loads) still
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
-    #[doc(hidden)] // Not API: only the integration tests use it.
+    #[doc(hidden)]
+    // Not API: only the integration tests use it.
     // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
     #[allow(clippy::cognitive_complexity)]
     pub async fn check_and_restart_failed(&self) -> usize {
