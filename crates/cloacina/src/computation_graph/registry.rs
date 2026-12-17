@@ -484,12 +484,12 @@ struct ReactorEntry {
 ///   key with no tenant that is not an admin reaches none.
 #[derive(Clone)]
 pub struct EndpointRegistry {
-    inner: Arc<RwLock<RegistryInner>>,
+    inner: Arc<RwLock<EndpointRegistryInner>>,
     /// The server mode: see the doc of the type.
     tenants_required: bool,
 }
 
-struct RegistryInner {
+struct EndpointRegistryInner {
     /// `(tenant, accumulator name)` → owner and socket senders (a `Vec`, to
     /// broadcast).
     accumulators: HashMap<EndpointKey, AccumulatorEntry>,
@@ -517,7 +517,7 @@ struct RegistryInner {
 impl EndpointRegistry {
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(RwLock::new(RegistryInner {
+            inner: Arc::new(RwLock::new(EndpointRegistryInner {
                 accumulators: HashMap::new(),
                 reactors: HashMap::new(),
                 accumulator_policies: HashMap::new(),
