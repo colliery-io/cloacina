@@ -34,8 +34,12 @@ test("self-manage: tenant-admin creates a local account, then that user signs in
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
   // 2. Create a local account for the tenant.
-  await page.goto("/accounts");
-  await expect(page.getByRole("heading", { name: "Local accounts" })).toBeVisible();
+  await page.goto("/access?tab=accounts");
+  await expect(page.getByRole("heading", { name: "Access", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Accounts", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await page.getByLabel("Username", { exact: true }).fill(username);
   await page.getByLabel("Initial password").fill(password);
   await page.getByRole("button", { name: "Create" }).click();

@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`?tab=agents`) has the agents, the tenant's agent limit and provision /
   deprovision. `/operations` and `/fleet` redirect to it. A tenant with no
   agents shows as a neutral state.
+- **One Access page in the web UI** (CLOACINA-T-1541). API keys, Secrets and
+  Accounts are the tabs of one page, `/access`, and the sidebar has one
+  Access link. The tab is in the URL (`/access?tab=secrets`,
+  `/access?tab=accounts`). `/keys`, `/secrets` and `/accounts` redirect to
+  the matching tab.
 
 ### Changed (breaking)
 
