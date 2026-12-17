@@ -9,7 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Reactor and accumulator code moved out of `cloacina::computation_graph`**
+  (CLOACINA-T-1571). Embedded Rust code that names an old path does not
+  compile; use the new path. The old paths have no re-export. Macro output,
+  Python names, metrics, HTTP routes, the wire format and built packages do
+  not change.
+
+  | Old path | New path |
+  |---|---|
+  | `cloacina::computation_graph::accumulator::*` | `cloacina::accumulator::*` |
+  | `cloacina::computation_graph::{Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BatchAccumulator, BatchAccumulatorConfig, BoundarySender, EventSource, PollingAccumulator, accumulator_runtime, accumulator_runtime_with_source, batch_accumulator_runtime, flush_signal, polling_accumulator_runtime, shutdown_signal}` | `cloacina::accumulator::{…}` |
+  | `cloacina::computation_graph::stream_backend::*` | `cloacina::accumulator::stream_backend::*` |
+  | `cloacina::computation_graph::reactor::*` | `cloacina::reactor::runtime::*`; the main types also at `cloacina::reactor::*` |
+  | `cloacina::computation_graph::reactor::Reactor` (struct) | `cloacina::reactor::ReactorRuntime` |
+  | `cloacina::computation_graph::reactor::ReactionCriteria` | `cloacina::reactor::ReactionMode` |
+  | `cloacina::ComputationReactionMode` | `cloacina::ReactionMode` |
+  | `cloacina::computation_graph::reactor_host::*` | `cloacina::reactor::host::*` |
+  | `cloacina::computation_graph::reactor_ownership::*` | `cloacina::reactor::ownership::*` |
+  | `cloacina::computation_graph::reactor_routing::*` | `cloacina::reactor::routing::*` |
+  | `cloacina::computation_graph::reactor_lock_key::*` | `cloacina::reactor::lock_key::*` |
+  | `cloacina::computation_graph::registry::*` | `cloacina::reactor::endpoints::*` |
+  | `cloacina::computation_graph::registry::RegistryError` | `cloacina::reactor::endpoints::EndpointRegistryError` |
+  | `cloacina::computation_graph::state_store::*` | `cloacina::reactor::state_store::*` |
+  | `cloacina::computation_graph::limits::*` | `cloacina::reactor::limits::*` |
+  | `cloacina::computation_graph::metrics_relay::*` | `cloacina::reactor::metrics_relay::*` |
+  | `cloacina::computation_graph::report::*` | `cloacina::reactor::report::*` |
+
+  The trait `cloacina::Reactor` keeps its name. `ReactorRuntime` has the
+  same methods as the struct `Reactor` had. `ReactionMode` is the one name of
+  the enum that `#[reactor]` and the `Reactor` trait use; its variants
+  `WhenAny` and `WhenAll` do not change. `EndpointRegistryError` has the same
+  variants and error texts. `cloacina::computation_graph` keeps `scheduler`,
+  `types`, `triggerless`, `global_registry`, `embedded` and
+  `packaging_bridge`.
+
 ### Upgrade notes
+
+- Six `RUST_LOG` targets change with the module move (CLOACINA-T-1571):
+
+  | Old target | New target |
+  |---|---|
+  | `cloacina::computation_graph::accumulator` | `cloacina::accumulator` |
+  | `cloacina::computation_graph::reactor` | `cloacina::reactor::runtime` |
+  | `cloacina::computation_graph::registry` | `cloacina::reactor::endpoints` |
+  | `cloacina::computation_graph::limits` | `cloacina::reactor::limits` |
+  | `cloacina::computation_graph::reactor_ownership` | `cloacina::reactor::ownership` |
+  | `cloacina::computation_graph::reactor_routing` | `cloacina::reactor::routing` |
+
+  A filter on the prefix `cloacina::computation_graph` no longer gets the
+  reactor and accumulator logs: add `cloacina::reactor` and
+  `cloacina::accumulator`. The documented target
+  `cloacina::computation_graph::scheduler` does not change.
 
 ## [0.14.0] - 2026-12-13
 
