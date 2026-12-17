@@ -56,7 +56,7 @@ The UI keeps the API key in `sessionStorage` for the browser tab only. When you 
 ## A tour of the views
 
 The console has two sections. **Orchestration** has Workflows, Triggers and Graphs.
-**System** has Health, API Keys, Accounts and Settings.
+**System** has Health, Access and Settings.
 
 **Overview** shows the execution counts, a live service health row, and the recent executions.
 
@@ -102,6 +102,10 @@ The rows are the server and its version, the database and the graphs, the compil
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#capacity-limits--autoscaling).
 The page is at `/platform/health`, and `/platform/health?tab=agents` opens the Agents tab.
 
+**Access** has three tabs: **API keys**, **Secrets** and **Accounts**. The URL keeps the tab
+(`/access`, `/access?tab=secrets`, `/access?tab=accounts`). Only an admin can create, rotate,
+revoke, delete or disable on these tabs.
+
 ## Step 3 — See the live demo
 
 You do not need to add data. The stack has a continuous workload:
@@ -133,4 +137,4 @@ Open a **failed** execution to see its error and its event history.
 ## What's next
 
 - [Deploy the web UI](../../../how-to/service/deploy-the-web-ui/) as a container for any server.
-- Manage tenant API keys in the **API Keys** view. When you create an API key, the view shows it only one time. Copy it then.
+- Manage tenant API keys on the **API keys** tab of the **Access** page. When you create an API key, the page shows it only one time. Copy it then.

@@ -17,13 +17,13 @@
 //! Tenant-admin local-account management (CLOACI-T-0798), parity port of
 //! `Accounts.tsx`: create / list / disable / reset-password for the
 //! connected tenant's self-managed accounts. Non-admin keys see the
-//! explanatory alert (fail-closed gating).
+//! explanatory alert (fail-closed gating). The "Accounts" tab of the Access
+//! page (CLOACINA-T-1541).
 
 use std::sync::Arc;
 
 use aurora_leptos::components::{
-    Alert, Button, ConfirmDialog, Loading, Modal, PageHeader, PasswordInput, Pill, Select, Table,
-    TextInput,
+    Alert, Button, ConfirmDialog, Loading, Modal, PasswordInput, Pill, Select, Table, TextInput,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
@@ -158,14 +158,13 @@ pub fn Accounts() -> impl IntoView {
     });
 
     view! {
-        <div class="app-page app-narrow">
-            <PageHeader
-                title="Local accounts"
-                sub=format!(
+        <div class="app-col app-col--loose app-narrow">
+            <span class="app-hint">
+                {format!(
                     "Self-managed username/password accounts for tenant {}. Users sign in at the connect screen with these credentials.",
                     tenant()
-                )
-            />
+                )}
+            </span>
 
             // Create — admin only.
             <Show

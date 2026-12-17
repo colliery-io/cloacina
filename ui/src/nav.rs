@@ -136,8 +136,6 @@ pub fn page_title(path: &str) -> String {
         (Some("workflows"), Some(name)) if name == "upload" => "Upload workflow".to_string(),
         (Some("executions"), Some(id)) => format!("Execution {}", short_id(&id)),
         (Some("workflows" | "triggers" | "graphs"), Some(name)) => name,
-        (Some("keys"), _) => "API Keys".to_string(),
-        (Some("accounts"), _) => "Local accounts".to_string(),
         // A page of the Platform group has the name of its own segment:
         // /platform/health is "Health".
         (Some("platform"), Some(page)) => capitalised(&page),
@@ -220,9 +218,8 @@ mod tests {
             "nightly load | Cloacina"
         );
         assert_eq!(page_title("/graphs/docs_graph"), "docs_graph | Cloacina");
-        assert_eq!(page_title("/keys"), "API Keys | Cloacina");
         assert_eq!(page_title("/platform/health"), "Health | Cloacina");
-        assert_eq!(page_title("/accounts"), "Local accounts | Cloacina");
+        assert_eq!(page_title("/access"), "Access | Cloacina");
         assert_eq!(page_title("/connect"), "Connect | Cloacina");
     }
 }

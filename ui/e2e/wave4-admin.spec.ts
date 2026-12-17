@@ -22,8 +22,12 @@ test("secret create → rotate → delete round-trip", async ({ page }) => {
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
-  await page.goto("/secrets");
-  await expect(page.getByRole("heading", { name: "Secrets" })).toBeVisible();
+  await page.goto("/access?tab=secrets");
+  await expect(page.getByRole("heading", { name: "Access", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Secrets", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 
   // Create with one field.
   await page.getByLabel("Name").fill(name);

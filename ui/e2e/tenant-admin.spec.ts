@@ -11,7 +11,7 @@ import { SERVER_URL } from "./env";
  * CLOACI-T-0787 — tenant-admin key management in the UI. A seeded tenant-admin
  * key logs in, mints a NEW tenant-scoped key (shown once), and revokes it — all
  * through the tenant-scoped `/v1/tenants/{t}/keys` surface (T-0786 rewired the
- * Keys view off the global `/auth/keys`).
+ * API keys tab off the global `/auth/keys`).
  *
  * The isolation negatives — tenant-admin → 403 on a peer tenant's keys and on
  * the god-only global `/auth/keys` — are enforced server-side (ABAC) and proven
@@ -35,8 +35,8 @@ test("tenant-admin mints a tenant key (shown once) then revokes it @smoke", asyn
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
-  // Keys view → mint a key.
-  await page.goto("/keys");
+  // Access page, API keys tab → mint a key.
+  await page.goto("/access");
   await page.getByRole("button", { name: "+ Create key" }).click();
   await page.getByLabel("Name").fill(keyName);
   await page.getByRole("dialog").getByRole("button", { name: "Create", exact: true }).click();

@@ -128,9 +128,7 @@ pub fn Shell() -> impl IntoView {
                 </SideNavGroup>
                 <SideNavGroup label="System">
                     <NavItem to=crate::routes::health::HEALTH_PATH label="Health" />
-                    <NavItem to="/keys" label="API Keys" />
-                    <NavItem to="/secrets" label="Secrets" />
-                    <NavItem to="/accounts" label="Accounts" />
+                    <NavItem to="/access" label="Access" />
                     <NavItem to="/settings" label="Settings" />
                 </SideNavGroup>
             </SideNav>
