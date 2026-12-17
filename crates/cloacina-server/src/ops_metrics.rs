@@ -158,7 +158,7 @@ fn in_view(item_tenant: Option<&str>, view: Option<&str>) -> bool {
 /// admin view, or a tenant for the Operations page of a tenant. Thus each
 /// tenant sees its own build queue, reconciler, fleet and graph health, and
 /// never those of a different tenant.
-async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
+pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
     // The database for this view: the tenant's schema, or admin for the global
     // view. `resolve("public")` returns the admin (public-schema) db.
     let db = match view {
@@ -196,6 +196,7 @@ async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEvent {
         alive: true,
         ready,
         reason,
+        tasks_run_in_process: Some(state.tasks_run_in_process),
     };
 
     // ── Compiler / build pipeline (same mapping as GET /v1/compiler/status),
@@ -313,6 +314,26 @@ mod tests {
         assert!(in_view(Some("public"), Some("public")));
         assert!(!in_view(None, Some("public")));
         assert!(!in_view(Some("acme"), Some("public")));
+    }
+
+    // CLOACINA-T-1566: a snapshot of a server from before
+    // `server.tasks_run_in_process` still reads, and the field has no value.
+    #[test]
+    fn a_snapshot_with_no_tasks_run_in_process_reads_as_not_reported() {
+        let old = serde_json::json!({
+            "server": { "alive": true, "ready": true, "reason": null },
+            "compiler": {
+                "status": "idle", "pending": 0, "building": 0,
+                "seconds_since_heartbeat": null,
+                "last_success_at": null, "last_failure_at": null
+            },
+            "fleet": [],
+            "reconciler": { "status": "ok", "built": 0, "failed": 0, "last_built_at": null },
+            "ts": "2026-01-01T00:00:00Z"
+        });
+        let event: cloacina_api_types::OpsMetricsEvent =
+            serde_json::from_value(old).expect("an old snapshot reads");
+        assert_eq!(event.server.tasks_run_in_process, None);
     }
 
     // CLOACINA-T-0952: the ops stream must fan out to every tab on a tenant.

@@ -48,9 +48,76 @@ pub const HEALTH_AGENTS_PATH: &str = "/platform/health?tab=agents";
 const TAB_COMPONENTS: &str = "components";
 const TAB_AGENTS: &str = "agents";
 
-/// What the UI says when the tenant has no agents. It is a supported setup,
-/// not a fault.
-const NO_AGENTS: &str = "No agents registered. Work runs on the in-process executor.";
+/// What no agents means for the tasks of the tenant (CLOACINA-T-1566). It
+/// depends on where the server runs tasks: `server.tasks_run_in_process` of
+/// the ops snapshot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NoAgents {
+    /// The server runs tasks in its process: a supported setup, not a fault.
+    InProcess,
+    /// The server runs no task in its process: each task waits for an agent.
+    TasksWait,
+    /// The snapshot does not say where tasks run: an older server.
+    NotReported,
+}
+
+impl NoAgents {
+    fn of(m: &Value) -> Self {
+        match m["server"]["tasks_run_in_process"].as_bool() {
+            Some(true) => NoAgents::InProcess,
+            Some(false) => NoAgents::TasksWait,
+            None => NoAgents::NotReported,
+        }
+    }
+
+    fn tone(self) -> Tone {
+        match self {
+            NoAgents::TasksWait => Tone::Bad,
+            NoAgents::InProcess | NoAgents::NotReported => Tone::Neutral,
+        }
+    }
+
+    /// The state of the executor row.
+    fn state(self) -> &'static str {
+        match self {
+            NoAgents::InProcess => "in-process",
+            NoAgents::TasksWait => "no agents",
+            NoAgents::NotReported => "not reported",
+        }
+    }
+
+    /// The full line: the detail of the executor row, and the Agents tab.
+    fn text(self) -> &'static str {
+        match self {
+            NoAgents::InProcess => "No agents registered. Work runs on the in-process executor.",
+            NoAgents::TasksWait => "No agents registered. Tasks wait for an agent.",
+            NoAgents::NotReported => {
+                "No agents registered. The server does not report where tasks run."
+            }
+        }
+    }
+
+    /// The short line of the Agents tile of Overview.
+    fn tile(self) -> &'static str {
+        match self {
+            NoAgents::InProcess => "0 online · tasks run in process",
+            NoAgents::TasksWait => "0 online · tasks wait",
+            NoAgents::NotReported => "0 online · mode not reported",
+        }
+    }
+}
+
+/// The Agents health tile of Overview, from one ops snapshot: whether the
+/// tile is healthy (`None`: neither healthy nor a fault) and its detail line.
+pub fn agents_tile(m: &Value) -> (Option<bool>, String) {
+    let online = m["fleet"].as_array().map_or(0, Vec::len);
+    if online > 0 {
+        return (Some(true), format!("{online} online"));
+    }
+    let no_agents = NoAgents::of(m);
+    let healthy = (no_agents.tone() == Tone::Bad).then_some(false);
+    (healthy, no_agents.tile().to_string())
+}
 
 /// The tab that a `tab` query value selects. An unknown value selects the
 /// first tab.
@@ -150,12 +217,13 @@ fn component_rows(m: &Value, server_version: Option<&str>) -> Vec<ComponentRow> 
         .map(|a| a["max_concurrency"].as_i64().unwrap_or(0))
         .sum();
     let executor = if fleet.is_empty() {
+        let no_agents = NoAgents::of(m);
         ComponentRow {
             key: "executor",
             name: "Executor",
-            state: "in-process".into(),
-            tone: Tone::Neutral,
-            detail: NO_AGENTS.into(),
+            state: no_agents.state().into(),
+            tone: no_agents.tone(),
+            detail: no_agents.text().into(),
         }
     } else {
         ComponentRow {
@@ -280,7 +348,8 @@ fn ComponentsTab() -> impl IntoView {
     }
 }
 
-/// The agent roster of the ops snapshot, or the neutral line when it is empty.
+/// The agent roster of the ops snapshot. When it is empty: one line that says
+/// what no agents means on this server, as an alert when tasks wait.
 #[component]
 fn AgentRoster() -> impl IntoView {
     let ops = use_ops_metrics();
@@ -289,6 +358,7 @@ fn AgentRoster() -> impl IntoView {
             .and_then(|m| m["fleet"].as_array().cloned())
             .unwrap_or_default()
     });
+    let no_agents = Signal::derive(move || NoAgents::of(&ops.get().unwrap_or_default()));
 
     view! {
         <div>
@@ -303,7 +373,19 @@ fn AgentRoster() -> impl IntoView {
             >
                 <Show
                     when=move || !agents.get().is_empty()
-                    fallback=|| view! { <div class="app-empty" data-testid="health-no-agents">{NO_AGENTS}</div> }
+                    fallback=move || {
+                        let no_agents = no_agents.get();
+                        let line = if no_agents.tone() == Tone::Bad {
+                            view! { <Alert color=token::BAD>{no_agents.text()}</Alert> }.into_any()
+                        } else {
+                            view! { <div class="app-empty">{no_agents.text()}</div> }.into_any()
+                        };
+                        view! {
+                            <div data-testid="health-no-agents" data-tone=no_agents.tone().name()>
+                                {line}
+                            </div>
+                        }
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Agents">
@@ -592,12 +674,66 @@ mod tests {
         );
     }
 
+    /// A snapshot with no agents, from a server that reports where its tasks
+    /// run.
+    fn no_agents_snapshot(tasks_run_in_process: bool) -> Value {
+        let mut m = snapshot(json!([]));
+        m["server"]["tasks_run_in_process"] = json!(tasks_run_in_process);
+        m
+    }
+
     #[test]
-    fn no_agents_is_neutral_and_names_the_in_process_executor() {
-        let executor = row(&component_rows(&snapshot(json!([])), None), "executor");
+    fn no_agents_on_a_server_that_runs_tasks_in_process_is_neutral() {
+        let executor = row(&component_rows(&no_agents_snapshot(true), None), "executor");
         assert_eq!(executor.tone, Tone::Neutral);
         assert_eq!(executor.state, "in-process");
         assert!(executor.detail.contains("in-process executor"));
+    }
+
+    #[test]
+    fn no_agents_on_a_server_that_runs_no_tasks_in_process_is_a_fault() {
+        let executor = row(
+            &component_rows(&no_agents_snapshot(false), None),
+            "executor",
+        );
+        assert_eq!(executor.tone, Tone::Bad);
+        assert_eq!(executor.state, "no agents");
+        assert!(executor.detail.contains("Tasks wait for an agent"));
+        assert!(!executor.detail.contains("in-process"));
+    }
+
+    #[test]
+    fn no_agents_on_a_server_that_does_not_report_where_tasks_run_claims_neither() {
+        let executor = row(&component_rows(&snapshot(json!([])), None), "executor");
+        assert_eq!(executor.tone, Tone::Neutral);
+        assert_eq!(executor.state, "not reported");
+        assert!(!executor.detail.contains("in-process"));
+        assert!(!executor.detail.contains("wait"));
+    }
+
+    #[test]
+    fn the_agents_tile_follows_where_tasks_run() {
+        assert_eq!(
+            agents_tile(&no_agents_snapshot(true)),
+            (None, "0 online · tasks run in process".to_string())
+        );
+        assert_eq!(
+            agents_tile(&no_agents_snapshot(false)),
+            (Some(false), "0 online · tasks wait".to_string())
+        );
+        assert_eq!(
+            agents_tile(&snapshot(json!([]))),
+            (None, "0 online · mode not reported".to_string())
+        );
+    }
+
+    #[test]
+    fn the_agents_tile_is_healthy_with_an_agent_in_each_mode() {
+        let fleet = json!([{ "agent_id": "a", "in_flight": 0, "max_concurrency": 4 }]);
+        let mut m = snapshot(fleet);
+        assert_eq!(agents_tile(&m), (Some(true), "1 online".to_string()));
+        m["server"]["tasks_run_in_process"] = json!(false);
+        assert_eq!(agents_tile(&m), (Some(true), "1 online".to_string()));
     }
 
     #[test]

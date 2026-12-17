@@ -323,6 +323,37 @@ full at that time, does not get that row unless the server delivers it again.
 The connection stays open after the execution ends. Close it on the client
 side when a terminal event arrives.
 
+### Operations Snapshot
+
+A `push` frame on `ops_metrics:global` has the kind `ops_metrics`. Its payload
+is one JSON snapshot. While the recipient has a subscriber, the server sends a
+snapshot each 5 seconds. Only the newest snapshot is of use.
+
+| Field | Content |
+|---|---|
+| `server.alive` | `true`: the server process is up. |
+| `server.ready` | `true`: the database answers, and no computation graph of this view has crashed. |
+| `server.reason` | Why the server is not ready, or `null`. |
+| `server.tasks_run_in_process` | `true`: the server runs each task in its own process, so a tenant needs no agent. `false`: each task goes to the agent fleet, so with no agent the tasks of a tenant wait. |
+| `compiler` | The build queue, in the shape of `GET /v1/compiler/status`. |
+| `fleet` | The agents of this view, in the shape of the agents of `GET /v1/agents`. |
+| `reconciler` | `status` (`ok` or `errors`), `built`, `failed` and `last_built_at`. |
+| `ts` | The time of the snapshot (RFC 3339). |
+
+`server.tasks_run_in_process` is `true` only on a server with `--single-trust`
+whose default executor is `default`. A server from before this field sends a
+snapshot with no `server.tasks_run_in_process`. A client must ignore a field
+that it does not know.
+
+```json
+{"server": {"alive": true, "ready": true, "reason": null, "tasks_run_in_process": false},
+ "compiler": {"status": "idle", "pending": 0, "building": 0, "seconds_since_heartbeat": 3,
+              "last_success_at": null, "last_failure_at": null},
+ "fleet": [],
+ "reconciler": {"status": "ok", "built": 0, "failed": 0, "last_built_at": null},
+ "ts": "2026-12-16T10:00:00+00:00"}
+```
+
 ## Message Schemas
 
 This documentation site serves a JSON Schema (draft 2020-12) for each message
