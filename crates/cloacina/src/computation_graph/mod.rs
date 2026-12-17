@@ -17,7 +17,8 @@
 //! # Computation Graph Runtime
 //!
 //! The parts of a computation graph that are not its reactor. The reactor is
-//! in [`crate::reactor`], and the accumulators are in [`crate::accumulator`].
+//! in [`crate::reactor`](mod@crate::reactor), and the accumulators are in
+//! [`crate::accumulator`].
 //!
 //! - [`scheduler`]: loads, supervises and stops reactors and graphs.
 //! - [`triggerless`]: graphs that run only inside a workflow task.
