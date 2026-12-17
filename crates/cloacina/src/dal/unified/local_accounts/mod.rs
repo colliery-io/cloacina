@@ -367,9 +367,9 @@ impl<'a> LocalAccountDAL<'a> {
     }
 
     /// Writes `change` on the account `id` of `tenant`. Returns true if a row
-    /// changed. The update is scoped to (id AND tenant), so a tenant admin can
-    /// only change the accounts of its own tenant: an id of another tenant
-    /// matches no row (false, and the route answers 404).
+    /// changed. The update filters on the id AND the tenant. Thus a tenant
+    /// admin can only change the accounts of its own tenant. An id of another
+    /// tenant matches no row: false, and the route answers 404.
     #[cfg(feature = "postgres")]
     async fn update_account(
         &self,
