@@ -85,7 +85,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | ExecutionDetail]:
     """Read an execution
 
-     One execution, its status, and the package versions it runs on with the source of each.
+     One execution, its status, the schedule that started it, and the package versions it runs on with
+    the source of each.
 
     Args:
         tenant_id (str):
@@ -119,7 +120,8 @@ def sync(
 ) -> ErrorBody | ExecutionDetail | None:
     """Read an execution
 
-     One execution, its status, and the package versions it runs on with the source of each.
+     One execution, its status, the schedule that started it, and the package versions it runs on with
+    the source of each.
 
     Args:
         tenant_id (str):
@@ -148,7 +150,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | ExecutionDetail]:
     """Read an execution
 
-     One execution, its status, and the package versions it runs on with the source of each.
+     One execution, its status, the schedule that started it, and the package versions it runs on with
+    the source of each.
 
     Args:
         tenant_id (str):
@@ -180,7 +183,8 @@ async def asyncio(
 ) -> ErrorBody | ExecutionDetail | None:
     """Read an execution
 
-     One execution, its status, and the package versions it runs on with the source of each.
+     One execution, its status, the schedule that started it, and the package versions it runs on with
+    the source of each.
 
     Args:
         tenant_id (str):

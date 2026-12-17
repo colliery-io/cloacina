@@ -26,8 +26,9 @@
 //! Wave-4 follow-ups (CLOACI-T-0935): the TaskGantt timeline and the
 //! task-source modal (TaskCodeModal).
 //!
-//! Links (CLOACINA-T-1538): the meta card links the workflow, and says what
-//! started the execution: "manual", or the triggers of the workflow as links.
+//! Links (CLOACINA-T-1538, CLOACINA-T-1568): the meta card links the
+//! workflow, and says what started the execution: "manual", or a link to the
+//! trigger that the server names.
 
 use aurora_leptos::components::{
     Button, DetailList, KeyValue, LiveIndicator, LiveState, Loading, LogLine, LogView, PageHeader,
@@ -39,9 +40,7 @@ use futures_util::StreamExt;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
-use cloacina_api_types::{
-    ExecutionEvent, ExecutionSummary, ListExecutionsQuery, TriggerScheduleSummary,
-};
+use cloacina_api_types::{ExecutionDetail as ExecutionDetailBody, ExecutionEvent};
 
 use crate::auth::{client_for, use_auth};
 use crate::data::{once_resource, poll_resource};
@@ -59,45 +58,47 @@ fn local_id(name: &str) -> String {
     name.rsplit("::").next().unwrap_or(name).to_string()
 }
 
-/// How many executions of the workflow, newest first, the page reads to find
-/// the origin of this one.
-const ORIGIN_LOOKUP_LIMIT: i64 = 200;
-
 /// What the page says started an execution.
 #[derive(Debug, Clone, PartialEq)]
 enum StartedBy {
     /// The origin that the server recorded: "manual".
     Origin(String),
-    /// The triggers that start the workflow, each `(label, name in its URL)`.
-    /// The server records no trigger on an execution, so with more than one
-    /// the page lists them all.
-    Triggers(Vec<(String, String)>),
-    /// The execution is not in the rows read, or nothing starts the workflow.
+    /// The schedule that the server names. `href` is its trigger page; a
+    /// schedule that is not a cron schedule or a trigger has no page.
+    Trigger { label: String, href: Option<String> },
+    /// The server names no origin and no schedule: an execution that code
+    /// started, a schedule that is gone, or a server from before the field.
     Unknown,
 }
 
-/// What started the execution of the list row `row`, from the triggers of
-/// the tenant.
-fn started_by(row: Option<&ExecutionSummary>, triggers: &[TriggerScheduleSummary]) -> StartedBy {
-    let Some(row) = row else {
-        return StartedBy::Unknown;
+/// What started the execution, from the execution detail alone.
+fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
+    let Some(trigger) = &detail.trigger else {
+        return match &detail.trigger_origin {
+            Some(origin) => StartedBy::Origin(origin.clone()),
+            None => StartedBy::Unknown,
+        };
     };
-    if let Some(origin) = &row.trigger_origin {
-        return StartedBy::Origin(origin.clone());
+    if !matches!(trigger.schedule_type.as_str(), "cron" | "trigger") {
+        return StartedBy::Trigger {
+            label: trigger.schedule_type.clone(),
+            href: None,
+        };
     }
-    let found: Vec<(String, String)> = triggers
-        .iter()
-        .filter(|t| t.workflow_name == row.workflow_name)
-        .map(|t| match (&t.trigger_name, &t.cron_expression) {
-            (Some(name), _) => (name.clone(), name.clone()),
-            (None, Some(cron)) => (format!("cron {cron}"), t.workflow_name.clone()),
-            (None, None) => (t.workflow_name.clone(), t.workflow_name.clone()),
-        })
-        .collect();
-    if found.is_empty() {
-        StartedBy::Unknown
-    } else {
-        StartedBy::Triggers(found)
+    let label = match (&trigger.trigger_name, &trigger.cron_expression) {
+        (Some(name), _) => name.clone(),
+        (None, Some(cron)) => format!("cron {cron}"),
+        (None, None) => trigger.workflow_name.clone(),
+    };
+    // The trigger page has the trigger name in its URL, or the workflow name
+    // for a schedule with no trigger name.
+    let name = trigger
+        .trigger_name
+        .as_deref()
+        .unwrap_or(&trigger.workflow_name);
+    StartedBy::Trigger {
+        label,
+        href: Some(trigger_href(name)),
     }
 }
 
@@ -400,37 +401,13 @@ pub fn ExecutionView(
     // The package and the workflow, for the link to the workflow page. A
     // memo, so a poll that brings the same names draws nothing.
     let names = Memo::new(move |_| (pkg_name.get(), workflow_name.get()));
-    // What started the execution (CLOACINA-T-1538). The detail endpoint does
-    // not say: the row of the execution in the list has its origin, and the
-    // trigger list has the triggers that start the workflow.
-    let list_row = once_resource(move |c| {
-        let (_, workflow) = names.get();
-        let id = id.get();
-        async move {
-            if workflow.is_empty() {
-                return Ok(None);
-            }
-            let query = ListExecutionsQuery {
-                status: None,
-                workflow: Some(workflow),
-                limit: Some(ORIGIN_LOOKUP_LIMIT),
-                offset: Some(0),
-            };
-            c.list_executions(&query, None)
-                .await
-                .map(|r| r.items.into_iter().find(|e| e.id == id))
-        }
-    });
-    let triggers =
-        once_resource(|c| async move { c.list_triggers(Some(200), Some(0), None).await });
+    // What started the execution (CLOACINA-T-1568), from the detail.
     let started = Memo::new(move |_| {
-        let row = list_row.get().and_then(|r| r.ok()).flatten();
-        let triggers = triggers
+        detail
             .get()
             .and_then(|r| r.ok())
-            .map(|r| r.items)
-            .unwrap_or_default();
-        started_by(row.as_ref(), &triggers)
+            .map(|d| started_by(&d))
+            .unwrap_or(StartedBy::Unknown)
     });
 
     // Start/end derived from task rows (detail endpoint exposes only status).
@@ -598,15 +575,13 @@ pub fn ExecutionView(
                             <span data-testid="execution-started-by">
                                 {move || match started.get() {
                                     StartedBy::Origin(origin) => view! { {origin} }.into_any(),
-                                    StartedBy::Triggers(found) => found
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(i, (label, name))| view! {
-                                            {(i > 0).then_some(", ")}
-                                            <a class="app-link" href=trigger_href(&name)>{label}</a>
-                                        })
-                                        .collect_view()
-                                        .into_any(),
+                                    StartedBy::Trigger { label, href: Some(href) } => view! {
+                                        <a class="app-link" href=href>{label}</a>
+                                    }
+                                    .into_any(),
+                                    StartedBy::Trigger { label, href: None } => {
+                                        view! { {label} }.into_any()
+                                    }
                                     StartedBy::Unknown => view! { "—" }.into_any(),
                                 }}
                             </span>
@@ -790,70 +765,88 @@ pub fn ExecutionView(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cloacina_api_types::ExecutionTrigger;
 
-    fn row(workflow: &str, origin: Option<&str>) -> ExecutionSummary {
-        ExecutionSummary {
-            id: "0a1b".into(),
-            workflow_name: workflow.into(),
-            status: "Completed".into(),
-            started_at: "2026-01-01T00:00:00Z".into(),
-            completed_at: None,
-            trigger_origin: origin.map(Into::into),
-            priority: None,
-        }
+    /// The detail of a server that sends `body` with the fields that every
+    /// server sends.
+    fn detail(body: serde_json::Value) -> ExecutionDetailBody {
+        let mut all = serde_json::json!({
+            "tenant_id": "public",
+            "execution_id": "0a1b",
+            "status": "Completed",
+        });
+        all.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        serde_json::from_value(all).unwrap()
     }
 
-    fn trigger(workflow: &str, name: Option<&str>, cron: Option<&str>) -> TriggerScheduleSummary {
-        TriggerScheduleSummary {
+    fn trigger(kind: &str, name: Option<&str>, cron: Option<&str>) -> serde_json::Value {
+        serde_json::to_value(ExecutionTrigger {
             id: "s1".into(),
-            schedule_type: if cron.is_some() { "cron" } else { "trigger" }.into(),
-            workflow_name: workflow.into(),
-            enabled: true,
+            schedule_type: kind.into(),
+            workflow_name: "load".into(),
             cron_expression: cron.map(Into::into),
             trigger_name: name.map(Into::into),
-            poll_interval_ms: None,
-            next_run_at: None,
-            last_run_at: None,
-            created_at: "2026-01-01T00:00:00Z".into(),
-            paused: false,
-            paused_at: None,
-            last_poll_at: None,
-            last_poll_error: None,
-        }
+        })
+        .unwrap()
     }
 
     #[test]
     fn a_manual_execution_says_manual() {
-        let triggers = [trigger("load", Some("on_file"), None)];
+        let d = detail(serde_json::json!({ "trigger_origin": "manual", "trigger": null }));
+        assert_eq!(started_by(&d), StartedBy::Origin("manual".into()));
+    }
+
+    #[test]
+    fn an_execution_links_the_trigger_that_the_server_names() {
+        let named = detail(serde_json::json!({
+            "trigger_origin": null,
+            "trigger": trigger("trigger", Some("on file"), None),
+        }));
         assert_eq!(
-            started_by(Some(&row("load", Some("manual"))), &triggers),
-            StartedBy::Origin("manual".into())
+            started_by(&named),
+            StartedBy::Trigger {
+                label: "on file".into(),
+                href: Some("/triggers/on%20file".into()),
+            }
+        );
+
+        let cron = detail(serde_json::json!({
+            "trigger": trigger("cron", None, Some("0 * * * *")),
+        }));
+        assert_eq!(
+            started_by(&cron),
+            StartedBy::Trigger {
+                label: "cron 0 * * * *".into(),
+                href: Some("/triggers/load".into()),
+            }
         );
     }
 
     #[test]
-    fn an_execution_with_no_origin_names_the_triggers_of_its_workflow() {
-        let triggers = [
-            trigger("load", Some("on_file"), None),
-            trigger("load", None, Some("0 * * * *")),
-            trigger("other", Some("on_other"), None),
-        ];
+    fn a_schedule_with_no_trigger_page_is_plain_text() {
+        let d = detail(serde_json::json!({
+            "trigger": trigger("backfill", None, Some("0 * * * *")),
+        }));
         assert_eq!(
-            started_by(Some(&row("load", None)), &triggers),
-            StartedBy::Triggers(vec![
-                ("on_file".into(), "on_file".into()),
-                ("cron 0 * * * *".into(), "load".into()),
-            ])
+            started_by(&d),
+            StartedBy::Trigger {
+                label: "backfill".into(),
+                href: None,
+            }
         );
     }
 
     #[test]
-    fn started_by_is_unknown_with_no_row_or_no_trigger() {
-        let triggers = [trigger("other", Some("on_other"), None)];
-        assert_eq!(started_by(None, &triggers), StartedBy::Unknown);
+    fn started_by_is_unknown_when_the_server_names_nothing() {
+        // A server from before the field sends neither.
         assert_eq!(
-            started_by(Some(&row("load", None)), &triggers),
+            started_by(&detail(serde_json::json!({}))),
             StartedBy::Unknown
         );
+        // The schedule is gone, or code started the execution.
+        let gone = detail(serde_json::json!({ "trigger_origin": null, "trigger": null }));
+        assert_eq!(started_by(&gone), StartedBy::Unknown);
     }
 }

@@ -925,7 +925,7 @@ export interface paths {
         };
         /**
          * Read an execution
-         * @description One execution, its status, and the package versions it runs on with the source of each.
+         * @description One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.
          */
         get: operations["get_execution"];
         put?: never;
@@ -2786,6 +2786,14 @@ export interface components {
             priority?: components["schemas"]["PriorityGrant"] | null;
             status: string;
             tenant_id: string;
+            trigger?: components["schemas"]["ExecutionTrigger"] | null;
+            /**
+             * @description What started the execution, as in a row of the executions list.
+             *     `"manual"`: an operator started it with the REST execute endpoint, or
+             *     fired a trigger by hand. `null`: a cron schedule, a trigger or a
+             *     reactor started it, or code did.
+             */
+            trigger_origin?: string | null;
         };
         /** @description One row in the execution event log. */
         ExecutionEvent: {
@@ -2843,6 +2851,26 @@ export interface components {
             execution_id: string;
             tasks: components["schemas"]["TaskExecutionDetail"][];
             tenant_id: string;
+        };
+        /**
+         * @description The schedule that started an execution (CLOACINA-T-1568). The fields have
+         *     the names of the trigger list.
+         */
+        ExecutionTrigger: {
+            /** @description The cron expression of a `cron` schedule. */
+            cron_expression?: string | null;
+            /** @description Schedule UUID. */
+            id: string;
+            /** @description `cron`, `trigger` or `backfill`. */
+            schedule_type: string;
+            /**
+             * @description The name of a `trigger` schedule. `GET
+             *     /tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow
+             *     name for a schedule with no trigger name.
+             */
+            trigger_name?: string | null;
+            /** @description The workflow that the schedule starts. */
+            workflow_name: string;
         };
         /**
          * @description How a manual REST fire fills the input cache of the reactor.

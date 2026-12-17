@@ -10,6 +10,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.execution_package import ExecutionPackage
+    from ..models.execution_trigger import ExecutionTrigger
     from ..models.priority_grant import PriorityGrant
 
 
@@ -28,6 +29,11 @@ class ExecutionDetail:
             (CLOACINA-T-1372). Empty for an execution that is not of a package,
             or from before version pins.
         priority (None | PriorityGrant | Unset):
+        trigger (ExecutionTrigger | None | Unset):
+        trigger_origin (None | str | Unset): What started the execution, as in a row of the executions list.
+            `"manual"`: an operator started it with the REST execute endpoint, or
+            fired a trigger by hand. `null`: a cron schedule, a trigger or a
+            reactor started it, or code did.
     """
 
     execution_id: str
@@ -35,9 +41,12 @@ class ExecutionDetail:
     tenant_id: str
     packages: list[ExecutionPackage] | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
+    trigger: ExecutionTrigger | None | Unset = UNSET
+    trigger_origin: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.execution_trigger import ExecutionTrigger
         from ..models.priority_grant import PriorityGrant
 
         execution_id = self.execution_id
@@ -61,6 +70,20 @@ class ExecutionDetail:
         else:
             priority = self.priority
 
+        trigger: dict[str, Any] | None | Unset
+        if isinstance(self.trigger, Unset):
+            trigger = UNSET
+        elif isinstance(self.trigger, ExecutionTrigger):
+            trigger = self.trigger.to_dict()
+        else:
+            trigger = self.trigger
+
+        trigger_origin: None | str | Unset
+        if isinstance(self.trigger_origin, Unset):
+            trigger_origin = UNSET
+        else:
+            trigger_origin = self.trigger_origin
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -74,12 +97,17 @@ class ExecutionDetail:
             field_dict["packages"] = packages
         if priority is not UNSET:
             field_dict["priority"] = priority
+        if trigger is not UNSET:
+            field_dict["trigger"] = trigger
+        if trigger_origin is not UNSET:
+            field_dict["trigger_origin"] = trigger_origin
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.execution_package import ExecutionPackage
+        from ..models.execution_trigger import ExecutionTrigger
         from ..models.priority_grant import PriorityGrant
 
         d = dict(src_dict)
@@ -115,12 +143,40 @@ class ExecutionDetail:
 
         priority = _parse_priority(d.pop("priority", UNSET))
 
+        def _parse_trigger(data: object) -> ExecutionTrigger | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                trigger_type_0 = ExecutionTrigger.from_dict(data)
+
+                return trigger_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(ExecutionTrigger | None | Unset, data)
+
+        trigger = _parse_trigger(d.pop("trigger", UNSET))
+
+        def _parse_trigger_origin(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        trigger_origin = _parse_trigger_origin(d.pop("trigger_origin", UNSET))
+
         execution_detail = cls(
             execution_id=execution_id,
             status=status,
             tenant_id=tenant_id,
             packages=packages,
             priority=priority,
+            trigger=trigger,
+            trigger_origin=trigger_origin,
         )
 
         execution_detail.additional_properties = d

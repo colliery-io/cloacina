@@ -25,8 +25,54 @@ const CRON_WORKFLOW = "demo_py_cron_workflow";
 
 const auth = { Authorization: `Bearer ${API_KEY}` };
 
-type Trigger = { workflow_name: string; trigger_name: string | null };
+type Trigger = {
+  id: string;
+  workflow_name: string;
+  trigger_name: string | null;
+  cron_expression: string | null;
+};
 type Execution = { id: string; trigger_origin: string | null };
+type ExecutionDetail = { trigger_origin: string | null; trigger: { id: string } | null };
+
+/** A second trigger of the cron workflow: a named instance with its own cron. */
+const SECOND_INSTANCE = "t1568-second";
+const SECOND_CRON = "*/20 * * * * *";
+
+/** What the Started by field shows for `trigger`. */
+function startedByLabel(trigger: Trigger): string {
+  if (trigger.trigger_name) return trigger.trigger_name;
+  return trigger.cron_expression ? `cron ${trigger.cron_expression}` : trigger.workflow_name;
+}
+
+/**
+ * An execution of `workflow` whose detail names the schedule `scheduleId`,
+ * once the schedule has fired.
+ */
+async function executionStartedBy(page: Page, workflow: string, scheduleId: string): Promise<string> {
+  let found: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const rows = await items<Execution>(page, `executions?workflow=${workflow}`);
+        for (const row of rows.filter((e) => !e.trigger_origin).slice(0, 20)) {
+          const res = await page.request.get(
+            `${SERVER_URL}/v1/tenants/${TENANT}/executions/${row.id}`,
+            { headers: auth },
+          );
+          if (!res.ok()) continue;
+          const detail = (await res.json()) as ExecutionDetail;
+          if (detail.trigger?.id === scheduleId) {
+            found = row.id;
+            return true;
+          }
+        }
+        return false;
+      },
+      { timeout: 180_000, intervals: [3_000] },
+    )
+    .toBe(true);
+  return found!;
+}
 
 async function items<T>(page: Page, path: string): Promise<T[]> {
   const res = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/${path}`, {
@@ -355,26 +401,74 @@ test.describe("a workflow with a trigger", () => {
     const fires = page.getByRole("link", { name: CRON_WORKFLOW, exact: true });
     await expect(fires).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
 
-    // An execution that the cron started links the trigger.
-    let started: Execution | undefined;
-    await expect
-      .poll(
-        async () => {
-          started = (await items<Execution>(page, `executions?workflow=${CRON_WORKFLOW}`)).find(
-            (e) => !e.trigger_origin,
-          );
-          return started !== undefined;
-        },
-        { timeout: 180_000, intervals: [3_000] },
-      )
-      .toBe(true);
-    await page.goto(`/executions/${started!.id}`);
+    // An execution that the cron started links the trigger (CLOACINA-T-1568:
+    // the one that the execution detail names).
+    const started = await executionStartedBy(page, CRON_WORKFLOW, trigger.id);
+    await page.goto(`/executions/${started}`);
     const startedBy = page.getByTestId("execution-started-by").getByRole("link");
+    await expect(startedBy).toHaveCount(1);
+    await expect(startedBy).toHaveText(startedByLabel(trigger));
     await expect(startedBy).toHaveAttribute("href", `/triggers/${encodeURIComponent(name)}`);
     await expect(
       page.getByRole("link", { name: CRON_WORKFLOW, exact: true }),
     ).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
     await startedBy.click();
     await expect(page).toHaveURL(triggerUrl);
+  });
+
+  test("with two triggers an execution links only the one that fired, and a removed trigger leaves a dash", async ({
+    page,
+  }) => {
+    test.skip(!TRIGGER_PACKAGE, "no trigger package provided by the harness");
+    test.setTimeout(420_000);
+
+    await uploadOnce(page, TRIGGER_PACKAGE, CRON_PACKAGE);
+    const first = await triggerOf(page, CRON_WORKFLOW);
+
+    const instances = `${SERVER_URL}/v1/tenants/${TENANT}/workflows/${CRON_WORKFLOW}/instances`;
+    const created = await page.request.post(instances, {
+      headers: auth,
+      data: { instance_name: SECOND_INSTANCE, cron: SECOND_CRON },
+    });
+    expect(created.ok(), `create instance: HTTP ${created.status()}`).toBeTruthy();
+    const second = (await created.json()).id as string;
+    const remove = () =>
+      page.request.delete(`${instances}/${SECOND_INSTANCE}`, { headers: auth });
+    let removed = false;
+
+    try {
+      const both = (await items<Trigger>(page, "triggers")).filter(
+        (t) => t.workflow_name === CRON_WORKFLOW,
+      );
+      expect(both.map((t) => t.id).sort()).toEqual([first.id, second].sort());
+
+      const byFirst = await executionStartedBy(page, CRON_WORKFLOW, first.id);
+      const bySecond = await executionStartedBy(page, CRON_WORKFLOW, second);
+      const field = page.getByTestId("execution-started-by");
+
+      await page.goto(`/executions/${byFirst}`);
+      await expect(field.getByRole("link")).toHaveCount(1);
+      await expect(field).toHaveText(startedByLabel(first));
+
+      await page.goto(`/executions/${bySecond}`);
+      await expect(field.getByRole("link")).toHaveCount(1);
+      await expect(field).toHaveText(`cron ${SECOND_CRON}`);
+
+      // The trigger is removed after it fired: the page still opens, and the
+      // field is a dash.
+      const res = await remove();
+      expect(res.ok(), `delete instance: HTTP ${res.status()}`).toBeTruthy();
+      removed = true;
+      await page.reload();
+      await expect(page.getByTestId("execution-status")).toBeVisible();
+      await expect(field).toHaveText("—");
+      await expect(field.getByRole("link")).toHaveCount(0);
+      await expect(
+        page.getByRole("link", { name: CRON_WORKFLOW, exact: true }),
+      ).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
+    } finally {
+      // Left in place, it hides the cron trigger from the pause in afterAll.
+      if (!removed) await remove();
+    }
   });
 });

@@ -383,6 +383,7 @@ impl Modify for BodyErrorAddon {
         ExecutionSummary,
         ExecutionDetail,
         cloacina_api_types::ExecutionPackage,
+        cloacina_api_types::ExecutionTrigger,
         CancelExecutionResponse,
         ExecutionEvent,
         ExecutionEventsResponse,
