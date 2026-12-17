@@ -180,6 +180,7 @@ mod postgres {
     /// connection's `search_path` names, under the migration lock (see the
     /// module docs). Returns how many ran: zero when another process applied
     /// them while this one waited.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn run_pending_postgres_migrations_locked(
         conn: &mut PgConnection,
     ) -> Result<usize, String> {

@@ -306,6 +306,7 @@ impl TaskScheduler {
     /// # Returns
     ///
     /// A new `TaskScheduler` that can schedule and manage workflow executions.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn with_poll_interval(
         database: Database,
         poll_interval: Duration,
@@ -373,6 +374,7 @@ impl TaskScheduler {
     }
 
     /// Sets the shutdown receiver for graceful termination of the scheduling loop.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self.shutdown_rx = Some(shutdown_rx);
         self
@@ -390,6 +392,7 @@ impl TaskScheduler {
     /// # Returns
     ///
     /// Self for method chaining
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn with_dispatcher(mut self, dispatcher: Arc<dyn Dispatcher>) -> Self {
         self.dispatcher = Some(dispatcher);
         self
@@ -468,6 +471,7 @@ impl TaskScheduler {
     /// Each task row gets the priority of the workflow, and its own priority.
     /// Its own priority is what the task declares, under the same package limit.
     /// A task that declares none takes the priority of the workflow.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn schedule_workflow_execution_with_priority(
         &self,
         workflow_name: &str,
@@ -483,6 +487,8 @@ impl TaskScheduler {
     /// `cursor`, when the caller gives one, on the schedule row of the trigger. It
     /// writes it in the transaction that creates the execution. When the method does
     /// not create the execution, the old cursor stays.
+    #[doc(hidden)]
+    // Not API: only the integration tests use it.
     // Cognitive complexity 52 (limit 25): CLOACINA-T-1552 splits this function.
     #[allow(clippy::cognitive_complexity)]
     pub async fn schedule_workflow_execution_saving_cursor(
@@ -991,6 +997,7 @@ impl TaskScheduler {
     ///
     /// Run the scheduler loop in a separate thread or task.
     /// Do not run more than one instance at the same time.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn run_scheduling_loop(&self) -> Result<(), ValidationError> {
         let mut scheduler_loop = SchedulerLoop::with_dispatcher(
             &self.dal,
@@ -1007,6 +1014,7 @@ impl TaskScheduler {
     }
 
     /// Processes all active workflow executions to update task readiness.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn process_active_executions(&self) -> Result<(), ValidationError> {
         let scheduler_loop = SchedulerLoop::with_dispatcher(
             &self.dal,

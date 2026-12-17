@@ -55,6 +55,7 @@ pub struct FleetPlacement {
 
 /// The waiting tasks of one pool (CLOACINA-T-1027).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct PoolWaitingTasks {
     /// The pool. A task with no pool is in `default`.
     pub pool: String,
@@ -369,6 +370,7 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Reads no task rows: one grouped count, and for each pool in it a
     /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn waiting_task_stats_by_pool(
         &self,
     ) -> Result<Vec<PoolWaitingTasks>, ValidationError> {

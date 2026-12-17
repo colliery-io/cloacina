@@ -199,6 +199,7 @@ pub struct TaskDescription {
 
 impl TaskDescription {
     /// Returns the placement of the task as one value.
+    #[doc(hidden)] // Not API: only tests of other crates use it.
     pub fn placement(&self) -> cloacina_workflow::TaskPlacement {
         cloacina_workflow::TaskPlacement {
             pool: self.pool.clone(),
@@ -213,6 +214,7 @@ impl TaskDescription {
 
 /// What only a Python package has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[doc(hidden)] // Not API: only tests of other crates use it.
 pub struct PythonDescription {
     /// The module that the describe step imported.
     #[serde(default)]
@@ -290,6 +292,7 @@ fn parse_retry_policy(json: &str) -> RetryPolicy {
 
 /// What the FFI calls of a Rust library returned, as the describe step
 /// collected them.
+#[doc(hidden)] // Not API: only the integration tests use it.
 pub struct RustLibraryMetadata {
     /// `get_task_metadata`.
     pub tasks: PackageTasksMetadata,
@@ -311,6 +314,7 @@ pub struct RustLibraryMetadata {
 
 impl PackageDescription {
     /// The document of a Rust package, from the answers of its library.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub fn from_rust_library(meta: RustLibraryMetadata) -> Self {
         let tasks: Vec<TaskDescription> = meta
             .tasks
@@ -388,6 +392,7 @@ impl PackageDescription {
     /// `runtime` must hold nothing but this package: the caller imports into
     /// an empty one. `task_namespaces` are the tasks the import registered, in
     /// registration order. `workflow_name` is empty for a graph package.
+    #[doc(hidden)] // Not API: only tests of other crates use it.
     pub fn from_python_runtime(
         runtime: &Runtime,
         package_name: &str,
@@ -583,6 +588,7 @@ impl PackageDescription {
 
 /// The triggers, reactors and graph a Python import registered, in the wire
 /// types a Rust library reports them in.
+#[doc(hidden)] // Not API: only tests of other crates use it.
 pub struct PythonLoadView {
     /// Every trigger the import registered.
     pub triggers: Vec<TriggerPackageMetadata>,
@@ -602,6 +608,7 @@ pub struct PythonLoadView {
 /// The reconciler calls this after it imports a package into the runtime of
 /// the server. The describe child of the compiler calls it after it imports
 /// the package into an empty runtime. Both use one function, so both read the same.
+#[doc(hidden)] // Not API: only tests of other crates use it.
 pub fn python_load_view(
     runtime: &Runtime,
     package_name: &str,

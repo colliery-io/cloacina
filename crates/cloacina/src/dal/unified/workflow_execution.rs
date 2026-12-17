@@ -749,6 +749,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn list_recent(
         &self,
         limit: i64,

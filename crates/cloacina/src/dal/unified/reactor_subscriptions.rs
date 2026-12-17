@@ -343,6 +343,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// TTL prune. Deletes firings whose `fired_at` is older than the cutoff.
     /// Returns the count of deleted rows.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn prune_firings_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -525,6 +526,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// Advance the watermark for a subscription. The dispatcher loop calls
     /// this after it dispatches each row (at-least-once on a crash).
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn advance_watermark(
         &self,
         subscription_id: Uuid,

@@ -107,6 +107,7 @@ impl<'a> AgentDesiredDAL<'a> {
     /// change at each tick, so a later leader can skip a cooldown in memory.
     /// The timestamp in the database holds for each leader (CLOACINA-A-0008).
     #[cfg(feature = "postgres")]
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn list_all_with_last(
         &self,
     ) -> Result<Vec<(String, u32, Option<chrono::NaiveDateTime>)>, ValidationError> {

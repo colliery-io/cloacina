@@ -49,6 +49,7 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) an accumulator checkpoint.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn save_checkpoint(
         &self,
         graph_name: &str,
@@ -87,6 +88,7 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load an accumulator checkpoint.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn load_checkpoint(
         &self,
         graph_name: &str,
@@ -112,6 +114,7 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a boundary with sequence number.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn save_boundary(
         &self,
         graph_name: &str,
@@ -153,6 +156,7 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load a boundary and its sequence number.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn load_boundary(
         &self,
         graph_name: &str,
@@ -245,6 +249,7 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a state accumulator buffer.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn save_state_buffer(
         &self,
         graph_name: &str,
@@ -286,6 +291,7 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load a state accumulator buffer.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn load_state_buffer(
         &self,
         graph_name: &str,

@@ -123,6 +123,7 @@ impl<'a> ContextDAL<'a> {
     }
 
     /// Update an existing context in the database.
+    #[doc(hidden)] // Not API: only the integration tests use it.
     pub async fn update<T>(
         &self,
         id: UniversalUuid,
