@@ -367,6 +367,31 @@ impl Client {
         Err(ClientError::from_status(status, body))
     }
 
+    /// Typed DELETE of a path. The typed delete methods use it.
+    async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        let response = self
+            .request(Method::DELETE, path)
+            .send()
+            .await
+            .map(|r| self.observe(r))
+            .map_err(ClientError::from_reqwest)?;
+        Self::parse(response).await
+    }
+
+    /// `path` with the query `limit` and `offset`, each one only when given.
+    /// The paged list methods use it.
+    fn paged(mut path: String, limit: Option<i64>, offset: Option<i64>) -> String {
+        let mut sep = '?';
+        if let Some(l) = limit {
+            path.push_str(&format!("{sep}limit={l}"));
+            sep = '&';
+        }
+        if let Some(o) = offset {
+            path.push_str(&format!("{sep}offset={o}"));
+        }
+        path
+    }
+
     fn tenant_of<'a>(&'a self, tenant: Option<&'a str>) -> &'a str {
         tenant.unwrap_or_else(|| self.tenant_segment())
     }
@@ -435,13 +460,7 @@ impl Client {
     }
 
     pub async fn revoke_key(&self, key_id: &str) -> Result<KeyRevokedResponse, ClientError> {
-        let response = self
-            .request(Method::DELETE, &format!("/v1/auth/keys/{key_id}"))
-            .send()
-            .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
+        self.delete_json(&format!("/v1/auth/keys/{key_id}")).await
     }
 
     pub async fn create_tenant_key(
@@ -512,13 +531,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<KeyRevokedResponse, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(Method::DELETE, &format!("/v1/tenants/{t}/keys/{key_id}"))
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/keys/{key_id}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     /// Makes a WebSocket ticket. The ticket works one time, for a short
@@ -609,16 +623,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<Value, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(
-                Method::DELETE,
-                &format!("/v1/tenants/{t}/accounts/{account_id}"),
-            )
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/accounts/{account_id}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     /// Sets a new password on a local account, as an admin.
@@ -654,13 +660,8 @@ impl Client {
         &self,
         schema_name: &str,
     ) -> Result<TenantRemovedResponse, ClientError> {
-        let response = self
-            .request(Method::DELETE, &format!("/v1/tenants/{schema_name}"))
-            .send()
+        self.delete_json(&format!("/v1/tenants/{schema_name}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     // ---- audit record (CLOACINA-T-1024) ----
@@ -774,13 +775,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<SecretDeletedResponse, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(Method::DELETE, &format!("/v1/tenants/{t}/secrets/{name}"))
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/secrets/{name}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     // ---- trusted keys of package signing (CLOACINA-A-0018) ----
@@ -817,16 +813,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TrustedKeyRevokedResponse, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(
-                Method::DELETE,
-                &format!("/v1/tenants/{t}/trusted-keys/{key_id}"),
-            )
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/trusted-keys/{key_id}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     // ---- workflows ----
@@ -907,16 +895,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<WorkflowDeletedResponse, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(
-                Method::DELETE,
-                &format!("/v1/tenants/{t}/workflows/{name}/{version}"),
-            )
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/workflows/{name}/{version}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     /// Every stored version of a package, newest upload first
@@ -958,16 +938,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<TriggerScheduleSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/triggers");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/triggers"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     pub async fn get_trigger(
@@ -1006,16 +982,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<WorkflowInstanceSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/workflows/{workflow}/instances");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/workflows/{workflow}/instances"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     pub async fn get_instance(
@@ -1071,16 +1043,12 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantListResponse<BackfillSummary>, ClientError> {
         let t = self.tenant_of(tenant);
-        let mut path = format!("/v1/tenants/{t}/workflows/{workflow}/backfills");
-        let mut sep = '?';
-        if let Some(l) = limit {
-            path.push_str(&format!("{sep}limit={l}"));
-            sep = '&';
-        }
-        if let Some(o) = offset {
-            path.push_str(&format!("{sep}offset={o}"));
-        }
-        self.get_json(&path).await
+        self.get_json(&Self::paged(
+            format!("/v1/tenants/{t}/workflows/{workflow}/backfills"),
+            limit,
+            offset,
+        ))
+        .await
     }
 
     /// One backfill, with its progress and its failed intervals.
@@ -1553,13 +1521,7 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<TenantAgentLimitInfo, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(Method::DELETE, &format!("/v1/tenants/{t}/limits"))
-            .send()
-            .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
+        self.delete_json(&format!("/v1/tenants/{t}/limits")).await
     }
 
     // ---- tenant settings (CLOACINA-T-1372) ----
@@ -1623,16 +1585,8 @@ impl Client {
         tenant: Option<&str>,
     ) -> Result<PackageSourceDeletedResponse, ClientError> {
         let t = self.tenant_of(tenant);
-        let response = self
-            .request(
-                Method::DELETE,
-                &format!("/v1/tenants/{t}/package-sources/{name}"),
-            )
-            .send()
+        self.delete_json(&format!("/v1/tenants/{t}/package-sources/{name}"))
             .await
-            .map(|r| self.observe(r))
-            .map_err(ClientError::from_reqwest)?;
-        Self::parse(response).await
     }
 
     // ---- WebSocket (substrate delivery) ----
