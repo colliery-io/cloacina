@@ -54,7 +54,7 @@ const PRIVATE_CARGO_HOME: &str = "cargo-home";
 
 /// One cargo registry of the sources.
 #[derive(Clone, PartialEq, Eq)]
-struct Registry {
+struct CargoRegistry {
     index: String,
     token: Option<String>,
 }
@@ -67,7 +67,7 @@ pub(crate) struct PackageSources {
     secret: Option<String>,
     git_credentials: String,
     known_hosts: String,
-    registries: BTreeMap<String, Registry>,
+    registries: BTreeMap<String, CargoRegistry>,
     git_fetch_with_cli: bool,
     python_index_url: Option<String>,
     /// The private key of each SSH host.
@@ -185,7 +185,7 @@ impl PackageSources {
                         }
                         sources.registries.insert(
                             name.clone(),
-                            Registry {
+                            CargoRegistry {
                                 index: index.to_string(),
                                 token: None,
                             },
