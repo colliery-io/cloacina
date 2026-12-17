@@ -3,10 +3,10 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { uploadOnce } from "./docs-packages";
-import { API_KEY, FAILED_ID, SERVER_URL, TENANT, seedConnection } from "./env";
+import { API_KEY, FAILED_ID, SERVER_URL, TENANT, openInNewTab, seedConnection } from "./env";
 
 /**
  * CLOACINA-T-1538: names and rows are links, tabs and filters are in the URL,
@@ -60,18 +60,9 @@ function plainCell(row: Locator, index: number): Locator {
   return row.locator("td").nth(index);
 }
 
-/** Cmd-click (Ctrl-click) `cell`, and give the tab that opens. */
-async function openInNewTab(context: BrowserContext, cell: Locator): Promise<Page> {
-  const [tab] = await Promise.all([
-    context.waitForEvent("page"),
-    cell.click({ modifiers: ["ControlOrMeta"], force: true }),
-  ]);
-  return tab;
-}
-
-test.beforeEach(async ({ context }) => {
-  // The context, not the page: a tab opened from a link is a new page.
-  await seedConnection(context);
+test.beforeEach(async ({ page }) => {
+  // This page only: a tab opened from a link takes the connection from it.
+  await seedConnection(page);
 });
 
 test("the browser title names the page or the item", async ({ page }) => {
@@ -112,10 +103,12 @@ test("list rows are links, and Cmd-click opens the item in a new tab", async ({ 
   await expect(execution).toHaveAttribute("href", `/executions/${FAILED_ID}`);
   const executionRow = page.locator("tbody tr", { has: execution });
 
-  // The status cell.
+  // The status cell. The new tab has no seeded connection: it takes the one
+  // of this tab, and shows the execution.
   let tab = await openInNewTab(context, plainCell(executionRow, 2));
   await expect(tab).toHaveURL(new RegExp(`/executions/${FAILED_ID}$`));
   await expect(tab.getByTestId("execution-status")).toBeVisible();
+  expect(await tab.evaluate(() => window.sessionStorage.getItem("cloacina.active"))).toBe(TENANT);
   await expect(page).toHaveURL(/\/executions$/);
   await tab.close();
 

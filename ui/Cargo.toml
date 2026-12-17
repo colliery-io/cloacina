@@ -48,6 +48,8 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "HtmlInputElement",
     "HtmlElement",
+    "BroadcastChannel",
+    "MessageEvent",
 ] }
 js-sys = "0.3"
 urlencoding = "2.1"
