@@ -94,6 +94,8 @@ impl<'a> StateManager<'a> {
     /// the same set at most once a minute, with the count of passes since the last line.
     /// It logs one line when the execution has no missing task again.
     /// Without the record, it logs each text, as before.
+    // Cognitive complexity 32 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn report_missing_dependencies(&self, run: UniversalUuid, missing: Vec<String>) {
         let Some(log) = self.missing_dependency_log else {
             for text in missing {
@@ -341,6 +343,8 @@ impl<'a> StateManager<'a> {
     }
 
     /// Evaluates trigger rules for a task based on its configuration.
+    // Cognitive complexity 99 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn evaluate_trigger_rules(
         &self,
         task_execution: &TaskExecution,
@@ -470,6 +474,8 @@ impl<'a> StateManager<'a> {
     }
 
     /// Evaluates a specific trigger condition.
+    // Cognitive complexity 55 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn evaluate_condition(
         &self,
         condition: &TriggerCondition,

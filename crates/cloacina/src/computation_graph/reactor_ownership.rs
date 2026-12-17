@@ -520,50 +520,45 @@ impl PostgresOwnership {
         self
     }
 
-    /// Publishes the address after a WON claim, if it can.
+    /// Makes `change` on the owner address row of `id`, if this replica
+    /// publishes its address.
     ///
     /// The call logs a failure and does not return it. The claim is what makes
     /// this replica the owner. The address row is only a HINT, and a failed
     /// hint must not undo the claim. Without the row, an inject uses the
     /// outbox: slow, but correct.
-    async fn publish_address(&self, id: &ReactorId) {
+    async fn change_address(&self, id: &ReactorId, change: AddressChange) {
         let Some(p) = self.publication.as_ref() else {
             return;
         };
-        if let Err(e) = p
-            .dal
-            .reactor_owner_addresses()
-            .publish(id.tenant.as_deref(), &id.name, &p.advertised_address)
-            .await
-        {
-            tracing::warn!(
-                reactor = %id.name,
-                tenant = ?id.tenant,
-                "failed to publish owner address (injects will use the outbox fallback): {e}"
-            );
+        let addresses = p.dal.reactor_owner_addresses();
+        let (tenant, name, address) = (id.tenant.as_deref(), &id.name, &p.advertised_address);
+        let (result, failure) = match change {
+            AddressChange::Publish => (
+                addresses.publish(tenant, name, address).await,
+                "failed to publish owner address (injects will use the outbox fallback)",
+            ),
+            AddressChange::Retract => (
+                addresses.remove_if_ours(tenant, name, address).await,
+                "failed to retract owner address (a stale hint remains; costs a wasted redirect)",
+            ),
+        };
+        if let Err(e) = result {
+            tracing::warn!(reactor = %id.name, tenant = ?id.tenant, "{failure}: {e}");
         }
     }
+}
 
-    /// Removes the address on a release or a detected loss, if it can. It uses
+/// A change of the owner address row of a reactor.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Copy)]
+enum AddressChange {
+    /// Publishes the address, after a WON claim.
+    Publish,
+    /// Removes the address, on a release or a detected loss. It uses
     /// `remove_if_ours`, so a late removal never deletes the row of the next
     /// owner.
-    async fn retract_address(&self, id: &ReactorId) {
-        let Some(p) = self.publication.as_ref() else {
-            return;
-        };
-        if let Err(e) = p
-            .dal
-            .reactor_owner_addresses()
-            .remove_if_ours(id.tenant.as_deref(), &id.name, &p.advertised_address)
-            .await
-        {
-            tracing::warn!(
-                reactor = %id.name,
-                tenant = ?id.tenant,
-                "failed to retract owner address (a stale hint remains; costs a wasted redirect): {e}"
-            );
-        }
-    }
+    Retract,
 }
 
 #[cfg(feature = "postgres")]
@@ -574,7 +569,7 @@ impl ReactorOwnership for PostgresOwnership {
         if won {
             // AFTER the lock, never before: the row must only ever describe a
             // claim that actually succeeded.
-            self.publish_address(id).await;
+            self.change_address(id, AddressChange::Publish).await;
         }
         Ok(won)
     }
@@ -584,7 +579,7 @@ impl ReactorOwnership for PostgresOwnership {
         // could claim and publish, and our late retraction would then race its
         // publish. `remove_if_ours` makes that race harmless, but ordering this
         // way makes it rare instead of routine.
-        self.retract_address(id).await;
+        self.change_address(id, AddressChange::Retract).await;
         self.session.lock().await.release(id).await
     }
 
@@ -596,7 +591,7 @@ impl ReactorOwnership for PostgresOwnership {
             // delete+insert), in which case remove_if_ours deletes nothing —
             // which is exactly right.
             for id in lost {
-                self.retract_address(id).await;
+                self.change_address(id, AddressChange::Retract).await;
             }
         }
         check

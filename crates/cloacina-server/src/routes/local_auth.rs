@@ -230,6 +230,8 @@ pub struct LocalLoginResponse {
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     )
 )]
+// Cognitive complexity 59 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn local_login(
     State(state): State<AppState>,
     // `ConnectInfo` is read out of the extensions rather than extracted

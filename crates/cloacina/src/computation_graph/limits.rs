@@ -204,6 +204,8 @@ impl CheckpointWatch {
     /// the size of the state of the reactor without the queue of a
     /// `sequential` reactor. `largest` gives the largest accumulators, the
     /// largest first. The watch calls it only for a size over a limit.
+    // Cognitive complexity 26 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(crate) fn check(
         &mut self,
         bytes: usize,

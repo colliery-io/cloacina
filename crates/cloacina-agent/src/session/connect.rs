@@ -125,6 +125,8 @@ fn is_version_refusal(err: &anyhow::Error) -> bool {
 /// gives). Each later session registers with it again. The server takes a
 /// result only from a registered agent. So a task that still runs when the
 /// socket drops must report under an id that stays registered.
+// Cognitive complexity 31 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(config: Config) -> Result<()> {
     let agent = start_agent(config)?;
     let mut session_agent_id: Option<String> = agent.config.agent_id.clone();

@@ -65,6 +65,8 @@ use crate::routes::error::ApiError;
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 81 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn upload_workflow(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,

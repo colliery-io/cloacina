@@ -445,6 +445,8 @@ impl RegistryReconciler {
     /// It logs a failure and does not return it, because the load error is the
     /// main signal. It keeps a row in `existing_before_load`, because this load
     /// did not make it (CLOACINA-T-1057).
+    // Cognitive complexity 26 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn rollback_schedule_rows(
         &self,
         metadata: &WorkflowMetadata,
@@ -514,6 +516,8 @@ impl RegistryReconciler {
     /// signature phase takes the `loaded_signatures` write lock. The graph
     /// phases take the `graph_scheduler` read lock. The last phase takes the
     /// `loaded_packages` write lock. Each phase holds its lock for one step.
+    // Cognitive complexity 26 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn load_package_inner(
         &self,
         metadata: WorkflowMetadata,
@@ -1901,6 +1905,8 @@ impl RegistryReconciler {
     }
 
     /// Registers the workflows of a package in the global workflow registry.
+    // Cognitive complexity 65 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn register_package_workflows(
         &self,
         metadata: &WorkflowMetadata,
@@ -2398,6 +2404,8 @@ impl RegistryReconciler {
     /// each cron entry. The schedule IDs go into `PackageState::cron_schedule_ids`,
     /// so the unload can delete them. With no registrar, the step logs one
     /// warning for the package and returns an empty Vec.
+    // Cognitive complexity 33 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn step_load_cron_triggers(
         &self,
         metadata: &WorkflowMetadata,
@@ -2586,6 +2594,8 @@ impl RegistryReconciler {
     /// `FfiTriggerImpl` adapter for each custom-poll trigger that is not in the
     /// runtime. The adapter calls `poll()` through method index 6
     /// (`invoke_trigger_poll`) on the plugin of the cdylib.
+    // Cognitive complexity 34 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) fn step_load_custom_triggers(
         &self,
         metadata: &WorkflowMetadata,
@@ -3051,6 +3061,8 @@ impl RegistryReconciler {
     /// Load step 5: reactor-bound graphs. Sends the one computation graph of
     /// `view.graph` to the scheduler. It merges the accumulator config
     /// overrides of the manifest into the graph.
+    // Cognitive complexity 35 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn step_load_reactor_bound_cgs(
         &self,
         metadata: &WorkflowMetadata,

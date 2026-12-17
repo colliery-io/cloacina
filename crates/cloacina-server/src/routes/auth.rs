@@ -238,6 +238,8 @@ pub fn key_expired_response() -> ApiError {
 ///
 /// The HTTP middleware and the WebSocket handlers share this logic. It looks in
 /// the LRU cache first, then in the DAL.
+// Cognitive complexity 28 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn validate_token(state: &AppState, token: &str) -> Result<AuthenticatedKey, ApiError> {
     let hash = cloacina::security::api_keys::hash_api_key(token);
 

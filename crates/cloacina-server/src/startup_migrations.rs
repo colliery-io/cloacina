@@ -184,6 +184,8 @@ pub async fn migrate_tenant_on_first_open(
 }
 
 /// Migrates `public`, then each tenant schema of `tenants`.
+// Cognitive complexity 30 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn migrate_at_start(
     database: &Database,
     tenants: TenantSchemas<'_>,
@@ -319,6 +321,8 @@ pub struct SecretsBound {
 ///   schemas. Then the start fails, and names each schema that failed.
 /// - With no KEK, the rewrite can read nothing and change nothing: the caller
 ///   skips this function.
+// Cognitive complexity 52 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn bind_secrets_at_start(
     database: &Database,
     database_url: &str,

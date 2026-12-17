@@ -201,6 +201,8 @@ fn load_failure(message: String) -> AgentOutcome {
 
 /// Loads the reactor of the job and runs it. Returns only when the worker
 /// cannot load the reactor. Else the agent ends this process.
+// Cognitive complexity 48 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_reactor_job(
     job: ReactorJob,
     write_event: &dyn Fn(&WorkerEvent),
@@ -692,6 +694,8 @@ async fn load_python_part(
         .await
 }
 
+// Cognitive complexity 37 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn apply_control(
     registry: &EndpointRegistry,
     tenant: Option<&str>,
@@ -1246,6 +1250,8 @@ impl PackageSource {
 
 /// Runs a reactor until a stop comes. Starts its worker, and starts a new
 /// one from the last checkpoint when it exits. `cancel` is the stop.
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_reactor(
     packet: &ReactorStartPacket,
     source: &PackageSource,

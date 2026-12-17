@@ -260,6 +260,8 @@ pub(crate) async fn report_outcome<R: PacketReport>(
     .await
 }
 
+// Cognitive complexity 32 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn report_with_policy<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,

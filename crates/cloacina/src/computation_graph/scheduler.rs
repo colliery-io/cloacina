@@ -1124,6 +1124,8 @@ impl ComputationGraphScheduler {
     /// only takes one off. Then the replica still owns the reactor, but
     /// believes that it released it.
     #[allow(clippy::too_many_arguments)]
+    // Cognitive complexity 37 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn spawn_reactor_claimed(
         &self,
         reactor_name: String,
@@ -1927,6 +1929,8 @@ impl ComputationGraphScheduler {
 
     /// Tries to claim each reactor that this replica recorded as foreign. For
     /// each claim that it wins, it COMPLETES the stored load.
+    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn try_takeover_foreign_reactors(&self) {
         let Some(ownership) = self.ownership.as_ref() else {
             return;
@@ -2270,6 +2274,8 @@ impl ComputationGraphScheduler {
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
     #[doc(hidden)] // Not API: only the integration tests use it.
+    // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
         let now = std::time::Instant::now();
@@ -2470,6 +2476,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the reactor. Or it can put a live task in its place (for
     /// example, an unload and a new load). Gives whether a restart occurred.
+    // Cognitive complexity 55 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn restart_reactor_after_backoff(
         &self,
         reactor_key: &TenantKey,
@@ -2681,6 +2689,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the graph, or a restart of the full graph can replace the
     /// slot. Gives whether a restart occurred.
+    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn restart_accumulator_after_backoff(
         &self,
         reactor_key: &TenantKey,

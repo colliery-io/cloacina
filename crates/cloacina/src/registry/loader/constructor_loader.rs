@@ -1295,6 +1295,8 @@ impl Accumulator for WasmAccumulatorConstructor {
     /// UTF-8, an FFI failure, boundary JSON that is not valid, and an outcome
     /// with an `error`. The native `process` contract does the same: it returns
     /// `None` when an event gives no boundary.
+    // Cognitive complexity 47 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
         let event_json = match String::from_utf8(event) {
             Ok(s) => s,

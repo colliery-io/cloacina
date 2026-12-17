@@ -126,6 +126,8 @@ pub(crate) async fn build_health(
 ///
 /// Each connection gets the full JSON response, and then the function closes
 /// it. A client sends no request: the connection is the request.
+// Cognitive complexity 61 (limit 25): CLOACINA-T-1558 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_health_socket(
     socket_path: PathBuf,
     dal: cloacina::dal::DAL,

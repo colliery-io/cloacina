@@ -414,6 +414,8 @@ pub(crate) async fn unpack_claimed(
     })
 }
 
+// Cognitive complexity 34 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn run_build(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     package_id: uuid::Uuid,
@@ -1201,6 +1203,8 @@ async fn run_cargo_fetch(
     Ok(())
 }
 
+// Cognitive complexity 42 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn cargo_build(
     package_id: uuid::Uuid,
     source_dir: &Path,

@@ -118,3 +118,6 @@ tempfile = "3"
 
 [build-dependencies]
 cloacina-build = { workspace = true }
+
+[lints]
+workspace = true

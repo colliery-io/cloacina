@@ -954,6 +954,8 @@ mod spawn {
     /// `on_event` gets what the worker says. The agent writes each line of
     /// `control` to the worker. Returns after the worker process exits and
     /// the agent kills its process group.
+    // Cognitive complexity 38 (limit 25): CLOACINA-T-1554 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn run_reactor_worker(
         job: crate::reactor::ReactorJob,
         settings: &WorkerSettings,
@@ -1750,6 +1752,8 @@ mod spawn {
 
     /// Run one job on a worker and hold it to the job's limits. Returns when
     /// the worker gave its result, or when it has exited.
+    // Cognitive complexity 61 (limit 25): CLOACINA-T-1554 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn run_job_on(
         worker: &mut Worker,
         input: &mut WorkerInput,

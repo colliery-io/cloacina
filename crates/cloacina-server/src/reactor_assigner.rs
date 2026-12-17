@@ -594,6 +594,8 @@ impl ReactorAssigner {
 
     /// Makes the owner of `row` agree with its spec and the live agents. Returns
     /// whether this call gave the reactor to an agent.
+    // Cognitive complexity 77 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn place(&self, row: &ReactorAssignment, live: &[FleetAgent]) -> bool {
         let reactor = row.reactor_name.as_str();
         let spec = match ReactorSpec::from_json(&row.spec) {

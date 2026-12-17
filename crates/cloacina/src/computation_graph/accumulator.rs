@@ -593,6 +593,8 @@ impl EventSource for NoEventSource {
 
 /// The runtime that `accumulator_runtime` and
 /// `accumulator_runtime_with_source` share.
+// Cognitive complexity 50 (limit 25): CLOACINA-T-1548 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     mut acc: A,
     ctx: AccumulatorContext,
@@ -748,6 +750,8 @@ pub trait PollingAccumulator: Send + 'static {
 /// On each tick, it calls `poll()`. On `Some`, it serializes and sends the
 /// boundary. It also takes socket events, as a passthrough does, so external
 /// pushes still work.
+// Cognitive complexity 90 (limit 25): CLOACINA-T-1548 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
     mut poller: P,
     ctx: AccumulatorContext,
@@ -894,6 +898,8 @@ pub fn flush_signal() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 /// A message on `flush_rx` flushes at once; the caller that holds the sender
 /// decides when. A packaged batch accumulator flushes on its timer and its
 /// size threshold only: no reactor sends on this channel.
+// Cognitive complexity 43 (limit 25): CLOACINA-T-1548 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     mut acc: B,
     ctx: AccumulatorContext,
@@ -1268,6 +1274,8 @@ fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
 /// At start, it loads the buffer from the store and sends the current list to
 /// the reactor.
 #[doc(hidden)] // Not API: only the integration tests use it.
+// Cognitive complexity 111 (limit 25): CLOACINA-T-1548 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
     mut acc: StateAccumulator<T>,
     ctx: AccumulatorContext,

@@ -259,6 +259,8 @@ impl TenantRunnerCache {
     /// `DefaultRunner::with_database` and the cache's `Runtime`. The cache builds
     /// one runner at a time. It stops no runner to make room (CLOACINA-T-1031).
     /// Above the warning limit, the server logs a warning.
+    // Cognitive complexity 34 (limit 25): CLOACINA-T-1564 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn get_or_create(
         &self,
         tenant_id: &str,
@@ -546,6 +548,8 @@ pub async fn ensure_runners(state: &crate::AppState, tenants: &[String]) -> usiz
 /// One pass (CLOACINA-T-1031). It makes a runner for each tenant schema that
 /// has none. It removes the runner of a schema that does not exist now: a
 /// tenant deleted through another replica.
+// Cognitive complexity 27 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run_pass(state: &crate::AppState) {
     // Read the held set before the list: a tenant made after the list was
     // read is then not taken for a deleted one.
@@ -581,6 +585,8 @@ pub async fn run_pass(state: &crate::AppState) {
 /// user dropped its schema and made it again after the cache made its runner
 /// (CLOACINA-T-1129: another oid). Each tenant in `tenants` with no runner
 /// gets one. Returns the runners made and the runners stopped.
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn apply_tenant_list(
     state: &crate::AppState,
     held_before: &[String],
