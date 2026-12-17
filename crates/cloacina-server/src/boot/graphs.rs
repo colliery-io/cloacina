@@ -208,10 +208,8 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, graphs: &GraphLayer) -> 
     // Safety-net sweeper (CLOACINA-T-0628): periodic backstop for missed NOTIFYs,
     // disconnects, and replica crashes between commit and ack. Default
     // 30s/60s cadence/threshold; backend-agnostic.
-    let delivery_sweeper = cloacina::delivery::DeliverySweeper::new(
-        graphs.unified_dal.clone(),
-        delivery_wake.clone(),
-    );
+    let delivery_sweeper =
+        cloacina::delivery::DeliverySweeper::new(graphs.unified_dal.clone(), delivery_wake.clone());
     tokio::spawn(delivery_sweeper.run(substrate_shutdown_rx.clone()));
     Substrate {
         delivery_sink,
