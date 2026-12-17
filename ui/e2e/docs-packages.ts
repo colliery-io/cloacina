@@ -3,7 +3,7 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { API_KEY, SERVER_URL, TENANT } from "./env";
 
 /**
@@ -13,6 +13,18 @@ import { API_KEY, SERVER_URL, TENANT } from "./env";
  */
 export const DOCS_RUST_PACKAGE = process.env.E2E_DOCS_RUST_PACKAGE ?? "";
 export const DOCS_PY_PACKAGE = process.env.E2E_DOCS_PY_PACKAGE ?? "";
+
+/** The author guide that a page with no doc links to (CLOACINA-T-1546). */
+export const AUTHOR_GUIDE_URL =
+  "https://colliery-io.github.io/cloacina/how-to/service/document-a-package/";
+
+/** The link to the author guide in `scope`: it opens the guide in a new tab. */
+export async function expectAuthorGuideLink(scope: Page | Locator) {
+  const link = scope.getByTestId("author-guide-link");
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", AUTHOR_GUIDE_URL);
+  await expect(link).toHaveAttribute("target", "_blank");
+}
 
 async function workflow(page: Page, name: string) {
   return page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/workflows/${name}`, {

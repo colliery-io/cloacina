@@ -451,6 +451,20 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
   color: var(--faint);
 }
 
+/* A button with the look of the text it holds: the task name that opens the
+   task doc (CLOACINA-T-1546). */
+.app-textbtn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.app-textbtn:hover { text-decoration: underline; }
+.app-textbtn:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; border-radius: var(--radius-sm); }
+
 /* ---------- Links (CLOACINA-T-1538) ---------- */
 /* A table row that is a link. The link of the row covers the whole row, so a
    click anywhere on the row opens it, and the browser can open it in a new

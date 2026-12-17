@@ -29,6 +29,11 @@
 //! Links (CLOACINA-T-1538, CLOACINA-T-1568): the meta card links the
 //! workflow, and says what started the execution: "manual", or a link to the
 //! trigger that the server names.
+//!
+//! Task docs (CLOACINA-T-1546): a click on a task, in the task graph or on
+//! its name in the task table, opens the doc panel of the workflow page with
+//! the `what` and `why` of the task. The docs are those of the package version
+//! in service. The page shows them only when the execution ran that version.
 
 use aurora_leptos::components::{
     Button, DetailList, KeyValue, LiveIndicator, LiveState, Loading, LogLine, LogView, PageHeader,
@@ -40,9 +45,12 @@ use futures_util::StreamExt;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
-use cloacina_api_types::{ExecutionDetail as ExecutionDetailBody, ExecutionEvent};
+use cloacina_api_types::{
+    ExecutionDetail as ExecutionDetailBody, ExecutionEvent, ExecutionPackage, WorkflowDetail,
+};
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocPanel, task_doc};
 use crate::data::{once_resource, poll_resource};
 use crate::nav::{trigger_href, workflow_href};
 use crate::util::{clock_time, format_duration};
@@ -99,6 +107,36 @@ fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
     StartedBy::Trigger {
         label,
         href: Some(trigger_href(name)),
+    }
+}
+
+/// Why the page cannot show the task docs of the package version that the
+/// execution ran, or `None` when it can. `ran` is the versions that the
+/// execution detail names, and `current` is the version of `package` in
+/// service. The API gives the docs of the version in service only, so the page
+/// shows them only for an execution that ran that version.
+fn docs_unavailable(
+    ran: &[ExecutionPackage],
+    package: &str,
+    current: Option<&WorkflowDetail>,
+) -> Option<String> {
+    let Some(current) = current else {
+        return Some(format!(
+            "The server has no package {package}, so the docs of this execution are not available."
+        ));
+    };
+    match ran.iter().find(|p| p.package_name == current.package_name) {
+        Some(p) if p.package_id == current.id => None,
+        Some(p) => Some(format!(
+            "This execution ran version {} of {}. Another version is in service now, \
+             and the docs of version {} are not available.",
+            p.version, p.package_name, p.version
+        )),
+        None => Some(
+            "The server does not name the package version that this execution ran, \
+             so its docs are not available."
+                .to_string(),
+        ),
     }
 }
 
@@ -398,6 +436,28 @@ pub fn ExecutionView(
             .unwrap_or_default()
     });
 
+    // CLOACINA-T-1546: the doc of the task that was clicked, in the panel of
+    // the workflow page. Memos, so a poll that brings the same data draws
+    // nothing.
+    let doc_task = RwSignal::new(None::<String>);
+    let doc_open = RwSignal::new(false);
+    let docs_missing = Memo::new(move |_| {
+        let (Some(execution), Some(package)) = (detail.get(), workflow.get()) else {
+            return Some("Loading the docs…".to_string());
+        };
+        let ran = execution.map(|d| d.packages).unwrap_or_default();
+        let current = package.ok().flatten();
+        docs_unavailable(&ran, &pkg_name.get(), current.as_ref())
+    });
+    let task_docs = Memo::new(move |_| {
+        let id = doc_task.get().unwrap_or_default();
+        task_graph.with(|graph| task_doc(graph, &id))
+    });
+    let open_task_doc = Callback::new(move |id: String| {
+        doc_task.set(Some(id));
+        doc_open.set(true);
+    });
+
     // The package and the workflow, for the link to the workflow page. A
     // memo, so a poll that brings the same names draws nothing.
     let names = Memo::new(move |_| (pkg_name.get(), workflow_name.get()));
@@ -602,8 +662,9 @@ pub fn ExecutionView(
             </Show>
 
             // Task graph (pack graph.rs; nodes colored by live task status)
+            // A click on a task opens its doc (CLOACINA-T-1546).
             <Show when=move || !task_graph.get().is_empty()>
-                <div>
+                <div data-testid="execution-graph">
                     <SectionHeader title="Task graph" live=live />
                     {move || {
                         let by_task: std::collections::HashMap<String, String> = task_list
@@ -637,7 +698,9 @@ pub fn ExecutionView(
                                 })
                             })
                             .collect::<Vec<_>>();
-                        view! { <Graph nodes=nodes edges=edges direction="LR" /> }
+                        view! {
+                            <Graph nodes=nodes edges=edges direction="LR" on_select=open_task_doc />
+                        }
                     }}
                 </div>
             </Show>
@@ -678,9 +741,27 @@ pub fn ExecutionView(
                                     children=move |t| {
                                         let start = t.started_at.clone().unwrap_or_else(|| t.created_at.clone());
                                         let end = t.completed_at.clone();
+                                        let task = local_id(&t.task_name);
+                                        let open_doc = {
+                                            let task = task.clone();
+                                            move |_| open_task_doc.run(task.clone())
+                                        };
                                         view! {
                                             <tr>
-                                                <td>{local_id(&t.task_name)}</td>
+                                                // The name opens the doc of the
+                                                // task (CLOACINA-T-1546). The
+                                                // other cells keep their own
+                                                // controls.
+                                                <td>
+                                                    <button
+                                                        type="button"
+                                                        class="app-textbtn"
+                                                        title="Read the doc of this task"
+                                                        on:click=open_doc
+                                                    >
+                                                        {task}
+                                                    </button>
+                                                </td>
                                                 <td>
                                                     <StatusBadge status=t.status.clone() />
                                                     // Why a waiting task waits
@@ -758,6 +839,13 @@ pub fn ExecutionView(
                     <LogView lines=log_lines max_height="380px" empty="No events yet." label="Event log" />
                 </Show>
             </div>
+
+            <DocPanel
+                open=doc_open
+                title=Signal::derive(move || doc_task.get().unwrap_or_default())
+                docs=task_docs
+                unavailable=docs_missing
+            />
         </div>
     }
 }
@@ -790,6 +878,63 @@ mod tests {
             trigger_name: name.map(Into::into),
         })
         .unwrap()
+    }
+
+    /// The version `version` of the package `load`, with the UUID `id`.
+    fn ran(id: &str, version: &str) -> ExecutionPackage {
+        ExecutionPackage {
+            package_name: "load".into(),
+            version: version.into(),
+            package_id: id.into(),
+            source: None,
+        }
+    }
+
+    /// The version of `load` in service, with the fields that every server
+    /// sends.
+    fn in_service(id: &str, version: &str) -> WorkflowDetail {
+        serde_json::from_value(serde_json::json!({
+            "tenant_id": "public",
+            "id": id,
+            "package_name": "load",
+            "workflow_name": "load_workflow",
+            "version": version,
+            "description": null,
+            "tasks": [],
+            "created_at": "2026-01-01T00:00:00Z",
+            "build_status": "success",
+            "build_error": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_docs_show_for_the_version_that_ran() {
+        let current = in_service("p2", "2.0.0");
+        assert_eq!(
+            docs_unavailable(&[ran("p2", "2.0.0")], "load", Some(&current)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_docs_of_a_version_that_is_not_in_service_are_not_available() {
+        let current = in_service("p2", "2.0.0");
+        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", Some(&current)).unwrap();
+        assert!(reason.contains("ran version 1.0.0 of load"), "{reason}");
+        assert!(reason.contains("not available"), "{reason}");
+        // A second upload of the same version string is another version.
+        assert!(docs_unavailable(&[ran("p1", "2.0.0")], "load", Some(&current)).is_some());
+    }
+
+    #[test]
+    fn the_docs_are_not_available_when_the_version_is_not_known() {
+        let current = in_service("p2", "2.0.0");
+        // An execution from before version pins names no version.
+        assert!(docs_unavailable(&[], "load", Some(&current)).is_some());
+        // The package is not on the server.
+        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", None).unwrap();
+        assert!(reason.contains("no package load"), "{reason}");
     }
 
     #[test]
