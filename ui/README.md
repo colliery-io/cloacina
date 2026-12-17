@@ -75,11 +75,11 @@ diagram by Mermaid in strict security mode, in the colours of the active theme
 (light, dark or hyper). A diagram that is not valid shows its source and an
 error line.
 
-The workflow page shows the workflow doc in its Docs section. A click on a
+The workflow page shows the workflow doc in its Docs tab. A click on a
 task in the task graph (Operational history) opens a panel with the task's
 `what` and `why`. A workflow or task with no doc says "No docs".
 
-The graph page shows the graph doc in its Docs section. A click on a reactor
+The graph page shows the graph doc in its Docs tab. A click on a reactor
 or accumulator node in the topology (Live) opens a panel with the node's
 `what` and `why`. A graph or node with no doc says "No docs".
 
@@ -92,6 +92,25 @@ works offline and other pages do not load it. To update it, replace the
 directory, and change the version in `index.html` and `markdown.js` (a unit
 test checks that they agree).
 
+## Links, URL state and titles
+
+`nav.rs` has what the pages share to link to each other.
+
+- A row of the Executions, Workflows and Triggers tables is a `<tr>` with the
+  classes `cl-table__row--click app-linkrow`, and one `<a class="app-rowlink">`
+  in it. The link covers the row (`style/app.css`), so a click on the row
+  opens it and the browser can open it in a new tab. The other links and the
+  buttons of the row stay above it.
+- A workflow page is at its package name. `use_workflow_packages` gives the
+  package of each workflow, and `WorkflowLink` is a workflow name that links
+  to the page.
+- A page with tabs keeps the selected one in `?tab=`: `use_url_tab` reads it
+  and `url_tabs` makes each tab a link. The first tab is the URL with no
+  `?tab=`. The workflow and graph pages use it.
+- Executions keeps its filters in `?status=`, `?workflow=` and `?offset=`.
+- `PageTitle` sets the browser title from the path, with `page_title`:
+  the page or the item, then "Cloacina".
+
 ## Layout
 
 ```
@@ -100,6 +119,7 @@ src/
   config.rs         runtime config (server URL, demo prefill)
   auth.rs           connection state, API key and tenant
   shell.rs          authenticated shell (nav, connection)
+  nav.rs            links between pages, tabs in the URL, browser title
   components.rs     shared components
   markdown.rs, .js  the Markdown component (package docs, Mermaid)
   data.rs, ops.rs   API calls through cloacina-client

@@ -73,6 +73,7 @@ pub fn App() -> impl IntoView {
         // canvas colour) so the pre-wasm blank page has the right theme.
         <aurora_leptos::AuroraStyles hyper=true />
         <Router>
+            <crate::nav::PageTitle />
             <Routes fallback=Unmatched>
                 <Route path=path!("/connect") view=Connect />
                 <ParentRoute path=path!("") view=RequireAuth>

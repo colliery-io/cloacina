@@ -9,8 +9,8 @@ import { DOCS_RUST_PACKAGE, uploadOnce, waitBuilt } from "./docs-packages";
 import { API_KEY, SERVER_URL, seedConnection } from "./env";
 
 /**
- * CLOACINA-T-1534: the graph detail page shows the graph doc in a Docs
- * section, and a click on a reactor or accumulator node opens a side panel
+ * CLOACINA-T-1534: the graph detail page shows the graph doc in its Docs
+ * tab (CLOACINA-T-1538), and a click on a reactor or accumulator node opens a side panel
  * with its doc. The spec uploads `docs-rust` through the UI, unless the
  * workflow docs spec already did (graph `docs_graph`, reactor
  * `docs_reactor`, accumulators `alpha` with no doc and `history`). The
@@ -59,7 +59,8 @@ test("a Rust graph shows its doc and the doc of each node", async ({ page }) => 
   await page.goto("/graphs/docs_graph");
   await expect(page.getByRole("heading", { name: "docs_graph" })).toBeVisible();
 
-  // The graph doc: markdown and a Mermaid diagram.
+  // The graph doc, in the Docs tab: markdown and a Mermaid diagram.
+  await page.getByRole("tab", { name: "Docs" }).click();
   const docs = page.getByTestId("graph-docs");
   await expect(docs.locator(".app-markdown h1")).toHaveText("Doubler");
   await expect(docs.locator(".app-markdown code").first()).toHaveText("alpha");
@@ -67,7 +68,8 @@ test("a Rust graph shows its doc and the doc of each node", async ({ page }) => 
   await expect(diagram).toHaveAttribute("data-state", "ok");
   await expect(diagram.locator(".app-mermaid__diagram svg")).toContainText("compute");
 
-  // The reactor.
+  // The topology is in the Live tab. The reactor.
+  await page.getByRole("tab", { name: "Live" }).click();
   let panel = await openNode(page, "reactor:docs_reactor", "docs_reactor");
   await expect(panel.getByTestId("node-doc-what")).toContainText("fires the graph on each new reading");
   await expect(panel.getByTestId("node-doc-why")).toContainText(
@@ -104,9 +106,11 @@ test("a Python graph shows its module docstring and node docstrings", async ({ p
   await page.goto("/graphs/demo_py_graph");
   await expect(page.getByRole("heading", { name: "demo_py_graph" })).toBeVisible();
 
+  await page.getByRole("tab", { name: "Docs" }).click();
   await expect(page.getByTestId("graph-docs").locator(".app-markdown")).toContainText(
     "Demo Python computation graph",
   );
+  await page.getByRole("tab", { name: "Live" }).click();
 
   let panel = await openNode(page, "acc:py_alpha", "py_alpha");
   await expect(panel.getByTestId("node-doc-what")).toContainText("the latest bid and ask");

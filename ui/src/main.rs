@@ -31,6 +31,7 @@ mod config;
 mod data;
 mod live;
 mod markdown;
+mod nav;
 mod ops;
 mod routes;
 mod shell;
