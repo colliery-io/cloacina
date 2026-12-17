@@ -59,7 +59,23 @@ The UI keeps the API key in the `sessionStorage` of the browser tab. A link that
 The console has two sections. **Orchestration** has Workflows, Triggers and Graphs.
 **System** has Health, Access and Settings.
 
-**Overview** shows the execution counts, a live service health row, and the recent executions.
+**Overview** opens with **Needs attention**. The list shows these items:
+
+- The executions that failed in the last 24 hours, each with its failed task and the error of that task.
+  The list shows the five newest. A link opens all failed executions.
+- The running executions that have a task that waits, each with the reason.
+  The UI reads the tasks of the ten oldest running executions, one time each 30 seconds.
+- The triggers whose last poll failed, each with the error. A paused or disabled trigger is not in the list.
+- The components that are not healthy. These are the rows of the **Health** page that show a fault or a warning.
+- The graphs whose state is `stopped` or `failed`.
+- The paused workflows.
+
+Each name in the list is a link to the page of that item.
+When there are no items, one line says that nothing needs attention.
+
+Below the list, **Running now** shows the executions that run, and **Recently finished** shows the last executions that ended.
+Each of the two has a link that opens **Executions** with a status filter.
+**Platform** shows the component rows of the **Health** page, with the same states. Each row is a link to that page.
 
 <img src="../../../images/web-ui/01-overview.png" alt="Overview dashboard" />
 
@@ -103,7 +119,7 @@ When the tenant has no agents, the executor row and the **Agents** tab say what 
 On a server that runs tasks in its own process (`--single-trust` with the in-process executor), the row is neutral and names the in-process executor.
 On each other server, the row is a fault: the tasks wait for an agent.
 If the server is older and does not report where tasks run, the row says so.
-The **Agents** tile of **Overview** follows the same rule.
+The **Platform** rows of **Overview** show the same executor row. When the row is a fault, it is also in **Needs attention**.
 
 **Agents** shows the agents of the tenant and the agent limit of the tenant. A tenant admin can provision or deprovision an agent there. See
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#capacity-limits--autoscaling).

@@ -15,7 +15,7 @@
  */
 
 //! How pages link to each other (CLOACINA-T-1538): the URL of a workflow, an
-//! execution and a trigger, the tab of a detail page in `?tab=`, and the
+//! execution, a trigger and a graph, the tab of a detail page in `?tab=`, and the
 //! browser title of each page.
 
 use std::collections::HashMap;
@@ -41,6 +41,11 @@ pub fn execution_href(id: &str) -> String {
 /// cron schedule.
 pub fn trigger_href(name: &str) -> String {
     format!("/triggers/{}", urlencoding::encode(name))
+}
+
+/// The graph page.
+pub fn graph_href(name: &str) -> String {
+    format!("/graphs/{}", urlencoding::encode(name))
 }
 
 /// The package of each workflow, by workflow name. Empty until the list of
@@ -172,6 +177,7 @@ mod tests {
         assert_eq!(workflow_href("a b/c"), "/workflows/a%20b%2Fc");
         assert_eq!(execution_href("1f0e"), "/executions/1f0e");
         assert_eq!(trigger_href("nightly load"), "/triggers/nightly%20load");
+        assert_eq!(graph_href("market pipeline"), "/graphs/market%20pipeline");
     }
 
     const TABS: UrlTabs = &[("live", "Live"), ("history", "History"), ("docs", "Docs")];

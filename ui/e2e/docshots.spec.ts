@@ -29,8 +29,8 @@ test("regenerate doc-site web-ui screenshots @audit", async ({ page }) => {
   await seedConnection(page);
 
   // Land, hop to Health via CLIENT-SIDE nav (same shell → same warm ops
-  // WS), wait for the live pill, then hop back — the overview health tiles
-  // read the connected feed instead of "connecting…".
+  // WS), wait for the live pill, then hop back — the platform rows of
+  // Overview read the connected feed and do not wait for it.
   await page.goto("/");
   await page.getByRole("link", { name: "Health", exact: true }).click();
   try {

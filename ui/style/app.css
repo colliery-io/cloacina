@@ -164,16 +164,14 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-right { text-align: right; }
 .app-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); }
 .app-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-sm); }
-.app-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; }
 /* A main column and a side column (7 : 5). */
 .app-split { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--space-lg); align-items: start; }
 @media (max-width: 1100px) {
-  .app-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .app-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .app-grid-3, .app-grid-4, .app-grid-6 { grid-template-columns: minmax(0, 1fr); }
+  .app-grid-3, .app-grid-4 { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- Text ---------- */
@@ -221,25 +219,36 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 
 /* ---------- Markers ---------- */
 /* A small coloured square (the orchestration kind marker). The hue
-   modifiers follow node_kind_color in util.rs. Teal marks a computation
-   graph or an accumulator, ice a workflow, violet a reactor. */
+   modifiers follow node_kind_color in util.rs. Ice marks a workflow,
+   violet a reactor. */
 .app-square { display: inline-block; width: 9px; height: 9px; border-radius: var(--radius-xs); flex: none; }
 .app-square--lg { width: 10px; height: 10px; }
-.app-square--teal { background: var(--teal); }
 .app-square--ice { background: var(--ice); }
 .app-square--violet { background: var(--violet); }
 /* An icon in a hue: the icon draws in currentColor. */
 .app-hue { display: inline-flex; align-items: center; }
 
 /* ---------- Overview ---------- */
-.app-health {
-  background: var(--panel-2);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
-  padding: var(--space-xs) var(--space-sm);
+/* The "Needs attention" list: one row per item, with a kind, the names,
+   the detail and a time. */
+.app-attention { list-style: none; margin: 0; padding: 0; }
+.app-attention__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 9px var(--space-md);
+  border-bottom: 1px solid var(--border-soft);
   min-width: 0;
 }
-.app-health__name { font-size: var(--fs-xs); font-weight: 500; color: var(--fg); }
+.app-attention__row:last-child { border-bottom: none; }
+.app-attention__kind { flex: none; width: 116px; font-size: var(--fs-xs); color: var(--muted); }
+.app-attention__names { display: flex; align-items: baseline; gap: var(--space-xs); flex: none; max-width: 45%; min-width: 0; }
+.app-attention__detail { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--fg-2); }
+@media (max-width: 720px) {
+  .app-attention__row { flex-wrap: wrap; }
+  .app-attention__names { max-width: 100%; }
+  .app-attention__detail { flex-basis: 100%; white-space: normal; }
+}
 .app-runcard { display: flex; align-items: center; gap: var(--space-sm); color: var(--fg); text-decoration: none; }
 .app-runcard__name { font-size: var(--fs-sm); color: var(--fg); }
 
@@ -254,18 +263,6 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-heatmap { display: flex; align-items: flex-end; gap: 3px; height: 64px; }
 /* Height is the run duration relative to the longest run: inline. */
 .app-heatmap__bar { flex: 1; max-width: 14px; border-radius: var(--radius-xs); opacity: 0.8; }
-.app-search {
-  width: 300px;
-  box-sizing: border-box;
-  background: var(--field);
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-md);
-  padding: 8px var(--space-sm);
-  color: var(--faint);
-  font-size: var(--fs-xs);
-  text-decoration: none;
-}
-.app-search:hover { border-color: var(--ice); color: var(--muted); }
 .app-panel--feed { padding: 2px var(--space-md); }
 .app-panel--feed .cl-feed__item:last-child { border-bottom: none; }
 .app-pad { padding: var(--space-xs) 2px; }
@@ -479,15 +476,9 @@ a.app-rowlink:focus-visible::after { outline: 2px solid var(--ice); outline-offs
 /* A link that keeps the look of the text it replaces. */
 a.app-quietlink { text-decoration: none; }
 a.app-quietlink:hover { text-decoration: underline; }
-/* A stat tile that is a link. */
-a.app-tilelink { display: block; text-decoration: none; color: inherit; border-radius: var(--radius-panel); }
-a.app-tilelink > .cl-stat { height: 100%; box-sizing: border-box; }
-a.app-tilelink:hover > .cl-stat { background: var(--panel-2); border-color: var(--border-control); }
-a.app-tilelink:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
 
 /* ---------- Small screens ---------- */
 @media (max-width: 767px) {
   .app-topbar__server { display: none; }
-  .app-search { width: 100%; }
   .app-topbar .cl-segmented__item { padding: 4px 8px; }
 }

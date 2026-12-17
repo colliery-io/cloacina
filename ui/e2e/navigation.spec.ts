@@ -192,25 +192,6 @@ test("list rows are links, and Cmd-click opens the item in a new tab", async ({ 
   await expect(page).toHaveURL(/\/workflows\/demo-slow-rust$/);
 });
 
-test("the Overview tiles for running and failed open Executions with that filter", async ({ page }) => {
-  await page.goto("/");
-  const running = page.locator("a.app-tilelink", { hasText: "Running" });
-  const failed = page.locator("a.app-tilelink", { hasText: "Failed" });
-  await expect(running).toHaveAttribute("href", "/executions?status=Running");
-  await expect(failed).toHaveAttribute("href", "/executions?status=Failed");
-
-  await failed.click();
-  await expect(page).toHaveURL(/\/executions\?status=Failed$/);
-  await expect(page.getByRole("button", { name: "Failed" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("demo_fail_workflow").first()).toBeVisible();
-  await expect(page.getByText("demo_slow_workflow")).toHaveCount(0);
-
-  await page.goBack();
-  await running.click();
-  await expect(page).toHaveURL(/\/executions\?status=Running$/);
-  await expect(page.getByRole("button", { name: "Running" })).toHaveAttribute("aria-pressed", "true");
-});
-
 test("the Executions filters are in the URL, and Reload and Back keep them", async ({ page }) => {
   test.skip(!FAILED_ID, "no failed execution id provided by the harness");
   const filter = page.locator(".app-filterbar__search input");
