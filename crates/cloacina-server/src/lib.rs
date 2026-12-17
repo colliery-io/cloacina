@@ -429,6 +429,10 @@ pub struct AppState {
     /// the workflow routes tell why the server does not load a built package
     /// that has no document.
     pub package_load_mode: cloacina::registry::PackageLoadMode,
+    /// CLOACINA-T-1566: whether this server runs each task in its own process
+    /// ([`ExecutionMode::tasks_run_in_process`](crate::execution_mode::ExecutionMode::tasks_run_in_process)).
+    /// The ops metrics snapshot reports it.
+    pub tasks_run_in_process: bool,
     /// CLOACINA-T-1485: the default and the cap of the build limits of a
     /// package. The server refuses an upload whose `[metadata.build]` is over a
     /// cap.

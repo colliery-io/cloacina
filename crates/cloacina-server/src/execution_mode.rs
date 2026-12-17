@@ -80,6 +80,16 @@ impl ExecutionMode {
         }
     }
 
+    /// Whether each task runs in the server process, on the in-process
+    /// executor. When it does not, each task waits for an agent of its tenant.
+    ///
+    /// Single trust alone does not tell this: with single trust and
+    /// `--default-executor fleet`, packages load in process and tasks go to
+    /// the fleet.
+    pub fn tasks_run_in_process(&self) -> bool {
+        self.default_executor == IN_PROCESS_EXECUTOR
+    }
+
     /// The line the server logs at start about where tenant code runs.
     pub fn start_line(&self) -> String {
         if self.single_trust {
@@ -137,5 +147,21 @@ mod tests {
         let mode = ExecutionMode::resolve(true, Some("fleet")).unwrap();
         assert_eq!(mode.default_executor, "fleet");
         assert_eq!(mode.package_load_mode, PackageLoadMode::InProcess);
+    }
+
+    /// Tasks run in the server process only with single trust and the
+    /// in-process executor.
+    #[test]
+    fn tasks_run_in_process_only_on_the_in_process_executor() {
+        let in_process = |single_trust, executor| {
+            ExecutionMode::resolve(single_trust, executor)
+                .unwrap()
+                .tasks_run_in_process()
+        };
+        assert!(!in_process(false, None));
+        assert!(!in_process(false, Some("fleet")));
+        assert!(in_process(true, None));
+        assert!(in_process(true, Some("default")));
+        assert!(!in_process(true, Some("fleet")));
     }
 }

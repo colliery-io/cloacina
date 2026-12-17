@@ -98,6 +98,12 @@ The page of a graph shows its topology, its accumulators and its recent fires. I
 **Health** has two tabs. **Components** shows one row for each component, with its state.
 The rows are the server and its version, the database and the graphs, the compiler, the reconciler and the executor.
 
+When the tenant has no agents, the executor row and the **Agents** tab say what that means on this server.
+On a server that runs tasks in its own process (`--single-trust` with the in-process executor), the row is neutral and names the in-process executor.
+On each other server, the row is a fault: the tasks wait for an agent.
+If the server is older and does not report where tasks run, the row says so.
+The **Agents** tile of **Overview** follows the same rule.
+
 **Agents** shows the agents of the tenant and the agent limit of the tenant. A tenant admin can provision or deprovision an agent there. See
 [Execution-Agent Fleet](../../../explanation/service/execution-agent-fleet/#capacity-limits--autoscaling).
 The page is at `/platform/health`, and `/platform/health?tab=agents` opens the Agents tab.
