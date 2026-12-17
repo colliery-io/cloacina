@@ -1,12 +1,12 @@
 ---
 title: "02 - The Web UI"
-description: "Connect the Cloacina web UI to a server, execute a workflow, and watch it run live."
+description: "Connect the Cloacina web UI to a server, run a workflow, and watch its execution live."
 sidebar:
   order: 12
 ---
 
 In this tutorial, you start the Cloacina web UI and connect it to a `cloacina-server`.
-Then you watch a workflow execute in real time.
+Then you watch an execution of a workflow in real time.
 
 ## Prerequisites
 
@@ -79,7 +79,9 @@ Each of the two has a link that opens **Executions** with a status filter.
 
 <img src="../../../images/web-ui/01-overview.png" alt="Overview dashboard" />
 
-**Workflows** shows the package catalog, with a strip of recent executions for each package. **Upload package** registers a new `.cloacina` archive.
+**Workflows** shows the package catalog, with a strip of recent executions for each package. A row and the page of a workflow name the package and the workflow as `package / workflow`. **Upload package** registers a new `.cloacina` archive.
+
+An empty list says how to get its first item. It names the upload page, a `cloacinactl` command or a page of the docs.
 
 <img src="../../../images/web-ui/02-workflows.png" alt="Workflows list" />
 
@@ -92,6 +94,8 @@ The page of a workflow has three tabs: its current execution, an operational his
 <img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
 
 The page of an execution shows the task graph in status colors, the task table, a timeline and the live **Event log**. A skipped task is on a branch that the execution did not take.
+**Run again** starts a new execution of the workflow.
+
 The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution that a trigger or a cron schedule started, it links that trigger. It shows a dash when the server names neither.
 
 <img src="../../../images/web-ui/05-execution-detail.png" alt="Execution detail — status-colored DAG, tasks, timeline, event log" />
@@ -100,7 +104,7 @@ The page links to the workflow. **Started by** says `manual` for an execution th
 
 <img src="../../../images/web-ui/06-triggers.png" alt="Triggers" />
 
-**Graphs** shows the computation graphs, reactors and accumulators, with their fire rates.
+**Graphs** shows the computation graphs, reactors and accumulators, with their fire rates. With no graphs, the page shows one line that links to the upload page and to the guide for a graph package.
 
 <img src="../../../images/web-ui/07-graphs.png" alt="Graphs list" />
 
@@ -150,12 +154,12 @@ This is the live delivery stream. It is the same WebSocket that the SDK uses.
 Open a **failed** execution to see its error and its event history.
 `demo_fail_workflow` gives failed executions to examine.
 
-## Step 5 — Upload and execute your own workflow
+## Step 5 — Upload and run your own workflow
 
 1. Go to **Workflows → Upload**.
 2. Select a `.cloacina` package, and upload it.
 3. Wait for the compiler to build it. Then open the page of the workflow.
-4. Click **Execute**. You can give a JSON context. The UI starts the execution and opens its live view.
+4. Click **Run**. You can give a JSON context. The UI starts the execution and opens its live view.
 
 ## What's next
 

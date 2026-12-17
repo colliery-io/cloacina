@@ -31,7 +31,7 @@ use cloacina_api_types::{ExecutionSummary, ListExecutionsQuery};
 use crate::auth::{client_for, use_auth};
 use crate::components::{RunCircles, RunWorkflowModal};
 use crate::data::poll_resource;
-use crate::nav::workflow_href;
+use crate::nav::{workflow_href, workflow_suffix};
 
 #[component]
 pub fn Workflows() -> impl IntoView {
@@ -102,7 +102,7 @@ pub fn Workflows() -> impl IntoView {
         <div class="app-page">
             <PageHeader
                 title="Workflows"
-                sub="Registered packages; run history right off each row."
+                sub="Registered packages and their recent executions."
                 actions=Box::new(move || view! {
                     <Show when=move || auth.can_write()>
                         <Button href="/workflows/upload">"↑ Upload package"</Button>
@@ -116,17 +116,24 @@ pub fn Workflows() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <Empty message="No workflows uploaded yet." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No workflows yet."
+                            hint="Upload a package, or run `cloacinactl package upload <file>.cloacina`."
+                            href="/workflows/upload"
+                            link="Upload package"
+                        />
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Workflows">
                             <thead>
                                 <tr>
-                                    <th>"Package"</th>
+                                    <th>"Package / workflow"</th>
                                     <th>"Version"</th>
                                     <th>"Tasks"</th>
                                     <th>"Updated"</th>
-                                    <th>"Recent runs"</th>
+                                    <th>"Recent executions"</th>
                                     <th class="app-w-action">"Pause"</th>
                                     <th class="app-w-action">"Run"</th>
                                 </tr>
@@ -159,6 +166,9 @@ pub fn Workflows() -> impl IntoView {
                                                         <a class="app-name app-rowlink" href=workflow_href(&w.package_name)>
                                                             {w.package_name.clone()}
                                                         </a>
+                                                        {workflow_suffix(&w.package_name, &w.workflow_name).map(|s| view! {
+                                                            <span class="app-meta app-muted">{s}</span>
+                                                        })}
                                                         <Show when=move || paused>
                                                             <Pill color=token::GOLD>"paused"</Pill>
                                                         </Show>

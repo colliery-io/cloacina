@@ -15,7 +15,7 @@
  */
 
 //! Workflow detail — operational view (CLOACI-T-0764), parity port of
-//! `WorkflowDetail.tsx`: header with build badge + execute/pause/delete,
+//! `WorkflowDetail.tsx`: header with build badge + run/pause/delete,
 //! build-error alert, task graph (pack graph.rs), named instances
 //! (CLOACI-T-0927, read-only). The tabs are Current execution, Operational
 //! history and Docs (the workflow doc); the selected one is in `?tab=`
@@ -41,7 +41,7 @@ use crate::auth::{client_for, use_auth};
 use crate::components::{DocPanel, NoDocs, RunWorkflowModal, doc_text, task_doc};
 use crate::data::poll_resource;
 use crate::markdown::Markdown;
-use crate::nav::{UrlTabs, url_tabs, use_url_tab};
+use crate::nav::{UrlTabs, url_tabs, use_url_tab, workflow_label};
 use crate::routes::execution_detail::ExecutionView;
 
 /// The tabs of the page. The current execution is the tab of the plain URL.
@@ -367,7 +367,7 @@ pub fn WorkflowDetail() -> impl IntoView {
     let header = move || {
         view! {
             <PageHeader
-                title=name.get()
+                title=workflow_label(&name.get(), &data.get().map(|d| d.workflow_name).unwrap_or_default())
                 back_href="/workflows"
                 back_label="Workflows"
                 meta=Box::new(move || view! {
@@ -379,10 +379,8 @@ pub fn WorkflowDetail() -> impl IntoView {
                         <span class="app-meta app-meta--md app-faint">
                             {format!("v{} · created ", d.version)}
                             <RelativeTime iso=d.created_at.clone() />
-                            " · workflow "
-                            <span class="app-muted">{d.workflow_name.clone()}</span>
                             // CLOACINA-T-1123: what the code declares and
-                            // what its runs get now.
+                            // what its executions get now.
                             {d.priority.map(|p| crate::util::priority_label(p.asked, p.given))}
                         </span>
                         {d.priority_notice.clone().map(|notice| view! {
@@ -398,7 +396,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                             exec_target.set(Some((name.get_untracked(), wf_name.get_untracked())));
                             exec_open.set(true);
                         })>
-                            "▸ Execute"
+                            "Run"
                         </Button>
                         <Button variant="default" loading=busy on_click=Callback::new(move |_| toggle_pause())>
                             {move || if paused.get() { "▸ Resume" } else { "⏸ Pause" }}
@@ -454,10 +452,10 @@ pub fn WorkflowDetail() -> impl IntoView {
         };
         view! {
             <div class="app-grid-4">
-                <StatTile label="Runs analyzed" value=runs_analyzed.get().to_string() />
+                <StatTile label="Executions analyzed" value=runs_analyzed.get().to_string() />
                 <StatTile label="Success rate" value=rate color=rate_color />
                 <StatTile label="Avg wall-clock" value=avg_wall color=token::ICE />
-                <StatTile label="Failed runs" value=failed.to_string() color=failed_color />
+                <StatTile label="Failed executions" value=failed.to_string() color=failed_color />
             </div>
         }
     };
@@ -466,7 +464,7 @@ pub fn WorkflowDetail() -> impl IntoView {
     let outcomes = move || {
         let aggs = task_aggs.get();
         if aggs.is_empty() {
-            return view! { <Empty message="No run history to aggregate yet." /> }.into_any();
+            return view! { <Empty message="No executions to aggregate yet." /> }.into_any();
         }
         view! {
             <Table label="Task outcomes">
@@ -516,7 +514,8 @@ pub fn WorkflowDetail() -> impl IntoView {
         let mut aggs = task_aggs.get();
         aggs.retain(|a| a.samples > 0);
         if aggs.is_empty() {
-            return view! { <Empty message="No completed runs to average yet." /> }.into_any();
+            return view! { <Empty message="No completed executions to average yet." /> }
+                .into_any();
         }
         aggs.sort_by(|x, y| {
             x.avg_start
@@ -623,7 +622,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                             <th>"Schedule"</th>
                             <th>"Params"</th>
                             <th>"Priority"</th>
-                            <th>"Next run"</th>
+                            <th>"Next fire"</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -679,16 +678,16 @@ pub fn WorkflowDetail() -> impl IntoView {
         view! {
             <div class="app-col app-col--loose">
                 {summary}
-                <Panel title="Task outcomes" caption="exit types over the analyzed runs">{outcomes}</Panel>
+                <Panel title="Task outcomes" caption="exit types over the analyzed executions">{outcomes}</Panel>
                 <Panel
                     title="Average task timing"
-                    caption="mean start → duration across the analyzed runs · gold band = ±1σ"
+                    caption="mean start → duration across the analyzed executions · gold band = ±1σ"
                 >
                     {timing}
                 </Panel>
                 <Panel title="Task graph" caption="click a task to read its doc">{task_graph}</Panel>
-                // Recent runs (RunHeatmap, T-0935)
-                <Panel title="Recent runs" caption="last 40 · bar height = duration · hover for detail">
+                // Recent executions (RunHeatmap, T-0935)
+                <Panel title="Recent executions" caption="last 40 · bar height = duration · hover for detail">
                     {move || view! { <crate::charts::RunHeatmap runs=recent_runs.get() /> }}
                 </Panel>
                 // Named instances (T-0927, read-only)
@@ -722,7 +721,12 @@ pub fn WorkflowDetail() -> impl IntoView {
         view! {
             <Show
                 when=move || current_exec_id.get().is_some()
-                fallback=|| view! { <Empty message="No executions of this workflow yet." /> }
+                fallback=|| view! {
+                    <Empty
+                        message="No executions of this workflow yet."
+                        hint="Start one with Run, or with `cloacinactl workflow run <workflow>`."
+                    />
+                }
             >
                 {move || {
                     let id = Signal::derive(move || current_exec_id.get().unwrap_or_default());
@@ -802,7 +806,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                         <div class="app-col">
                             <span class="app-text app-fg2">
                                 {move || format!(
-                                    "Unregister {} v{}? This removes the package from the tenant.",
+                                    "Delete {} v{}? This removes the package from the tenant.",
                                     name.get(),
                                     data.get().map(|d| d.version).unwrap_or_default()
                                 )}

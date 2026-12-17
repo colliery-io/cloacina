@@ -43,7 +43,8 @@ test("graphs list, topology, and an accumulator inject round-trip", async ({ pag
   await connect(page);
 
   await page.goto("/graphs");
-  await expect(page.getByRole("heading", { name: "Computation graphs" })).toBeVisible();
+  // level 1: the section heading "Graphs" has the same name.
+  await expect(page.getByRole("heading", { name: "Graphs", exact: true, level: 1 })).toBeVisible();
   await expect(page.getByText(withTopo.name).first()).toBeVisible();
 
   await page.goto(`/graphs/${encodeURIComponent(withTopo.name)}`);

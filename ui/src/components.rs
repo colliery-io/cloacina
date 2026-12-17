@@ -36,11 +36,60 @@ use crate::auth::{client_for, use_auth};
 use crate::data::once_resource;
 use crate::markdown::Markdown;
 
-/// The author guide for package docs, on the published docs site: the page
-/// `how-to/service/document-a-package` of `docs/`. The server serves the UI
-/// and has no docs site of its own, so the link is absolute.
-pub const AUTHOR_GUIDE_URL: &str =
-    "https://colliery-io.github.io/cloacina/how-to/service/document-a-package/";
+/// The published docs site. The server serves the UI and has no docs site of
+/// its own, so a link to the docs is absolute.
+const DOCS_URL: &str = "https://colliery-io.github.io/cloacina/";
+
+/// The URL of a page of the published docs. `page` is the path of the page
+/// under `docs/src/content/docs`, with a trailing slash.
+pub fn docs_url(page: &str) -> String {
+    format!("{DOCS_URL}{page}")
+}
+
+/// The pages of the published docs that the UI links to, for [`docs_url`].
+pub mod docs_page {
+    /// The author guide for package docs.
+    pub const AUTHOR_GUIDE: &str = "how-to/service/document-a-package/";
+    /// How a package declares a trigger: a cron schedule or a polling trigger.
+    pub const TRIGGER: &str = "explanation/primitives/scheduling/trigger/";
+    /// How to package a computation graph and upload it.
+    pub const GRAPH_PACKAGE: &str = "tutorials/service/04-packaging/";
+    pub const REACTOR: &str = "explanation/primitives/computation-graphs/reactor/";
+    pub const ACCUMULATOR: &str = "explanation/primitives/computation-graphs/accumulator/";
+    pub const API_KEYS: &str = "how-to/service/manage-api-keys/";
+    pub const SECRETS: &str = "how-to/service/manage-secrets/";
+    pub const ACCOUNTS: &str = "how-to/service/configure-local-accounts/";
+
+    #[cfg(test)]
+    pub const ALL: [&str; 8] = [
+        AUTHOR_GUIDE,
+        TRIGGER,
+        GRAPH_PACKAGE,
+        REACTOR,
+        ACCUMULATOR,
+        API_KEYS,
+        SECRETS,
+        ACCOUNTS,
+    ];
+}
+
+/// A link to a page of the published docs. It opens in a new tab, so the
+/// page stays.
+#[component]
+pub fn DocsLink(page: &'static str, label: &'static str) -> impl IntoView {
+    view! {
+        <a
+            class="app-link"
+            href=docs_url(page)
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="docs-link"
+        >
+            {label}
+            " ↗"
+        </a>
+    }
+}
 
 /// The `what` and the `why` of a task or a graph node doc. A part is `None`
 /// when the doc does not have it.
@@ -66,7 +115,7 @@ pub fn AuthorGuideLink(label: &'static str) -> impl IntoView {
     view! {
         <a
             class="app-link"
-            href=AUTHOR_GUIDE_URL
+            href=docs_url(docs_page::AUTHOR_GUIDE)
             target="_blank"
             rel="noopener noreferrer"
             data-testid="author-guide-link"
@@ -288,7 +337,7 @@ pub fn RunWorkflowModal(
                 "Cancel"
             </Button>
             <Button loading=running on_click=Callback::new(move |_| run())>
-                "▸ Run"
+                "Run"
             </Button>
         }
         .into_any()
@@ -809,14 +858,20 @@ mod tests {
     }
 
     #[test]
-    fn the_author_guide_link_is_a_page_of_the_docs_site() {
-        // The path of the link is the path of the page under
+    fn each_docs_link_is_a_page_of_the_docs_site() {
+        // The path of a link is the path of the page under
         // `docs/src/content/docs`.
-        let page = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../docs/src/content/docs/how-to/service/document-a-package.md"
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/content/docs/");
+        for page in docs_page::ALL {
+            let path = page.trim_end_matches('/');
+            let found = ["md", "mdx"]
+                .iter()
+                .any(|ext| std::path::Path::new(&format!("{root}{path}.{ext}")).exists());
+            assert!(found, "no docs page {page}");
+        }
+        assert_eq!(
+            docs_url(docs_page::AUTHOR_GUIDE),
+            "https://colliery-io.github.io/cloacina/how-to/service/document-a-package/"
         );
-        assert!(std::path::Path::new(page).exists());
-        assert!(AUTHOR_GUIDE_URL.ends_with("/how-to/service/document-a-package/"));
     }
 }

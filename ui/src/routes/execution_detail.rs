@@ -508,8 +508,8 @@ pub fn ExecutionView(
         )
     });
 
-    let rerunning = RwSignal::new(false);
-    let rerun = move || {
+    let running_again = RwSignal::new(false);
+    let run_again = move || {
         let wf = workflow_name.get_untracked();
         if wf.is_empty() {
             return;
@@ -517,7 +517,7 @@ pub fn ExecutionView(
         let Some(conn) = auth.connection() else {
             return;
         };
-        rerunning.set(true);
+        running_again.set(true);
         leptos::task::spawn_local(async move {
             let result = async {
                 let client = client_for(&conn)?;
@@ -527,7 +527,7 @@ pub fn ExecutionView(
                     .map_err(|e| e.to_string())
             }
             .await;
-            rerunning.set(false);
+            running_again.set(false);
             if let Ok(res) = result {
                 navigate.with_value(|n| {
                     n(
@@ -541,15 +541,15 @@ pub fn ExecutionView(
 
     let live = Signal::derive(move || !terminal.get());
 
-    let rerun_button = move || {
+    let run_again_button = move || {
         view! {
             <Button
                 variant="default"
-                loading=rerunning
+                loading=running_again
                 disabled=Signal::derive(move || workflow_name.get().is_empty())
-                on_click=Callback::new(move |_| rerun())
+                on_click=Callback::new(move |_| run_again())
             >
-                "↻ Re-run"
+                "Run again"
             </Button>
         }
     };
@@ -561,7 +561,7 @@ pub fn ExecutionView(
                     <a href=move || format!("/executions/{}", id.get()) class="app-meta app-meta--md app-muted app-plainlink">
                         {move || format!("{} — open full view →", id.get())}
                     </a>
-                    {rerun_button}
+                    {run_again_button}
                 </div>
             }
             .into_any()
@@ -576,7 +576,7 @@ pub fn ExecutionView(
                             sub=id.get()
                             back_href="/executions"
                             back_label="Executions"
-                            actions=Box::new(move || view! { {rerun_button} }.into_any())
+                            actions=Box::new(move || view! { {run_again_button} }.into_any())
                         />
                     }
                 }}

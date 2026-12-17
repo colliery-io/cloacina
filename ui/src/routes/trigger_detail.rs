@@ -15,7 +15,7 @@
  */
 
 //! Trigger detail (T-0654 / WS-6), parity port of `TriggerDetail.tsx`:
-//! schedule fields + recent executions + Run now. The workflow it fires is a
+//! schedule fields + recent executions + Run. The workflow it fires is a
 //! link to the workflow page (CLOACINA-T-1538). Enable/disable stays
 //! read-only (no server toggle endpoint — an I-0124 non-goal), and recent
 //! executions stay unlinked (rows carry a schedule-execution id, not a
@@ -90,7 +90,7 @@ pub fn TriggerDetail() -> impl IntoView {
                     actions=Box::new(move || view! {
                         <Show when=move || auth.can_write() && data.get().is_some()>
                             <Button loading=running on_click=Callback::new(move |_| run_now())>
-                                "▸ Run now"
+                                "Run"
                             </Button>
                         </Show>
                     }.into_any())
@@ -103,7 +103,7 @@ pub fn TriggerDetail() -> impl IntoView {
 
             <Show
                 when=move || !loading.get()
-                fallback=|| view! { <Loading label="Loading schedule…" /> }
+                fallback=|| view! { <Loading label="Loading trigger…" /> }
             >
                 <Show
                     when=move || data.get().is_some()
