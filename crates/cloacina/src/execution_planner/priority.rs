@@ -60,8 +60,8 @@ impl RunPriority {
     }
 
     /// An execution that the schedule `schedule` fires (CLOACINA-T-1123).
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn fired_by(schedule: uuid::Uuid) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn fired_by(schedule: uuid::Uuid) -> Self {
         Self {
             asked: None,
             limit: None,

@@ -40,8 +40,8 @@ use tracing::{debug, error, info, warn};
 /// behind it. Five poll ticks ride out a transient fault (a payload key that
 /// is briefly absent, a blip in payload decode). They still let the
 /// subscription resume promptly after a structural fault.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub const MAX_CONSECUTIVE_PREDICATE_ERRORS: i32 = 5;
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) const MAX_CONSECUTIVE_PREDICATE_ERRORS: i32 = 5;
 
 impl Scheduler {
     /// Polls the `reactor_trigger_subscriptions` table and dispatches one

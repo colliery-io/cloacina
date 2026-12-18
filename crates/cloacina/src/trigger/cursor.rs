@@ -19,7 +19,7 @@ pub const TRIGGER_CURSOR_MAX_BYTES: usize = 64 * 1024;
 ///
 /// `cursor: None` clears the column: the trigger returned JSON `null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[doc(hidden)] // Not API. Stays `pub`: the public trait method `WorkflowExecutor::execute_async_saving_cursor` takes it.
 pub struct CursorSave {
     /// The trigger's schedule row.
     pub schedule_id: UniversalUuid,
