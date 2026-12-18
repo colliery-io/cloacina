@@ -28,9 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `null`, as in a row of the executions list. The Started by field of the
   execution page in the web UI links that one trigger. It no longer lists
   each trigger of the workflow.
-- **Hyper theme in the web UI** (CLOACINA-T-1536). The theme toggle and the
-  Settings page offer Aurora's hyper theme (neon on dark), next to light,
-  dark and system.
+- **Hyper theme in the web UI** (CLOACINA-T-1536). The theme menu of the top
+  bar and the theme toggle of the connect screen offer Aurora's hyper theme
+  (neon on dark), next to light, dark and system.
 - **The ops metrics snapshot says where tasks run** (CLOACINA-T-1566). The
   `server` object of an `ops_metrics:global` snapshot has a new field,
   `tasks_run_in_process`. It is `true` when the server runs each task in its
@@ -43,6 +43,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A new shell for the web UI** (CLOACINA-T-1542). The top bar has the
+  tenant switcher, a breadcrumb of the page and a health control. An
+  execution opened from a workflow page or a trigger page shows that path in
+  the breadcrumb; other ways in show Executions. The health control shows
+  "Healthy" or the number of issues, from the same rows as the Health page,
+  and "Not answering" when the live connection to the server closes and does
+  not come back in 10 seconds. Its menu lists the issues and has the theme,
+  the server URL and version, and Disconnect. The sidebar has three groups:
+  Overview and Executions; Orchestration (Workflows, Triggers, Graphs); and
+  Platform (Health, Access). The Settings page, the "Run workflow" button of
+  the sidebar, the connection footer of the sidebar and the "server" badge
+  of the top bar are removed. `/settings` redirects to Overview. Below
+  768 px the breadcrumb has a row of its own.
 - **A new tab of the web UI opens connected** (CLOACINA-T-1569). A tab that
   starts with no connection takes it from a connected tab of the same origin,
   so a Cmd-click on a row or a pasted link opens the page, on the tenant of

@@ -31,7 +31,6 @@ use crate::routes::graph_detail::GraphDetail;
 use crate::routes::graphs::Graphs;
 use crate::routes::health::{FleetRedirect, Health, OperationsRedirect};
 use crate::routes::overview::Overview;
-use crate::routes::settings::Settings;
 use crate::routes::trigger_detail::TriggerDetail;
 use crate::routes::triggers::Triggers;
 use crate::routes::workflow_detail::WorkflowDetail;
@@ -67,9 +66,9 @@ fn RequireAuth() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     let auth = provide_auth();
-    // Light / dark / hyper / system: the ThemeToggle in the top bar and on
-    // the connect gate reads this; index.html runs THEME_INIT_SCRIPT so the
-    // first paint already has the stored theme.
+    // Light / dark / hyper / system: the health menu of the top bar and the
+    // ThemeToggle of the connect gate read this; index.html runs
+    // THEME_INIT_SCRIPT so the first paint already has the stored theme.
     aurora_leptos::theme::provide_theme();
     view! {
         // The full Aurora stylesheet and the opt-in hyper theme, injected at
@@ -101,7 +100,9 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("secrets") view=|| redirect_to("secrets") />
                         <Route path=path!("accounts") view=|| redirect_to("accounts") />
                         <Route path=path!("fleet") view=FleetRedirect />
-                        <Route path=path!("settings") view=Settings />
+                        // Settings is gone (CLOACINA-T-1542): the theme, the
+                        // server and Disconnect are in the health menu.
+                        <Route path=path!("settings") view=|| view! { <Redirect path="/" /> } />
                     </ParentRoute>
                 </Routes>
             </Router>

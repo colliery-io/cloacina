@@ -31,7 +31,6 @@ pub mod keys;
 pub mod markdown_fixture;
 pub mod overview;
 pub mod secrets;
-pub mod settings;
 pub mod stubs;
 pub mod trigger_detail;
 pub mod triggers;

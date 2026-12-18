@@ -5,7 +5,7 @@
 
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
-import { API_KEY, FAILED_ID, SERVER_URL, TENANT, openInNewTab } from "./env";
+import { API_KEY, FAILED_ID, SERVER_URL, TENANT, disconnect, openInNewTab } from "./env";
 
 /**
  * CLOACINA-T-1569: a tab that starts with no connection takes it from a
@@ -124,7 +124,10 @@ test("a Cmd-click opens a tab connected to the tenant of the tab it came from", 
   await tab.close();
 
   // A link of the second tab: the new tab is on acme.
-  tab = await openInNewTab(context, other.locator("nav").getByRole("link", { name: "Executions" }));
+  tab = await openInNewTab(
+    context,
+    other.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Executions" }),
+  );
   await expect(tab).toHaveURL(/\/executions$/);
   await expectPage(tab, "Executions");
   await expectTenant(tab, ACME_TENANT);
@@ -221,7 +224,7 @@ test("Disconnect is for one tab, and holds across a reload", async ({ page, cont
   await other.goto("/executions");
   await expectPage(other, "Executions");
 
-  await page.getByRole("button", { name: "Disconnect ↗" }).click();
+  await disconnect(page);
   await expectConnectScreen(page);
   await expect(page).toHaveURL(/\/connect$/);
 

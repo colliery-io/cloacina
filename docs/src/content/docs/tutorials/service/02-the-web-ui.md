@@ -56,8 +56,22 @@ The UI keeps the API key in the `sessionStorage` of the browser tab. A link that
 
 ## A tour of the views
 
-The console has two sections. **Orchestration** has Workflows, Triggers and Graphs.
-**System** has Health, Access and Settings.
+The top bar is on every page. From left to right, it has these parts:
+
+- The tenant switcher. It shows the tenant of the tab. Its list has the saved tenants of the tab, a button to remove each one, and **Add tenant**, which opens the connect screen.
+- The breadcrumb of the page. Each part but the last is a link.
+  An execution that you open from the page of a workflow shows **Workflows / package / execution**.
+  An execution that you open from the page of a trigger shows **Triggers / trigger / execution**.
+  An execution that you open in another way, or after a reload or from a link, shows **Executions / execution**.
+- The health control. It shows **Healthy** or the number of issues. An issue is a row of the **Health** page that shows a fault or a warning.
+  When the live connection to the server closes and does not come back in 10 seconds, the control shows **Not answering**.
+  Its menu lists each issue with a link to **Health**.
+  The menu also has the theme (light, dark, hyper or system), the server URL, the server version and **Disconnect**.
+
+The sidebar has three groups: **Overview** and **Executions**; **Orchestration**, with Workflows, Triggers and Graphs; and **Platform**, with Health and Access.
+Below a width of 768 pixels, the sidebar opens from the menu button, and the breadcrumb is on a second row of the top bar.
+
+**Disconnect** is for the tab: the tab shows the connect screen, and the other tabs stay connected.
 
 **Overview** opens with **Needs attention**. The list shows these items:
 

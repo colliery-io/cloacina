@@ -36,55 +36,64 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-brand--lg .app-brand__name { font-size: 22px; }
 
 /* ---------- Shell (AppShell + SideNav) ---------- */
+/* The top bar after the brand: tenant, breadcrumb, a flexible space, health. */
 .app-topbar { display: flex; align-items: center; gap: var(--space-sm); width: 100%; min-width: 0; }
-.app-topbar__server {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
 .app-topbar__spacer { flex: 1; }
-.app-nav-cta { padding: 0 0 var(--space-xs); }
-.app-nav-cta .cl-btn { width: 100%; }
-.app-conn { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.app-conn__label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--faint);
-}
-.app-conn__url {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--faint);
+
+/* Breadcrumb: the parents shrink first, so the current page stays readable. */
+.app-crumbs { min-width: 0; font-size: var(--fs-sm); }
+.app-crumbs__list { display: flex; align-items: center; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.app-crumbs__item {
+  flex: 0 100 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.app-linkbtn {
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font: inherit;
-  font-size: 11.5px;
   color: var(--muted);
 }
-.app-linkbtn:hover { color: var(--fg); }
-.app-linkbtn:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; border-radius: var(--radius-sm); }
+.app-crumbs__item + .app-crumbs__item::before { content: "/"; margin: 0 6px; color: var(--faint); }
+.app-crumbs__item--current { flex-shrink: 1; color: var(--fg-bright); font-weight: 600; }
+.app-crumbs__link { color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
+.app-crumbs__link:hover { color: var(--fg); text-decoration: underline; }
+.app-crumbs__link:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
 
-/* Tenant switcher: a flip-up list of the saved connections. */
-.app-tenant { position: relative; }
+/* Health control: a dot and the state; its menu opens at the right edge. */
+.app-health { flex: none; }
+.app-health__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  padding: 5px 9px;
+  cursor: pointer;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.app-health__trigger:hover { background: var(--control-hover); }
+.app-health__trigger:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-health__caret { color: var(--faint); }
+.app-health .cl-menu__dropdown { min-width: 260px; max-width: min(360px, calc(100vw - 24px)); }
+.app-health__check { display: inline-block; width: 1em; color: var(--ice); }
+.app-health__fact {
+  padding: 2px 10px 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.app-health__note { padding: 6px 10px; font-size: var(--fs-xs); color: var(--bad); }
+
+/* Tenant switcher: a drop-down list of the saved connections. */
+.app-tenant { position: relative; flex: none; }
 .app-tenant__trigger {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  max-width: 200px;
   background: var(--control);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-md);
@@ -102,15 +111,15 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-tenant__caret { color: var(--faint); }
 .app-tenant__list {
   position: absolute;
-  bottom: calc(100% + 6px);
+  top: calc(100% + 6px);
   left: 0;
-  right: 0;
+  min-width: 220px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   padding: 4px;
-  z-index: 30;
+  z-index: 60;
 }
 .app-tenant__row { display: flex; align-items: center; }
 .app-tenant__item,
@@ -343,7 +352,6 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-fieldrow { display: flex; gap: 8px; align-items: flex-end; }
 .app-w-role { width: 120px; flex: none; }
 .app-w-actions { width: 220px; }
-.app-theme-note { margin-top: 6px; }
 .app-narrow-sm { max-width: 560px; }
 /* The package drop zone on the upload page (a button that opens the picker). */
 .app-dropzone {
@@ -478,7 +486,24 @@ a.app-quietlink { text-decoration: none; }
 a.app-quietlink:hover { text-decoration: underline; }
 
 /* ---------- Small screens ---------- */
-@media (max-width: 767px) {
-  .app-topbar__server { display: none; }
-  .app-topbar .cl-segmented__item { padding: 4px 8px; }
+/* At 768 px and below (the width where AppShell makes the sidebar a drawer):
+   the menu button, the brand mark, the tenant and the health control share the
+   first row; the breadcrumb takes a row of its own. The two wrappers of the
+   top bar give their children to the header row (`display: contents`). Each
+   control is at least 36 px high, for a thumb. The shell selectors carry the
+   `.cl-appshell` parent: Aurora's stylesheet is injected after this one, so
+   a rule of the same weight would lose to it. */
+@media (max-width: 768px) {
+  .cl-appshell .cl-appshell__header { flex-wrap: wrap; row-gap: 6px; }
+  .cl-appshell .cl-appshell__header-content,
+  .app-topbar { display: contents; }
+  .app-brand__name { display: none; }
+  .app-crumbs { order: 1; flex-basis: 100%; }
+  .app-tenant__trigger,
+  .app-health__trigger,
+  .cl-appshell__menu { min-height: 36px; }
+  .cl-appshell__menu { min-width: 36px; }
+  .app-tenant__trigger { max-width: 140px; }
+  .app-tenant__item,
+  .app-tenant__add { padding: 9px 8px; }
 }

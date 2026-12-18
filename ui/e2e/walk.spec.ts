@@ -122,10 +122,6 @@ test("walk the UI and screenshot everything @audit", async ({ page }) => {
   await page.goto("/platform/health");
   await shot(page, "11e-health");
 
-  // 12) Settings (placeholder).
-  await page.goto("/settings");
-  await shot(page, "12-settings");
-
   // 13) Workflow upload form.
   await page.goto("/workflows/upload");
   await shot(page, "13-workflow-upload");

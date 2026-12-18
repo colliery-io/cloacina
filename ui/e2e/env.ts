@@ -44,6 +44,25 @@ export async function seedConnection(page: Page): Promise<void> {
   );
 }
 
+/** The health control of the top bar (CLOACINA-T-1542). */
+export function healthControl(page: Page): Locator {
+  return page.getByTestId("health-control");
+}
+
+/** Open the menu of the health control, and give it. */
+export async function openHealthMenu(page: Page): Promise<Locator> {
+  await healthControl(page).locator(".app-health__trigger").click();
+  const menu = healthControl(page).getByRole("menu");
+  await menu.waitFor();
+  return menu;
+}
+
+/** Disconnect this tab from the health menu. */
+export async function disconnect(page: Page): Promise<void> {
+  const menu = await openHealthMenu(page);
+  await menu.getByRole("menuitem", { name: "Disconnect" }).click();
+}
+
 /** Cmd-click (Ctrl-click) `target`, and give the tab that opens. */
 export async function openInNewTab(context: BrowserContext, target: Locator): Promise<Page> {
   const [tab] = await Promise.all([

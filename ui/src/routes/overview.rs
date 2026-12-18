@@ -313,11 +313,7 @@ fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> A
         });
     }
 
-    for row in s
-        .components
-        .iter()
-        .filter(|r| matches!(r.tone, Tone::Bad | Tone::Warn))
-    {
+    for row in s.components.iter().filter(|r| r.is_issue()) {
         items.push(Item {
             kind: Kind::Component,
             tone: row.tone,

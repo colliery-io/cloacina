@@ -5,7 +5,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { API_KEY, SERVER_URL, TENANT } from "./env";
+import { API_KEY, SERVER_URL, TENANT, disconnect } from "./env";
 
 /**
  * CLOACI-T-0932 (I-0141 Wave 1) — session lifecycle on the Leptos app:
@@ -35,17 +35,18 @@ test("add a second tenant, switch between them, disconnect clears the session", 
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 
-  // The switcher now shows acme (the just-added connection is active).
-  const switcher = page.locator("nav").getByText(ACME_TENANT, { exact: true });
-  await expect(switcher).toBeVisible();
+  // The switcher of the top bar now shows acme (the just-added connection is
+  // active).
+  const current = page.getByRole("banner").locator(".app-tenant__current");
+  await expect(current).toHaveText(ACME_TENANT);
 
   // 3. Switch back to the first tenant (no re-validation).
-  await switcher.click();
-  await page.locator("nav").getByRole("button", { name: TENANT, exact: true }).click();
-  await expect(page.locator("nav").getByText(TENANT, { exact: true }).first()).toBeVisible();
+  await current.click();
+  await page.locator(".app-tenant__list").getByRole("button", { name: TENANT, exact: true }).click();
+  await expect(current).toHaveText(TENANT);
 
   // 4. Disconnect clears ALL connections and lands on the connect gate.
-  await page.getByRole("button", { name: "Disconnect ↗" }).click();
+  await disconnect(page);
   await expect(page).toHaveURL(/connect/);
   const stored = await page.evaluate(() => window.sessionStorage.getItem("cloacina.connections"));
   expect(stored).toBeNull();
