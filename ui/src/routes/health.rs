@@ -141,6 +141,79 @@ pub(crate) struct ComponentRow {
     pub(crate) detail: String,
 }
 
+impl ComponentRow {
+    /// A row that needs the operator: a fault or a warning.
+    pub(crate) fn is_issue(&self) -> bool {
+        matches!(self.tone, Tone::Bad | Tone::Warn)
+    }
+}
+
+/// The health of the platform in one state, for the health control of the
+/// top bar (CLOACINA-T-1542). It reads the same rows as this page.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PlatformHealth {
+    /// No ops snapshot yet.
+    Connecting,
+    /// The server does not answer: its ops socket closed and stayed closed.
+    NoAnswer,
+    /// No row is a fault or a warning.
+    Healthy,
+    /// The rows that are a fault or a warning, in the order of the page.
+    Issues(Vec<ComponentRow>),
+}
+
+impl PlatformHealth {
+    /// `rows` of the last snapshot, and `lost` when the server stopped
+    /// answering. A lost server is a fault whatever its last rows said.
+    pub(crate) fn of(rows: Option<&[ComponentRow]>, lost: bool) -> Self {
+        if lost {
+            return PlatformHealth::NoAnswer;
+        }
+        let Some(rows) = rows else {
+            return PlatformHealth::Connecting;
+        };
+        let issues: Vec<ComponentRow> = rows.iter().filter(|r| r.is_issue()).cloned().collect();
+        if issues.is_empty() {
+            PlatformHealth::Healthy
+        } else {
+            PlatformHealth::Issues(issues)
+        }
+    }
+
+    /// The text of the control.
+    pub(crate) fn label(&self) -> String {
+        match self {
+            PlatformHealth::Connecting => "Connecting…".into(),
+            PlatformHealth::NoAnswer => "Not answering".into(),
+            PlatformHealth::Healthy => "Healthy".into(),
+            PlatformHealth::Issues(rows) if rows.len() == 1 => "1 issue".into(),
+            PlatformHealth::Issues(rows) => format!("{} issues", rows.len()),
+        }
+    }
+
+    /// The colour of the dot: a fault when a row is a fault or the server
+    /// does not answer, a warning when the issues are only warnings.
+    pub(crate) fn tone(&self) -> Tone {
+        match self {
+            PlatformHealth::Connecting => Tone::Neutral,
+            PlatformHealth::NoAnswer => Tone::Bad,
+            PlatformHealth::Healthy => Tone::Ok,
+            PlatformHealth::Issues(rows) if rows.iter().any(|r| r.tone == Tone::Bad) => Tone::Bad,
+            PlatformHealth::Issues(_) => Tone::Warn,
+        }
+    }
+
+    /// The value of the control's `data-state` attribute.
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            PlatformHealth::Connecting => "connecting",
+            PlatformHealth::NoAnswer => "fault",
+            PlatformHealth::Healthy => "ok",
+            PlatformHealth::Issues(_) => "issues",
+        }
+    }
+}
+
 fn fmt_time(ts: Option<&str>) -> String {
     ts.map_or_else(|| "never".to_string(), str::to_string)
 }
@@ -271,12 +344,12 @@ pub fn FleetRedirect() -> impl IntoView {
     view! { <Redirect path=url_tab_href(HEALTH_PATH, TABS, TAB_AGENTS) /> }
 }
 
-/// The component rows of the connected server: the one source of component
-/// health, for this page and for Overview. `None` until the first ops
-/// snapshot arrives.
-pub(crate) fn use_component_rows() -> Signal<Option<Vec<ComponentRow>>> {
-    let ops = use_ops_metrics();
-    // The server's release, from its liveness route. The ops snapshot has none.
+#[derive(Clone, Copy)]
+struct ServerVersion(Signal<Option<String>>);
+
+/// Fetch the server's release once per connection, from its liveness route
+/// (the ops snapshot has none). Call once under the auth guard (shell mount).
+pub(crate) fn provide_server_version() {
     let health = once_resource(|c| async move { c.get_json::<Value>("/health").await });
     let version = Signal::derive(move || {
         health
@@ -284,6 +357,23 @@ pub(crate) fn use_component_rows() -> Signal<Option<Vec<ComponentRow>>> {
             .and_then(|r| r.ok())
             .and_then(|h| h["version"].as_str().map(str::to_string))
     });
+    provide_context(ServerVersion(version));
+}
+
+/// The server's release, or `None` until it loads or when the server does
+/// not report it.
+pub(crate) fn use_server_version() -> Signal<Option<String>> {
+    use_context::<ServerVersion>()
+        .expect("ServerVersion installed under the shell")
+        .0
+}
+
+/// The component rows of the connected server: the one source of component
+/// health, for this page, for Overview and for the health control of the top
+/// bar. `None` until the first ops snapshot arrives.
+pub(crate) fn use_component_rows() -> Signal<Option<Vec<ComponentRow>>> {
+    let ops = use_ops_metrics();
+    let version = use_server_version();
     Signal::derive(move || {
         ops.get()
             .map(|m| component_rows(&m, version.get().as_deref()))
@@ -708,6 +798,60 @@ mod tests {
         let reconciler = row(&component_rows(&m, None), "reconciler");
         assert_eq!(reconciler.tone, Tone::Bad);
         assert!(reconciler.detail.contains("3 failed builds"));
+    }
+
+    #[test]
+    fn the_platform_is_healthy_when_no_row_is_a_fault_or_a_warning() {
+        let rows = component_rows(&no_agents_snapshot(true), Some("1.2.3"));
+        let health = PlatformHealth::of(Some(&rows), false);
+        assert_eq!(health, PlatformHealth::Healthy);
+        assert_eq!(health.label(), "Healthy");
+        assert_eq!(health.tone(), Tone::Ok);
+        assert_eq!(health.key(), "ok");
+    }
+
+    #[test]
+    fn the_platform_lists_the_rows_that_are_a_fault_or_a_warning() {
+        let mut m = no_agents_snapshot(false);
+        m["compiler"]["status"] = json!("backlogged");
+        let rows = component_rows(&m, None);
+        let health = PlatformHealth::of(Some(&rows), false);
+        let PlatformHealth::Issues(issues) = &health else {
+            panic!("not issues: {health:?}");
+        };
+        let keys: Vec<_> = issues.iter().map(|r| r.key).collect();
+        assert_eq!(keys, ["compiler", "executor"]);
+        assert_eq!(health.label(), "2 issues");
+        assert_eq!(health.tone(), Tone::Bad);
+        assert_eq!(health.key(), "issues");
+    }
+
+    #[test]
+    fn one_warning_is_one_issue_in_the_warning_colour() {
+        let mut m = no_agents_snapshot(true);
+        m["compiler"]["status"] = json!("backlogged");
+        let health = PlatformHealth::of(Some(&component_rows(&m, None)), false);
+        assert_eq!(health.label(), "1 issue");
+        assert_eq!(health.tone(), Tone::Warn);
+    }
+
+    #[test]
+    fn the_platform_is_connecting_before_the_first_snapshot() {
+        let health = PlatformHealth::of(None, false);
+        assert_eq!(health, PlatformHealth::Connecting);
+        assert_eq!(health.tone(), Tone::Neutral);
+    }
+
+    #[test]
+    fn a_server_that_stopped_answering_is_a_fault_whatever_its_last_rows() {
+        let rows = component_rows(&no_agents_snapshot(true), None);
+        for rows in [Some(rows.as_slice()), None] {
+            let health = PlatformHealth::of(rows, true);
+            assert_eq!(health, PlatformHealth::NoAnswer);
+            assert_eq!(health.label(), "Not answering");
+            assert_eq!(health.tone(), Tone::Bad);
+            assert_eq!(health.key(), "fault");
+        }
     }
 
     #[test]

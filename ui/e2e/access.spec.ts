@@ -46,7 +46,7 @@ test("the Access page has three tabs, and the tab is in the URL @smoke", async (
   await expect(page.getByRole("button", { name: "+ Create key" })).toBeVisible();
 
   // The sidebar has one link for the three old pages.
-  const nav = page.getByRole("navigation");
+  const nav = page.getByRole("navigation", { name: "Main" });
   await expect(nav.getByRole("link", { name: "Access", exact: true })).toHaveAttribute(
     "aria-current",
     "page",

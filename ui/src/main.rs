@@ -25,6 +25,7 @@
 mod app;
 mod auth;
 mod brand;
+mod breadcrumb;
 mod charts;
 mod components;
 mod config;

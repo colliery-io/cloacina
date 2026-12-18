@@ -27,9 +27,4 @@ test("naive-user polish", async ({ page }) => {
   try { await page.waitForLoadState("networkidle", { timeout: 8000 }); } catch {}
   await page.waitForTimeout(1200);
   await shot(page, "03-graph-detail-vocab");
-
-  // Settings: neutral "coming soon", no leaked task code.
-  await page.goto("/settings");
-  try { await page.waitForLoadState("networkidle", { timeout: 8000 }); } catch {}
-  await shot(page, "04-settings");
 });

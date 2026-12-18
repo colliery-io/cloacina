@@ -136,7 +136,7 @@ test("the browser title names the page or the item", async ({ page }) => {
   await expect(page).toHaveTitle("Access | Cloacina");
 
   // A move inside the app sets it too.
-  await page.locator("nav").getByRole("link", { name: "Executions" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Executions" }).click();
   await expect(page).toHaveTitle("Executions | Cloacina");
 });
 
@@ -228,7 +228,7 @@ test("the Executions filters are in the URL, and Reload and Back keep them", asy
   await expect(page).toHaveURL(/workflow=demo_slow_workflow/);
 
   // The box follows the URL: the Executions link has no filter.
-  await page.locator("nav").getByRole("link", { name: "Executions" }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Executions" }).click();
   await expect(page).toHaveURL(/\/executions$/);
   await expect(filter).toHaveValue("");
   await expect(page.getByText("demo_slow_workflow").first()).toBeVisible();

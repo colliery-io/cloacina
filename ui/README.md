@@ -67,8 +67,9 @@ The UI Checks job of CI runs `angreal test ui-component`.
 
 ### Visual suite
 
-`e2e/visual.spec.ts` takes a 1440x900 shot of each main page in the light,
-dark and hyper themes and compares it with a committed baseline in
+`e2e/visual.spec.ts` takes a 1440x900 shot of each main page, and a 390x844
+shot of Overview (the shell on a phone), in the light, dark and hyper themes
+and compares it with a committed baseline in
 `e2e/visual.spec.ts-snapshots/`. The baselines are per platform: the
 `-darwin` images are made on a Mac, the `-linux` images by the
 `UI Visual Regression` workflow.
@@ -162,6 +163,23 @@ test checks that they agree).
 - `PageTitle` sets the browser title from the path, with `page_title`:
   the page or the item, then "Cloacina".
 
+## The shell
+
+`shell.rs` puts each page in Aurora's `AppShell`. The top bar has the brand,
+the tenant switcher, the breadcrumb (`breadcrumb.rs`) and the health control.
+The sidebar has the destinations only.
+
+- The breadcrumb is the trail of the path. An execution page follows how the
+  operator arrived: the shell keeps the path before each move inside the app,
+  and an execution opened from a workflow page or a trigger page shows that
+  page as its parent. A move from one execution to another keeps the trail.
+  Any other way in, a reload or a new tab shows Executions as the parent.
+- The health control reads `health::use_component_rows`, the rows of the
+  Health page: "Healthy", or the count of the rows that are a fault or a
+  warning (`health::PlatformHealth`). `ops.rs` marks the server as not
+  answering when its ops socket closed and no frame came for 10 seconds
+  (`ops::LOST_AFTER_MS`); the control then shows a fault.
+
 ## Layout
 
 ```
@@ -169,7 +187,8 @@ src/
   main.rs, app.rs   entry point and route map
   config.rs         runtime config (server URL, demo prefill)
   auth.rs           connection state, API key and tenant, hand-off to a new tab
-  shell.rs          authenticated shell (nav, connection)
+  shell.rs          authenticated shell (top bar, sidebar, tenant, health)
+  breadcrumb.rs     the breadcrumb of the top bar
   nav.rs            links between pages, tabs in the URL, browser title
   components.rs     shared components
   markdown.rs, .js  the Markdown component (package docs, Mermaid)

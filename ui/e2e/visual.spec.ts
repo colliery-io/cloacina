@@ -1,7 +1,8 @@
 /*
  *  Visual-regression suite (CLOACI-T-0771) — pixel gate for the Aurora design
  *  system in its themes (CLOACINA-T-0943, CLOACINA-T-1536). Captures each
- *  route in light, dark and hyper at a fixed 1440-wide viewport and asserts against committed
+ *  route in light, dark and hyper at a fixed 1440-wide viewport, and Overview
+ *  at 390 wide (the shell on a phone), and asserts against committed
  *  baselines via `toHaveScreenshot`.
  *
  *  Run on the seeded e2e stack (the deterministic environment; from the repo
@@ -115,6 +116,12 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+/** The health control of the top bar once the first ops snapshot is in: it
+ *  shows "Connecting…" before. Every page of the shell has it. */
+function healthReady(page: Page): Locator {
+  return page.locator('[data-testid="health-control"]:not([data-state="connecting"])');
+}
+
 async function settle(page: Page) {
   try {
     await page.waitForLoadState("networkidle", { timeout: 8000 });
@@ -167,6 +174,8 @@ const ROUTES: Route[] = [
     ready: (page) => [
       page.locator('[data-testid="execution-graph"] svg').first(),
       page.locator('table[aria-label="Tasks"] tbody tr').first(),
+      // The breadcrumb names the workflow once the page has loaded it.
+      page.locator(".app-crumbs__item--current", { hasText: " / " }),
     ],
   },
   {
@@ -195,13 +204,34 @@ for (const theme of THEMES) {
     for (const { name, path, ready } of ROUTES) {
       test(`${name} (${theme})`, { tag: "@visual" }, async ({ page }) => {
         await page.goto(path);
-        for (const part of ready?.(page) ?? []) {
+        for (const part of [healthReady(page), ...(ready?.(page) ?? [])]) {
           await expect(part).toBeVisible();
         }
         await settle(page);
         await expect(page).toHaveScreenshot(`${name}-${theme}.png`, { ...SHOT, mask: masks(page) });
       });
     }
+
+    // The shell on a phone (CLOACINA-T-1542): the sidebar is a drawer, and
+    // the breadcrumb has a row of its own under brand, tenant and health.
+    test(`overview-narrow (${theme})`, { tag: "@visual" }, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/");
+      for (const part of [
+        healthReady(page),
+        page.getByTestId("attention-item").first(),
+        page.locator('[data-testid="recently-finished"] .cl-feed__row').first(),
+      ]) {
+        await expect(part).toBeVisible();
+      }
+      await settle(page);
+      await expect(page).toHaveScreenshot(`overview-narrow-${theme}.png`, {
+        ...SHOT,
+        // At this width the error of the failed execution wraps, so its
+        // timestamps show: they change between runs.
+        mask: [...masks(page), page.locator(".app-attention__detail")],
+      });
+    });
 
     test(`graph-detail (${theme})`, { tag: "@visual" }, async ({ page }) => {
       const names = await graphNames(page);
@@ -211,6 +241,7 @@ for (const theme of THEMES) {
       );
       await page.goto(`/graphs/${encodeURIComponent(VISUAL_GRAPH)}`);
       await expect(page.locator('[data-testid="graph-dag"] svg').first()).toBeVisible();
+      await expect(healthReady(page)).toBeVisible();
       await settle(page);
       await expect(page).toHaveScreenshot(`graph-detail-${theme}.png`, { ...SHOT, mask: masks(page) });
     });
