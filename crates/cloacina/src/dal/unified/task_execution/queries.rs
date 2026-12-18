@@ -139,8 +139,8 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Gets the current status of a specific task in a workflow execution.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn get_task_status(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn get_task_status(
         &self,
         workflow_execution_id: UniversalUuid,
         task_name: &str,

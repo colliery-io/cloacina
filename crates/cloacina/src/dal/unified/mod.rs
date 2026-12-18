@@ -131,8 +131,10 @@ pub(crate) use recovery_event::RecoveryEventDAL;
 pub(crate) use retention::RetentionDAL;
 pub use retention::RunHistoryDeleted;
 pub(crate) use schedule::ScheduleDAL;
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) use schedule_execution::RecoveryClaimResult;
 pub use schedule_execution::{
-    RecoveryClaimResult, RecoveryHeartbeatResult, ScheduleExecutionDAL, ScheduleExecutionStats,
+    RecoveryHeartbeatResult, ScheduleExecutionDAL, ScheduleExecutionStats,
 };
 pub(crate) use task_execution::TaskExecutionDAL;
 pub(crate) use task_execution_metadata::TaskExecutionMetadataDAL;
@@ -375,8 +377,8 @@ impl DAL {
     }
 
     /// Returns a recovery event DAL for recovery operations.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn recovery_event(&self) -> RecoveryEventDAL<'_> {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn recovery_event(&self) -> RecoveryEventDAL<'_> {
         RecoveryEventDAL::new(self)
     }
 

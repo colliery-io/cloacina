@@ -182,8 +182,8 @@ impl<'a> RetentionDAL<'a> {
     /// The call clamps `batch` to `1..=MAX_RUN_HISTORY_BATCH`. Returns the
     /// rows removed per table. `workflow_executions == 0` means that no rows
     /// remain to remove for this cutoff.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn delete_finished_executions_batch(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn delete_finished_executions_batch(
         &self,
         cutoff: UniversalTimestamp,
         batch: i64,
@@ -342,7 +342,7 @@ impl<'a> RetentionDAL<'a> {
         Ok(deleted)
     }
 
-    /// Runs [`delete_finished_executions_batch`](Self::delete_finished_executions_batch)
+    /// Runs `delete_finished_executions_batch`
     /// until no rows remain or `max_batches` batches ran. Returns the summed
     /// counts and whether more work remains (the last batch was full).
     pub async fn delete_finished_executions(

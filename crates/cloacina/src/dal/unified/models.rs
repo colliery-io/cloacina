@@ -1012,6 +1012,7 @@ use crate::models::schedule::{Schedule, ScheduleExecution};
 use crate::models::task_execution::TaskExecution;
 use crate::models::task_execution_metadata::TaskExecutionMetadata;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
+#[cfg(any(test, feature = "test-support"))]
 use crate::models::workflow_packages::WorkflowPackage;
 
 impl From<UnifiedDbContext> for DbContext {
@@ -1138,6 +1139,7 @@ impl From<UnifiedExecutionEvent> for ExecutionEvent {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl From<UnifiedWorkflowPackage> for WorkflowPackage {
     fn from(u: UnifiedWorkflowPackage) -> Self {
         WorkflowPackage {

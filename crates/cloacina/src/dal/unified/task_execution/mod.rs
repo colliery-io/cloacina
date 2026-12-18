@@ -73,7 +73,7 @@ pub enum HeartbeatResult {
 
 /// A task with a stale claim (heartbeat expired).
 #[derive(Debug, Clone)]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[doc(hidden)] // Not API. Stays `pub`: the public `find_stale_claims_outside_fleet_dispatches` returns it.
 pub struct StaleClaim {
     /// Task execution ID.
     pub task_id: UniversalUuid,

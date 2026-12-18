@@ -234,6 +234,7 @@ pub(super) async fn is_expired_hash(dal: &DAL, key_hash: &str) -> Result<bool, V
     Ok(result.is_some())
 }
 
+#[cfg(feature = "test-support")]
 pub(super) async fn has_any_keys(dal: &DAL) -> Result<bool, ValidationError> {
     let conn = dal
         .database

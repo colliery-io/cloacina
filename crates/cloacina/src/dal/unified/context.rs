@@ -122,31 +122,6 @@ impl<'a> ContextDAL<'a> {
         Ok(value)
     }
 
-    /// Update an existing context in the database.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn update<T>(
-        &self,
-        id: UniversalUuid,
-        context: &Context<T>,
-    ) -> Result<(), ContextError>
-    where
-        T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
-    {
-        use crate::database::schema::unified::contexts;
-        use crate::database::universal_types::UniversalTimestamp;
-
-        let value = context.to_json()?;
-        let now = UniversalTimestamp::now();
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(contexts::table.find(id))
-                .set((contexts::value.eq(value), contexts::updated_at.eq(now)))
-                .execute(conn)
-        })?;
-
-        Ok(())
-    }
-
     /// Delete a context from the database.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ContextError> {
         use crate::database::schema::unified::contexts;
@@ -182,5 +157,32 @@ impl<'a> ContextDAL<'a> {
         }
 
         Ok(results)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<'a> ContextDAL<'a> {
+    /// Update an existing context in the database.
+    pub async fn update<T>(
+        &self,
+        id: UniversalUuid,
+        context: &Context<T>,
+    ) -> Result<(), ContextError>
+    where
+        T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
+    {
+        use crate::database::schema::unified::contexts;
+        use crate::database::universal_types::UniversalTimestamp;
+
+        let value = context.to_json()?;
+        let now = UniversalTimestamp::now();
+
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(contexts::table.find(id))
+                .set((contexts::value.eq(value), contexts::updated_at.eq(now)))
+                .execute(conn)
+        })?;
+
+        Ok(())
     }
 }

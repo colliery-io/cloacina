@@ -490,8 +490,8 @@ impl<'a> DeliveryOutboxDAL<'a> {
     }
 
     /// The count of open (not acked) rows: the outbox depth for monitoring (CLOACINA-T-0628).
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn count_open(&self) -> Result<i64, ValidationError> {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn count_open(&self) -> Result<i64, ValidationError> {
         let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
             delivery_outbox::table
                 .filter(delivery_outbox::delivery_state.ne(STATE_ACKED))

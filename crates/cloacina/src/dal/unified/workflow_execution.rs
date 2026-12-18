@@ -749,8 +749,8 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn list_recent(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn list_recent(
         &self,
         limit: i64,
     ) -> Result<Vec<WorkflowExecutionRecord>, ValidationError> {

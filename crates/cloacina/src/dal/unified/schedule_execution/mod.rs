@@ -49,8 +49,8 @@ pub struct ScheduleExecutionStats {
 /// CLOACINA-T-0926. It has the same shape as `RunnerClaimResult` in the task
 /// claim DAL. The claim is one conditional UPDATE, and `rows_updated == 1` wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub enum RecoveryClaimResult {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) enum RecoveryClaimResult {
     /// This caller now owns the re-fire of the handoff.
     Claimed,
     /// Another recovery service owns it (or the row left the lost set).
@@ -141,8 +141,8 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Marks a schedule execution as completed.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn complete(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn complete(
         &self,
         id: UniversalUuid,
         completed_at: DateTime<Utc>,
@@ -183,8 +183,8 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Updates the workflow execution ID for a schedule execution.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn update_workflow_execution_id(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn update_workflow_execution_id(
         &self,
         id: UniversalUuid,
         workflow_execution_id: UniversalUuid,
@@ -249,8 +249,8 @@ impl<'a> ScheduleExecutionDAL<'a> {
     ///   give the row to a second service. The owner beats while it works.
     ///   Thus a stale beat is a true death signal, and a crashed service
     ///   never locks a handoff forever.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn claim_for_recovery(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn claim_for_recovery(
         &self,
         id: UniversalUuid,
         owner_id: UniversalUuid,
