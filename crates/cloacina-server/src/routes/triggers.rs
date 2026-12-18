@@ -169,7 +169,7 @@ pub async fn list_triggers(
 
 /// GET /tenants/:tenant_id/triggers/:name: the details of a trigger, and its
 /// recent executions. `name` is a schedule id, a trigger name or a workflow
-/// name (see [`find_schedule`]).
+/// name (see `find_schedule`).
 ///
 /// CLOACINA-T-0579: the route uses the tenant's `Database`. A request for tenant
 /// B with a trigger id of tenant A gets 404, because the row is not in the
