@@ -212,6 +212,27 @@ def _wait_graph(name: str, timeout_s: int = 180):
     raise RuntimeError(f"graph '{name}' did not register within {timeout_s}s")
 
 
+def _wait_execution_done(execution_id: str, timeout_s: int = 180):
+    """Block until the execution ends. The visual suite shoots the pages after
+    the seeded in-flight run has ended, so every page shows the same runs in
+    the same states on each run of the suite. (CLOACINA-T-1572)"""
+    deadline = time.time() + timeout_s
+    req = urllib.request.Request(
+        f"{SERVER_URL}/v1/tenants/public/executions/{execution_id}",
+        headers={"Authorization": f"Bearer {BOOTSTRAP_KEY}"},
+    )
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(req) as resp:
+                status = str(json.loads(resp.read()).get("status", "")).lower()
+            if status in ("completed", "failed", "cancelled", "canceled"):
+                return
+        except (urllib.error.URLError, ValueError):
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"execution {execution_id} did not end within {timeout_s}s")
+
+
 def _build_ui():
     # COLLIERY-I-0140 (CLOACINA-T-0932): the UI is a Leptos crate — trunk builds it.
     # node remains only for the Playwright tooling (ui/package.json) and the
@@ -263,6 +284,10 @@ def _seed(home: Path, summary_file: Path, step_seconds: int):
     _run(["node", "src/main.mjs"], cwd=HARNESS_DIR, env=env)
 
 
+def _visual_run(visual: bool) -> bool:
+    return visual or os.environ.get("CLOACINA_E2E_VISUAL") == "1"
+
+
 def _run_playwright(
     summary_file: Path, bad_pkg: Path, smoke: bool, visual: bool, update_baselines: bool
 ):
@@ -288,7 +313,7 @@ def _run_playwright(
     # runs the @visual suite instead of the functional one, on the same seeded
     # embedded-server stack, in the light and the dark theme (CLOACINA-T-0943).
     # `--update-baselines` writes new baseline images instead of asserting.
-    if visual or os.environ.get("CLOACINA_E2E_VISUAL") == "1":
+    if _visual_run(visual):
         # The detail route the spec shoots: the seeded lane packs demo-slow-rust
         # (the spec's default is the demo stack's demo-py-workflow).
         env["E2E_VISUAL_WORKFLOW"] = "demo-slow-rust"
@@ -420,6 +445,9 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
                 # The harness uploaded the Python graph during the seed; it is
                 # normally loaded by now, so this returns at once.
                 _wait_graph(LANE_GRAPH)
+                if _visual_run(visual):
+                    inflight = json.loads(summary_file.read_text())["inflight"]
+                    _wait_execution_done(inflight["execution_id"])
 
                 bad_pkg = home / "bad.cloacina"
                 bad_pkg.write_text("this is not a valid cloacina package")

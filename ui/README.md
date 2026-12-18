@@ -65,6 +65,42 @@ npm run e2e:component             # or: npx playwright test -c playwright.compon
 
 The UI Checks job of CI runs `angreal test ui-component`.
 
+### Visual suite
+
+`e2e/visual.spec.ts` takes a 1440x900 shot of each main page in the light,
+dark and hyper themes and compares it with a committed baseline in
+`e2e/visual.spec.ts-snapshots/`. The baselines are per platform: the
+`-darwin` images are made on a Mac, the `-linux` images by the
+`UI Visual Regression` workflow.
+
+```bash
+angreal test ui-e2e --visual                      # compare with the baselines
+angreal test ui-e2e --visual --update-baselines   # write the baselines again
+```
+
+The lane seeds three executions and waits until each has ended before it
+takes the shots, so each run shows the same pages. The spec masks only the
+text that changes between two runs: relative times, execution ids, durations,
+the name, status, duration and error cells of the task table on the workflow
+page (their order changes between runs) and the build times on
+Overview. `e2e/visual.css` gives each masked
+inline text a fixed width, so a mask has the same size on each run. A shot
+fails when one pixel differs.
+
+Refresh the baselines after a change that you want to show on a page: a new
+layout, a colour, a word, a version number. Do not refresh them to make a
+failing shot pass that you did not mean to change. To refresh:
+
+1. Delete the darwin images: `rm ui/e2e/visual.spec.ts-snapshots/*-darwin.png`.
+2. Run `angreal test ui-e2e --visual --update-baselines` on a Mac.
+3. Open the new images and check that each shows the page you expect.
+4. Run `angreal test ui-e2e --visual` and check that it passes.
+5. Commit the images. On the branch, run the `UI Visual Regression` workflow
+   with `update_baselines = true`. It commits the linux images to the branch.
+
+A failed shot writes the expected, actual and diff images to
+`ui/test-results/`.
+
 ## Package docs: markdown and Mermaid
 
 `markdown.rs` has the `Markdown` component (`<Markdown source=... />`; a
