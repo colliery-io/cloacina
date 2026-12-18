@@ -124,7 +124,8 @@ pub struct ExecutionDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionTrigger {
-    /// Schedule UUID.
+    /// Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+    /// `name` for a `cron` or `trigger` schedule.
     pub id: String,
     /// `cron`, `trigger` or `backfill`.
     pub schedule_type: String,
@@ -132,9 +133,7 @@ pub struct ExecutionTrigger {
     pub workflow_name: String,
     /// The cron expression of a `cron` schedule.
     pub cron_expression: Option<String>,
-    /// The name of a `trigger` schedule. `GET
-    /// /tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow
-    /// name for a schedule with no trigger name.
+    /// The name of a `trigger` schedule.
     pub trigger_name: Option<String>,
 }
 

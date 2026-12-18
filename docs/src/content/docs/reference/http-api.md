@@ -454,8 +454,8 @@ what started the execution:
   for each other execution. A row of the executions list has the same field.
 - `trigger` is the schedule that started the execution: `id`,
   `schedule_type` (`cron`, `trigger` or `backfill`), `workflow_name`,
-  `cron_expression` and `trigger_name`. The trigger routes take
-  `trigger_name`, or `workflow_name` for a schedule with no trigger name.
+  `cron_expression` and `trigger_name`. `GET .../triggers/{name}` takes `id`
+  for a `cron` or `trigger` schedule, and opens that schedule only.
 
 `trigger` is `null` for a manual execution and for an execution that no
 schedule started. It is also `null` after a delete of the schedule.
@@ -562,6 +562,12 @@ and `max_total_bytes`.
 - `name` in a trigger route can be the trigger name or the workflow name. A
   fire starts each workflow that the trigger drives, one time each, and marks
   the runs `manual`.
+- The read, pause and resume routes (`GET .../triggers/{name}`,
+  `POST .../triggers/{name}/pause` and `.../resume`) also take the schedule
+  `id` of a row of the trigger list. An id names one cron schedule or trigger.
+  A name names the newest schedule that has it. A workflow with two cron
+  schedules (the schedule of its package and a named instance) has one
+  workflow name for both. Only the id tells them apart.
 - The graph routes take the tenant from the key. The authorization policy of
   each accumulator filters the accumulator list. A reactor with no bound graph
   is in the reactor list, but not in the graph list.

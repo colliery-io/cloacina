@@ -327,12 +327,11 @@ test.describe("a workflow with a trigger", () => {
       (t) => t.workflow_name === CRON_WORKFLOW,
     );
     if (trigger) {
-      const name = trigger.trigger_name ?? trigger.workflow_name;
       const res = await page.request.post(
-        `${SERVER_URL}/v1/tenants/${TENANT}/triggers/${encodeURIComponent(name)}/pause`,
+        `${SERVER_URL}/v1/tenants/${TENANT}/triggers/${trigger.id}/pause`,
         { headers: auth },
       );
-      expect(res.ok(), `pause ${name}: HTTP ${res.status()}`).toBeTruthy();
+      expect(res.ok(), `pause ${trigger.id}: HTTP ${res.status()}`).toBeTruthy();
     }
     await page.close();
   });
@@ -346,14 +345,15 @@ test.describe("a workflow with a trigger", () => {
 
     await uploadOnce(page, TRIGGER_PACKAGE, CRON_PACKAGE);
     const trigger = await triggerOf(page, CRON_WORKFLOW);
-    const name = trigger.trigger_name ?? trigger.workflow_name;
-    const triggerUrl = new RegExp(`/triggers/${encodeURIComponent(name)}$`);
+    const label = startedByLabel(trigger);
+    // CLOACINA-T-1570: the trigger URL has the schedule id.
+    const triggerUrl = new RegExp(`/triggers/${trigger.id}$`);
 
     // The row: the workflow name opens the workflow, the row opens the trigger.
     await page.goto("/triggers");
     const row = page.locator("tbody tr", { hasText: CRON_WORKFLOW });
-    const rowLink = row.getByRole("link", { name: `Open trigger ${name}`, exact: true });
-    await expect(rowLink).toHaveAttribute("href", `/triggers/${encodeURIComponent(name)}`);
+    const rowLink = row.getByRole("link", { name: `Open trigger ${label}`, exact: true });
+    await expect(rowLink).toHaveAttribute("href", `/triggers/${trigger.id}`);
     const workflow = row.getByRole("link", { name: CRON_WORKFLOW, exact: true });
     await expect(workflow).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
 
@@ -369,7 +369,7 @@ test.describe("a workflow with a trigger", () => {
 
     await plainCell(row, 2).click({ force: true });
     await expect(page).toHaveURL(triggerUrl);
-    await expect(page).toHaveTitle(`${name} | Cloacina`);
+    await expect(page).toHaveTitle(`Trigger ${trigger.id.slice(0, 8)} | Cloacina`);
 
     // The trigger page links the workflow it starts.
     const fires = page.getByRole("link", { name: CRON_WORKFLOW, exact: true });
@@ -381,13 +381,22 @@ test.describe("a workflow with a trigger", () => {
     await page.goto(`/executions/${started}`);
     const startedBy = page.getByTestId("execution-started-by").getByRole("link");
     await expect(startedBy).toHaveCount(1);
-    await expect(startedBy).toHaveText(startedByLabel(trigger));
-    await expect(startedBy).toHaveAttribute("href", `/triggers/${encodeURIComponent(name)}`);
+    await expect(startedBy).toHaveText(label);
+    await expect(startedBy).toHaveAttribute("href", `/triggers/${trigger.id}`);
     await expect(
       page.getByRole("link", { name: CRON_WORKFLOW, exact: true }),
     ).toHaveAttribute("href", `/workflows/${CRON_PACKAGE}`);
     await startedBy.click();
     await expect(page).toHaveURL(triggerUrl);
+
+    // An old URL by name opens the one trigger with that name, at its id URL.
+    const name = trigger.trigger_name ?? trigger.workflow_name;
+    await page.goto(`/triggers/${encodeURIComponent(name)}`);
+    await expect(page).toHaveURL(triggerUrl);
+    await expect(page.getByRole("link", { name: CRON_WORKFLOW, exact: true })).toHaveAttribute(
+      "href",
+      `/workflows/${CRON_PACKAGE}`,
+    );
   });
 
   test("with two triggers an execution links only the one that fired, and a removed trigger leaves a dash", async ({
@@ -423,10 +432,43 @@ test.describe("a workflow with a trigger", () => {
       await page.goto(`/executions/${byFirst}`);
       await expect(field.getByRole("link")).toHaveCount(1);
       await expect(field).toHaveText(startedByLabel(first));
+      // CLOACINA-T-1570: each link opens its own schedule, by id.
+      await expect(field.getByRole("link")).toHaveAttribute("href", `/triggers/${first.id}`);
 
       await page.goto(`/executions/${bySecond}`);
       await expect(field.getByRole("link")).toHaveCount(1);
       await expect(field).toHaveText(`cron ${SECOND_CRON}`);
+      await expect(field.getByRole("link")).toHaveAttribute("href", `/triggers/${second}`);
+      // Started by opens the named instance, not the cron of the package.
+      await field.getByRole("link").click();
+      await expect(page).toHaveURL(new RegExp(`/triggers/${second}$`));
+      await expect(page.getByText(SECOND_CRON, { exact: true })).toBeVisible();
+
+      // Both rows of the list open their own schedule.
+      await page.goto("/triggers");
+      for (const [trigger, id] of [
+        [first, first.id],
+        [{ ...first, trigger_name: null, cron_expression: SECOND_CRON }, second],
+      ] as const) {
+        await expect(
+          page.getByRole("link", { name: `Open trigger ${startedByLabel(trigger)}`, exact: true }),
+        ).toHaveAttribute("href", `/triggers/${id}`);
+      }
+
+      // The old URL by the workflow name names both: the page lists them, and
+      // each links its own schedule.
+      await page.goto(`/triggers/${CRON_WORKFLOW}`);
+      await expect(page.getByText(`2 triggers have the name ${CRON_WORKFLOW}`)).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: startedByLabel(first), exact: true }),
+      ).toHaveAttribute("href", `/triggers/${first.id}`);
+      await expect(
+        page.getByRole("link", { name: `cron ${SECOND_CRON}`, exact: true }),
+      ).toHaveAttribute("href", `/triggers/${second}`);
+      await expect(page).toHaveURL(new RegExp(`/triggers/${CRON_WORKFLOW}$`));
+
+      await page.goto(`/executions/${bySecond}`);
+      await expect(field.getByRole("link")).toHaveCount(1);
 
       // The trigger is removed after it fired: the page still opens, and the
       // field is a dash.

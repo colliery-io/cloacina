@@ -1369,7 +1369,7 @@ export interface paths {
         };
         /**
          * Read a schedule
-         * @description The schedule and its recent executions.
+         * @description The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
          */
         get: operations["get_trigger"];
         put?: never;
@@ -2859,15 +2859,14 @@ export interface components {
         ExecutionTrigger: {
             /** @description The cron expression of a `cron` schedule. */
             cron_expression?: string | null;
-            /** @description Schedule UUID. */
+            /**
+             * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+             *     `name` for a `cron` or `trigger` schedule.
+             */
             id: string;
             /** @description `cron`, `trigger` or `backfill`. */
             schedule_type: string;
-            /**
-             * @description The name of a `trigger` schedule. `GET
-             *     /tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow
-             *     name for a schedule with no trigger name.
-             */
+            /** @description The name of a `trigger` schedule. */
             trigger_name?: string | null;
             /** @description The workflow that the schedule starts. */
             workflow_name: string;
@@ -4391,7 +4390,10 @@ export interface components {
                 created_at: string;
                 cron_expression?: string | null;
                 enabled: boolean;
-                /** @description Schedule UUID. */
+                /**
+                 * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+                 *     `name`.
+                 */
                 id: string;
                 /**
                  * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
@@ -4661,7 +4663,10 @@ export interface components {
         TriggerPauseResponse: {
             /** @description Schedule UUID. */
             id: string;
-            /** @description The name in the request path (trigger or workflow name). */
+            /**
+             * @description The key in the request path (schedule id, trigger name or workflow
+             *     name).
+             */
             name: string;
             /** @description Current paused state after the operation. */
             paused: boolean;
@@ -4704,7 +4709,10 @@ export interface components {
             created_at: string;
             cron_expression?: string | null;
             enabled: boolean;
-            /** @description Schedule UUID. */
+            /**
+             * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+             *     `name`.
+             */
             id: string;
             /**
              * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
@@ -10038,7 +10046,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;
@@ -10234,7 +10242,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;
@@ -10295,7 +10303,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;

@@ -376,7 +376,7 @@ test("the list has a waiting task, a failed poll, a fault, a stopped graph and a
   await expect(trigger).toContainText("last poll: no agent of the tenant took the poll");
   await expect(trigger.getByRole("link", { name: "fed poller" })).toHaveAttribute(
     "href",
-    "/triggers/fed%20poller",
+    "/triggers/99999999-2222-4333-8444-555555555555",
   );
 
   const component = items(page, "component");

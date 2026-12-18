@@ -17,13 +17,12 @@ class ExecutionTrigger:
     the names of the trigger list.
 
         Attributes:
-            id (str): Schedule UUID.
+            id (str): Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+                `name` for a `cron` or `trigger` schedule.
             schedule_type (str): `cron`, `trigger` or `backfill`.
             workflow_name (str): The workflow that the schedule starts.
             cron_expression (None | str | Unset): The cron expression of a `cron` schedule.
-            trigger_name (None | str | Unset): The name of a `trigger` schedule. `GET
-                /tenants/{tenant_id}/triggers/{name}` takes this name, or the workflow
-                name for a schedule with no trigger name.
+            trigger_name (None | str | Unset): The name of a `trigger` schedule.
     """
 
     id: str
