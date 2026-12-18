@@ -30,7 +30,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use cloacina::computation_graph::accumulator::Accumulator;
+use cloacina::accumulator::Accumulator;
 use cloacina::packaging::constructor_provider::{
     ProviderPackageOptions, package_constructor_provider,
 };

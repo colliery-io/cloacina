@@ -32,10 +32,10 @@ use axum::{
 
 use tracing::warn;
 
-use cloacina::computation_graph::reactor::ManualCommand;
-use cloacina::computation_graph::registry::{EndpointScope, KeyContext, ReactorOp};
 use cloacina::computation_graph::types::{InputCache, SourceName, serialize as serialize_boundary};
 use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::reactor::endpoints::{EndpointScope, KeyContext, ReactorOp};
+use cloacina::reactor::runtime::ManualCommand;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::security::audit;
 use cloacina_api_types::{
@@ -360,9 +360,7 @@ pub async fn list_reactors(
                 .graph_scheduler
                 .checkpoint_over_max(r.tenant_id.as_deref(), &r.name)
             {
-                Some(over) => {
-                    cloacina::computation_graph::report::health_over_checkpoint_max(&health, &over)
-                }
+                Some(over) => cloacina::reactor::report::health_over_checkpoint_max(&health, &over),
                 None => health,
             };
             ReactorStatus {
@@ -969,9 +967,7 @@ pub(crate) async fn runner_reactor(
 
 /// Whether the report of the owner counts: the reactor has an owner now.
 /// With no owner, the report is from an agent that no longer exists.
-fn live_report(
-    reactor: &ReportedReactor,
-) -> Option<&cloacina::computation_graph::report::RunnerReport> {
+fn live_report(reactor: &ReportedReactor) -> Option<&cloacina::reactor::report::RunnerReport> {
     reactor
         .report
         .as_ref()
@@ -983,7 +979,7 @@ fn live_report(
 /// owner is live, and its worker does not report. (If the owner is dead, the
 /// dead-agent sweep takes the reactor from it, and it shows as `unassigned`.)
 fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>) -> bool {
-    use cloacina::computation_graph::report::REPORT_STALE_AFTER;
+    use cloacina::reactor::report::REPORT_STALE_AFTER;
     live_report(reactor).is_some()
         && reactor.reported_at.is_some_and(|at| {
             now.signed_duration_since(at)
@@ -1385,7 +1381,7 @@ async fn runner_inject(
 fn event_over_value_limit(
     accumulator: &str,
     bytes: usize,
-    limits: cloacina::computation_graph::limits::ReactorLimits,
+    limits: cloacina::reactor::limits::ReactorLimits,
 ) -> Option<ApiError> {
     limits.value_is_over(bytes).then(|| {
         ApiError::new(
@@ -1503,7 +1499,7 @@ pub async fn inject_accumulator(
                             .into_response();
                         }
                     };
-                    match cloacina::computation_graph::reactor_routing::inject_event(
+                    match cloacina::reactor::routing::inject_event(
                         &state.endpoint_registry,
                         Some(&dal),
                         &name,
@@ -1797,7 +1793,7 @@ mod tests {
     /// CLOACINA-T-1327: the server refuses an injected event over the value limit.
     #[test]
     fn an_event_over_the_value_limit_is_refused_with_413() {
-        use cloacina::computation_graph::limits::ReactorLimits;
+        use cloacina::reactor::limits::ReactorLimits;
         let limits = ReactorLimits::default();
         assert!(event_over_value_limit("orders", 8 * 1024, limits).is_none());
         let refusal = event_over_value_limit("orders", 8 * 1024 + 1, limits).unwrap();
@@ -1902,9 +1898,9 @@ mod tests {
     // ── CLOACINA-T-1321: a reactor on an agent, from its row and its report ──
 
     use crate::reactor_assigner::ReportedReactor;
-    use cloacina::computation_graph::reactor_host::ReactorSpec;
-    use cloacina::computation_graph::report::{REPORT_STALE_AFTER, RunnerReport};
     use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
+    use cloacina::reactor::host::ReactorSpec;
+    use cloacina::reactor::report::{REPORT_STALE_AFTER, RunnerReport};
 
     /// A reactor `rx` of tenant `acme` at epoch 3. Its owner `owner` reported
     /// `age` ago that it runs, with 7 fires.

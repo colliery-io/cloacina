@@ -21,7 +21,7 @@
 //! other router tests.
 
 use super::*;
-use cloacina::computation_graph::reactor_ownership::{
+use cloacina::reactor::ownership::{
     AddressPublication, OwnershipSession, PostgresOwnership, ReactorId, ReactorOwnership,
 };
 

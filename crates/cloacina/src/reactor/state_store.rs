@@ -131,7 +131,7 @@ pub trait StateStore: Send + Sync + 'static {
         graph: &str,
         accumulator: &str,
         taken: u64,
-        ack: &Arc<dyn super::accumulator::SourceAck>,
+        ack: &Arc<dyn crate::accumulator::SourceAck>,
     ) {
         let _ = (graph, accumulator);
         ack.durable(taken);
@@ -345,7 +345,7 @@ impl Row {
 /// The rows of one reactor in a database: the size of each, the check of
 /// their sum, and the rows that the check refused.
 struct ReactorRows {
-    watch: super::limits::CheckpointWatch,
+    watch: crate::reactor::limits::CheckpointWatch,
     sizes: HashMap<RowKey, usize>,
     /// The newest refused write of each row. The store writes it when the
     /// state fits.
@@ -379,13 +379,13 @@ impl ReactorRows {
 /// state in a database (CLOACINA-T-1380). One book for the scheduler: the
 /// stores of a reactor and of its accumulators share it.
 pub(crate) struct LimitBook {
-    limits: super::limits::ReactorLimits,
+    limits: crate::reactor::limits::ReactorLimits,
     /// By tenant and reactor name.
     reactors: Mutex<HashMap<(Option<String>, String), ReactorRows>>,
 }
 
 impl LimitBook {
-    pub(crate) fn new(limits: super::limits::ReactorLimits) -> Arc<Self> {
+    pub(crate) fn new(limits: crate::reactor::limits::ReactorLimits) -> Arc<Self> {
         Arc::new(Self {
             limits,
             reactors: Mutex::new(HashMap::new()),
@@ -398,7 +398,7 @@ impl LimitBook {
         &self,
         tenant: Option<&str>,
         reactor: &str,
-    ) -> Option<super::limits::CheckpointOverMax> {
+    ) -> Option<crate::reactor::limits::CheckpointOverMax> {
         self.reactors
             .lock()
             .expect("limit book lock")
@@ -408,14 +408,14 @@ impl LimitBook {
 }
 
 /// A database store with the checkpoint sizes of
-/// [`ReactorLimits`](super::limits::ReactorLimits) (CLOACINA-T-1380).
+/// [`ReactorLimits`](crate::reactor::limits::ReactorLimits) (CLOACINA-T-1380).
 ///
 /// In a database, the state of a reactor is the same rows as the checkpoint
 /// of a graph runner. They are the row of the reactor, and the checkpoint, the
 /// boundary and the state buffer of each accumulator. This store counts the
 /// bytes of those rows, without the queue of a `sequential` reactor. Before
 /// each write, it asks the same
-/// [`CheckpointWatch`](super::limits::CheckpointWatch) as a runner:
+/// [`CheckpointWatch`](crate::reactor::limits::CheckpointWatch) as a runner:
 ///
 /// - Over the warning size: the store counts it, logs it, and writes it.
 /// - Over the maximum: the store counts it and logs it, but does not write
@@ -475,7 +475,7 @@ impl LimitedStateStore {
             let book = reactors
                 .entry(self.key(graph))
                 .or_insert_with(|| ReactorRows {
-                    watch: super::limits::CheckpointWatch::new(self.book.limits, graph),
+                    watch: crate::reactor::limits::CheckpointWatch::new(self.book.limits, graph),
                     sizes: HashMap::new(),
                     pending: HashMap::new(),
                 });
@@ -484,7 +484,7 @@ impl LimitedStateStore {
             let total = book.total();
             let sizes = &book.sizes;
             let stored = book.watch.check(total, || {
-                ReactorRows::largest(sizes, super::limits::LARGEST_ACCUMULATORS_SHOWN)
+                ReactorRows::largest(sizes, crate::reactor::limits::LARGEST_ACCUMULATORS_SHOWN)
             });
             if !stored {
                 book.pending.insert(key, row);
@@ -531,7 +531,7 @@ impl LimitedStateStore {
         let book = reactors
             .entry(self.key(graph))
             .or_insert_with(|| ReactorRows {
-                watch: super::limits::CheckpointWatch::new(self.book.limits, graph),
+                watch: crate::reactor::limits::CheckpointWatch::new(self.book.limits, graph),
                 sizes: HashMap::new(),
                 pending: HashMap::new(),
             });
@@ -632,7 +632,7 @@ impl StateStore for LimitedStateStore {
         graph: &str,
         accumulator: &str,
         taken: u64,
-        ack: &Arc<dyn super::accumulator::SourceAck>,
+        ack: &Arc<dyn crate::accumulator::SourceAck>,
     ) {
         // Over the maximum nothing of the reactor is stored: the source is
         // told with a later event, when the state fits again.
@@ -754,7 +754,7 @@ struct MemoryState {
 /// starts again counts from zero and has another `ack`.
 #[derive(Clone)]
 pub struct SourceTaken {
-    pub ack: Arc<dyn super::accumulator::SourceAck>,
+    pub ack: Arc<dyn crate::accumulator::SourceAck>,
     pub taken: u64,
 }
 
@@ -899,7 +899,7 @@ impl StateStore for MemoryStateStore {
         _graph: &str,
         accumulator: &str,
         taken: u64,
-        ack: &Arc<dyn super::accumulator::SourceAck>,
+        ack: &Arc<dyn crate::accumulator::SourceAck>,
     ) {
         self.state.lock().expect("state lock").sources.insert(
             accumulator.to_string(),

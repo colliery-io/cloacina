@@ -28,13 +28,13 @@ use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use super::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
-use super::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor, ReactorFireDecider, ReactorHandle,
-    reactor_health_channel,
+use crate::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
+use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
+use crate::reactor::endpoints::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
+use crate::reactor::runtime::{
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorFireDecider, ReactorHandle,
+    ReactorRuntime, reactor_health_channel,
 };
-use super::registry::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
-use super::types::{GraphResult, InputCache, SourceName};
 use crate::tenant_scope::{TenantKey, TenantScope, resolve_tenant_key};
 
 /// The declaration of a computation graph, for the
@@ -77,7 +77,7 @@ pub struct AccumulatorDeclaration {
 pub struct AccumulatorSpawnConfig {
     /// Where the accumulator keeps its checkpoints: the database, or the
     /// memory store of a graph runner. `None` in embedded use and in tests.
-    pub dal: Option<super::state_store::StateHandle>,
+    pub dal: Option<crate::reactor::state_store::StateHandle>,
     /// The sender of the health state. `None` when nothing reads the health.
     pub health_tx: Option<watch::Sender<AccumulatorHealth>>,
     /// The graph name: the key of the checkpoints in the store.
@@ -86,7 +86,7 @@ pub struct AccumulatorSpawnConfig {
     /// The factory builds the sender with `BoundarySender::with_freshness`. So
     /// the registry can report `events_total` and the last event of this
     /// source.
-    pub freshness: super::accumulator::FreshnessHandle,
+    pub freshness: crate::accumulator::FreshnessHandle,
     /// The value limit of the accumulator (CLOACINA-T-1327), for
     /// `BoundarySender::with_value_limit`. 0 means no limit.
     pub value_max_bytes: u64,
@@ -143,7 +143,7 @@ pub struct ReactorDeclaration {
     /// The reactor does not read them when `constructor` is `Some(..)`. Then
     /// the WASM `evaluate` of a reactor constructor replaces the criteria over
     /// the dirty flags.
-    pub criteria: ReactionCriteria,
+    pub criteria: ReactionMode,
     /// The input strategy (`latest` or `sequential`).
     pub strategy: InputStrategy,
     /// The compiled graph function.
@@ -154,7 +154,7 @@ pub struct ReactorDeclaration {
     /// each fire of the reactor.
     /// [`load_reactor`](ComputationGraphScheduler::load_reactor) resolves it on
     /// the provider search path, and sets it with
-    /// [`Reactor::with_evaluator`], in place of `criteria`. `None` (the default)
+    /// [`ReactorRuntime::with_evaluator`], in place of `criteria`. `None` (the default)
     /// is the native reactor, with criteria over the dirty flags.
     pub constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
 }
@@ -168,7 +168,7 @@ pub struct GraphStatus {
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
-    pub health: Option<super::reactor::ReactorHealth>,
+    pub health: Option<crate::reactor::runtime::ReactorHealth>,
     /// The tenant scope of the graph at load. `None` for a graph with one
     /// tenant, or of the admin. The health endpoints of each tenant use it to
     /// filter by the authorization of the caller.
@@ -215,7 +215,7 @@ pub struct ReactorStatus {
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
-    pub health: Option<super::reactor::ReactorHealth>,
+    pub health: Option<crate::reactor::runtime::ReactorHealth>,
     /// The tenant scope at load. `None` for a reactor with one tenant, or of
     /// the admin.
     pub tenant_id: Option<String>,
@@ -277,7 +277,7 @@ fn dummy_graph_fn() -> CompiledGraphFn {
 /// through the provider seam. It resolves `from` on the provider search path,
 /// binds `config` BY NAME, and checks the resolved `constructor` name. It
 /// gives the result as an `Arc<dyn ReactorFireDecider>` for
-/// [`Reactor::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
+/// [`ReactorRuntime::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
 /// loads and configures the wasmtime component), so it runs on
 /// `spawn_blocking`.
 ///
@@ -350,7 +350,7 @@ async fn resolve_reactor_evaluator(
 /// that name the same reactor share one instance, also across packages.
 type ReactorSubscribers = Arc<RwLock<HashMap<String, CompiledGraphFn>>>;
 
-/// Builds the dispatcher [`CompiledGraphFn`] that [`Reactor::new`] gets.
+/// Builds the dispatcher [`CompiledGraphFn`] that [`ReactorRuntime::new`] gets.
 ///
 /// On a fire, it reads the current subscriber map and runs all subscribers
 /// at the same time, with `futures::future::join_all`. A slow subscriber does
@@ -417,7 +417,7 @@ fn make_subscriber_dispatcher(
 struct PendingForeignLoad {
     reactor_name: String,
     accumulators: Vec<AccumulatorDeclaration>,
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     strategy: InputStrategy,
     tenant_id: Option<String>,
     register_aliases: Vec<String>,
@@ -446,13 +446,13 @@ struct RunningGraph {
     /// The reactor handle, for pause, resume and queries.
     reactor_shared: ReactorHandle,
     /// The health receiver of the reactor, for the status.
-    reactor_health_rx: Option<watch::Receiver<super::reactor::ReactorHealth>>,
+    reactor_health_rx: Option<watch::Receiver<crate::reactor::runtime::ReactorHealth>>,
     /// The declaration, for restarts.
     declaration: ComputationGraphDeclaration,
     /// The owner in the endpoint registry of each accumulator and reactor of
     /// this graph. The running graph keeps it, so a restart or an unload adds
     /// or removes the same `(tenant, name)` keys that the load claimed.
-    owner: super::registry::EndpointOwner,
+    owner: crate::reactor::endpoints::EndpointOwner,
     /// The subscribers of this reactor: one or many graphs.
     subscribers: ReactorSubscribers,
     /// The endpoint registry keys of this reactor. They always include the
@@ -596,7 +596,7 @@ pub struct ComputationGraphScheduler {
     /// With `None`, each code path below behaves as it did before this
     /// feature. CLOACINA-A-0012 requires those deployments to stay the same,
     /// byte for byte. The sure way is that they run none of this code.
-    ownership: Option<Arc<dyn super::reactor_ownership::ReactorOwnership>>,
+    ownership: Option<Arc<dyn crate::reactor::ownership::ReactorOwnership>>,
     /// The reactors that this replica loaded but does NOT own. Another replica
     /// won the claim, so nothing runs here for them.
     ///
@@ -636,16 +636,16 @@ pub struct ComputationGraphScheduler {
     dal: std::sync::OnceLock<crate::dal::unified::DAL>,
     /// A store that replaces the database for the state of reactors and
     /// accumulators (CLOACINA-T-1318). [`Self::with_state_store`] sets it.
-    state_store: Option<super::state_store::StateHandle>,
+    state_store: Option<crate::reactor::state_store::StateHandle>,
     /// The size limits of each reactor and its accumulators
     /// (CLOACINA-T-1327). They are the defaults, unless [`Self::with_limits`]
     /// set them (CLOACINA-T-1380). The same limits apply in a graph runner,
     /// in a server that runs reactors itself, and in embedded use.
-    limits: super::limits::ReactorLimits,
+    limits: crate::reactor::limits::ReactorLimits,
     /// The checkpoint sizes of the reactors whose state is in a database
     /// (CLOACINA-T-1380). The scheduler makes it at the first use, with
     /// `limits`.
-    limit_book: std::sync::OnceLock<Arc<super::state_store::LimitBook>>,
+    limit_book: std::sync::OnceLock<Arc<crate::reactor::state_store::LimitBook>>,
     /// The tenant under which a reactor with no tenant writes its
     /// `reactor_firings` rows (CLOACINA-T-1224). It comes with the DAL of the
     /// runner. So the firings of an embedded reactor reach the subscriptions
@@ -681,7 +681,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::new(),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::DEFAULT,
+            limits: crate::reactor::limits::ReactorLimits::DEFAULT,
             limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
@@ -702,7 +702,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::from(dal),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::DEFAULT,
+            limits: crate::reactor::limits::ReactorLimits::DEFAULT,
             limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
@@ -750,13 +750,13 @@ impl ComputationGraphScheduler {
     pub async fn state_store_for(
         &self,
         tenant: Option<&str>,
-    ) -> Option<super::state_store::StateHandle> {
+    ) -> Option<crate::reactor::state_store::StateHandle> {
         match &self.state_store {
             // A graph runner's store: its worker checks each checkpoint
             // against the limits before it hands it over.
             Some(store) => Some(store.clone()),
             None => {
-                let store: super::state_store::StateHandle =
+                let store: crate::reactor::state_store::StateHandle =
                     self.state_dal_for(tenant).await?.into();
                 Some(self.with_checkpoint_limits(store, tenant))
             }
@@ -767,23 +767,23 @@ impl ComputationGraphScheduler {
     /// (CLOACINA-T-1380). With both sizes off, `store` as it is.
     fn with_checkpoint_limits(
         &self,
-        store: super::state_store::StateHandle,
+        store: crate::reactor::state_store::StateHandle,
         tenant: Option<&str>,
-    ) -> super::state_store::StateHandle {
+    ) -> crate::reactor::state_store::StateHandle {
         if self.limits.checkpoint_warn_bytes == 0 && self.limits.checkpoint_max_bytes == 0 {
             return store;
         }
         let book = self
             .limit_book
-            .get_or_init(|| super::state_store::LimitBook::new(self.limits))
+            .get_or_init(|| crate::reactor::state_store::LimitBook::new(self.limits))
             .clone();
-        super::state_store::StateHandle::new(Arc::new(super::state_store::LimitedStateStore::new(
-            store, book, tenant,
-        )))
+        crate::reactor::state_store::StateHandle::new(Arc::new(
+            crate::reactor::state_store::LimitedStateStore::new(store, book, tenant),
+        ))
     }
 
     /// The size limits of the reactors of this scheduler.
-    pub fn limits(&self) -> super::limits::ReactorLimits {
+    pub fn limits(&self) -> crate::reactor::limits::ReactorLimits {
         self.limits
     }
 
@@ -796,7 +796,7 @@ impl ComputationGraphScheduler {
         &self,
         tenant: Option<&str>,
         reactor: &str,
-    ) -> Option<super::limits::CheckpointOverMax> {
+    ) -> Option<crate::reactor::limits::CheckpointOverMax> {
         self.limit_book.get()?.over_max(tenant, reactor)
     }
 
@@ -806,7 +806,7 @@ impl ComputationGraphScheduler {
     /// firings of a reactor with no tenant.
     pub fn with_state_store(
         mut self,
-        store: super::state_store::StateHandle,
+        store: crate::reactor::state_store::StateHandle,
         firing_tenant: Option<&str>,
     ) -> Self {
         self.state_store = Some(store);
@@ -827,8 +827,8 @@ impl ComputationGraphScheduler {
     /// A field of 0 turns that limit off. Set it before the first reactor
     /// loads.
     ///
-    /// [`ReactorLimits::DEFAULT`]: super::limits::ReactorLimits::DEFAULT
-    pub fn with_limits(mut self, limits: super::limits::ReactorLimits) -> Self {
+    /// [`ReactorLimits::DEFAULT`]: crate::reactor::limits::ReactorLimits::DEFAULT
+    pub fn with_limits(mut self, limits: crate::reactor::limits::ReactorLimits) -> Self {
         self.limits = limits;
         self
     }
@@ -901,13 +901,13 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
         // CLOACINA-T-0830: optional packaged reactor-constructor reference. When
         // `Some(..)`, the named WASM constructor's `evaluate` becomes the
-        // reactor's firing decider (via `Reactor::with_evaluator`), replacing
+        // reactor's firing decider (via `ReactorRuntime::with_evaluator`), replacing
         // the `criteria`. Resolved once here and reused across restarts.
         constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
     ) -> Result<(), String> {
@@ -933,7 +933,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -963,7 +963,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -1035,7 +1035,7 @@ impl ComputationGraphScheduler {
         // correctly-functioning multi-replica deployment look like a failed
         // deployment on every replica but one.
         if let Some(ownership) = self.ownership.as_ref() {
-            let id = super::reactor_ownership::ReactorId::from(&reactor_key);
+            let id = crate::reactor::ownership::ReactorId::from(&reactor_key);
             match ownership.claim(&id).await {
                 Ok(true) => {
                     tracing::info!(reactor = %reactor_key, "reactor ownership claimed");
@@ -1130,7 +1130,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -1168,7 +1168,7 @@ impl ComputationGraphScheduler {
         // `(tenant, name)` and stamped with this owner, so a same-named
         // endpoint in another tenant is a separate entry and a same-named
         // endpoint owned by another reactor in the SAME tenant is rejected.
-        let owner = super::registry::EndpointOwner::new(
+        let owner = crate::reactor::endpoints::EndpointOwner::new(
             tenant_id.clone(),
             // Package provenance is not threaded into `load_reactor` today; the
             // reactor name is the discriminator. See CLOACINA-T-0921 deferrals.
@@ -1193,13 +1193,13 @@ impl ComputationGraphScheduler {
         let mut accumulator_handles: Vec<(String, JoinHandle<()>)> = Vec::new();
         let mut acc_health_rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
         for acc_decl in &accumulators {
             let (health_tx, health_rx) = health_channel();
             acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
 
-            let freshness = super::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::new();
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -1245,7 +1245,7 @@ impl ComputationGraphScheduler {
                 .register_accumulator_meta(
                     &owner,
                     acc_decl.name.clone(),
-                    super::registry::AccumulatorDescriptor {
+                    crate::reactor::endpoints::AccumulatorDescriptor {
                         reactor: reactor_name.clone(),
                         tenant_id: tenant_id.clone(),
                     },
@@ -1266,7 +1266,7 @@ impl ComputationGraphScheduler {
         let subscribers: ReactorSubscribers = Arc::new(RwLock::new(HashMap::new()));
         let dispatcher = make_subscriber_dispatcher(reactor_name.clone(), subscribers.clone());
 
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             dispatcher,
             criteria,
             strategy.clone(),
@@ -1803,7 +1803,7 @@ impl ComputationGraphScheduler {
                     .unwrap_or_else(|e| e.into_inner())
                     .push_back(tx);
                 permit.send((
-                    SourceName::new(super::reactor::PERSIST_BARRIER_SOURCE),
+                    SourceName::new(crate::reactor::runtime::PERSIST_BARRIER_SOURCE),
                     Vec::new(),
                 ));
                 waits.push((key.to_string(), rx));
@@ -1825,7 +1825,7 @@ impl ComputationGraphScheduler {
     /// behaviour stays as it was.
     pub fn set_ownership(
         &mut self,
-        ownership: Arc<dyn super::reactor_ownership::ReactorOwnership>,
+        ownership: Arc<dyn crate::reactor::ownership::ReactorOwnership>,
     ) {
         self.ownership = Some(ownership);
     }
@@ -1885,9 +1885,9 @@ impl ComputationGraphScheduler {
     /// a loss, not as health.
     pub async fn ownership_watchdog_tick(
         &self,
-        watchdog: &mut super::reactor_ownership::OwnershipWatchdog,
-    ) -> Vec<super::reactor_ownership::ReactorId> {
-        use super::reactor_ownership::WatchdogAction;
+        watchdog: &mut crate::reactor::ownership::OwnershipWatchdog,
+    ) -> Vec<crate::reactor::ownership::ReactorId> {
+        use crate::reactor::ownership::WatchdogAction;
 
         let Some(ownership) = self.ownership.as_ref() else {
             return Vec::new();
@@ -1939,7 +1939,7 @@ impl ComputationGraphScheduler {
             self.foreign_pending.read().await.keys().cloned().collect();
 
         for key in candidates {
-            let id = super::reactor_ownership::ReactorId::from(&key);
+            let id = crate::reactor::ownership::ReactorId::from(&key);
             match ownership.claim(&id).await {
                 Ok(true) => {}
                 // Still owned elsewhere — the ordinary case; try next tick.
@@ -2086,8 +2086,8 @@ impl ComputationGraphScheduler {
     /// twice with no sign.
     pub async fn halt_unowned_reactors(
         &self,
-        lost: &[super::reactor_ownership::ReactorId],
-    ) -> Vec<super::reactor_ownership::ReactorId> {
+        lost: &[crate::reactor::ownership::ReactorId],
+    ) -> Vec<crate::reactor::ownership::ReactorId> {
         let mut stopped = Vec::new();
         for id in lost {
             let key: crate::TenantKey = id.into();
@@ -2200,8 +2200,8 @@ impl ComputationGraphScheduler {
                     topology: topologies.get(graph_key).cloned(),
                     reactor: running.declaration.reactor_name.clone(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -2238,8 +2238,8 @@ impl ComputationGraphScheduler {
                         .map(|(n, _)| n.clone())
                         .collect(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -2527,12 +2527,12 @@ impl ComputationGraphScheduler {
         let mut new_acc_handles = Vec::new();
         let mut restart_acc_health_rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
         for acc_decl in &running.declaration.accumulators {
             let (health_tx, health_rx) = health_channel();
             restart_acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
-            let freshness = super::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::new();
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -2572,7 +2572,7 @@ impl ComputationGraphScheduler {
                 .register_accumulator_meta(
                     &owner,
                     acc_decl.name.clone(),
-                    super::registry::AccumulatorDescriptor {
+                    crate::reactor::endpoints::AccumulatorDescriptor {
                         reactor: reactor_name.to_string(),
                         tenant_id: running.declaration.tenant_id.clone(),
                     },
@@ -2587,7 +2587,7 @@ impl ComputationGraphScheduler {
         // bound mid-life don't get dropped when the reactor restarts.
         let restart_dispatcher =
             make_subscriber_dispatcher(reactor_name.to_string(), running.subscribers.clone());
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             restart_dispatcher,
             running.declaration.reactor.criteria,
             running.declaration.reactor.strategy.clone(),
@@ -2749,7 +2749,7 @@ impl ComputationGraphScheduler {
         // and reading the live fields keeps the respawn wired to whatever
         // channels the graph has now.
         let (health_tx, health_rx) = health_channel();
-        let freshness = super::accumulator::FreshnessHandle::new();
+        let freshness = crate::accumulator::FreshnessHandle::new();
         let spawn_config = AccumulatorSpawnConfig {
             dal: state_dal,
             health_tx: Some(health_tx),
@@ -2910,7 +2910,9 @@ impl ComputationGraphScheduler {
                     .registry
                     .get_accumulator_health(
                         acc_name,
-                        super::registry::EndpointScope::of(running.owner.tenant_id.as_deref()),
+                        crate::reactor::endpoints::EndpointScope::of(
+                            running.owner.tenant_id.as_deref(),
+                        ),
                     )
                     .await
                     .map(|h| h.as_state_label())
@@ -2985,7 +2987,7 @@ impl ComputationGraphScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computation_graph::accumulator::{
+    use crate::accumulator::{
         Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender,
         CheckpointHandle, accumulator_runtime,
     };
@@ -3086,7 +3088,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3104,7 +3106,7 @@ mod tests {
         registry
             .send_to_accumulator(
                 "alpha",
-                crate::computation_graph::registry::EndpointScope::untenanted(),
+                crate::reactor::endpoints::EndpointScope::untenanted(),
                 bytes,
             )
             .await
@@ -3138,7 +3140,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3155,7 +3157,7 @@ mod tests {
             registry
                 .accumulator_count(
                     "alpha",
-                    crate::computation_graph::registry::EndpointScope::untenanted()
+                    crate::reactor::endpoints::EndpointScope::untenanted()
                 )
                 .await,
             1
@@ -3178,7 +3180,7 @@ mod tests {
             registry
                 .accumulator_count(
                     "alpha",
-                    crate::computation_graph::registry::EndpointScope::untenanted()
+                    crate::reactor::endpoints::EndpointScope::untenanted()
                 )
                 .await,
             0
@@ -3198,7 +3200,7 @@ mod tests {
             name: "dup".to_string(),
             accumulators: vec![],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -3235,7 +3237,7 @@ mod tests {
                 factory: Arc::new(TestAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn: nop_graph_fn(),
                 constructor: None,
@@ -3299,7 +3301,7 @@ mod tests {
     /// run again, and the foreign marks go.
     #[tokio::test]
     async fn watchdog_tick_takes_over_a_foreign_reactor_when_the_owner_releases() {
-        use super::super::reactor_ownership::OwnershipWatchdog;
+        use crate::reactor::ownership::OwnershipWatchdog;
 
         let registry = EndpointRegistry::new();
         let mut scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3404,38 +3406,32 @@ mod tests {
     /// when it wants. That is why they need a fake.
     #[derive(Default)]
     struct FakeOwnership {
-        owned: std::sync::Mutex<Vec<super::super::reactor_ownership::ReactorId>>,
-        next_check: std::sync::Mutex<Option<super::super::reactor_ownership::OwnershipCheck>>,
+        owned: std::sync::Mutex<Vec<crate::reactor::ownership::ReactorId>>,
+        next_check: std::sync::Mutex<Option<crate::reactor::ownership::OwnershipCheck>>,
         refuse_claim: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
-    impl super::super::reactor_ownership::ReactorOwnership for FakeOwnership {
-        async fn claim(
-            &self,
-            id: &super::super::reactor_ownership::ReactorId,
-        ) -> Result<bool, String> {
+    impl crate::reactor::ownership::ReactorOwnership for FakeOwnership {
+        async fn claim(&self, id: &crate::reactor::ownership::ReactorId) -> Result<bool, String> {
             if self.refuse_claim.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(false);
             }
             self.owned.lock().unwrap().push(id.clone());
             Ok(true)
         }
-        async fn release(
-            &self,
-            id: &super::super::reactor_ownership::ReactorId,
-        ) -> Result<(), String> {
+        async fn release(&self, id: &crate::reactor::ownership::ReactorId) -> Result<(), String> {
             self.owned.lock().unwrap().retain(|o| o != id);
             Ok(())
         }
-        async fn verify(&self) -> super::super::reactor_ownership::OwnershipCheck {
+        async fn verify(&self) -> crate::reactor::ownership::OwnershipCheck {
             self.next_check
                 .lock()
                 .unwrap()
                 .clone()
-                .unwrap_or(super::super::reactor_ownership::OwnershipCheck::AllHeld)
+                .unwrap_or(crate::reactor::ownership::OwnershipCheck::AllHeld)
         }
-        async fn believed_owned(&self) -> Vec<super::super::reactor_ownership::ReactorId> {
+        async fn believed_owned(&self) -> Vec<crate::reactor::ownership::ReactorId> {
             self.owned.lock().unwrap().clone()
         }
     }
@@ -3445,7 +3441,7 @@ mod tests {
     /// tick that stopped anything here breaks each current user.
     #[tokio::test]
     async fn watchdog_tick_is_inert_without_ownership_coordination() {
-        use super::super::reactor_ownership::OwnershipWatchdog;
+        use crate::reactor::ownership::OwnershipWatchdog;
 
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3470,7 +3466,7 @@ mod tests {
     /// A good check must not stop anything.
     #[tokio::test]
     async fn watchdog_tick_leaves_confirmed_reactors_running() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
+        use crate::reactor::ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
 
         let registry = EndpointRegistry::new();
         let mut scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3497,7 +3493,7 @@ mod tests {
     /// stop, and the reactor stops.
     #[tokio::test]
     async fn watchdog_tick_halts_a_reactor_whose_lock_was_lost() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
+        use crate::reactor::ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
 
         let registry = EndpointRegistry::new();
         let mut scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3529,7 +3525,7 @@ mod tests {
     /// to process each event twice, for ever.
     #[tokio::test]
     async fn watchdog_tick_halts_everything_after_sustained_indeterminacy() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
+        use crate::reactor::ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
 
         let registry = EndpointRegistry::new();
         let mut scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3573,7 +3569,7 @@ mod tests {
     /// The stop path must not refuse, else two replicas run the same reactor.
     #[tokio::test]
     async fn halt_unowned_stops_a_reactor_that_unload_would_refuse() {
-        use super::super::reactor_ownership::ReactorId;
+        use crate::reactor::ownership::ReactorId;
 
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3612,7 +3608,7 @@ mod tests {
     /// stop. That must do nothing: no panic, and no false "stopped".
     #[tokio::test]
     async fn halt_unowned_is_a_noop_for_a_reactor_that_is_not_loaded() {
-        use super::super::reactor_ownership::ReactorId;
+        use crate::reactor::ownership::ReactorId;
 
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3628,7 +3624,7 @@ mod tests {
     /// agree.
     #[tokio::test]
     async fn halt_unowned_is_tenant_scoped() {
-        use super::super::reactor_ownership::ReactorId;
+        use crate::reactor::ownership::ReactorId;
 
         let registry = EndpointRegistry::new();
         let scheduler = ComputationGraphScheduler::new(registry.clone());
@@ -3833,7 +3829,7 @@ mod tests {
                     name: "alpha".to_string(),
                     factory: Arc::new(TestAccumulatorFactory),
                 }],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],
@@ -3912,7 +3908,7 @@ mod tests {
             .load_reactor(
                 "rx".to_string(),
                 vec![],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],
@@ -3945,7 +3941,7 @@ mod tests {
     /// reach its endpoints.
     #[tokio::test]
     async fn t1053_public_graph_is_closed_to_other_tenants_and_to_no_tenant_keys() {
-        use crate::computation_graph::registry::{EndpointScope, KeyContext, ReactorOp};
+        use crate::reactor::endpoints::{EndpointScope, KeyContext, ReactorOp};
 
         let registry = EndpointRegistry::requiring_tenants();
         let scheduler = ComputationGraphScheduler::new(registry.clone());

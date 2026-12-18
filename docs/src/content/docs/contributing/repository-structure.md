@@ -76,7 +76,7 @@ file at the repository root. Each crate has its integration tests in
 - **`cloacina`**: the workflow orchestration library. It holds tasks,
   workflows, context, the runner, multi-tenancy, cron scheduling, the
   registry and reconciler, and the computation graph runtime
-  (`src/computation_graph/`). It stores data in PostgreSQL or SQLite through
+  (`src/computation_graph/`, `src/reactor/` and `src/accumulator/`). It stores data in PostgreSQL or SQLite through
   Diesel, and the database URL selects the backend.
   It re-exports the types of `cloacina-computation-graph` and
   `cloacina-workflow-plugin`, so a user needs only one dependency. Its Cargo

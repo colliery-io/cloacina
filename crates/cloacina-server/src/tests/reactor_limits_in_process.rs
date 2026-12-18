@@ -27,15 +27,15 @@
 use super::*;
 
 use cloacina::computation_graph::InputCache;
-use cloacina::computation_graph::limits::ReactorLimits;
 use cloacina::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, ComputationGraphDeclaration, ComputationGraphScheduler,
     ReactorDeclaration,
 };
 use cloacina::computation_graph::types::GraphResult;
 use cloacina::dal::unified::DAL;
+use cloacina::reactor::limits::ReactorLimits;
+use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
 const TENANT: &str = "public";
 
@@ -77,7 +77,7 @@ async fn single_trust_state(limits: ReactorLimits, names: &Names) -> AppState {
                 factory: Arc::new(PassthroughAccumulatorFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,

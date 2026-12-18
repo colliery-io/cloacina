@@ -22,9 +22,9 @@ use super::LOG_TARGET;
 use std::sync::Arc;
 
 use anyhow::Result;
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::database::Database;
+use cloacina::reactor::endpoints::EndpointRegistry;
 use tracing::{info, warn};
 
 use crate::{
@@ -105,7 +105,7 @@ pub(crate) async fn build_graph_scheduler(
     // start is loud, recoverable, and honest about what is wrong.
     #[cfg(feature = "postgres")]
     {
-        use cloacina::computation_graph::reactor_ownership::{OwnershipSession, PostgresOwnership};
+        use cloacina::reactor::ownership::{OwnershipSession, PostgresOwnership};
 
         let session = OwnershipSession::connect(admin_database)
             .await
@@ -128,7 +128,7 @@ pub(crate) async fn build_graph_scheduler(
             Ok(addr) if !addr.is_empty() => {
                 info!(target: LOG_TARGET, address = %addr, "reactor owner-address publication enabled");
                 PostgresOwnership::new(session).with_publication(
-                    cloacina::computation_graph::reactor_ownership::AddressPublication {
+                    cloacina::reactor::ownership::AddressPublication {
                         dal: unified_dal.clone(),
                         advertised_address: addr,
                     },
@@ -184,11 +184,9 @@ pub(crate) fn start_substrate(config: &ServerRunConfig, graphs: &GraphLayer) -> 
     // actually hosts and answers NoRoute otherwise, so an event injected on any
     // replica reaches the one that owns the reactor without either sink needing
     // to know about the other.
-    let accumulator_sink = Arc::new(
-        cloacina::computation_graph::reactor_routing::AccumulatorDeliverySink::new(
-            graphs.endpoint_registry.clone(),
-        ),
-    );
+    let accumulator_sink = Arc::new(cloacina::reactor::routing::AccumulatorDeliverySink::new(
+        graphs.endpoint_registry.clone(),
+    ));
     let composite_sink = Arc::new(cloacina::delivery::CompositeDeliverySink::new(vec![
         delivery_sink.clone(),
         accumulator_sink,
@@ -240,7 +238,7 @@ pub(crate) fn spawn_ownership_watchdog(graphs: &GraphLayer, substrate: &Substrat
         let scheduler_for_watchdog = graphs.graph_scheduler.clone();
         let mut watchdog_shutdown = substrate.shutdown_rx.clone();
         tokio::spawn(async move {
-            use cloacina::computation_graph::reactor_ownership::OwnershipWatchdog;
+            use cloacina::reactor::ownership::OwnershipWatchdog;
             let mut watchdog = OwnershipWatchdog::new(REACTOR_OWNERSHIP_INDETERMINATE_TOLERANCE);
             let mut ticker = tokio::time::interval(REACTOR_OWNERSHIP_CHECK_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

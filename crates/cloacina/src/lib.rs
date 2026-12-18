@@ -155,8 +155,12 @@
 //!
 //! Computation graphs:
 //!
-//! - [`mod@computation_graph`]: the graph runtime: accumulators, reactors,
-//!   the graph scheduler, stream backends and graph state.
+//! - [`mod@computation_graph`]: the graph scheduler, the graph types and
+//!   trigger-less graphs.
+//! - [`mod@reactor`]: the reactor runtime, its endpoints, its state and its
+//!   owner.
+//! - [`accumulator`]: the accumulator traits, their runtimes and the stream
+//!   backends.
 //!
 //! Storage:
 //!
@@ -259,6 +263,7 @@ pub mod prelude {
     pub use cloacina_macros::{task, workflow};
 }
 
+pub mod accumulator;
 pub mod computation_graph;
 pub mod context;
 pub mod cron_evaluator;
@@ -287,6 +292,7 @@ pub mod metric_labels;
 pub mod models;
 pub mod packaging;
 pub mod python_runtime;
+pub mod reactor;
 pub mod registry;
 pub mod retry;
 pub mod run_alerts;
@@ -329,8 +335,7 @@ pub use database::connection::Database;
 
 // Re-export key types for convenience
 pub use cloacina_computation_graph::{
-    Graph, ReactionMode as ComputationReactionMode, Reactor, ReactorConstructor,
-    ReactorConstructorRef, ReactorRegistration,
+    Graph, ReactionMode, Reactor, ReactorConstructor, ReactorConstructorRef, ReactorRegistration,
 };
 pub use computation_graph::ComputationGraphRegistration;
 pub use computation_graph::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGraphRegistration};
@@ -392,11 +397,11 @@ pub use cloacina_macros::{
 /// public API: its content follows the macros of the same release.
 #[doc(hidden)]
 pub mod __macro_support {
-    pub use crate::computation_graph::accumulator::{StateAccumulator, record_dropped_event};
-    pub use crate::computation_graph::{
+    pub use crate::accumulator::{
         Accumulator, AccumulatorContext, AccumulatorError, BatchAccumulator,
-        BatchAccumulatorConfig, GraphResult, PollingAccumulator,
+        BatchAccumulatorConfig, PollingAccumulator, StateAccumulator, record_dropped_event,
     };
+    pub use crate::computation_graph::GraphResult;
     pub use crate::input_interface::{
         InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,
     };

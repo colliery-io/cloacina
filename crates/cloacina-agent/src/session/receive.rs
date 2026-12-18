@@ -320,7 +320,7 @@ impl Frames<'_> {
         guard: &mut PushGuard,
     ) {
         let tenant = env.get("tenant_id").and_then(|v| v.as_str());
-        match decode_payload::<cloacina::computation_graph::reactor::ReactorCommand>(env) {
+        match decode_payload::<cloacina::reactor::runtime::ReactorCommand>(env) {
             Ok(command) => {
                 if reactor::deliver_command(tenant, reactor_name, command) {
                     guard.hand_over();

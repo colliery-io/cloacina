@@ -16,7 +16,7 @@
 
 //! CLOACINA-T-0830 — end-to-end: a reactor authored as a WASM **constructor** fires
 //! via the CG SCHEDULER's package-load path, not just via a direct
-//! `Reactor::with_evaluator(...)` harness (that direct seam is proven in
+//! `ReactorRuntime::with_evaluator(...)` harness (that direct seam is proven in
 //! `constructor_reactor_wasm.rs`).
 //!
 //! Proves the gap CLOACINA-T-0830 closed:
@@ -45,15 +45,15 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use cloacina::accumulator::Accumulator;
 use cloacina::cloacina_computation_graph::ReactorConstructorRef;
-use cloacina::computation_graph::Accumulator;
-use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
-use cloacina::computation_graph::registry::EndpointRegistry;
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ComputationGraphScheduler, ReactorDeclaration,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::endpoints::EndpointRegistry;
+use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
 // ---------------------------------------------------------------------------
 // Fixture build + staging (mirrors constructor_reactor_wasm.rs)
@@ -138,7 +138,7 @@ impl AccumulatorFactory for PassthroughFactory {
         shutdown_rx: watch::Receiver<bool>,
         config: AccumulatorSpawnConfig,
     ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
-        use cloacina::computation_graph::accumulator::{
+        use cloacina::accumulator::{
             AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
         };
 
@@ -206,7 +206,7 @@ async fn reactor_constructor_fires_via_scheduler() {
         }],
         reactor: ReactorDeclaration {
             // criteria is vestigial here — the WASM evaluate replaces it.
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             // The CLOACINA-T-0830 reactor-constructor reference: gate = 5.0, bound BY NAME.
@@ -232,7 +232,7 @@ async fn reactor_constructor_fires_via_scheduler() {
     registry
         .send_to_accumulator(
             "x",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 1.0 })).unwrap(),
         )
         .await
@@ -248,7 +248,7 @@ async fn reactor_constructor_fires_via_scheduler() {
     registry
         .send_to_accumulator(
             "x",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 9.0 })).unwrap(),
         )
         .await
@@ -289,7 +289,7 @@ async fn reactor_constructor_name_mismatch_fails_closed() {
             factory: Arc::new(PassthroughFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: Some(ReactorConstructorRef {

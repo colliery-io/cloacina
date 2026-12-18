@@ -54,7 +54,7 @@ struct ReactorArgs {
     /// With `from` and `constructor`, the `evaluate` of the named WASM
     /// constructor decides when the reactor fires, not the built-in `criteria`.
     /// The computation graph scheduler resolves the constructor and installs it
-    /// with `Reactor::with_evaluator`. At load, `config = { name = value }` binds
+    /// with `ReactorRuntime::with_evaluator`. At load, `config = { name = value }` binds
     /// by name, as the `constructor!(...)` consumer form of CLOACINA-T-0829 does.
     from: Option<LitStr>,
     constructor: Option<LitStr>,

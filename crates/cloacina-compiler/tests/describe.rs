@@ -598,8 +598,8 @@ fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
     // accumulator with the kind and config the in-process load spawns for
     // the graph's reactor.
     let strategy = match declaration.reactor.strategy {
-        cloacina::computation_graph::reactor::InputStrategy::Sequential => "sequential",
-        cloacina::computation_graph::reactor::InputStrategy::Latest => "latest",
+        cloacina::reactor::runtime::InputStrategy::Sequential => "sequential",
+        cloacina::reactor::runtime::InputStrategy::Latest => "latest",
     };
     assert_eq!(graph.input_strategy, strategy);
     assert_eq!(
@@ -1615,22 +1615,20 @@ static T1074_MARK: extern "C" fn() = {{
     // CLOACINA-T-1078: Python reactors and graphs from the document
     // -----------------------------------------------------------------------
 
-    use cloacina::computation_graph::registry::EndpointRegistry;
     use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+    use cloacina::reactor::endpoints::EndpointRegistry;
 
     /// The parts that a reactor host got, in place of the graph runner of the
     /// server (CLOACINA-A-0024).
     #[derive(Default)]
-    struct GivenToTheRunner(
-        std::sync::Mutex<Vec<cloacina::computation_graph::reactor_host::HostedReactorPart>>,
-    );
+    struct GivenToTheRunner(std::sync::Mutex<Vec<cloacina::reactor::host::HostedReactorPart>>);
 
     #[async_trait::async_trait]
-    impl cloacina::computation_graph::reactor_host::ReactorHost for GivenToTheRunner {
+    impl cloacina::reactor::host::ReactorHost for GivenToTheRunner {
         async fn assign(
             &self,
             _tenant: &str,
-            part: cloacina::computation_graph::reactor_host::HostedReactorPart,
+            part: cloacina::reactor::host::HostedReactorPart,
         ) -> Result<(), String> {
             self.0.lock().unwrap().push(part);
             Ok(())

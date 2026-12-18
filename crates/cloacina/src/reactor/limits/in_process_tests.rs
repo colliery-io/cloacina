@@ -27,14 +27,14 @@ use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
 use super::ReactorLimits;
 use crate::computation_graph::embedded::EmbeddedGraph;
 use crate::computation_graph::packaging_bridge::PassthroughAccumulatorFactory;
-use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
-use crate::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use crate::computation_graph::scheduler::{
     AccumulatorDeclaration, ComputationGraphDeclaration, ComputationGraphScheduler,
     ReactorDeclaration,
 };
 use crate::dal::unified::DAL;
 use crate::database::Database;
+use crate::reactor::endpoints::{EndpointRegistry, EndpointScope};
+use crate::reactor::runtime::{InputStrategy, ReactionMode};
 
 const GRAPH: &str = "limits_in_process";
 /// The name of the reactor of a graph that names none: the key of its state.
@@ -75,7 +75,7 @@ fn declaration(
             factory: Arc::new(PassthroughAccumulatorFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy,
             graph_fn,
             constructor: None,

@@ -100,7 +100,7 @@ pub(crate) fn plan_runner(config: &ServerRunConfig) -> Result<(DefaultRunnerConf
         use_fleet && package_load_mode == cloacina::registry::PackageLoadMode::MetadataOnly;
     let late_reactor_host = runner_mode.then(|| {
         let host = Arc::new(crate::reactor_assigner::LateReactorHost::default());
-        cloacina::computation_graph::reactor_host::register_reactor_host(host.clone());
+        cloacina::reactor::host::register_reactor_host(host.clone());
         info!(target: LOG_TARGET, "reactive graphs run on agents, in the graph runner");
         host
     });

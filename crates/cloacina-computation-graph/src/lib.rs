@@ -412,7 +412,7 @@ pub trait Reactor {
 ///
 /// With this reference, the `evaluate` of the named WASM constructor makes the
 /// firing decision of the reactor. `with_evaluator` installs it on the live
-/// `Reactor`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
+/// `ReactorRuntime`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
 /// The fields are the same as the `constructor!(...)` consumer surface of tasks
 /// and triggers (CLOACINA-T-0829). So an author writes and resolves a reactor
 /// constructor the same way:

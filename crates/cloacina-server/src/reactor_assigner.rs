@@ -59,8 +59,6 @@
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use cloacina::computation_graph::limits::ReactorLimits;
-use cloacina::computation_graph::reactor_host::{HostedReactorPart, ReactorHost, ReactorSpec};
 use cloacina::computation_graph::scheduler::TenantDals;
 use cloacina::dal::unified::DAL;
 use cloacina::dal::unified::fleet_agents::FleetAgent;
@@ -71,6 +69,8 @@ use cloacina::fleet::{
     reactor_stop_id,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
+use cloacina::reactor::host::{HostedReactorPart, ReactorHost, ReactorSpec};
+use cloacina::reactor::limits::ReactorLimits;
 use cloacina_fleet_protocol::{AGENT_RECIPIENT_PREFIX, ArtifactRef};
 use tracing::{debug, info, warn};
 
@@ -101,7 +101,7 @@ static CURRENT: std::sync::OnceLock<Arc<ReactorAssigner>> = std::sync::OnceLock:
 pub struct ReportedReactor {
     pub row: ReactorAssignment,
     pub spec: ReactorSpec,
-    pub report: Option<cloacina::computation_graph::report::RunnerReport>,
+    pub report: Option<cloacina::reactor::report::RunnerReport>,
     /// When the server stored that report.
     pub reported_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -1395,8 +1395,7 @@ mod tests {
         assert!(listed[0].report.is_none() && listed[0].reported_at.is_none());
 
         let report =
-            serde_json::to_string(&cloacina::computation_graph::report::RunnerReport::default())
-                .unwrap();
+            serde_json::to_string(&cloacina::reactor::report::RunnerReport::default()).unwrap();
         assert!(
             f.dal
                 .reactor_assignments()

@@ -199,12 +199,12 @@ impl RegistryReconciler {
     /// scheduler applies them. Returns the name of the graph, as that load does.
     async fn assign_reactors_to_host(
         &self,
-        host: &dyn crate::computation_graph::reactor_host::ReactorHost,
+        host: &dyn crate::reactor::host::ReactorHost,
         metadata: &WorkflowMetadata,
         view: &PackageLoadView,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
     ) -> Result<Option<String>, RegistryError> {
-        use crate::computation_graph::reactor_host::HostedReactorPart;
+        use crate::reactor::host::HostedReactorPart;
 
         let graph = match view.graph.clone() {
             Some(mut graph) => {
@@ -1370,8 +1370,8 @@ mod tests {
     // CLOACINA-T-1078: the reactive layer from a document of format 2
     // -----------------------------------------------------------------------
 
-    use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::ComputationGraphScheduler;
+    use crate::reactor::endpoints::EndpointRegistry;
     use cloacina_workflow_plugin::GraphPackageMetadata;
     use cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 
@@ -1448,21 +1448,16 @@ mod tests {
     /// Records the requests to a reactor host, in place of the host of the server.
     #[derive(Default)]
     struct HostCalls {
-        assigned: Mutex<
-            Vec<(
-                String,
-                crate::computation_graph::reactor_host::HostedReactorPart,
-            )>,
-        >,
+        assigned: Mutex<Vec<(String, crate::reactor::host::HostedReactorPart)>>,
         removed: Mutex<Vec<(String, String)>>,
     }
 
     #[async_trait::async_trait]
-    impl crate::computation_graph::reactor_host::ReactorHost for HostCalls {
+    impl crate::reactor::host::ReactorHost for HostCalls {
         async fn assign(
             &self,
             tenant: &str,
-            part: crate::computation_graph::reactor_host::HostedReactorPart,
+            part: crate::reactor::host::HostedReactorPart,
         ) -> Result<(), String> {
             self.assigned
                 .lock()
@@ -1677,12 +1672,12 @@ mod tests {
             tokio::sync::mpsc::Sender<Vec<u8>>,
             tokio::task::JoinHandle<()>,
         ) {
-            use crate::computation_graph::accumulator::{
+            use crate::accumulator::{
                 AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
             };
             struct Passthrough;
             #[async_trait]
-            impl crate::computation_graph::Accumulator for Passthrough {
+            impl crate::accumulator::Accumulator for Passthrough {
                 type Output = Vec<u8>;
                 fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
                     Some(event)
@@ -1716,11 +1711,11 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_declared_reactor_subscription_is_written_at_load_fires_and_goes_at_unload() {
-        use crate::computation_graph::reactor::{InputStrategy, ManualCommand, ReactionCriteria};
-        use crate::computation_graph::registry::{EndpointRegistry, EndpointScope};
         use crate::computation_graph::scheduler::{
             AccumulatorDeclaration, ComputationGraphScheduler,
         };
+        use crate::reactor::endpoints::{EndpointRegistry, EndpointScope};
+        use crate::reactor::runtime::{InputStrategy, ManualCommand, ReactionMode};
         use crate::runner::{DalReactorSubscriptionRegistrar, DefaultRunner};
 
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1748,7 +1743,7 @@ mod tests {
                     name: "quote".to_string(),
                     factory: Arc::new(PassthroughFactory),
                 }],
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 None,
                 vec![],

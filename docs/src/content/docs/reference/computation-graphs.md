@@ -16,9 +16,14 @@ The `react = ...` clause of `#[computation_graph]` does not exist now. If you
 use it, the macro gives a compile error with a migration message.
 
 This page gives the macros and their rules. The generated API reference
-gives the runtime types. [`cloacina::computation_graph`](../api/rust/cloacina/computation_graph/)
-has the `Reactor`, `ReactorHandle`, `InputStrategy`, the accumulator traits
-and runtime, and the health states.
+gives the runtime types.
+
+[`cloacina::reactor`](../api/rust/cloacina/reactor/)
+has the `ReactorRuntime`, `ReactorHandle`, `InputStrategy`, `ReactionMode` and
+the health states. [`cloacina::accumulator`](../api/rust/cloacina/accumulator/)
+has the accumulator traits and runtimes.
+[`cloacina::computation_graph`](../api/rust/cloacina/computation_graph/) has
+the graph scheduler.
 [`cloacina-computation-graph`](../api/rust/cloacina-computation-graph/) has
 `InputCache`, `SourceName`, `GraphResult`, `GraphError`, `serialize` and
 `deserialize`. Python graphs are in the

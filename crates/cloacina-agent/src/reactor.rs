@@ -81,16 +81,14 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use cloacina::computation_graph::limits::CheckpointWatch;
-use cloacina::computation_graph::metrics_relay::{MetricsDelta, RelayRecorder};
 use cloacina::computation_graph::packaging_bridge;
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::computation_graph::state_store::{
-    FiringRecord, MemoryStateStore, SourceTaken, StateSnapshot,
-};
 use cloacina::delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION};
 use cloacina::fleet::ReactorStartPacket;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
+use cloacina::reactor::limits::CheckpointWatch;
+use cloacina::reactor::metrics_relay::{MetricsDelta, RelayRecorder};
+use cloacina::reactor::state_store::{FiringRecord, MemoryStateStore, SourceTaken, StateSnapshot};
 use cloacina_fleet_protocol::{AgentOutcome, FailureClassification};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -147,7 +145,7 @@ pub(crate) enum ReactorControl {
     },
     /// A command for the reactor: fire, pause or resume (CLOACINA-T-1321).
     Command {
-        command: cloacina::computation_graph::reactor::ReactorCommand,
+        command: cloacina::reactor::runtime::ReactorCommand,
     },
     /// The server stored the checkpoint the worker named `mark`
     /// (CLOACINA-T-1323): the worker tells its stream sources what the
@@ -396,7 +394,7 @@ pub(crate) async fn run_reactor_job(
 /// How often the worker looks whether its report changed, and after how
 /// long it sends an unchanged one again.
 const STATUS_INTERVAL: Duration = Duration::from_secs(2);
-const STATUS_REFRESH: Duration = cloacina::computation_graph::report::REPORT_REFRESH;
+const STATUS_REFRESH: Duration = cloacina::reactor::report::REPORT_REFRESH;
 
 /// The least time between two metrics events of a worker (CLOACINA-T-1367).
 const METRICS_INTERVAL: Duration = Duration::from_secs(1);
@@ -439,7 +437,7 @@ impl StatusReporter {
             self.metrics_at = Some(Instant::now());
         }
         let mut report =
-            cloacina::computation_graph::report::runner_report(scheduler, registry, tenant).await;
+            cloacina::reactor::report::runner_report(scheduler, registry, tenant).await;
         // CLOACINA-T-1327: a reactor whose checkpoint is over the maximum
         // shows as degraded.
         if let Some(over) = watch.over_max() {
@@ -703,8 +701,8 @@ async fn apply_control(
     line: &str,
     handed: &Mutex<Handed>,
 ) {
-    use cloacina::computation_graph::reactor::ManualCommand;
-    use cloacina::computation_graph::reactor::ReactorCommand;
+    use cloacina::reactor::runtime::ManualCommand;
+    use cloacina::reactor::runtime::ReactorCommand;
     let scope = EndpointScope::of(tenant);
     match serde_json::from_str::<ReactorControl>(line) {
         Ok(ReactorControl::Command { command }) => {
@@ -878,7 +876,7 @@ fn early_events() -> MutexGuard<'static, EarlyEvents> {
 pub(crate) fn deliver_command(
     tenant: Option<&str>,
     reactor: &str,
-    command: cloacina::computation_graph::reactor::ReactorCommand,
+    command: cloacina::reactor::runtime::ReactorCommand,
 ) -> bool {
     let key = (tenant.unwrap_or_default().to_string(), reactor.to_string());
     let Some(line) = command_line(command) else {
@@ -890,7 +888,7 @@ pub(crate) fn deliver_command(
 }
 
 /// The control line of a command for a reactor's worker.
-fn command_line(command: cloacina::computation_graph::reactor::ReactorCommand) -> Option<String> {
+fn command_line(command: cloacina::reactor::runtime::ReactorCommand) -> Option<String> {
     serde_json::to_string(&ReactorControl::Command { command }).ok()
 }
 

@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, mpsc, watch};
 
-use super::types::{GraphResult, InputCache, SourceName};
+use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
 
 /// The queue of the `sequential` strategy: a shared buffer of boundaries that
 /// the executor drains in the order they came in. Each entry is
@@ -139,14 +139,11 @@ pub fn reactor_health_channel() -> (watch::Sender<ReactorHealth>, watch::Receive
     watch::channel(ReactorHealth::Starting)
 }
 
-/// The reaction criteria: when to fire the graph.
+/// When the reactor fires the graph: `WhenAny` or `WhenAll`.
 ///
-/// This is the SAME type as [`cloacina_computation_graph::ReactionMode`], on
-/// the authoring side. Before, two enums had the same variants and a `From`
-/// between them. Now one type remains (BREAKING). To migrate, replace a
-/// `ReactionCriteria::from(mode)` or `.into()` call with the value itself. A
-/// match on `WhenAny` or `WhenAll` does not change.
-pub use cloacina_computation_graph::ReactionMode as ReactionCriteria;
+/// The `#[reactor]` macro writes the same type as the `REACTION_MODE` of the
+/// `Reactor` trait.
+pub use cloacina_computation_graph::ReactionMode;
 
 /// The input strategy: how the reactor handles data between two fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,7 +490,7 @@ impl ReactorStats {
 /// The handle of a running reactor. It gives the shared state of the reactor
 /// to the WebSocket handlers.
 ///
-/// `Reactor::handle()` gives it, before the call of `run()`.
+/// `ReactorRuntime::handle()` gives it, before the call of `run()`.
 #[derive(Clone)]
 pub struct ReactorHandle {
     /// The shared cache. The WebSocket handlers read it for GetState.
@@ -537,9 +534,9 @@ impl ReactorHandle {
     }
 }
 
-/// A hook that decides when a [`Reactor`] fires.
+/// A hook that decides when a [`ReactorRuntime`] fires.
 ///
-/// Give it to a reactor with [`with_evaluator`](Reactor::with_evaluator).
+/// Give it to a reactor with [`with_evaluator`](ReactorRuntime::with_evaluator).
 /// The executor then asks this decider on each boundary, INSTEAD of the
 /// `WhenAny` or `WhenAll` criteria over the dirty flags. So an external
 /// evaluator decides if the graph fires. An example is the sync `evaluate` of
@@ -560,7 +557,7 @@ pub trait ReactorFireDecider: Send + Sync {
 pub use cloacina_computation_graph::CompiledGraphFn;
 
 /// A reactor: the trigger that takes the boundaries of its accumulators and
-/// fires a computation graph. At start, [`Reactor::run`] restores the cache,
+/// fires a computation graph. At start, [`ReactorRuntime::run`] restores the cache,
 /// the dirty flags and the `sequential` queue from its state store, when it
 /// has one.
 /// With the health receivers of its accumulators, it waits until each one is
@@ -576,13 +573,13 @@ pub use cloacina_computation_graph::CompiledGraphFn;
 /// barrier, the reactor stores its state. Its [`ReactorHandle`] shares the
 /// cache, the pause flag and the fire counters.
 ///
-/// The doc of [`Reactor::run`] gives the steps of a run, its invariants, its
+/// The doc of [`ReactorRuntime::run`] gives the steps of a run, its invariants, its
 /// errors and its locking.
-pub struct Reactor {
+pub struct ReactorRuntime {
     /// The compiled graph function that a fire calls.
     graph: CompiledGraphFn,
     /// The reaction criteria.
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     /// The input strategy.
     input_strategy: InputStrategy,
     /// The channel of the boundaries from the accumulators.
@@ -605,7 +602,7 @@ pub struct Reactor {
     graph_name: String,
     /// The store of the state of the reactor, and of its firings. `None`
     /// when the reactor has no store, for example in embedded use.
-    store: Option<super::state_store::StateHandle>,
+    store: Option<crate::reactor::state_store::StateHandle>,
     /// The tenant scope of the package of the reactor. It is the
     /// `reactor_firings.tenant_id` key of each firing row. `None` for a
     /// reactor across tenants, or an embedded reactor.
@@ -620,7 +617,7 @@ pub struct Reactor {
     /// wait at start, and to detect the degraded state.
     accumulator_health_rxs: Vec<(
         String,
-        watch::Receiver<super::accumulator::AccumulatorHealth>,
+        watch::Receiver<crate::accumulator::AccumulatorHealth>,
     )>,
     /// The live fire counters, shared with the `ReactorHandle`.
     stats: Arc<ReactorStats>,
@@ -636,10 +633,10 @@ pub struct Reactor {
     queue_max_bytes: u64,
 }
 
-impl Reactor {
+impl ReactorRuntime {
     pub fn new(
         graph: CompiledGraphFn,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         input_strategy: InputStrategy,
         accumulator_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
@@ -705,7 +702,10 @@ impl Reactor {
     /// Sets where the reactor keeps its state and writes its firings
     /// (CLOACINA-T-1318): the database, or the memory store of a graph
     /// runner.
-    pub(crate) fn with_state_store(mut self, store: super::state_store::StateHandle) -> Self {
+    pub(crate) fn with_state_store(
+        mut self,
+        store: crate::reactor::state_store::StateHandle,
+    ) -> Self {
         self.store = Some(store);
         self
     }
@@ -756,7 +756,7 @@ impl Reactor {
         mut self,
         rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )>,
     ) -> Self {
         self.accumulator_health_rxs = rxs;
@@ -923,8 +923,8 @@ impl Reactor {
     fn strategy_label(&self) -> &'static str {
         match (&self.input_strategy, &self.criteria) {
             (InputStrategy::Sequential, _) => "sequential",
-            (InputStrategy::Latest, ReactionCriteria::WhenAny) => "when_any",
-            (InputStrategy::Latest, ReactionCriteria::WhenAll) => "when_all",
+            (InputStrategy::Latest, ReactionMode::WhenAny) => "when_any",
+            (InputStrategy::Latest, ReactionMode::WhenAll) => "when_all",
         }
     }
 
@@ -971,8 +971,8 @@ impl Reactor {
     #[allow(clippy::cognitive_complexity)]
     async fn restore_row(
         &self,
-        format: super::state_store::ReactorStateFormat,
-        (cache_data, dirty_data, seq_data): super::state_store::ReactorStateRow,
+        format: crate::reactor::state_store::ReactorStateFormat,
+        (cache_data, dirty_data, seq_data): crate::reactor::state_store::ReactorStateRow,
     ) -> RestoredState {
         let mut restored = RestoredState::default();
         if let Ok(entries) = format.decode::<HashMap<SourceName, Vec<u8>>>(&cache_data) {
@@ -1039,7 +1039,7 @@ impl Reactor {
     ///
     /// Gives false when the shutdown signal comes first.
     async fn wait_for_accumulators(&self) -> bool {
-        use super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         if self.accumulator_health_rxs.is_empty() {
             return true;
         }
@@ -1098,7 +1098,7 @@ impl Reactor {
     }
 }
 
-/// What [`Reactor::restore_state`] read from the store.
+/// What [`ReactorRuntime::restore_state`] read from the store.
 #[derive(Default)]
 struct RestoredState {
     /// Whether the restored cache has a value.
@@ -1117,12 +1117,12 @@ async fn watch_accumulator_health(
     health_tx: watch::Sender<ReactorHealth>,
     acc_rxs: Vec<(
         String,
-        watch::Receiver<super::accumulator::AccumulatorHealth>,
+        watch::Receiver<crate::accumulator::AccumulatorHealth>,
     )>,
     mut shutdown: watch::Receiver<bool>,
     graph_name: String,
 ) {
-    use super::accumulator::AccumulatorHealth;
+    use crate::accumulator::AccumulatorHealth;
     if acc_rxs.is_empty() {
         let _ = shutdown.changed().await;
         return;
@@ -1156,7 +1156,7 @@ async fn watch_accumulator_health(
 /// executor each have a copy, and share the count of failures in a row.
 #[derive(Clone)]
 struct StateWriter {
-    store: Option<super::state_store::StateHandle>,
+    store: Option<crate::reactor::state_store::StateHandle>,
     graph_name: String,
     cache: Arc<RwLock<InputCache>>,
     dirty: Arc<RwLock<DirtyFlags>>,
@@ -1329,7 +1329,7 @@ impl BoundaryReceiver {
 /// decides each fire and calls the compiled graph function.
 struct FireExecutor {
     graph: CompiledGraphFn,
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     input_strategy: InputStrategy,
     /// CLOACINA-T-0828, CLOACINA-T-1257: when set, it decides each fire in
     /// place of the criteria.
@@ -1383,8 +1383,8 @@ impl FireExecutor {
     /// Whether the dirty flags meet the reaction criteria.
     fn criteria_met(&self, dirty: &DirtyFlags) -> bool {
         match self.criteria {
-            ReactionCriteria::WhenAny => dirty.any_set(),
-            ReactionCriteria::WhenAll => dirty.all_set(),
+            ReactionMode::WhenAny => dirty.any_set(),
+            ReactionMode::WhenAll => dirty.all_set(),
         }
     }
 
@@ -1585,7 +1585,7 @@ impl FireExecutor {
 /// runner. A reactor with no tenant writes under the tenant of the runner
 /// (CLOACINA-T-1224).
 async fn write_reactor_firing(
-    dal: &Option<super::state_store::StateHandle>,
+    dal: &Option<crate::reactor::state_store::StateHandle>,
     tenant_id: &Option<String>,
     reactor_name: &str,
     snapshot: &cloacina_computation_graph::InputCache,
@@ -1648,7 +1648,7 @@ const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 // Cognitive complexity 47 (limit 25): CLOACINA-T-1549 splits this function.
 #[allow(clippy::cognitive_complexity)]
 async fn persist_reactor_state(
-    dal: &Option<super::state_store::StateHandle>,
+    dal: &Option<crate::reactor::state_store::StateHandle>,
     graph_name: &str,
     cache: &Arc<RwLock<InputCache>>,
     dirty: &Arc<RwLock<DirtyFlags>>,
@@ -1877,9 +1877,9 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -1889,7 +1889,7 @@ mod tests {
         let handle = tokio::spawn(reactor.run());
 
         // Push a boundary
-        let bytes = super::super::types::serialize(&42u32).unwrap();
+        let bytes = crate::computation_graph::types::serialize(&42u32).unwrap();
         acc_tx
             .send((SourceName::new("alpha"), bytes))
             .await
@@ -1921,9 +1921,9 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -1961,9 +1961,9 @@ mod tests {
             })
         });
 
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             acc_rx,
             manual_rx,
@@ -1976,7 +1976,7 @@ mod tests {
         acc_tx
             .send((
                 SourceName::new("alpha"),
-                super::super::types::serialize(&1u32).unwrap(),
+                crate::computation_graph::types::serialize(&1u32).unwrap(),
             ))
             .await
             .unwrap();
@@ -2003,7 +2003,7 @@ mod tests {
         acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
         manual_rx: mpsc::Receiver<ManualCommand>,
         shutdown_rx: watch::Receiver<bool>,
-    ) -> (Reactor, SeenRuns) {
+    ) -> (ReactorRuntime, SeenRuns) {
         let runs = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let runs_inner = runs.clone();
         let graph: CompiledGraphFn = Arc::new(move |cache: InputCache| {
@@ -2015,9 +2015,9 @@ mod tests {
                 GraphResult::completed(vec![])
             })
         });
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAll,
+            ReactionMode::WhenAll,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2030,7 +2030,7 @@ mod tests {
     async fn send_u32(tx: &mpsc::Sender<(SourceName, Vec<u8>)>, source: &str, value: u32) {
         tx.send((
             SourceName::new(source),
-            super::super::types::serialize(&value).unwrap(),
+            crate::computation_graph::types::serialize(&value).unwrap(),
         ))
         .await
         .unwrap();
@@ -2120,9 +2120,9 @@ mod tests {
                 GraphResult::completed(vec![])
             })
         });
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2180,9 +2180,9 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (graph, runs) = gated_graph(gate.clone());
         // Each value is 4 bytes: the queue holds two.
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2239,9 +2239,9 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (graph, runs) = gated_graph(gate.clone());
-        let reactor = Reactor::new(
+        let reactor = ReactorRuntime::new(
             graph,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Sequential,
             acc_rx,
             manual_rx,
@@ -2267,7 +2267,7 @@ mod tests {
     /// value as its bytes. A reactor that starts from the store reads it.
     #[tokio::test]
     async fn test_a_runners_store_keeps_the_cache_as_bytes() {
-        use super::super::state_store::{MemoryStateStore, StateStore};
+        use crate::reactor::state_store::{MemoryStateStore, StateStore};
         let store = MemoryStateStore::new();
         let value = vec![200u8; 1000];
 
@@ -2286,9 +2286,9 @@ mod tests {
                     GraphResult::completed(vec![])
                 })
             });
-            let reactor = Reactor::new(
+            let reactor = ReactorRuntime::new(
                 graph,
-                ReactionCriteria::WhenAny,
+                ReactionMode::WhenAny,
                 InputStrategy::Latest,
                 acc_rx,
                 manual_rx,
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(stats.recent_fires(10).len(), 3);
     }
 
-    // CLOACINA-T-1441: the tests below fix the behaviour of `Reactor::run`
+    // CLOACINA-T-1441: the tests below fix the behaviour of `ReactorRuntime::run`
     // before its split into steps.
 
     const WAIT: std::time::Duration = std::time::Duration::from_millis(150);
@@ -2458,13 +2458,14 @@ mod tests {
 
     fn rig_reactor(
         graph: CompiledGraphFn,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
-    ) -> (Reactor, Rig) {
+    ) -> (ReactorRuntime, Rig) {
         let (acc_tx, acc_rx) = mpsc::channel(10);
         let (manual_tx, manual_rx) = mpsc::channel(10);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let reactor = Reactor::new(graph, criteria, strategy, acc_rx, manual_rx, shutdown_rx);
+        let reactor =
+            ReactorRuntime::new(graph, criteria, strategy, acc_rx, manual_rx, shutdown_rx);
         (
             reactor,
             Rig {
@@ -2488,7 +2489,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingStore {
         fail: AtomicBool,
-        saves: std::sync::Mutex<Vec<super::super::state_store::ReactorStateRow>>,
+        saves: std::sync::Mutex<Vec<crate::reactor::state_store::ReactorStateRow>>,
         firings: std::sync::Mutex<Vec<(String, String)>>,
     }
 
@@ -2511,7 +2512,7 @@ mod tests {
     type SeqItems = VecDeque<(SourceName, Vec<u8>)>;
 
     #[async_trait::async_trait]
-    impl super::super::state_store::StateStore for RecordingStore {
+    impl crate::reactor::state_store::StateStore for RecordingStore {
         async fn save_checkpoint(&self, _: &str, _: &str, _: Vec<u8>) -> Result<(), String> {
             Ok(())
         }
@@ -2553,7 +2554,7 @@ mod tests {
         async fn load_reactor_state(
             &self,
             _: &str,
-        ) -> Result<Option<super::super::state_store::ReactorStateRow>, String> {
+        ) -> Result<Option<crate::reactor::state_store::ReactorStateRow>, String> {
             Ok(None)
         }
         async fn insert_firing(
@@ -2570,8 +2571,8 @@ mod tests {
         }
     }
 
-    fn store_handle(store: &Arc<RecordingStore>) -> super::super::state_store::StateHandle {
-        super::super::state_store::StateHandle::new(store.clone())
+    fn store_handle(store: &Arc<RecordingStore>) -> crate::reactor::state_store::StateHandle {
+        crate::reactor::state_store::StateHandle::new(store.clone())
     }
 
     /// A paused `latest` reactor fires on no boundary and on no manual
@@ -2579,7 +2580,7 @@ mod tests {
     #[tokio::test]
     async fn a_paused_latest_reactor_fires_only_after_resume() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let handle_r = reactor.handle();
         handle_r.pause();
         let handle = tokio::spawn(reactor.run());
@@ -2610,8 +2611,7 @@ mod tests {
     #[tokio::test]
     async fn a_paused_sequential_reactor_keeps_its_queue_until_resume() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let handle_r = reactor.handle();
         handle_r.pause();
         let handle = tokio::spawn(reactor.run());
@@ -2641,7 +2641,7 @@ mod tests {
     #[tokio::test]
     async fn fire_with_replaces_the_cache_and_fires() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAll, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAll, InputStrategy::Latest);
         // `when_all(a, b)`: the boundary of `b` alone does not fire.
         let reactor =
             reactor.with_expected_sources(vec![SourceName::new("a"), SourceName::new("b")]);
@@ -2679,7 +2679,7 @@ mod tests {
     #[tokio::test]
     async fn a_latest_evaluator_decides_and_a_force_fire_overrides_it() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor.with_evaluator(Arc::new(GateDecider { gate: 5 }));
         let handle = tokio::spawn(reactor.run());
 
@@ -2705,8 +2705,7 @@ mod tests {
     #[tokio::test]
     async fn a_sequential_force_fire_with_an_empty_queue_runs_nothing() {
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let handle = tokio::spawn(reactor.run());
         rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
         tokio::time::sleep(WAIT).await;
@@ -2721,7 +2720,7 @@ mod tests {
     async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
         let store = Arc::new(RecordingStore::default());
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store))
@@ -2765,7 +2764,7 @@ mod tests {
         store.fail.store(true, Ordering::SeqCst);
         let (graph, _runs) = byte_graph();
         let (health_tx, health_rx) = reactor_health_channel();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store))
@@ -2808,8 +2807,7 @@ mod tests {
     async fn a_persist_barrier_stores_the_state_and_answers_its_waiter() {
         let store = Arc::new(RecordingStore::default());
         let (graph, runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store));
@@ -2848,11 +2846,11 @@ mod tests {
     /// return puts it back in `Live`.
     #[tokio::test]
     async fn the_reactor_follows_the_health_of_its_accumulators() {
-        use super::super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         let (acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Starting);
         let (graph, _runs) = byte_graph();
         let (health_tx, mut health_rx) = reactor_health_channel();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor
             .with_health(health_tx)
             .with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
@@ -2897,10 +2895,10 @@ mod tests {
     /// The graph never runs.
     #[tokio::test]
     async fn a_shutdown_while_warming_ends_run() {
-        use super::super::accumulator::AccumulatorHealth;
+        use crate::accumulator::AccumulatorHealth;
         let (_acc_health_tx, acc_health_rx) = watch::channel(AccumulatorHealth::Connecting);
         let (graph, runs) = byte_graph();
-        let (reactor, rig) = rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Latest);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
         let reactor = reactor.with_accumulator_health(vec![("x".to_string(), acc_health_rx)]);
         let handle = tokio::spawn(reactor.run());
         rig.manual_tx.send(ManualCommand::ForceFire).await.unwrap();
@@ -2914,8 +2912,7 @@ mod tests {
     async fn shutdown_stores_the_sequential_queue() {
         let store = Arc::new(RecordingStore::default());
         let (graph, _runs) = byte_graph();
-        let (reactor, rig) =
-            rig_reactor(graph, ReactionCriteria::WhenAny, InputStrategy::Sequential);
+        let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
         let reactor = reactor
             .with_graph_name("g".to_string())
             .with_state_store(store_handle(&store));

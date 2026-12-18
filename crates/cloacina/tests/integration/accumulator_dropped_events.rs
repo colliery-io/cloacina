@@ -19,7 +19,7 @@
 //! accumulator, and the metric `cloacina_accumulator_events_dropped_total`
 //! counts it.
 
-use cloacina::computation_graph::{Accumulator, BatchAccumulator};
+use cloacina::accumulator::{Accumulator, BatchAccumulator};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};

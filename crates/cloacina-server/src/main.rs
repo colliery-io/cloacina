@@ -277,7 +277,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_REACTOR_VALUE_MAX_BYTES",
-        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_VALUE_MAX_BYTES
+        default_value_t = cloacina::reactor::limits::DEFAULT_REACTOR_VALUE_MAX_BYTES
     )]
     reactor_value_max_bytes: u64,
 
@@ -288,7 +288,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_REACTOR_CHECKPOINT_WARN_BYTES",
-        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES
+        default_value_t = cloacina::reactor::limits::DEFAULT_REACTOR_CHECKPOINT_WARN_BYTES
     )]
     reactor_checkpoint_warn_bytes: u64,
 
@@ -299,7 +299,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_REACTOR_CHECKPOINT_MAX_BYTES",
-        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES
+        default_value_t = cloacina::reactor::limits::DEFAULT_REACTOR_CHECKPOINT_MAX_BYTES
     )]
     reactor_checkpoint_max_bytes: u64,
 
@@ -310,7 +310,7 @@ struct Cli {
     #[arg(
         long,
         env = "CLOACINA_REACTOR_QUEUE_MAX_BYTES",
-        default_value_t = cloacina::computation_graph::limits::DEFAULT_REACTOR_QUEUE_MAX_BYTES
+        default_value_t = cloacina::reactor::limits::DEFAULT_REACTOR_QUEUE_MAX_BYTES
     )]
     reactor_queue_max_bytes: u64,
 
@@ -644,14 +644,12 @@ async fn main() -> Result<()> {
     cloacina_server::task_output::set_max_bytes(cli.task_output_max_bytes);
     // CLOACINA-T-1327, CLOACINA-T-1380: the size limits of the reactors,
     // on agents and in this process.
-    cloacina_server::reactor_assigner::set_limits(
-        cloacina::computation_graph::limits::ReactorLimits {
-            value_max_bytes: cli.reactor_value_max_bytes,
-            checkpoint_warn_bytes: cli.reactor_checkpoint_warn_bytes,
-            checkpoint_max_bytes: cli.reactor_checkpoint_max_bytes,
-            queue_max_bytes: cli.reactor_queue_max_bytes,
-        },
-    );
+    cloacina_server::reactor_assigner::set_limits(cloacina::reactor::limits::ReactorLimits {
+        value_max_bytes: cli.reactor_value_max_bytes,
+        checkpoint_warn_bytes: cli.reactor_checkpoint_warn_bytes,
+        checkpoint_max_bytes: cli.reactor_checkpoint_max_bytes,
+        queue_max_bytes: cli.reactor_queue_max_bytes,
+    });
 
     // CLOACINA-T-1515: the tenants file and its poll.
     if let Some(path) = cli.tenants_file.clone() {
