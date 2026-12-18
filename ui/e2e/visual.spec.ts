@@ -24,16 +24,19 @@
  *  (THEME_INIT_SCRIPT in index.html), so each shot seeds that key and
  *  emulates the matching `prefers-color-scheme`.
  *
- *  What it gates: layout, color, typography, spacing — the design system. Live
- *  data (counts, timestamps, throughput, the status-colored DAG canvases) is
- *  MASKED so the gate is deterministic; it catches styling/layout regressions,
- *  not data drift.
+ *  What it gates: layout, colour, typography, spacing and words. The seeded
+ *  lane waits until each seeded execution has ended, so every page shows the
+ *  same executions in the same states on each run. Only text that changes
+ *  between two runs is masked (see `masks`), and the tolerance is set so that
+ *  a removed section, a removed sidebar link or a changed colour fails the
+ *  shot (CLOACINA-T-1572).
  *
  *  Platform note: snapshots are OS-specific (font AA differs). The darwin
  *  baselines are captured on the maintainer host; the `ui-visual` workflow
  *  generates the linux ones (`update_baselines = true`).
  */
-import { test, expect, type Locator } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { API_KEY, SERVER_URL, TENANT } from "./env";
 
 const STORAGE_KEY = "cloacina.connection";
@@ -44,29 +47,55 @@ type Theme = (typeof THEMES)[number];
 const VISUAL_WORKFLOW = process.env.E2E_VISUAL_WORKFLOW ?? "demo-py-workflow";
 const VISUAL_GRAPH = process.env.E2E_VISUAL_GRAPH ?? "market_pipeline";
 
-/** Dynamic regions masked on every shot: live tabular numbers + the
- *  status-colored DAG canvases (all change with the seeded data). Selectors
- *  are best-effort; a selector that matches nothing is a no-op. */
-function masks(page: import("@playwright/test").Page): Locator[] {
+/** The text that changes between two runs of the seeded lane. Everything
+ *  else on a page is the same on each run, so it is not masked. */
+function masks(page: Page): Locator[] {
   return [
-    page.locator(".cl-tnum"),
-    page.locator('[data-testid="graph-dag"]'),
-    page.locator('[data-testid="workflow-graph"]'),
+    // Relative times ("12s ago"): the clock moves between two runs.
+    page.locator("time.cl-reltime"),
+    // Execution ids: the server makes a new id for each execution.
+    page.locator(".app-attention__names .cl-tnum"), // Overview, Needs attention
+    page.locator(".cl-feed__actor"), // Overview, Recently finished
+    page.locator("a.app-rowlink > .app-meta"), // Executions
+    page.locator('a.app-plainlink[href^="/executions/"]'), // workflow page
+    // Durations: the seeded tasks sleep for a time with jitter.
+    page.locator(".cl-feed__text"), // Overview, Recently finished
+    page.locator('table[aria-label="Executions"] td.cl-tnum'),
+    page.locator(".cl-kv").filter({ hasText: "Duration" }).locator(".cl-kv__value"),
+    // The task table of the workflow page: the server lists the tasks in an
+    // order that changes between runs, so the name, status, duration and
+    // error of a row change. The attempt and output columns are the same in
+    // each row, so they stay.
+    page.locator(
+      'table[aria-label="Tasks"] tbody td:is(:nth-child(1), :nth-child(2), :nth-child(4), :nth-child(5))',
+    ),
+    // The time of the last build, in the Compiler and Reconciler rows.
+    page.locator('[data-testid="platform-row-compiler"] td:nth-child(3)'),
+    page.locator('[data-testid="platform-row-reconciler"] td:nth-child(3)'),
   ];
 }
 
-// Fixed-viewport (not fullPage) capture: list/detail pages grow and shrink as
-// seeded runs complete, so a fullPage height shift would diff the whole image.
-// The 1440x900 viewport gates the chrome + above-the-fold design system at a
-// stable size; live content within is masked + tolerated by the ratio.
+// visual.css gives each masked inline text a fixed width while the shot is
+// taken, so its mask has the same size on each run.
+const VISUAL_CSS = fileURLToPath(new URL("./visual.css", import.meta.url));
+
+// Fixed-viewport (not fullPage) capture: the 1440x900 viewport gates the
+// chrome and the part of each page above the fold at a stable size.
+//
+// Tolerance: zero differing pixels. The darwin baselines passed three runs in
+// a row at zero. A removed sidebar link differed by 202 pixels and a swap of
+// the ok and bad colours by 158, so a tolerance above zero must stay well
+// under that. When one shot needs more, give that shot its own
+// `maxDiffPixels`, with a comment that says why; do not raise it here.
 const SHOT = {
-  maxDiffPixelRatio: 0.06,
+  maxDiffPixels: 0,
   animations: "disabled" as const,
   caret: "hide" as const,
   fullPage: false,
+  stylePath: VISUAL_CSS,
 };
 
-async function useTheme(page: import("@playwright/test").Page, theme: Theme) {
+async function useTheme(page: Page, theme: Theme) {
   // Hyper is a dark theme: it sets no colour scheme of its own.
   await page.emulateMedia({ colorScheme: theme === "hyper" ? "dark" : theme });
   await page.addInitScript(
@@ -86,7 +115,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-async function settle(page: import("@playwright/test").Page) {
+async function settle(page: Page) {
   try {
     await page.waitForLoadState("networkidle", { timeout: 8000 });
   } catch {
@@ -97,7 +126,7 @@ async function settle(page: import("@playwright/test").Page) {
 
 /** The names of the computation graphs the server knows, or [] when it has
  *  none (the seeded e2e lane). */
-async function graphNames(page: import("@playwright/test").Page): Promise<string[]> {
+async function graphNames(page: Page): Promise<string[]> {
   try {
     const res = await page.request.get(`${SERVER_URL}/v1/health/graphs`, {
       headers: { Authorization: `Bearer ${API_KEY}` },
@@ -109,11 +138,42 @@ async function graphNames(page: import("@playwright/test").Page): Promise<string
   }
 }
 
-const ROUTES: Array<{ name: string; path: string }> = [
-  { name: "overview", path: "/" },
-  { name: "workflows", path: "/workflows" },
-  { name: "workflow-detail", path: `/workflows/${encodeURIComponent(VISUAL_WORKFLOW)}` },
-  { name: "executions", path: "/executions" },
+type Route = {
+  name: string;
+  path: string;
+  /** Parts of the page that load on their own. The shot waits for each, so
+   *  it never catches a part still loading. */
+  ready?: (page: Page) => Locator[];
+};
+
+const ROUTES: Route[] = [
+  {
+    name: "overview",
+    path: "/",
+    ready: (page) => [
+      page.getByTestId("attention-item").first(),
+      page.locator('[data-testid="recently-finished"] .cl-feed__row').first(),
+      page.getByTestId("platform-row-executor"),
+    ],
+  },
+  {
+    name: "workflows",
+    path: "/workflows",
+    ready: (page) => [page.locator('table[aria-label="Workflows"] tbody tr').first()],
+  },
+  {
+    name: "workflow-detail",
+    path: `/workflows/${encodeURIComponent(VISUAL_WORKFLOW)}`,
+    ready: (page) => [
+      page.locator('[data-testid="execution-graph"] svg').first(),
+      page.locator('table[aria-label="Tasks"] tbody tr').first(),
+    ],
+  },
+  {
+    name: "executions",
+    path: "/executions",
+    ready: (page) => [page.locator('table[aria-label="Executions"] tbody tr').first()],
+  },
   { name: "triggers", path: "/triggers" },
   { name: "graphs", path: "/graphs" },
 ];
@@ -132,9 +192,12 @@ for (const theme of THEMES) {
       await expect(page).toHaveScreenshot(`connect-${theme}.png`, { ...SHOT, mask: masks(page) });
     });
 
-    for (const { name, path } of ROUTES) {
+    for (const { name, path, ready } of ROUTES) {
       test(`${name} (${theme})`, { tag: "@visual" }, async ({ page }) => {
         await page.goto(path);
+        for (const part of ready?.(page) ?? []) {
+          await expect(part).toBeVisible();
+        }
         await settle(page);
         await expect(page).toHaveScreenshot(`${name}-${theme}.png`, { ...SHOT, mask: masks(page) });
       });
@@ -147,6 +210,7 @@ for (const theme of THEMES) {
         `the server has no graph "${VISUAL_GRAPH}"`,
       );
       await page.goto(`/graphs/${encodeURIComponent(VISUAL_GRAPH)}`);
+      await expect(page.locator('[data-testid="graph-dag"] svg').first()).toBeVisible();
       await settle(page);
       await expect(page).toHaveScreenshot(`graph-detail-${theme}.png`, { ...SHOT, mask: masks(page) });
     });
