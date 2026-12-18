@@ -54,6 +54,9 @@ web-sys = { version = "0.3", features = [
     "KeyboardEvent",
     "MouseEvent",
     "DomRect",
+    "Navigator",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
 ] }
 js-sys = "0.3"
 urlencoding = "2.1"

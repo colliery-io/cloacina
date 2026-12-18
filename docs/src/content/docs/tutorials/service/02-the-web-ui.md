@@ -63,6 +63,7 @@ The top bar is on every page. From left to right, it has these parts:
   An execution that you open from the page of a workflow shows **Workflows / package / execution**.
   An execution that you open from the page of a trigger shows **Triggers / trigger / execution**.
   An execution that you open in another way, or after a reload or from a link, shows **Executions / execution**.
+- The search control, **Search or run a workflow**. See [Search](#search).
 - The health control. It shows **Healthy** or the number of issues. An issue is a row of the **Health** page that shows a fault or a warning.
   When the live connection to the server closes and does not come back in 10 seconds, the control shows **Not answering**.
   Its menu lists each issue with a link to **Health**.
@@ -72,6 +73,28 @@ The sidebar has three groups: **Overview** and **Executions**; **Orchestration**
 Below a width of 768 pixels, the sidebar opens from the menu button, and the breadcrumb is on a second row of the top bar.
 
 **Disconnect** is for the tab: the tab shows the connect screen, and the other tabs stay connected.
+
+### Search
+
+Press `/` or Cmd-K (Ctrl-K on Linux and Windows) on any page, or click the search control, to open the search.
+While you type in a field, `/` is a character and does not open it.
+Below a width of 768 pixels, the search control is an icon, and the search takes the full width.
+
+The search shows its results in groups:
+
+- **Pages**: the pages of the sidebar.
+- **Workflows**: by workflow or package name, the one-line description, a task name, or a word of the workflow doc or of a task doc. A match in a doc shows the words around it.
+- **Executions**: by the first characters of the execution id, or by workflow name. **All executions of** a workflow opens **Executions** with that workflow filter. The search reads the newest 200 executions, so it cannot find an older execution by its id.
+- **Triggers**: by trigger name, workflow name or cron expression.
+- **Graphs**: by graph name, reactor or accumulator name, or a word of the graph doc or of a node doc.
+
+Type `run`, or `run` and part of a name, to list the workflows as run actions.
+Enter opens the run dialog of the workflow, as **Run** on the workflow page does.
+
+Up and Down move through the results, and Enter opens the selected one.
+Cmd-Enter (Ctrl-Enter) or a Cmd-click opens it in a new tab.
+Esc closes the search.
+When nothing matches, the search says what to try.
 
 **Overview** opens with **Needs attention**. The list shows these items:
 

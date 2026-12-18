@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row before or after. The pane hides to a rail, and the tab keeps that
   choice. Below 768 px the pane is hidden. The full-width lists stay at
   `/executions`, `/workflows`, `/triggers` and `/graphs`.
+- **Search in the web UI** (CLOACINA-T-1544). The top bar has a search
+  control, and `/` or Cmd-K (Ctrl-K) opens it on any page; `/` does nothing
+  while you type in a field. It finds pages, workflows (by name, description,
+  or a word of the workflow doc or a task doc), executions (by the first
+  characters of the id, or by workflow name), triggers (by name, workflow or
+  cron expression) and graphs (by name, node, or a word of a doc). Type
+  `run` to list the workflows: Enter opens the run dialog of the one you
+  pick. It searches the newest 200 executions; the API has no filter by id
+  prefix.
 - **Each trigger has its own URL** (CLOACINA-T-1570). The read, pause and
   resume routes of a trigger (`GET /v1/tenants/{tenant_id}/triggers/{name}`,
   `POST .../pause`, `POST .../resume`) also take the schedule `id` of a row

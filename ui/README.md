@@ -203,6 +203,25 @@ while the item changes, so it keeps its scroll position.
 - The doc panel (`DocPanel`) is a drawer over the page, so it opens over the
   item.
 
+## Search
+
+`search.rs` has the search control of the top bar and the palette it opens
+(Aurora's `Modal`), on a click, `/` (not while the focus is in a field) or
+Cmd-K / Ctrl-K. `search` matches a query against the records and gives the
+results in groups: pages, workflows, executions, triggers, graphs, and the run
+actions when the query is `run` or starts with `run `. Each word of the query
+must match a field; a match in a name ranks before a match in a doc.
+
+The palette reads its data each time it opens: the lists of workflows,
+triggers and graphs, and the newest 200 executions. The API has no filter by
+id prefix, so an execution is found by its id only when it is one of those.
+The docs come from the workflow page and the graph page (`get_workflow`,
+`get_graph`), at most four requests at a time, kept for each package version
+and each graph until a reload or a change of tenant. Typing sends no request.
+
+A result is a link, so a Cmd-click opens it in a new tab; Cmd-Enter does the
+same from the field. A run action opens `RunWorkflowModal`.
+
 ## Layout
 
 ```
@@ -213,6 +232,7 @@ src/
   shell.rs          authenticated shell (top bar, sidebar, tenant, health)
   breadcrumb.rs     the breadcrumb of the top bar
   split.rs          the split view: a list beside the open item
+  search.rs         the search control and palette
   nav.rs            links between pages, tabs in the URL, browser title
   components.rs     shared components
   markdown.rs, .js  the Markdown component (package docs, Mermaid)

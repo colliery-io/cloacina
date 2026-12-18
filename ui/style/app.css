@@ -57,6 +57,70 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-crumbs__link:hover { color: var(--fg); text-decoration: underline; }
 .app-crumbs__link:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
 
+/* Search control: a button that looks like a field, with its shortcuts. */
+.app-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: 260px;
+  background: var(--control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  padding: 4px 6px 4px 9px;
+  cursor: text;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+.app-search:hover { background: var(--control-hover); }
+.app-search:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-search__label { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-search__keys { display: inline-flex; gap: 4px; }
+.app-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 5px;
+  color: var(--fg-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
+/* The palette: Aurora's Modal, near the top of the screen; a field, the
+   results in groups, and a line of keys. */
+.cl-modal:has(.app-palette) { width: min(640px, calc(100vw - 32px)); }
+.cl-modal:has(.app-palette) .cl-modal__body { padding: 12px; }
+.app-palette { display: flex; flex-direction: column; gap: 8px; }
+.app-palette__input { width: 100%; box-sizing: border-box; }
+.app-palette__list { max-height: min(420px, 55vh); overflow-y: auto; }
+.app-palette__group + .app-palette__group { margin-top: 6px; }
+.app-palette__heading {
+  padding: 6px 8px 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.app-palette__option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  text-decoration: none;
+  min-width: 0;
+}
+.app-palette__option--active { background: var(--control-hover); }
+.app-palette__title { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+.app-palette__detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+.app-palette__status { padding: 10px 8px; font-size: var(--fs-sm); color: var(--fg-2); }
+.app-palette__hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.app-palette__keys { padding: 6px 8px 0; border-top: 1px solid var(--border-soft); font-size: 11px; color: var(--faint); }
+
 /* Health control: a dot and the state; its menu opens at the right edge. */
 .app-health { flex: none; }
 .app-health__trigger {
@@ -579,4 +643,11 @@ a.app-quietlink:hover { text-decoration: underline; }
      way back to the list. */
   .app-pane { display: none; }
   .app-splitview--open { display: block; }
+  /* The search control is an icon; the palette takes the full width. */
+  .app-search { width: 36px; min-height: 36px; justify-content: center; padding: 0; cursor: pointer; }
+  .app-search__label,
+  .app-search__keys { display: none; }
+  .cl-modal-overlay:has(.app-palette) { padding: 0; }
+  .cl-modal:has(.app-palette) { width: 100%; border-radius: 0; border-left: none; border-right: none; border-top: none; }
+  .app-palette__keys { display: none; }
 }
