@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Split view in the web UI** (CLOACINA-T-1543). The page of an execution,
+  a workflow, a trigger or a graph shows the list of its section in a pane
+  on the left, with the open item marked. A click on another row opens that
+  item and keeps the scroll position of the pane. The pane keeps the filter
+  of the list the item was opened from. The Up and Down arrow keys open the
+  row before or after. The pane hides to a rail, and the tab keeps that
+  choice. Below 768 px the pane is hidden. The full-width lists stay at
+  `/executions`, `/workflows`, `/triggers` and `/graphs`.
 - **Each trigger has its own URL** (CLOACINA-T-1570). The read, pause and
   resume routes of a trigger (`GET /v1/tenants/{tenant_id}/triggers/{name}`,
   `POST .../pause`, `POST .../resume`) also take the schedule `id` of a row

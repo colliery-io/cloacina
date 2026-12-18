@@ -37,6 +37,7 @@ use crate::routes::workflow_detail::WorkflowDetail;
 use crate::routes::workflow_upload::WorkflowUpload;
 use crate::routes::workflows::Workflows;
 use crate::shell::Shell;
+use crate::split::{Section, SplitSection};
 
 // A path no route matches. With the `e2e-fixtures` feature, the test pages
 // live there, outside the auth gate.
@@ -51,6 +52,9 @@ use crate::routes::stubs::NotFound as Unmatched;
 #[component]
 fn RequireAuth() -> impl IntoView {
     let auth = use_auth();
+    // A move from the list pane of the split view: the breadcrumb of the
+    // shell reads it, the pane sets it.
+    crate::breadcrumb::provide_list_move();
     view! {
         <Show
             when=move || auth.connection().is_some()
@@ -84,15 +88,39 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/connect") view=Connect />
                     <ParentRoute path=path!("") view=RequireAuth>
                         <Route path=path!("") view=Overview />
-                        <Route path=path!("workflows") view=Workflows />
+                        // Before the Workflows section, so `upload` is not a
+                        // workflow.
                         <Route path=path!("workflows/upload") view=WorkflowUpload />
-                        <Route path=path!("workflows/:name") view=WorkflowDetail />
-                        <Route path=path!("executions") view=Executions />
-                        <Route path=path!("executions/:id") view=ExecutionDetail />
-                        <Route path=path!("triggers") view=Triggers />
-                        <Route path=path!("triggers/:name") view=TriggerDetail />
-                        <Route path=path!("graphs") view=Graphs />
-                        <Route path=path!("graphs/:name") view=GraphDetail />
+                        // The split view (CLOACINA-T-1543): each section is a
+                        // parent route that keeps its list beside the item.
+                        <ParentRoute
+                            path=path!("workflows")
+                            view=|| view! { <SplitSection section=Section::Workflows /> }
+                        >
+                            <Route path=path!("") view=Workflows />
+                            <Route path=path!(":name") view=WorkflowDetail />
+                        </ParentRoute>
+                        <ParentRoute
+                            path=path!("executions")
+                            view=|| view! { <SplitSection section=Section::Executions /> }
+                        >
+                            <Route path=path!("") view=Executions />
+                            <Route path=path!(":id") view=ExecutionDetail />
+                        </ParentRoute>
+                        <ParentRoute
+                            path=path!("triggers")
+                            view=|| view! { <SplitSection section=Section::Triggers /> }
+                        >
+                            <Route path=path!("") view=Triggers />
+                            <Route path=path!(":name") view=TriggerDetail />
+                        </ParentRoute>
+                        <ParentRoute
+                            path=path!("graphs")
+                            view=|| view! { <SplitSection section=Section::Graphs /> }
+                        >
+                            <Route path=path!("") view=Graphs />
+                            <Route path=path!(":name") view=GraphDetail />
+                        </ParentRoute>
                         <Route path=path!("platform/health") view=Health />
                         <Route path=path!("operations") view=OperationsRedirect />
                         <Route path=path!("access") view=Access />

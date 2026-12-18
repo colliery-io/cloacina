@@ -36,6 +36,7 @@ mod nav;
 mod ops;
 mod routes;
 mod shell;
+mod split;
 mod util;
 
 fn main() {

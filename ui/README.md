@@ -172,13 +172,36 @@ The sidebar has the destinations only.
 - The breadcrumb is the trail of the path. An execution page follows how the
   operator arrived: the shell keeps the path before each move inside the app,
   and an execution opened from a workflow page or a trigger page shows that
-  page as its parent. A move from one execution to another keeps the trail.
-  Any other way in, a reload or a new tab shows Executions as the parent.
+  page as its parent. A move from one execution to another keeps the trail,
+  except a move from the list pane of the split view. Any other way in, a
+  reload or a new tab shows Executions as the parent.
 - The health control reads `health::use_component_rows`, the rows of the
   Health page: "Healthy", or the count of the rows that are a fault or a
   warning (`health::PlatformHealth`). `ops.rs` marks the server as not
   answering when its ops socket closed and no frame came for 10 seconds
   (`ops::LOST_AFTER_MS`); the control then shows a fault.
+
+## Split view
+
+`split.rs` has `SplitSection`, the parent route of Executions, Workflows,
+Triggers and Graphs (`app.rs`). At the list path (`/executions`) it shows the
+full-width list. With an item open (`/executions/{id}`) it shows the list as a
+pane on the left (264 px) and the item on the right. The pane stays mounted
+while the item changes, so it keeps its scroll position.
+
+- The section keeps the query of its list while the operator stays in the
+  section, and the pane lists with it. A section opened at an item (a link,
+  a reload, another page) has a pane with no filter.
+- The open row has `aria-current="page"`. When it is out of view, the pane
+  scrolls to it.
+- Up and Down on a row open the row before or after it
+  (`breadcrumb::mark_list_move` first, so the breadcrumb of an execution
+  opened from the pane is Executions / execution).
+- The toggle hides the pane to a 36 px rail. `sessionStorage`
+  (`cloacina.listPane`) keeps the choice for the tab.
+- At 768 px and below the pane is hidden (`style/app.css`).
+- The doc panel (`DocPanel`) is a drawer over the page, so it opens over the
+  item.
 
 ## Layout
 
@@ -189,6 +212,7 @@ src/
   auth.rs           connection state, API key and tenant, hand-off to a new tab
   shell.rs          authenticated shell (top bar, sidebar, tenant, health)
   breadcrumb.rs     the breadcrumb of the top bar
+  split.rs          the split view: a list beside the open item
   nav.rs            links between pages, tabs in the URL, browser title
   components.rs     shared components
   markdown.rs, .js  the Markdown component (package docs, Mermaid)
