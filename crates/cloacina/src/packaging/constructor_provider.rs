@@ -279,8 +279,8 @@ pub fn package_constructor_provider(
 /// children (CLOACINA-T-1054). The compiler service gives a confined policy.
 /// So the build scripts and the manifest binary of the provider crate get an
 /// empty environment, a time limit and resource limits.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn package_constructor_provider_with(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn package_constructor_provider_with(
     opts: &ProviderPackageOptions,
     policy: &ChildPolicy,
 ) -> Result<ProviderPackageResult, ProviderPackageError> {
