@@ -1053,21 +1053,6 @@ impl EndpointRegistry {
         inner.reactors.keys().cloned().collect()
     }
 
-    /// Gives the number of accumulator senders under a name that `scope` can
-    /// see.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn accumulator_count(&self, name: &str, scope: EndpointScope<'_>) -> usize {
-        let inner = self.inner.read().await;
-        let Ok(key) = resolve_key(&inner.accumulators, scope, name, self.tenants_required) else {
-            return 0;
-        };
-        inner
-            .accumulators
-            .get(&key)
-            .map(|e| e.senders.len())
-            .unwrap_or(0)
-    }
-
     /// Adds the health watch receiver of an accumulator.
     pub async fn register_accumulator_health(
         &self,
@@ -1184,6 +1169,23 @@ impl EndpointRegistry {
                 (key.name.clone(), health, fresh)
             })
             .collect()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl EndpointRegistry {
+    /// Gives the number of accumulator senders under a name that `scope` can
+    /// see.
+    pub async fn accumulator_count(&self, name: &str, scope: EndpointScope<'_>) -> usize {
+        let inner = self.inner.read().await;
+        let Ok(key) = resolve_key(&inner.accumulators, scope, name, self.tenants_required) else {
+            return 0;
+        };
+        inner
+            .accumulators
+            .get(&key)
+            .map(|e| e.senders.len())
+            .unwrap_or(0)
     }
 }
 
