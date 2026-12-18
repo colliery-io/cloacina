@@ -55,6 +55,8 @@ uuid = { version = "1.0", features = ["serde", "v4", "v5"] }
 cloacina-build = { workspace = true }
 
 [dev-dependencies]
+# The tests use the items of the `test-support` feature (CLOACINA-T-1435).
+cloacina = { workspace = true, features = ["test-support"] }
 toml = "1"
 fidius-core = { workspace = true }
 serial_test = "4"

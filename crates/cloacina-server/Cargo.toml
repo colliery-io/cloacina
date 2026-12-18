@@ -109,6 +109,8 @@ opentelemetry-otlp = { version = "0.33", optional = true, features = ["grpc-toni
 opentelemetry_sdk = { version = "0.33", optional = true, features = ["rt-tokio"] }
 
 [dev-dependencies]
+# The tests use the items of the `test-support` feature (CLOACINA-T-1435).
+cloacina = { workspace = true, features = ["test-support"] }
 serial_test = "4"
 # CLOACINA-T-1056: a test makes a tenant schema with the older migrations only.
 diesel_migrations = { version = "2.1.0" }

@@ -70,6 +70,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 cloacina-build = { workspace = true }
 
 [dev-dependencies]
+# The tests use the items of the `test-support` feature (CLOACINA-T-1435).
+cloacina = { workspace = true, features = ["test-support"] }
 serial_test = "4"
 serde = "1.0"
 async-trait = "0.1"

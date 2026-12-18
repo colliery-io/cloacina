@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Items that only tests call are no longer public** (CLOACINA-T-1435). A
+  normal build does not compile them, or makes them `pub(crate)`. The
+  `test-support` feature makes them public for the tests of the Cloacina
+  crates. The feature is not part of the public API, and semver does not
+  cover it.
 - **Reactor and accumulator code moved out of `cloacina::computation_graph`**
   (CLOACINA-T-1571). Embedded Rust code that names an old path does not
   compile; use the new path. The old paths have no re-export. Macro output,
