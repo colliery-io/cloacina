@@ -18,7 +18,8 @@
 //! bar, a sidebar that is a drawer below 768 px, one `<main>`).
 //!
 //! The top bar holds, left to right: the brand, the tenant switcher, the
-//! breadcrumb of the page, and the health control. The health control shows
+//! breadcrumb of the page, the search control (`search.rs`) and the health
+//! control. The health control shows
 //! the health of the platform from the rows of the Health page, and its menu
 //! holds the issues, the theme, the server and Disconnect. The sidebar holds
 //! the destinations only, in three groups.
@@ -41,6 +42,7 @@ use crate::ops::use_ops_lost;
 use crate::routes::health::{
     HEALTH_PATH, PlatformHealth, provide_server_version, use_component_rows, use_server_version,
 };
+use crate::search::SearchControl;
 
 /// A sidebar link, active on its path (and, unless `end`, on sub-paths).
 #[component]
@@ -69,7 +71,7 @@ fn NavItem(
     }
 }
 
-/// The top bar after the brand: tenant, breadcrumb, health.
+/// The top bar after the brand: tenant, breadcrumb, search, health.
 #[component]
 fn TopBar() -> impl IntoView {
     view! {
@@ -77,8 +79,7 @@ fn TopBar() -> impl IntoView {
             <TenantSwitcher />
             <Breadcrumb />
             <span class="app-topbar__spacer"></span>
-            // The search palette (CLOACINA-T-1544) goes here, before the
-            // health control.
+            <SearchControl />
             <HealthControl />
         </div>
     }

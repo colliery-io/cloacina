@@ -35,6 +35,7 @@ mod markdown;
 mod nav;
 mod ops;
 mod routes;
+mod search;
 mod shell;
 mod util;
 
