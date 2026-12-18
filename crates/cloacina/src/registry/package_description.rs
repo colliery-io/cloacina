@@ -43,6 +43,7 @@ use cloacina_workflow_plugin::{
 
 use crate::Runtime;
 use crate::registry::loader::package_loader::{PackageMetadata, TaskDocs, TaskMetadata};
+#[cfg(feature = "test-support")]
 use crate::task::TaskNamespace;
 
 /// The format version that this build writes into
@@ -199,8 +200,8 @@ pub struct TaskDescription {
 
 impl TaskDescription {
     /// Returns the placement of the task as one value.
-    #[doc(hidden)] // Not API: only tests of other crates use it.
-    pub fn placement(&self) -> cloacina_workflow::TaskPlacement {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn placement(&self) -> cloacina_workflow::TaskPlacement {
         cloacina_workflow::TaskPlacement {
             pool: self.pool.clone(),
             cpu: self.cpu.clone(),
@@ -214,7 +215,7 @@ impl TaskDescription {
 
 /// What only a Python package has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[doc(hidden)] // Not API: only tests of other crates use it.
+#[doc(hidden)] // Not API. Stays `pub`: it is the type of the public field `PackageDescription::python`.
 pub struct PythonDescription {
     /// The module that the describe step imported.
     #[serde(default)]
@@ -292,8 +293,8 @@ fn parse_retry_policy(json: &str) -> RetryPolicy {
 
 /// What the FFI calls of a Rust library returned, as the describe step
 /// collected them.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub struct RustLibraryMetadata {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct RustLibraryMetadata {
     /// `get_task_metadata`.
     pub tasks: PackageTasksMetadata,
     /// The workflow slots of `get_input_interface`.
@@ -314,8 +315,8 @@ pub struct RustLibraryMetadata {
 
 impl PackageDescription {
     /// The document of a Rust package, from the answers of its library.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn from_rust_library(meta: RustLibraryMetadata) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn from_rust_library(meta: RustLibraryMetadata) -> Self {
         let tasks: Vec<TaskDescription> = meta
             .tasks
             .tasks
@@ -386,13 +387,80 @@ impl PackageDescription {
         doc
     }
 
+    /// Adds the data that the compiler parses from the package source and
+    /// that the code does not report. This is the docs of each task. For a
+    /// Python package, it is also the declared params, secrets and surfaces.
+    /// A Rust library reports its own through the input-interface call.
+    pub fn overlay_source_parse(
+        &mut self,
+        task_docs: &std::collections::HashMap<String, TaskDocs>,
+        declared_params: &[cloacina_api_types::InputSlot],
+        declared_surfaces: &[cloacina_api_types::DeclaredSurface],
+    ) {
+        for task in &mut self.tasks {
+            if let Some(docs) = task_docs.get(&task.id) {
+                task.doc_what = docs.what.clone();
+                task.doc_why = docs.why.clone();
+            }
+        }
+        if self.language == "python" {
+            self.declared_params = declared_params.to_vec();
+            self.declared_surfaces = declared_surfaces.to_vec();
+        }
+        self.refresh_declared_secrets();
+    }
+
+    fn refresh_declared_secrets(&mut self) {
+        self.declared_secrets = self
+            .declared_params
+            .iter()
+            .filter(|slot| slot.encrypted)
+            .map(|slot| slot.name.clone())
+            .collect();
+    }
+
+    /// Writes the fields of the `metadata` JSON of the registry row from this
+    /// document into `base`. These are the workflow name, the task list, the
+    /// graph data, the architecture, the symbols, the subscriptions, and the
+    /// declared params and surfaces. The identity fields of `base` (package
+    /// name, version, description, author) do not change.
+    ///
+    /// The compiler read these fields before from the library, which it opened
+    /// in its own process.
+    pub fn merge_into_legacy(&self, base: &mut PackageMetadata) {
+        base.workflow_name = self.workflow_name.clone();
+        base.tasks = self
+            .tasks
+            .iter()
+            .map(|t| TaskMetadata {
+                index: t.index,
+                local_id: t.id.clone(),
+                namespaced_id_template: t.namespaced_id_template.clone(),
+                dependencies: t.dependencies.clone(),
+                description: t.description.clone(),
+                source_location: t.source_location.clone(),
+                doc_what: t.doc_what.clone(),
+                doc_why: t.doc_why.clone(),
+            })
+            .collect();
+        base.graph_data = self.graph_data.clone();
+        base.architecture = self.architecture.clone();
+        base.symbols = vec!["fidius_get_registry".to_string()];
+        base.workflow_triggers = self.workflow_triggers.clone();
+        base.workflow_reactor_subscriptions = self.workflow_reactor_subscriptions.clone();
+        base.declared_params = self.declared_params.clone();
+        base.declared_surfaces = self.declared_surfaces.clone();
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl PackageDescription {
     /// The document of a Python package, read from the `Runtime` its import
     /// registered into.
     ///
     /// `runtime` must hold nothing but this package: the caller imports into
     /// an empty one. `task_namespaces` are the tasks the import registered, in
     /// registration order. `workflow_name` is empty for a graph package.
-    #[doc(hidden)] // Not API: only tests of other crates use it.
     pub fn from_python_runtime(
         runtime: &Runtime,
         package_name: &str,
@@ -519,77 +587,12 @@ impl PackageDescription {
         doc.refresh_declared_secrets();
         doc
     }
-
-    /// Adds the data that the compiler parses from the package source and
-    /// that the code does not report. This is the docs of each task. For a
-    /// Python package, it is also the declared params, secrets and surfaces.
-    /// A Rust library reports its own through the input-interface call.
-    pub fn overlay_source_parse(
-        &mut self,
-        task_docs: &std::collections::HashMap<String, TaskDocs>,
-        declared_params: &[cloacina_api_types::InputSlot],
-        declared_surfaces: &[cloacina_api_types::DeclaredSurface],
-    ) {
-        for task in &mut self.tasks {
-            if let Some(docs) = task_docs.get(&task.id) {
-                task.doc_what = docs.what.clone();
-                task.doc_why = docs.why.clone();
-            }
-        }
-        if self.language == "python" {
-            self.declared_params = declared_params.to_vec();
-            self.declared_surfaces = declared_surfaces.to_vec();
-        }
-        self.refresh_declared_secrets();
-    }
-
-    fn refresh_declared_secrets(&mut self) {
-        self.declared_secrets = self
-            .declared_params
-            .iter()
-            .filter(|slot| slot.encrypted)
-            .map(|slot| slot.name.clone())
-            .collect();
-    }
-
-    /// Writes the fields of the `metadata` JSON of the registry row from this
-    /// document into `base`. These are the workflow name, the task list, the
-    /// graph data, the architecture, the symbols, the subscriptions, and the
-    /// declared params and surfaces. The identity fields of `base` (package
-    /// name, version, description, author) do not change.
-    ///
-    /// The compiler read these fields before from the library, which it opened
-    /// in its own process.
-    pub fn merge_into_legacy(&self, base: &mut PackageMetadata) {
-        base.workflow_name = self.workflow_name.clone();
-        base.tasks = self
-            .tasks
-            .iter()
-            .map(|t| TaskMetadata {
-                index: t.index,
-                local_id: t.id.clone(),
-                namespaced_id_template: t.namespaced_id_template.clone(),
-                dependencies: t.dependencies.clone(),
-                description: t.description.clone(),
-                source_location: t.source_location.clone(),
-                doc_what: t.doc_what.clone(),
-                doc_why: t.doc_why.clone(),
-            })
-            .collect();
-        base.graph_data = self.graph_data.clone();
-        base.architecture = self.architecture.clone();
-        base.symbols = vec!["fidius_get_registry".to_string()];
-        base.workflow_triggers = self.workflow_triggers.clone();
-        base.workflow_reactor_subscriptions = self.workflow_reactor_subscriptions.clone();
-        base.declared_params = self.declared_params.clone();
-        base.declared_surfaces = self.declared_surfaces.clone();
-    }
 }
 
 /// The triggers, reactors and graph a Python import registered, in the wire
 /// types a Rust library reports them in.
-#[doc(hidden)] // Not API: only tests of other crates use it.
-pub struct PythonLoadView {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct PythonLoadView {
     /// Every trigger the import registered.
     pub triggers: Vec<TriggerPackageMetadata>,
     /// Every reactor the import registered.
@@ -608,8 +611,8 @@ pub struct PythonLoadView {
 /// The reconciler calls this after it imports a package into the runtime of
 /// the server. The describe child of the compiler calls it after it imports
 /// the package into an empty runtime. Both use one function, so both read the same.
-#[doc(hidden)] // Not API: only tests of other crates use it.
-pub fn python_load_view(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn python_load_view(
     runtime: &Runtime,
     package_name: &str,
     pre_reactor_names: &std::collections::HashSet<String>,

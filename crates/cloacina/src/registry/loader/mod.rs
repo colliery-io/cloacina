@@ -45,11 +45,17 @@ pub use package_loader::PackageLoader;
 pub use task_registrar::TaskRegistrar;
 
 #[cfg(feature = "constructors-wasm")]
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) use constructor_loader::load_constructor_node_in;
+#[cfg(all(feature = "constructors-wasm", feature = "test-support"))]
 pub use constructor_loader::{
-    ConstructorBinding, ProviderScope, ScopedProviderSearch, TriggerBinding,
-    clear_provider_search_path, current_provider_scope, load_constructor, load_constructor_node,
-    load_constructor_node_in, load_constructor_node_pinned, load_task_constructor,
+    ConstructorBinding, load_constructor, load_task_constructor,
     load_task_constructor_from_package, load_trigger_constructor,
+};
+#[cfg(feature = "constructors-wasm")]
+pub use constructor_loader::{
+    ProviderScope, ScopedProviderSearch, TriggerBinding, clear_provider_search_path,
+    current_provider_scope, load_constructor_node, load_constructor_node_pinned,
     load_trigger_constructor_node_pinned_in, provider_search_path, set_provider_search_path,
     unpack_provider_archive,
 };

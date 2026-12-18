@@ -35,7 +35,8 @@ pub(crate) const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
 
 /// The error for a library of interface `built_for`, when a build that loads
 /// interface `loads` opens it.
-pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn interface_mismatch(built_for: u32, loads: u32) -> String {
     format!(
         "{INTERFACE_MISMATCH}: the library was built for plugin interface {built_for}, \
          this build loads plugin interface {loads}"

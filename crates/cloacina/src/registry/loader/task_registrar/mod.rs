@@ -100,7 +100,8 @@ impl TaskRegistrar {
     ///
     /// * `Ok(Vec<TaskNamespace>)` - The namespaces of the registered tasks
     /// * `Err(LoaderError)` - If the registration fails
-    pub async fn register_package_tasks(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn register_package_tasks(
         &self,
         package_id: &str,
         package_data: &[u8],
@@ -117,7 +118,7 @@ impl TaskRegistrar {
         .await
     }
 
-    /// [`Self::register_package_tasks`] from the library file at `library`
+    /// `register_package_tasks` from the library file at `library`
     /// (CLOACINA-T-1505). The file system copies the file, and this process
     /// does not read its bytes. Thus the load costs the same memory for any
     /// size of library. An agent loads the library in its cache.
@@ -297,7 +298,8 @@ impl TaskRegistrar {
     }
 
     /// Get the list of task namespaces registered for a package.
-    pub fn get_registered_namespaces(&self, package_id: &str) -> Vec<TaskNamespace> {
+    #[cfg(test)]
+    pub(crate) fn get_registered_namespaces(&self, package_id: &str) -> Vec<TaskNamespace> {
         let registered = self.registered_tasks.read();
         registered.get(package_id).cloned().unwrap_or_default()
     }

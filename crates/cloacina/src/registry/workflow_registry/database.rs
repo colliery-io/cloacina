@@ -2631,45 +2631,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(updated > 0)
     }
 
-    /// The stored metadata document of a package row, with the reason of a
-    /// failed describe. `None` when the row does not exist.
-    pub async fn get_package_description(
-        &self,
-        package_id: Uuid,
-    ) -> Result<Option<StoredDescription>, RegistryError> {
-        use crate::database::schema::unified::workflow_packages;
-        use crate::database::universal_types::UniversalUuid;
-
-        let pid = UniversalUuid(package_id);
-        let dal = self.dal();
-        let row: Option<(Option<String>, Option<i32>, Option<String>)> =
-            crate::interact_on_backend!(dal, |conn| {
-                use diesel::prelude::*;
-                workflow_packages::table
-                    .filter(workflow_packages::id.eq(pid))
-                    .select((
-                        workflow_packages::metadata_document,
-                        workflow_packages::metadata_document_version,
-                        workflow_packages::describe_error,
-                    ))
-                    .first(conn)
-                    .optional()
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-        let Some((json, version, describe_error)) = row else {
-            return Ok(None);
-        };
-        let document = match json {
-            Some(json) => Some(serde_json::from_str(&json).map_err(RegistryError::Serialization)?),
-            None => None,
-        };
-        Ok(Some(StoredDescription {
-            document,
-            version: version.map(|v| v as u32),
-            describe_error,
-        }))
-    }
-
     /// The `build_status` of one row, superseded or not. `None` when no row
     /// has this ID. A compiler run with `--build-id` reads it before it
     /// builds (CLOACINA-T-1408).
@@ -2804,6 +2765,48 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// `ORDER BY … DESC LIMIT 1` is the simplest portable replacement.
     pub async fn build_queue_stats(&self) -> Result<BuildQueueStats, RegistryError> {
         build_queue_stats(&self.database).await
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
+    /// The stored metadata document of a package row, with the reason of a
+    /// failed describe. `None` when the row does not exist.
+    pub async fn get_package_description(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<StoredDescription>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalUuid;
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        let row: Option<(Option<String>, Option<i32>, Option<String>)> =
+            crate::interact_on_backend!(dal, |conn| {
+                use diesel::prelude::*;
+                workflow_packages::table
+                    .filter(workflow_packages::id.eq(pid))
+                    .select((
+                        workflow_packages::metadata_document,
+                        workflow_packages::metadata_document_version,
+                        workflow_packages::describe_error,
+                    ))
+                    .first(conn)
+                    .optional()
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let Some((json, version, describe_error)) = row else {
+            return Ok(None);
+        };
+        let document = match json {
+            Some(json) => Some(serde_json::from_str(&json).map_err(RegistryError::Serialization)?),
+            None => None,
+        };
+        Ok(Some(StoredDescription {
+            document,
+            version: version.map(|v| v as u32),
+            describe_error,
+        }))
     }
 }
 
