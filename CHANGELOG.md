@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Each trigger has its own URL** (CLOACINA-T-1570). The read, pause and
+  resume routes of a trigger (`GET /v1/tenants/{tenant_id}/triggers/{name}`,
+  `POST .../pause`, `POST .../resume`) also take the schedule `id` of a row
+  of the trigger list. A name still works, and names the newest schedule
+  that has it. Two cron schedules of one workflow (the schedule of the
+  package and a named instance) share the workflow name, so a link by name
+  could open the wrong one. The web UI opens a trigger at
+  `/triggers/{id}`, from the trigger list, Overview and Started by on an
+  execution. An older `/triggers/{name}` URL opens the one trigger with that
+  name, or lists the triggers that share it.
 - **An execution names the trigger that started it** (CLOACINA-T-1568).
   `GET /v1/tenants/{tenant_id}/executions/{exec_id}` has two new fields.
   `trigger` is the schedule that started the execution (`id`,

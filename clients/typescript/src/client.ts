@@ -631,6 +631,10 @@ export class CloacinaClient {
     );
   }
 
+  /**
+   * One schedule and its recent executions. `name` is a schedule id, which no
+   * other schedule shares, or a trigger name or workflow name.
+   */
   async getTrigger(
     name: string,
     tenant?: string,

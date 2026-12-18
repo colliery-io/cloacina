@@ -36,7 +36,7 @@ use cloacina_api_types::TriggerScheduleSummary;
 use crate::auth::{client_for, use_auth};
 use crate::components::{DocsLink, TriggerFireModal, docs_page};
 use crate::data::poll_resource;
-use crate::nav::{WorkflowLink, trigger_href, use_workflow_packages};
+use crate::nav::{WorkflowLink, trigger_href, trigger_label, use_workflow_packages};
 use crate::util::ago;
 
 fn fmt_poll_interval(ms: i64) -> String {
@@ -190,10 +190,12 @@ pub fn Triggers() -> impl IntoView {
     // One shared row renderer; `poll_mode` switches the schedule/next/last
     // cells to the poll-derived values.
     let row = move |t: TriggerScheduleSummary, poll_mode: bool| {
-        let detail_name = t
-            .trigger_name
-            .clone()
-            .unwrap_or_else(|| t.workflow_name.clone());
+        // Two cron schedules of one workflow differ by their expression.
+        let label = trigger_label(
+            t.trigger_name.as_deref(),
+            t.cron_expression.as_deref(),
+            &t.workflow_name,
+        );
         let schedule_text = if poll_mode {
             t.poll_interval_ms
                 .map(|ms| format!("every {}", fmt_poll_interval(ms)))
@@ -233,8 +235,8 @@ pub fn Triggers() -> impl IntoView {
                     // workflow.
                     <a
                         class="app-rowlink"
-                        href=trigger_href(&detail_name)
-                        aria-label=format!("Open trigger {detail_name}")
+                        href=trigger_href(&t.id)
+                        aria-label=format!("Open trigger {label}")
                     ></a>
                     <span class="app-block app-ellipsis">
                         <WorkflowLink

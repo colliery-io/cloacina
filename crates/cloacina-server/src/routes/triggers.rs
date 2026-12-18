@@ -32,7 +32,9 @@ use cloacina_api_types::{
 };
 
 use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::database::universal_types::UniversalUuid;
 use cloacina::executor::WorkflowExecutor;
+use cloacina::models::schedule::Schedule;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
 use crate::AppState;
@@ -44,6 +46,30 @@ use crate::routes::json_body::ApiJson;
 
 const DEFAULT_TRIGGERS_LIMIT: i64 = 100;
 const MAX_TRIGGERS_LIMIT: i64 = 1000;
+
+/// The schedule that the path segment `key` of a trigger route names
+/// (CLOACINA-T-1570). A schedule id names one cron or trigger schedule. Any
+/// other key is a trigger name or a workflow name, and names the newest
+/// schedule that has it. Two cron schedules of one workflow share the
+/// workflow name, so only the id tells them apart.
+async fn find_schedule(
+    dal: &cloacina::dal::DAL,
+    key: &str,
+) -> Result<Option<Schedule>, cloacina::error::ValidationError> {
+    if let Ok(id) = uuid::Uuid::parse_str(key)
+        && let Ok(schedule) = dal.schedule().get_by_id(UniversalUuid(id)).await
+        && schedule.schedule_type != "backfill"
+    {
+        return Ok(Some(schedule));
+    }
+    let schedules = dal
+        .schedule()
+        .list(None, false, MAX_TRIGGERS_LIMIT, 0)
+        .await?;
+    Ok(schedules
+        .into_iter()
+        .find(|s| s.trigger_name.as_deref() == Some(key) || s.workflow_name == key))
+}
 
 /// GET /tenants/:tenant_id/triggers: lists all schedules (cron and trigger).
 ///
@@ -142,7 +168,8 @@ pub async fn list_triggers(
 }
 
 /// GET /tenants/:tenant_id/triggers/:name: the details of a trigger, and its
-/// recent executions.
+/// recent executions. `name` is a schedule id, a trigger name or a workflow
+/// name (see `find_schedule`).
 ///
 /// CLOACINA-T-0579: the route uses the tenant's `Database`. A request for tenant
 /// B with a trigger id of tenant A gets 404, because the row is not in the
@@ -152,11 +179,11 @@ pub async fn list_triggers(
     get,
     path = "/v1/tenants/{tenant_id}/triggers/{name}",
     summary = "Read a schedule",
-    description = "The schedule and its recent executions.",
+    description = "The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
-        ("name" = String, Path, description = "Trigger or workflow name"),
+        ("name" = String, Path, description = "Schedule id, trigger name or workflow name"),
     ),
     responses(
         (status = 200, description = "Trigger detail + recent executions", body = TriggerDetailResponse),
@@ -188,15 +215,10 @@ pub async fn get_trigger(
     };
     let dal = cloacina::dal::DAL::new(tenant_db);
 
-    // Find schedule by workflow name or trigger name
-    let schedules = match dal.schedule().list(None, false, 100, 0).await {
-        Ok(s) => s,
+    let found = match find_schedule(&dal, &name).await {
+        Ok(found) => found,
         Err(e) => return ApiError::internal_logged("get trigger failed", &e).into_response(),
     };
-
-    let found = schedules
-        .into_iter()
-        .find(|s| s.trigger_name.as_deref() == Some(&name) || s.workflow_name == name);
 
     match found {
         Some(schedule) => {
@@ -243,10 +265,10 @@ pub async fn get_trigger(
 /// POST /tenants/:tenant_id/triggers/:name/pause: pauses a schedule
 /// (CLOACINA-T-0749).
 ///
-/// Finds the schedule by trigger name or workflow name (as `get_trigger`
-/// does), and marks it paused. The scheduler then stops firing it. This works
-/// for `trigger` and `cron` schedules. Executions in flight continue; this
-/// stops only new executions.
+/// Finds the schedule by schedule id, trigger name or workflow name (as
+/// `get_trigger` does), and marks it paused. The scheduler then stops firing
+/// it. This works for `trigger` and `cron` schedules. Executions in flight
+/// continue; this stops only new executions.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/pause",
@@ -255,7 +277,7 @@ pub async fn get_trigger(
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
-        ("name" = String, Path, description = "Trigger or workflow name"),
+        ("name" = String, Path, description = "Schedule id, trigger name or workflow name"),
     ),
     responses(
         (status = 200, description = "Schedule paused", body = TriggerPauseResponse),
@@ -285,7 +307,7 @@ pub async fn pause_trigger(
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
-        ("name" = String, Path, description = "Trigger or workflow name"),
+        ("name" = String, Path, description = "Schedule id, trigger name or workflow name"),
     ),
     responses(
         (status = 200, description = "Schedule resumed", body = TriggerPauseResponse),
@@ -328,20 +350,12 @@ async fn set_trigger_paused(
     };
     let dal = cloacina::dal::DAL::new(tenant_db);
 
-    // Resolve schedule by trigger name or workflow name (mirrors get_trigger).
-    let schedules = match dal.schedule().list(None, false, 1000, 0).await {
-        Ok(s) => s,
+    let schedule = match find_schedule(&dal, &name).await {
+        Ok(Some(s)) => s,
         Err(e) => {
             return ApiError::internal_logged("set trigger paused failed", &e).into_response();
         }
-    };
-    let found = schedules
-        .into_iter()
-        .find(|s| s.trigger_name.as_deref() == Some(&name) || s.workflow_name == name);
-
-    let schedule = match found {
-        Some(s) => s,
-        None => {
+        Ok(None) => {
             return ApiError::not_found(
                 "trigger_not_found",
                 format!("trigger '{}' not found", name),

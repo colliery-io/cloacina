@@ -52,7 +52,7 @@ use cloacina_api_types::{
 use crate::auth::{client_for, use_auth};
 use crate::components::{DocPanel, task_doc};
 use crate::data::{once_resource, poll_resource};
-use crate::nav::{trigger_href, workflow_href};
+use crate::nav::{trigger_href, trigger_label, workflow_href};
 use crate::util::{clock_time, format_duration};
 
 fn is_terminal(status: &str) -> bool {
@@ -93,20 +93,15 @@ fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
             href: None,
         };
     }
-    let label = match (&trigger.trigger_name, &trigger.cron_expression) {
-        (Some(name), _) => name.clone(),
-        (None, Some(cron)) => format!("cron {cron}"),
-        (None, None) => trigger.workflow_name.clone(),
-    };
-    // The trigger page has the trigger name in its URL, or the workflow name
-    // for a schedule with no trigger name.
-    let name = trigger
-        .trigger_name
-        .as_deref()
-        .unwrap_or(&trigger.workflow_name);
+    // The trigger page has the schedule id in its URL, so two cron schedules
+    // of one workflow open each its own page (CLOACINA-T-1570).
     StartedBy::Trigger {
-        label,
-        href: Some(trigger_href(name)),
+        label: trigger_label(
+            trigger.trigger_name.as_deref(),
+            trigger.cron_expression.as_deref(),
+            &trigger.workflow_name,
+        ),
+        href: Some(trigger_href(&trigger.id)),
     }
 }
 
@@ -953,7 +948,7 @@ mod tests {
             started_by(&named),
             StartedBy::Trigger {
                 label: "on file".into(),
-                href: Some("/triggers/on%20file".into()),
+                href: Some("/triggers/s1".into()),
             }
         );
 
@@ -964,7 +959,7 @@ mod tests {
             started_by(&cron),
             StartedBy::Trigger {
                 label: "cron 0 * * * *".into(),
-                href: Some("/triggers/load".into()),
+                href: Some("/triggers/s1".into()),
             }
         );
     }

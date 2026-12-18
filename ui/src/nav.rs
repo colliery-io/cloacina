@@ -37,10 +37,35 @@ pub fn execution_href(id: &str) -> String {
     format!("/executions/{}", urlencoding::encode(id))
 }
 
-/// The trigger page. `name` is the trigger name, or the workflow name for a
-/// cron schedule.
-pub fn trigger_href(name: &str) -> String {
-    format!("/triggers/{}", urlencoding::encode(name))
+/// The trigger page of the schedule with this id (CLOACINA-T-1570). No other
+/// cron schedule or trigger shares it. A URL with a trigger name or a workflow
+/// name still opens the page.
+pub fn trigger_href(id: &str) -> String {
+    format!("/triggers/{}", urlencoding::encode(id))
+}
+
+/// True when `key`, the segment of a trigger URL, is a schedule id (a UUID in
+/// its hyphenated form), not a trigger name or a workflow name.
+pub fn is_schedule_id(key: &str) -> bool {
+    key.len() == 36
+        && key.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// What a page calls a schedule: its trigger name, else "cron" and its
+/// expression, else its workflow name.
+pub fn trigger_label(
+    trigger_name: Option<&str>,
+    cron_expression: Option<&str>,
+    workflow_name: &str,
+) -> String {
+    match (trigger_name, cron_expression) {
+        (Some(name), _) => name.to_string(),
+        (None, Some(cron)) => format!("cron {cron}"),
+        (None, None) => workflow_name.to_string(),
+    }
 }
 
 /// The graph page.
@@ -158,6 +183,9 @@ pub fn page_title(path: &str) -> String {
         (None, _) => "Overview".to_string(),
         (Some("workflows"), Some(name)) if name == "upload" => "Upload workflow".to_string(),
         (Some("executions"), Some(id)) => format!("Execution {}", short_id(&id)),
+        (Some("triggers"), Some(id)) if is_schedule_id(&id) => {
+            format!("Trigger {}", short_id(&id))
+        }
         (Some("workflows" | "triggers" | "graphs"), Some(name)) => name,
         // A page of the Platform group has the name of its own segment:
         // /platform/health is "Health".
@@ -194,8 +222,31 @@ mod tests {
         assert_eq!(workflow_href("demo-slow-rust"), "/workflows/demo-slow-rust");
         assert_eq!(workflow_href("a b/c"), "/workflows/a%20b%2Fc");
         assert_eq!(execution_href("1f0e"), "/executions/1f0e");
-        assert_eq!(trigger_href("nightly load"), "/triggers/nightly%20load");
+        assert_eq!(
+            trigger_href("0a1b2c3d-4e5f-6789-abcd-ef0123456789"),
+            "/triggers/0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+        );
         assert_eq!(graph_href("market pipeline"), "/graphs/market%20pipeline");
+    }
+
+    #[test]
+    fn a_schedule_id_is_a_uuid() {
+        assert!(is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef0123456789"));
+        assert!(is_schedule_id("0A1B2C3D-4E5F-6789-ABCD-EF0123456789"));
+        assert!(!is_schedule_id("nightly load"));
+        assert!(!is_schedule_id("0a1b2c3d4e5f6789abcdef0123456789"));
+        assert!(!is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef012345678g"));
+        assert!(!is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef01234567890"));
+    }
+
+    #[test]
+    fn a_trigger_label_names_the_trigger_the_cron_or_the_workflow() {
+        assert_eq!(trigger_label(Some("on_file"), None, "wf"), "on_file");
+        assert_eq!(
+            trigger_label(None, Some("0 2 * * *"), "wf"),
+            "cron 0 2 * * *"
+        );
+        assert_eq!(trigger_label(None, None, "wf"), "wf");
     }
 
     const TABS: UrlTabs = &[("live", "Live"), ("history", "History"), ("docs", "Docs")];
@@ -255,6 +306,10 @@ mod tests {
         assert_eq!(
             page_title("/triggers/nightly%20load"),
             "nightly load | Cloacina"
+        );
+        assert_eq!(
+            page_title("/triggers/0a1b2c3d-4e5f-6789-abcd-ef0123456789"),
+            "Trigger 0a1b2c3d | Cloacina"
         );
         assert_eq!(page_title("/graphs/docs_graph"), "docs_graph | Cloacina");
         assert_eq!(page_title("/platform/health"), "Health | Cloacina");
