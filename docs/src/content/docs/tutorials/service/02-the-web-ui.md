@@ -69,6 +69,8 @@ The top bar is on every page. From left to right, it has these parts:
   Its menu lists each issue with a link to **Health**.
   The menu also has the theme (light, dark, hyper or system), the server URL, the server version and **Disconnect**.
 
+<img src="../../../images/web-ui/11-health-menu.png" alt="The top bar with the tenant public, the breadcrumb Overview, the search control and the health control with 1 issue. The open health menu lists the issue, Open Health, the theme, the server URL and version, and Disconnect." />
+
 The sidebar has three groups: **Overview** and **Executions**; **Orchestration**, with Workflows, Triggers and Graphs; and **Platform**, with Health and Access.
 Below a width of 768 pixels, the sidebar opens from the menu button, and the breadcrumb is on a second row of the top bar.
 
@@ -96,6 +98,8 @@ Cmd-Enter (Ctrl-Enter) or a Cmd-click opens it in a new tab.
 Esc closes the search.
 When nothing matches, the search says what to try.
 
+<img src="../../../images/web-ui/10-search-palette.png" alt="The search with demo_slow typed. The Workflows group shows demo-slow-rust / demo_slow_workflow. The Executions group shows All executions of demo_slow_workflow and the executions of that workflow." />
+
 **Overview** opens with **Needs attention**. The list shows these items:
 
 - The executions that failed in the last 24 hours, each with its failed task and the error of that task.
@@ -114,21 +118,21 @@ Below the list, **Running now** shows the executions that run, and **Recently fi
 Each of the two has a link that opens **Executions** with a status filter.
 **Platform** shows the component rows of the **Health** page, with the same states. Each row is a link to that page.
 
-<img src="../../../images/web-ui/01-overview.png" alt="Overview dashboard" />
+<img src="../../../images/web-ui/01-overview.png" alt="Overview with Needs attention (failed executions and a degraded component), Running now, Recently finished and the Platform rows." />
 
 **Workflows** shows the package catalog, with a strip of recent executions for each package. A row and the page of a workflow name the package and the workflow as `package / workflow`. **Upload package** registers a new `.cloacina` archive.
 
 An empty list says how to get its first item. It names the upload page, a `cloacinactl` command or a page of the docs.
 
-<img src="../../../images/web-ui/02-workflows.png" alt="Workflows list" />
+<img src="../../../images/web-ui/02-workflows.png" alt="Workflows: each package and workflow with its version, task count, a strip of recent executions, and the pause and run buttons." />
 
 The page of a workflow has three tabs: its current execution, an operational history of its recent executions, and the docs of the workflow. The URL keeps the selected tab.
 
-<img src="../../../images/web-ui/03-workflow-detail.png" alt="Workflow detail — operational view" />
+<img src="../../../images/web-ui/03-workflow-detail.png" alt="The page of demo-cron-rust / demo_cron_workflow on the Operational history tab, with the Workflows pane on the left." />
 
 **Executions** lists all executions, newest first. The URL keeps the status filter and the workflow filter.
 
-<img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
+<img src="../../../images/web-ui/04-executions.png" alt="Executions: the status filters, the filter field, and the executions, newest first, with status, duration and start time." />
 
 The page of an execution, a workflow, a trigger or a graph has the list of its section in a pane on the left.
 The pane shows a mark on the open item. A click on another row opens that item, and the pane keeps its scroll position.
@@ -147,26 +151,28 @@ The page of an execution shows the task graph in status colors, the task table, 
 
 The page links to the workflow. **Started by** says `manual` for an execution that an operator started. For an execution that a trigger or a cron schedule started, it links that trigger. It shows a dash when the server names neither.
 
-<img src="../../../images/web-ui/05-execution-detail.png" alt="Execution detail — status-colored DAG, tasks, timeline, event log" />
+<img src="../../../images/web-ui/05-execution-detail.png" alt="A completed execution of demo_slow_workflow: the task graph in status colors, the task table with one skipped task, and the timeline. The Executions pane on the left marks this execution." />
 
 **Triggers** shows the cron schedules and the polling triggers. **Fire** (⚡) sends an event to the trigger and its subscribers. **Run** (▶) runs the workflow now.
 
-<img src="../../../images/web-ui/06-triggers.png" alt="Triggers" />
+<img src="../../../images/web-ui/06-triggers.png" alt="Triggers: the cron schedules and the polling triggers, each with its state, next and last fire, and the Fire and Run buttons." />
 
 **Graphs** shows the computation graphs, reactors and accumulators, with their fire rates. With no graphs, the page shows one line that links to the upload page and to the guide for a graph package.
 
-<img src="../../../images/web-ui/07-graphs.png" alt="Graphs list" />
+<img src="../../../images/web-ui/07-graphs.png" alt="Graphs: the totals, the five demo graphs with their accumulators, and the reactors." />
 
 The page of a graph shows its topology, its accumulators and its recent fires. Its **Docs** tab shows the docs of the graph.
 
-<img src="../../../images/web-ui/08-graph-detail.png" alt="Graph detail — operational view" />
+<img src="../../../images/web-ui/08-graph-detail.png" alt="The page of the graph market_pipeline: the topology and the accumulators with their inject buttons. The Graphs pane on the left marks market_pipeline." />
 
 **Force-fire** fires the reactor. In each accumulator row, **inject** opens a typed form from the boundary schema of the source.
 
-<img src="../../../images/web-ui/09-inject-modal.png" alt="Typed inject form for an accumulator" />
+<img src="../../../images/web-ui/09-inject-modal.png" alt="The inject form of the accumulator pricing, with one field for its object." />
 
 **Health** has two tabs. **Components** shows one row for each component, with its state.
 The rows are the server and its version, the database and the graphs, the compiler, the reconciler and the executor.
+
+<img src="../../../images/web-ui/12-health.png" alt="Health on the Components tab: the rows Server, Database and graphs, Compiler, Reconciler and Executor, each with its state and detail." />
 
 When the tenant has no agents, the executor row and the **Agents** tab say what that means on this server.
 On a server that runs tasks in its own process (`--single-trust` with the in-process executor), the row is neutral and names the in-process executor.
