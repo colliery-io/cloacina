@@ -63,6 +63,7 @@ mod reactor_subscriptions;
 mod triggers;
 
 pub(crate) use cron::stamp_cron_fire_keys;
+#[cfg(feature = "test-support")]
 pub use reactor_subscriptions::MAX_CONSECUTIVE_PREDICATE_ERRORS;
 
 use crate::dal::DAL;

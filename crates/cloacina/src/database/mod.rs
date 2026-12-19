@@ -195,7 +195,7 @@ pub const MIGRATIONS: EmbeddedMigrations = SQLITE_MIGRATIONS;
     all(feature = "postgres", not(feature = "sqlite")),
     all(feature = "sqlite", not(feature = "postgres"))
 ))]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[cfg(feature = "test-support")]
 pub fn run_migrations(conn: &mut DbConnection) -> Result<()> {
     // PostgreSQL: under the migration lock (CLOACINA-T-1042).
     #[cfg(feature = "postgres")]
@@ -224,7 +224,7 @@ pub fn run_migrations(conn: &mut DbConnection) -> Result<()> {
 ///
 /// When a migration fails, or when the release guard refuses the schema.
 #[cfg(feature = "postgres")]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[cfg(feature = "test-support")]
 pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()> {
     // Under the migration lock, so two processes that start together do not
     // race (CLOACINA-T-1042). See [`migration_lock`].
@@ -251,7 +251,7 @@ pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()
 ///
 /// When a migration fails, or when the release guard refuses the schema.
 #[cfg(feature = "sqlite")]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[cfg(feature = "test-support")]
 pub fn run_migrations_sqlite(conn: &mut diesel::sqlite::SqliteConnection) -> Result<()> {
     // With the release guard (CLOACINA-T-1087).
     schema_release::run_pending_sqlite_migrations_guarded(conn)

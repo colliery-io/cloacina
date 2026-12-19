@@ -34,10 +34,11 @@ pub use key_encryption::{
     encrypt_bytes_bound, encrypt_private_key,
 };
 pub(crate) use signing::compute_package_hash;
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) use signing::sign_package;
 pub use signing::{
     GeneratedKeypair, SigningError, compute_key_fingerprint, decode_private_key_pem,
-    encode_private_key_pem, generate_signing_keypair, public_key_of, sign_package,
-    verify_signature,
+    encode_private_key_pem, generate_signing_keypair, public_key_of, verify_signature,
 };
 
 /// Values that builds before the crypto crate upgrade (CLOACINA-T-0963) wrote.

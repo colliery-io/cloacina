@@ -85,8 +85,8 @@ impl AccumulatorHealth {
 }
 
 /// Makes the channel on which an accumulator reports its health.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn health_channel() -> (
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn health_channel() -> (
     watch::Sender<AccumulatorHealth>,
     watch::Receiver<AccumulatorHealth>,
 ) {
@@ -434,25 +434,6 @@ impl BoundarySender {
         self
     }
 
-    /// Makes a sender with a given first sequence number, to recover after a
-    /// restart.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn with_sequence(
-        sender: mpsc::Sender<(SourceName, Vec<u8>)>,
-        source_name: SourceName,
-        start_sequence: u64,
-    ) -> Self {
-        Self {
-            inner: sender,
-            source_name,
-            sequence: Arc::new(AtomicU64::new(start_sequence)),
-            last_event_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
-            buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
-            buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
-            value_max_bytes: 0,
-        }
-    }
-
     /// Serializes a boundary and sends it to the reactor. After a successful
     /// send, it adds one to the sequence counter, as one atomic operation. It
     /// counts a boundary over the value limit, and does not send it
@@ -483,8 +464,8 @@ impl BoundarySender {
     }
 
     /// The current sequence number: the number of the last send.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn sequence_number(&self) -> u64 {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn sequence_number(&self) -> u64 {
         self.sequence.load(Ordering::SeqCst)
     }
 
@@ -511,6 +492,27 @@ impl BoundarySender {
             last_event_ms: self.last_event_ms.clone(),
             buffer_depth: self.buffer_depth.clone(),
             buffer_capacity: self.buffer_capacity.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl BoundarySender {
+    /// Makes a sender with a given first sequence number, to recover after a
+    /// restart.
+    pub fn with_sequence(
+        sender: mpsc::Sender<(SourceName, Vec<u8>)>,
+        source_name: SourceName,
+        start_sequence: u64,
+    ) -> Self {
+        Self {
+            inner: sender,
+            source_name,
+            sequence: Arc::new(AtomicU64::new(start_sequence)),
+            last_event_ms: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            buffer_depth: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            buffer_capacity: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
+            value_max_bytes: 0,
         }
     }
 }
@@ -1275,11 +1277,12 @@ fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
 ///
 /// At start, it loads the buffer from the store and sends the current list to
 /// the reactor.
-#[doc(hidden)]
-// Not API: only the integration tests use it.
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
 // Cognitive complexity 111 (limit 25): CLOACINA-T-1548 splits this function.
 #[allow(clippy::cognitive_complexity)]
-pub async fn state_accumulator_runtime<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
+pub(crate) async fn state_accumulator_runtime<
+    T: Serialize + DeserializeOwned + Send + Clone + 'static,
+>(
     mut acc: StateAccumulator<T>,
     ctx: AccumulatorContext,
     socket_rx: mpsc::Receiver<Vec<u8>>,

@@ -66,6 +66,12 @@ constructors-wasm = [
 # The flag reference of a clap command, as JSON (`flag_reference`): the hidden
 # `emit-flags` command of the four binaries. Off by default.
 flag-reference = ["dep:clap"]
+# Not part of the public API, and not covered by semver. It is for the
+# tests of this workspace only: the self dev-dependency below turns it on for
+# the tests of this crate, and cloacina-compiler and cloacina-python turn it
+# on in their dev-dependencies. It makes public the items that only tests
+# call (CLOACINA-T-1435).
+test-support = ["dep:visibility"]
 
 [dependencies]
 # Workspace dependencies
@@ -159,6 +165,9 @@ cel-parser = "0.10"
 # CLOACINA-T-1370: read the plugin interface version from the descriptor of
 # a library that fidius refuses for its ABI. Already in the lock graph.
 libloading = "0.9"
+# Only with `test-support`: makes an item `pub` that is `pub(crate)` in a
+# normal build (CLOACINA-T-1435).
+visibility = { version = "0.1", optional = true }
 
 # CLOACINA-T-1054: `packaging::build_child` kills a timed-out build child's
 # process group and, on Linux, sets its rlimits before exec.
@@ -166,6 +175,9 @@ libloading = "0.9"
 libc = "0.2"
 
 [dev-dependencies]
+# The tests of this crate use the items of `test-support` (CLOACINA-T-1435).
+# No version: `cargo publish` drops this entry.
+cloacina = { path = ".", default-features = false, features = ["test-support"] }
 tempfile = "3.2"
 # CLOACINA-T-0827: signed-provider e2e test signs/verifies with the same Ed25519
 # scheme fidius uses, and repacks a tampered dir to prove the loader fails closed.

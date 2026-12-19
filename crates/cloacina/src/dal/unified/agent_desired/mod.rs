@@ -45,6 +45,9 @@ struct AgentDesiredRow {
     /// that only the manual `set_desired` wrote the row. `set_desired_autoscaled`
     /// stamps it with SQL `now()`. The control loop reads it to gate the
     /// cooldown across replicas (CLOACINA-A-0008 refinement).
+    // Queryable maps each column of the row; only the `test-support` method
+    // `list_all_with_last` reads this field.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub last_autoscaled_at: Option<chrono::NaiveDateTime>,
 }
 
@@ -97,40 +100,6 @@ impl<'a> AgentDesiredDAL<'a> {
         Ok(rows
             .into_iter()
             .map(|r| (r.tenant_id, r.desired_count.max(0) as u32))
-            .collect())
-    }
-
-    /// Like [`list_all`](Self::list_all), but also returns each tenant's
-    /// `last_autoscaled_at` (the wall-clock of its last autoscaler scale action,
-    /// `None` if the autoscaler never acted). The back-pressure control loop
-    /// (CLOACINA-T-0811) uses this to gate the cooldown across replicas. The leader can
-    /// change at each tick, so a later leader can skip a cooldown in memory.
-    /// The timestamp in the database holds for each leader (CLOACINA-A-0008).
-    #[cfg(feature = "postgres")]
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn list_all_with_last(
-        &self,
-    ) -> Result<Vec<(String, u32, Option<chrono::NaiveDateTime>)>, ValidationError> {
-        use crate::database::schema::postgres::agent_desired_counts as t;
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let rows: Vec<AgentDesiredRow> = conn
-            .interact(move |conn| t::table.load(conn))
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    r.tenant_id,
-                    r.desired_count.max(0) as u32,
-                    r.last_autoscaled_at,
-                )
-            })
             .collect())
     }
 
@@ -212,5 +181,41 @@ impl<'a> AgentDesiredDAL<'a> {
         .await
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
         Ok(())
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<'a> AgentDesiredDAL<'a> {
+    /// Like [`list_all`](Self::list_all), but also returns each tenant's
+    /// `last_autoscaled_at` (the wall-clock of its last autoscaler scale action,
+    /// `None` if the autoscaler never acted). The back-pressure control loop
+    /// (CLOACINA-T-0811) uses this to gate the cooldown across replicas. The leader can
+    /// change at each tick, so a later leader can skip a cooldown in memory.
+    /// The timestamp in the database holds for each leader (CLOACINA-A-0008).
+    #[cfg(feature = "postgres")]
+    pub async fn list_all_with_last(
+        &self,
+    ) -> Result<Vec<(String, u32, Option<chrono::NaiveDateTime>)>, ValidationError> {
+        use crate::database::schema::postgres::agent_desired_counts as t;
+        let conn = self
+            .dal
+            .database
+            .get_postgres_connection()
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
+        let rows: Vec<AgentDesiredRow> = conn
+            .interact(move |conn| t::table.load(conn))
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.tenant_id,
+                    r.desired_count.max(0) as u32,
+                    r.last_autoscaled_at,
+                )
+            })
+            .collect())
     }
 }

@@ -235,6 +235,7 @@ pub(crate) fn source_of_metadata_json(json: &str) -> Option<cloacina_api_types::
 }
 
 /// The metadata of one task.
+#[doc(hidden)] // Not API. Stays `pub`: it is the type of the public field `PackageMetadata::tasks`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMetadata {
     /// Task index in the package.
@@ -408,15 +409,6 @@ impl PackageLoader {
         })
     }
 
-    /// Set the plugin interface version that the loader opens. The default is
-    /// the [`crate::fleet::PLUGIN_INTERFACE_VERSION`] of this build. A loader
-    /// with another version refuses every library of this build, as this build
-    /// refuses a library of another version. Tests use it (CLOACINA-T-1209).
-    pub fn loading_plugin_interface(mut self, version: u32) -> Self {
-        self.plugin_interface = version;
-        self
-    }
-
     /// The first plugin of an open library. The function refuses it when its
     /// interface version is not the one that this loader opens
     /// (CLOACINA-T-1085, CLOACINA-T-1209). So no call goes into a library of
@@ -492,7 +484,8 @@ impl PackageLoader {
     ///
     /// * `Ok(PackageMetadata)` - The metadata of the package
     /// * `Err(LoaderError)` - If the read fails
-    pub async fn extract_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<PackageMetadata, LoaderError> {
@@ -682,7 +675,8 @@ impl PackageLoader {
     /// The function calls `get_graph_metadata()` (method index 2) on the fidius
     /// plugin. It returns `None` when the package has no graph
     /// (`graph_metadata_of`), for example a package of workflows only.
-    pub async fn extract_graph_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_graph_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<Option<cloacina_workflow_plugin::GraphPackageMetadata>, LoaderError> {
@@ -735,7 +729,8 @@ impl PackageLoader {
     /// older than trait v2, and a per-macro `_ffi` block that emits the empty
     /// stub. Real reactor entries come from packages that build against the
     /// unified `cloacina::package!()` shell.
-    pub async fn extract_reactor_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_reactor_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::ReactorPackageMetadata>, LoaderError> {
@@ -782,7 +777,8 @@ impl PackageLoader {
     /// [`cloacina_workflow_plugin::ConstructorPackageMetadata`] with
     /// `load_constructor_node`, which applies the capability grants of the
     /// tenant. Then it puts the node into the rebuilt workflow DAG.
-    pub async fn extract_constructor_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_constructor_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, LoaderError> {
@@ -790,7 +786,7 @@ impl PackageLoader {
             .await
     }
 
-    /// [`Self::extract_constructor_metadata`] of the library file at
+    /// `extract_constructor_metadata` of the library file at
     /// `library`, with no copy of its bytes in memory (CLOACINA-T-1505).
     pub async fn extract_constructor_metadata_from_file(
         &self,
@@ -840,7 +836,8 @@ impl PackageLoader {
     /// The function calls `get_trigger_metadata()` (method index 5) on the
     /// fidius plugin. The reconciler reads the `cron_expression` field of each
     /// entry, and sends a cron trigger and a custom trigger on different paths.
-    pub async fn extract_trigger_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_trigger_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::TriggerPackageMetadata>, LoaderError> {
@@ -888,7 +885,8 @@ impl PackageLoader {
     /// reconciler puts each into the runtime with a host-side adapter. The
     /// adapter sends `graph_fn` through `invoke_triggerless_graph` (FFI method
     /// index 8). A plugin that does not implement the call gives an empty list.
-    pub async fn extract_triggerless_graph_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn extract_triggerless_graph_metadata(
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::TriggerlessGraphMetadataEntry>, LoaderError> {
@@ -955,7 +953,7 @@ impl PackageLoader {
     ///
     /// A method that the library does not implement gives an empty list, as in
     /// the load path. A graph call that answers "no graph" means no graph, as in
-    /// [`Self::extract_graph_metadata`]. Any other failed call is an error.
+    /// `extract_graph_metadata`. Any other failed call is an error.
     ///
     /// The function never closes the library: the caller is a process that ends
     /// after the read.
@@ -1081,7 +1079,8 @@ impl PackageLoader {
     /// When the library loads, fidius has checked the plugin registry, and the
     /// function returns `["fidius_get_registry"]`. When the load fails, it
     /// returns the error. The function never closes the library.
-    pub async fn validate_package_symbols(
+    #[cfg(test)]
+    pub(crate) async fn validate_package_symbols(
         &self,
         package_data: &[u8],
     ) -> Result<Vec<String>, LoaderError> {
@@ -1110,6 +1109,18 @@ impl PackageLoader {
 
         // Return the fidius registry symbol
         Ok(vec!["fidius_get_registry".to_string()])
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl PackageLoader {
+    /// Set the plugin interface version that the loader opens. The default is
+    /// the [`crate::fleet::PLUGIN_INTERFACE_VERSION`] of this build. A loader
+    /// with another version refuses every library of this build, as this build
+    /// refuses a library of another version. Tests use it (CLOACINA-T-1209).
+    pub fn loading_plugin_interface(mut self, version: u32) -> Self {
+        self.plugin_interface = version;
+        self
     }
 }
 

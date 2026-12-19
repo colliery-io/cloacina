@@ -91,7 +91,7 @@ impl<'a> ScheduleDAL<'a> {
     /// each workflow name, cron expression and timezone. A second `create`
     /// with the same three is a unique violation (index
     /// `idx_schedules_cron_identity`, CLOACINA-T-1042). To register such a
-    /// schedule again, use [`upsert_cron`](Self::upsert_cron).
+    /// schedule again, use `upsert_cron`.
     pub async fn create(&self, new_schedule: NewSchedule) -> Result<Schedule, ValidationError> {
         let id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
@@ -766,22 +766,7 @@ impl<'a> ScheduleDAL<'a> {
         }
     }
 
-    /// Upserts a cron schedule by its identity (workflow_name, cron_expression,
-    /// timezone). Idempotent (CLOACINA-T-0669, CLOACINA-T-1041). A new
-    /// registration of the same packaged cron trigger keeps the row that
-    /// exists, with its `next_run_at` and `last_run_at`. An example is each
-    /// reconcile re-load. It does not insert a duplicate. Returns the
-    /// resulting schedule.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn upsert_cron(
-        &self,
-        new_schedule: NewSchedule,
-    ) -> Result<Schedule, ValidationError> {
-        self.upsert_cron_declared(new_schedule, &CronScheduleOptions::default())
-            .await
-    }
-
-    /// [`upsert_cron`](Self::upsert_cron) with what the declaration sets on
+    /// `upsert_cron` with what the declaration sets on
     /// the schedule (CLOACINA-T-1020). A new row gets the declared values. A
     /// row that exists gets each declared value and keeps the others. So a
     /// re-load of a package that declares no catch-up policy does not undo a
@@ -1019,6 +1004,23 @@ impl<'a> ScheduleDAL<'a> {
         })?;
 
         Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> ScheduleDAL<'a> {
+    /// Upserts a cron schedule by its identity (workflow_name, cron_expression,
+    /// timezone). Idempotent (CLOACINA-T-0669, CLOACINA-T-1041). A new
+    /// registration of the same packaged cron trigger keeps the row that
+    /// exists, with its `next_run_at` and `last_run_at`. An example is each
+    /// reconcile re-load. It does not insert a duplicate. Returns the
+    /// resulting schedule.
+    pub async fn upsert_cron(
+        &self,
+        new_schedule: NewSchedule,
+    ) -> Result<Schedule, ValidationError> {
+        self.upsert_cron_declared(new_schedule, &CronScheduleOptions::default())
+            .await
     }
 }
 

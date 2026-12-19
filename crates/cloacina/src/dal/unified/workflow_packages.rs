@@ -24,6 +24,7 @@ use super::DAL;
 use super::models::{NewUnifiedWorkflowPackage, UnifiedWorkflowPackage};
 use crate::database::schema::unified::{workflow_packages, workflow_registry};
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+#[cfg(any(test, feature = "test-support"))]
 use crate::models::workflow_packages::WorkflowPackage;
 use crate::registry::error::RegistryError;
 use crate::registry::loader::package_loader::PackageMetadata;
@@ -102,35 +103,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(id.0)
     }
 
-    /// Retrieve package metadata from the database.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn get_package_metadata(
-        &self,
-        package_name: &str,
-        version: &str,
-    ) -> Result<Option<(String, PackageMetadata)>, RegistryError> {
-        let package_name = package_name.to_string();
-        let version = version.to_string();
-
-        let result: Option<UnifiedWorkflowPackage> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                workflow_packages::table
-                    .filter(workflow_packages::package_name.eq(&package_name))
-                    .filter(workflow_packages::version.eq(&version))
-                    .first::<UnifiedWorkflowPackage>(conn)
-                    .optional()
-            })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-
-        if let Some(record) = result {
-            let metadata: PackageMetadata =
-                serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
-            Ok(Some((record.registry_id.0.to_string(), metadata)))
-        } else {
-            Ok(None)
-        }
-    }
-
     /// Retrieve package metadata by UUID from the database.
     pub async fn get_package_metadata_by_id(
         &self,
@@ -153,17 +125,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
         } else {
             Ok(None)
         }
-    }
-
-    /// List all packages in the registry.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn list_all_packages(&self) -> Result<Vec<WorkflowPackage>, RegistryError> {
-        let results: Vec<UnifiedWorkflowPackage> = crate::interact_on_backend!(self.dal, |conn| {
-            workflow_packages::table.load::<UnifiedWorkflowPackage>(conn)
-        })
-        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
-
-        Ok(results.into_iter().map(Into::into).collect())
     }
 
     /// Write the version pin of an execution (CLOACINA-T-1018) in a
@@ -225,8 +186,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// The server dispatches the later tasks of that execution from this row and
     /// its artifacts. A pin of a finished execution does not count. A pin of an
     /// execution that retention removed (CLOACINA-T-1023) does not count.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn delete_package_metadata(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn delete_package_metadata(
         &self,
         package_name: &str,
         version: &str,
@@ -309,7 +270,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Delete a package version by the UUID of its row, as
-    /// [`Self::delete_package_metadata`] does. A row that is not there is not
+    /// `delete_package_metadata` does. A row that is not there is not
     /// an error.
     pub async fn delete_package_metadata_by_id(
         &self,
@@ -946,36 +907,6 @@ impl<'a> WorkflowPackagesDAL<'a> {
     // CLOACINA-T-0716: agent fleet — Python source fetch + language dispatch.
     // ────────────────────────────────────────────────────────────────────
 
-    /// `(content_hash, language)` for the **active** build of a package.
-    /// `language` is `"python"` when the build made no cdylib, else `"rust"`.
-    /// The compiler gives a pure-Python package an empty artifact, so its
-    /// `compiled_data` is empty. The `FleetExecutor` writes `language` into the
-    /// `WorkPacket`, so the agent loads the package the right way (dlopen or
-    /// PyO3 import). The active-row filter is that of
-    /// `get_active_row_for_package`.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn get_active_dispatch_for_package(
-        &self,
-        package_name: &str,
-        tenant_id: Option<&str>,
-    ) -> Result<Option<(String, String)>, RegistryError> {
-        let row = self
-            .get_active_row_for_package(package_name, tenant_id)
-            .await?;
-        Ok(row.map(|r| {
-            let UnifiedWorkflowPackage {
-                content_hash,
-                compiled_data,
-                ..
-            } = r;
-            let has_cdylib = compiled_data
-                .map(|b| !b.into_inner().is_empty())
-                .unwrap_or(false);
-            let language = if has_cdylib { "rust" } else { "python" }.to_string();
-            (content_hash, language)
-        }))
-    }
-
     /// The active build of a package as a [`DispatchPackage`]: the row id and
     /// version, with the digest and the language. The active-row filter is that
     /// of `get_active_row_for_package`. (CLOACINA-T-1018)
@@ -1339,6 +1270,76 @@ impl<'a> WorkflowPackagesDAL<'a> {
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(result)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> WorkflowPackagesDAL<'a> {
+    /// Retrieve package metadata from the database.
+    pub async fn get_package_metadata(
+        &self,
+        package_name: &str,
+        version: &str,
+    ) -> Result<Option<(String, PackageMetadata)>, RegistryError> {
+        let package_name = package_name.to_string();
+        let version = version.to_string();
+
+        let result: Option<UnifiedWorkflowPackage> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&package_name))
+                    .filter(workflow_packages::version.eq(&version))
+                    .first::<UnifiedWorkflowPackage>(conn)
+                    .optional()
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        if let Some(record) = result {
+            let metadata: PackageMetadata =
+                serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
+            Ok(Some((record.registry_id.0.to_string(), metadata)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// List all packages in the registry.
+    pub async fn list_all_packages(&self) -> Result<Vec<WorkflowPackage>, RegistryError> {
+        let results: Vec<UnifiedWorkflowPackage> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table.load::<UnifiedWorkflowPackage>(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        Ok(results.into_iter().map(Into::into).collect())
+    }
+
+    /// `(content_hash, language)` for the **active** build of a package.
+    /// `language` is `"python"` when the build made no cdylib, else `"rust"`.
+    /// The compiler gives a pure-Python package an empty artifact, so its
+    /// `compiled_data` is empty. The `FleetExecutor` writes `language` into the
+    /// `WorkPacket`, so the agent loads the package the right way (dlopen or
+    /// PyO3 import). The active-row filter is that of
+    /// `get_active_row_for_package`.
+    pub async fn get_active_dispatch_for_package(
+        &self,
+        package_name: &str,
+        tenant_id: Option<&str>,
+    ) -> Result<Option<(String, String)>, RegistryError> {
+        let row = self
+            .get_active_row_for_package(package_name, tenant_id)
+            .await?;
+        Ok(row.map(|r| {
+            let UnifiedWorkflowPackage {
+                content_hash,
+                compiled_data,
+                ..
+            } = r;
+            let has_cdylib = compiled_data
+                .map(|b| !b.into_inner().is_empty())
+                .unwrap_or(false);
+            let language = if has_cdylib { "rust" } else { "python" }.to_string();
+            (content_hash, language)
+        }))
     }
 }
 

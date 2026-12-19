@@ -150,8 +150,8 @@ impl ThreadTaskExecutor {
     }
 
     /// Creates a new ThreadTaskExecutor with a specific runtime.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn with_runtime_and_registry(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn with_runtime_and_registry(
         database: Database,
         task_registry: Arc<TaskRegistry>,
         runtime: Arc<Runtime>,

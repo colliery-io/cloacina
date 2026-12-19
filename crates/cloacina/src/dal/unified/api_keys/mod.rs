@@ -240,13 +240,6 @@ impl<'a> ApiKeyDAL<'a> {
         crud::validate_hash(self.dal, key_hash).await
     }
 
-    /// Check if any non-revoked API keys exist.
-    #[cfg(feature = "postgres")]
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn has_any_keys(&self) -> Result<bool, ValidationError> {
-        crud::has_any_keys(self.dal).await
-    }
-
     /// List all API keys (no hashes).
     #[cfg(feature = "postgres")]
     pub async fn list_keys(&self) -> Result<Vec<ApiKeyInfo>, ValidationError> {
@@ -296,6 +289,15 @@ impl<'a> ApiKeyDAL<'a> {
     #[cfg(feature = "postgres")]
     pub async fn revoke_keys_for_tenant(&self, tenant_id: &str) -> Result<usize, ValidationError> {
         crud::revoke_keys_for_tenant(self.dal, tenant_id).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<'a> ApiKeyDAL<'a> {
+    /// Check if any non-revoked API keys exist.
+    #[cfg(feature = "postgres")]
+    pub async fn has_any_keys(&self) -> Result<bool, ValidationError> {
+        crud::has_any_keys(self.dal).await
     }
 }
 

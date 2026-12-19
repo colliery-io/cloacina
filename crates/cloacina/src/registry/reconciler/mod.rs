@@ -523,16 +523,11 @@ impl RegistryReconciler {
         })
     }
 
-    /// Sets the place where the reactors of packages from their metadata
-    /// document run (CLOACINA-T-1317), in place of the process-wide host.
-    pub fn set_reactor_host(&mut self, host: Option<Arc<dyn crate::reactor::host::ReactorHost>>) {
-        self.reactor_host = host;
-    }
-
     /// Shares the poll dispatcher slot of the runner (CLOACINA-T-1077). So a
     /// dispatcher that the runner sets later reaches the poll triggers that
     /// this reconciler registers.
-    pub fn set_poll_dispatcher_slot(&mut self, slot: crate::trigger::PollDispatcherSlot) {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn set_poll_dispatcher_slot(&mut self, slot: crate::trigger::PollDispatcherSlot) {
         self.poll_dispatcher = slot;
     }
 
@@ -563,17 +558,9 @@ impl RegistryReconciler {
     /// Attaches a Runtime to this reconciler. Each package load and unload
     /// sends its registrations through the runtime. So the executors see the
     /// same view as the reconciler.
+    #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_runtime(mut self, runtime: Arc<crate::Runtime>) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    /// Sets the graph scheduler for computation graph packages.
-    pub fn with_graph_scheduler(self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
-        // Use try_write since this is called during initialization (not async)
-        if let Ok(mut lock) = self.graph_scheduler.try_write() {
-            *lock = Some(scheduler);
-        }
         self
     }
 
@@ -586,15 +573,6 @@ impl RegistryReconciler {
         self.graph_scheduler = slot;
     }
 
-    /// Attaches a cron registrar. The reconciler uses it to make a cron
-    /// schedule for each `#[trigger(cron = ...)]` declaration of a loaded
-    /// package, and to delete it on unload. This is the chained form, for a
-    /// caller that sets up the reconciler in one expression.
-    pub fn with_cron_registrar(mut self, registrar: Arc<dyn CronWorkflowRegistrar>) -> Self {
-        self.cron_registrar = Some(registrar);
-        self
-    }
-
     /// Sets a cron registrar after construction, as `set_graph_scheduler_slot`
     /// does for the scheduler. `DefaultRunner` uses it, because the runner
     /// makes the reconciler before the cron registrar. The registrar holds
@@ -605,6 +583,7 @@ impl RegistryReconciler {
 
     /// Attaches the writer of the reactor subscriptions that workflows declare
     /// (CLOACINA-T-1224). This is the chained form.
+    #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_subscription_registrar(
         mut self,
         registrar: Arc<dyn ReactorSubscriptionRegistrar>,
@@ -1315,6 +1294,33 @@ impl RegistryReconciler {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RegistryReconciler {
+    /// Sets the place where the reactors of packages from their metadata
+    /// document run (CLOACINA-T-1317), in place of the process-wide host.
+    pub fn set_reactor_host(&mut self, host: Option<Arc<dyn crate::reactor::host::ReactorHost>>) {
+        self.reactor_host = host;
+    }
+
+    /// Sets the graph scheduler for computation graph packages.
+    pub fn with_graph_scheduler(self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
+        // Use try_write since this is called during initialization (not async)
+        if let Ok(mut lock) = self.graph_scheduler.try_write() {
+            *lock = Some(scheduler);
+        }
+        self
+    }
+
+    /// Attaches a cron registrar. The reconciler uses it to make a cron
+    /// schedule for each `#[trigger(cron = ...)]` declaration of a loaded
+    /// package, and to delete it on unload. This is the chained form, for a
+    /// caller that sets up the reconciler in one expression.
+    pub fn with_cron_registrar(mut self, registrar: Arc<dyn CronWorkflowRegistrar>) -> Self {
+        self.cron_registrar = Some(registrar);
+        self
     }
 }
 

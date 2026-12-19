@@ -1610,64 +1610,6 @@ impl ComputationGraphScheduler {
             .await
     }
 
-    /// Loads a computation graph that holds a reactor declaration by value
-    /// (the split form, from `#[computation_graph(trigger = reactor(T))]`).
-    ///
-    /// It starts a new reactor instance for this graph, with the criteria and
-    /// the accumulators of `reactor`. It binds `graph_fn` as the fire
-    /// callback.
-    ///
-    /// **Only tests use this API.** The `RegistryReconciler` does NOT call it.
-    /// It calls `load_reactor`, then `bind_graph_to_reactor`, so each step
-    /// names the reactor. This helper is for the integration tests of the
-    /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
-    ///
-    /// The input strategy is [`InputStrategy::Latest`].
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn load_graph_split(
-        &self,
-        graph_name: String,
-        graph_fn: CompiledGraphFn,
-        reactor: &cloacina_computation_graph::ReactorRegistration,
-        accumulators: Vec<AccumulatorDeclaration>,
-        tenant_id: Option<String>,
-    ) -> Result<(), String> {
-        // Validate: every accumulator named in the reactor declaration must
-        // have an `AccumulatorDeclaration` supplied.
-        let supplied: std::collections::HashSet<&str> =
-            accumulators.iter().map(|a| a.name.as_str()).collect();
-        for name in &reactor.accumulator_names {
-            if !supplied.contains(name.as_str()) {
-                return Err(format!(
-                    "reactor '{}' declares accumulator '{}' but no AccumulatorDeclaration was \
-                     supplied for it",
-                    reactor.name, name
-                ));
-            }
-        }
-
-        let decl = ComputationGraphDeclaration {
-            name: graph_name,
-            accumulators,
-            reactor: ReactorDeclaration {
-                criteria: reactor.reaction_mode,
-                strategy: InputStrategy::Latest,
-                graph_fn,
-                // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
-                // not author WASM reactor constructors — native firing only.
-                constructor: None,
-            },
-            tenant_id,
-            // Split-form callers carry an explicit reactor identity. Multiple
-            // graphs naming the same reactor here share one reactor instance
-            // (CLOACINA-T-0544 fan-out).
-            reactor_name: Some(reactor.name.clone()),
-            topology: None,
-        };
-
-        self.load_graph(decl).await
-    }
-
     /// Unbinds a graph from its reactor, with no effect on the reactor.
     ///
     /// The graph is no longer a subscriber. The reactor and its accumulators
@@ -2154,8 +2096,8 @@ impl ComputationGraphScheduler {
     /// declaration. `None` when no reactor of the name runs. The reconciler uses
     /// it to check a subscriber of another package against the contract of
     /// the upstream reactor, before it calls [`load_graph`](Self::load_graph).
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub async fn reactor_accumulator_names(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn reactor_accumulator_names(
         &self,
         reactor_name: &str,
         scope: TenantScope<'_>,
@@ -2273,11 +2215,10 @@ impl ComputationGraphScheduler {
     /// the readers (`list_graphs`, `/v1/health/graphs`, package loads) still
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
-    #[doc(hidden)]
-    // Not API: only the integration tests use it.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
     // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
     #[allow(clippy::cognitive_complexity)]
-    pub async fn check_and_restart_failed(&self) -> usize {
+    pub(crate) async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
         let now = std::time::Instant::now();
 
@@ -2981,6 +2922,66 @@ impl ComputationGraphScheduler {
                 warn!(graph = %key, error = %e, "failed to unload graph during shutdown");
             }
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl ComputationGraphScheduler {
+    /// Loads a computation graph that holds a reactor declaration by value
+    /// (the split form, from `#[computation_graph(trigger = reactor(T))]`).
+    ///
+    /// It starts a new reactor instance for this graph, with the criteria and
+    /// the accumulators of `reactor`. It binds `graph_fn` as the fire
+    /// callback.
+    ///
+    /// **Only tests use this API.** The `RegistryReconciler` does NOT call it.
+    /// It calls `load_reactor`, then `bind_graph_to_reactor`, so each step
+    /// names the reactor. This helper is for the integration tests of the
+    /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
+    ///
+    /// The input strategy is [`InputStrategy::Latest`].
+    pub async fn load_graph_split(
+        &self,
+        graph_name: String,
+        graph_fn: CompiledGraphFn,
+        reactor: &cloacina_computation_graph::ReactorRegistration,
+        accumulators: Vec<AccumulatorDeclaration>,
+        tenant_id: Option<String>,
+    ) -> Result<(), String> {
+        // Validate: every accumulator named in the reactor declaration must
+        // have an `AccumulatorDeclaration` supplied.
+        let supplied: std::collections::HashSet<&str> =
+            accumulators.iter().map(|a| a.name.as_str()).collect();
+        for name in &reactor.accumulator_names {
+            if !supplied.contains(name.as_str()) {
+                return Err(format!(
+                    "reactor '{}' declares accumulator '{}' but no AccumulatorDeclaration was \
+                     supplied for it",
+                    reactor.name, name
+                ));
+            }
+        }
+
+        let decl = ComputationGraphDeclaration {
+            name: graph_name,
+            accumulators,
+            reactor: ReactorDeclaration {
+                criteria: reactor.reaction_mode,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
+                // not author WASM reactor constructors — native firing only.
+                constructor: None,
+            },
+            tenant_id,
+            // Split-form callers carry an explicit reactor identity. Multiple
+            // graphs naming the same reactor here share one reactor instance
+            // (CLOACINA-T-0544 fan-out).
+            reactor_name: Some(reactor.name.clone()),
+            topology: None,
+        };
+
+        self.load_graph(decl).await
     }
 }
 

@@ -52,45 +52,10 @@ pub struct FfiTriggerImpl {
 }
 
 impl FfiTriggerImpl {
-    /// Open the packaged library at `path` and give its poll trigger `name`
-    /// (CLOACINA-T-1077). This is the path of the agent to a Rust poll
-    /// trigger. The open runs the load-time code of the library in this
-    /// process.
-    ///
-    /// The function binds the log interface of the engine, as the package
-    /// loader does (CLOACINA-T-1144). So this process writes the `tracing`
-    /// and `log` lines of the trigger to its own log.
-    pub fn open(
-        path: &std::path::Path,
-        name: &str,
-        poll_interval: Duration,
-        allow_concurrent: bool,
-    ) -> Result<Self, String> {
-        let loaded = crate::registry::loader::load_native_library(path)
-            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
-        crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
-        let plugin = loaded
-            .plugins
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
-        // CLOACINA-T-1209: no trigger call into a library of another interface.
-        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
-            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
-        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
-        Ok(Self::new(
-            handle,
-            name.to_string(),
-            poll_interval,
-            allow_concurrent,
-            None,
-        ))
-    }
-
     /// Open the poll trigger `name` of the packaged library at `path` on an
     /// agent (CLOACINA-T-1292). A trigger that a provider member runs loads
     /// from `provider_root`, the staged providers of the package. For any
-    /// other trigger, the poll goes through the library, as in [`Self::open`].
+    /// other trigger, the poll goes through the library, as in `open`.
     pub fn open_poll_trigger(
         path: &std::path::Path,
         name: &str,
@@ -156,6 +121,44 @@ impl FfiTriggerImpl {
             allow_concurrent,
             cron_expression,
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl FfiTriggerImpl {
+    /// Open the packaged library at `path` and give its poll trigger `name`
+    /// (CLOACINA-T-1077). This is the path of the agent to a Rust poll
+    /// trigger. The open runs the load-time code of the library in this
+    /// process.
+    ///
+    /// The function binds the log interface of the engine, as the package
+    /// loader does (CLOACINA-T-1144). So this process writes the `tracing`
+    /// and `log` lines of the trigger to its own log.
+    pub fn open(
+        path: &std::path::Path,
+        name: &str,
+        poll_interval: Duration,
+        allow_concurrent: bool,
+    ) -> Result<Self, String> {
+        let loaded = crate::registry::loader::load_native_library(path)
+            .map_err(|e| format!("open the library {}: {}", path.display(), e))?;
+        crate::registry::loader::package_loader::bind_engine_log(&loaded, path);
+        let plugin = loaded
+            .plugins
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
+        // CLOACINA-T-1209: no trigger call into a library of another interface.
+        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
+        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        Ok(Self::new(
+            handle,
+            name.to_string(),
+            poll_interval,
+            allow_concurrent,
+            None,
+        ))
     }
 }
 

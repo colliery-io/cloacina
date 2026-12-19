@@ -34,7 +34,7 @@
 //!   So a time-out kills the group.
 //!   A [`ChildStep::Resolve`] child (one that downloads and runs no package
 //!   code) also gets the names of [`RESOLVE_ENV_ALLOWLIST`].
-//! - [`ChildPolicy::inherit`] — the author's own machine (`cloacinactl`,
+//! - `ChildPolicy::inherit` — the author's own machine (`cloacinactl`,
 //!   tests). The child gets the caller's environment and no limit.
 //! - [`ChildPolicy::worker`] — a task worker of a fleet agent
 //!   (CLOACINA-T-1028). The child gets the caller's environment, resource
@@ -47,7 +47,6 @@
 //! [`build_child_command`]: <crate::packaging::build_child::build_child_command>
 //! [`ChildPolicy`]: <crate::packaging::build_child::ChildPolicy>
 //! [`ChildPolicy::confined`]: <crate::packaging::build_child::ChildPolicy::confined>
-//! [`ChildPolicy::inherit`]: <crate::packaging::build_child::ChildPolicy::inherit>
 //! [`ChildPolicy::worker`]: <crate::packaging::build_child::ChildPolicy::worker>
 //! [`CHILD_ENV_ALLOWLIST`]: <crate::packaging::build_child::CHILD_ENV_ALLOWLIST>
 //! [`ChildStep::Resolve`]: <crate::packaging::build_child::ChildStep::Resolve>
@@ -181,8 +180,9 @@ pub struct ChildPolicy {
 impl ChildPolicy {
     /// The caller's own code on the caller's own machine: the child gets the
     /// whole environment, no time limit and no resource limit.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn inherit() -> Self {
+    #[cfg(any(test, feature = "constructor-packaging"))]
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn inherit() -> Self {
         Self {
             confined: false,
             own_group: false,
@@ -428,7 +428,7 @@ fn apply_rlimits(_cmd: &mut Command, _rlimits: &ChildRlimits) {}
 /// SIGKILL the process group of a child. `pid` is the child's pid, which is
 /// also its group id ([`build_child_command`] makes it a group leader). Call
 /// it only for a child of a confined or a worker policy: a child of
-/// [`ChildPolicy::inherit`] is in the caller's own group.
+/// `ChildPolicy::inherit` is in the caller's own group.
 #[cfg(unix)]
 pub fn kill_child_group(pid: u32) {
     if pid == 0 {

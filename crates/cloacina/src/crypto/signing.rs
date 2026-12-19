@@ -187,8 +187,11 @@ pub fn compute_key_fingerprint(public_key: &[u8]) -> String {
 /// # Errors
 ///
 /// Returns `SigningError` if the private key is not 32 bytes.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn sign_package(package_hash: &[u8], private_key: &[u8]) -> Result<Vec<u8>, SigningError> {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn sign_package(
+    package_hash: &[u8],
+    private_key: &[u8],
+) -> Result<Vec<u8>, SigningError> {
     if private_key.len() != 32 {
         return Err(SigningError::InvalidPrivateKeyLength(private_key.len()));
     }

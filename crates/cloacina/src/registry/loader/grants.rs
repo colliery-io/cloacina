@@ -83,26 +83,6 @@ pub struct GrantSpec {
 }
 
 impl GrantSpec {
-    /// Build a [`GrantSpec`] from the grant lists, the shape that the macro
-    /// lowers to. Generated code calls this function and not the struct
-    /// literal. Thus a new field does not break the generated code.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn from_lists(
-        http: Vec<String>,
-        tcp: Vec<String>,
-        fs: Vec<String>,
-        env: Vec<String>,
-        secrets: Vec<String>,
-    ) -> Self {
-        Self {
-            http,
-            tcp,
-            fs,
-            env,
-            secrets,
-        }
-    }
-
     /// Build a [`GrantSpec`] from raw `(kind, patterns)` pairs.
     /// The consumer macros `constructor!` and `#[reactor]` lower the
     /// `grants = { .. }` literal to this shape. They lower `config` to raw
@@ -137,10 +117,32 @@ impl GrantSpec {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl GrantSpec {
+    /// Build a [`GrantSpec`] from the grant lists, the shape that the macro
+    /// lowers to. Generated code calls this function and not the struct
+    /// literal. Thus a new field does not break the generated code.
+    pub fn from_lists(
+        http: Vec<String>,
+        tcp: Vec<String>,
+        fs: Vec<String>,
+        env: Vec<String>,
+        secrets: Vec<String>,
+    ) -> Self {
+        Self {
+            http,
+            tcp,
+            fs,
+            env,
+            secrets,
+        }
+    }
+}
+
 /// A grant that [`translate`] cannot translate. The load fails, closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub struct GrantError(pub String);
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct GrantError(pub String);
 
 impl std::fmt::Display for GrantError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -154,7 +156,7 @@ impl std::error::Error for GrantError {}
 /// optional [`EgressPolicy`] (the key for each HTTP request and TCP peer).
 /// Give both to [`fidius_host::PluginHost::load_wasm_configured_with_grants`].
 #[derive(Clone)]
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[doc(hidden)] // Not API. Stays `pub`: the public `from_grants` of `SecretAllow` and `SecretStoreResolver` takes it.
 pub struct ResolvedGrants {
     /// The fidius capability allow-list. It overrides the
     /// `[wasm].capabilities` of the package manifest. When it is empty, the
@@ -179,8 +181,8 @@ impl ResolvedGrants {
     /// egress policy and no secrets. A constructor that loads with this value
     /// reaches nothing. Each load site that gets no explicit tenant grants uses
     /// it.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn deny_all() -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn deny_all() -> Self {
         Self {
             capabilities: Vec::new(),
             egress: None,
@@ -201,8 +203,8 @@ impl Default for ResolvedGrants {
 /// egress. A grant of the wrong form gives a [`GrantError`]. For example: an
 /// `fs` grant without an `ro:` or `rw:` prefix, an empty env or secret name,
 /// or a `tcp` pattern without a port.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
     let mut capabilities: Vec<String> = Vec::new();
 
     // Filesystem: each entry is `ro:<path>` / `rw:<path>` → fidius `fs:ro:`/`fs:rw:`.

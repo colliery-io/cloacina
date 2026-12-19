@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 
 /// Represents a recovery event record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub struct RecoveryEvent {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct RecoveryEvent {
     pub id: UniversalUuid,
     pub workflow_execution_id: UniversalUuid,
     pub task_execution_id: Option<UniversalUuid>,
@@ -39,8 +39,8 @@ pub struct RecoveryEvent {
 
 /// Structure for creating new recovery event records (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub struct NewRecoveryEvent {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct NewRecoveryEvent {
     pub workflow_execution_id: UniversalUuid,
     pub task_execution_id: Option<UniversalUuid>,
     pub recovery_type: String,

@@ -195,6 +195,9 @@
 //! `#[workflow]`, `#[trigger]`, `#[computation_graph]`, `#[reactor]` and the
 //! accumulator macros. Their attributes are in the
 //! [Macros reference](https://colliery-io.github.io/cloacina/reference/macros/).
+//!
+//! The `test-support` feature is only for the tests of the Cloacina crates.
+//! It is not part of the public API, and semver does not cover it.
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;

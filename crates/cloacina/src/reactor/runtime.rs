@@ -134,8 +134,9 @@ impl ReactorHealth {
 }
 
 /// Makes the channel on which a reactor reports its health.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn reactor_health_channel() -> (watch::Sender<ReactorHealth>, watch::Receiver<ReactorHealth>) {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn reactor_health_channel()
+-> (watch::Sender<ReactorHealth>, watch::Receiver<ReactorHealth>) {
     watch::channel(ReactorHealth::Starting)
 }
 
@@ -688,8 +689,8 @@ impl ReactorRuntime {
     }
 
     /// Sets the graph name, the key of the state in the store.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn with_graph_name(mut self, name: String) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn with_graph_name(mut self, name: String) -> Self {
         self.graph_name = name;
         self
     }
@@ -724,8 +725,8 @@ impl ReactorRuntime {
     }
 
     /// Sets the channel on which the reactor reports its health.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn with_health(mut self, health: watch::Sender<ReactorHealth>) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn with_health(mut self, health: watch::Sender<ReactorHealth>) -> Self {
         self.health = Some(health);
         self
     }
@@ -751,8 +752,8 @@ impl ReactorRuntime {
 
     /// Sets the health receivers of the accumulators, to wait at start and to
     /// detect the degraded state.
-    #[doc(hidden)] // Not API: only the integration tests use it.
-    pub fn with_accumulator_health(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn with_accumulator_health(
         mut self,
         rxs: Vec<(
             String,

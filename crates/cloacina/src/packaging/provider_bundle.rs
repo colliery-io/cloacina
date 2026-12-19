@@ -174,8 +174,8 @@ pub(crate) fn provider_runtime_for_crate(
 /// function returns the source directory of the crate (the parent of its
 /// `Cargo.toml`). Path, git and crates.io dependencies resolve the same way,
 /// because `cargo metadata` gives a `manifest_path` for each.
-#[doc(hidden)] // Not API: only the integration tests use it.
-pub fn resolve_provider_crate(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn resolve_provider_crate(
     consumer_dir: &Path,
     provider: &ProviderRef,
 ) -> Result<PathBuf, ProviderBundleError> {
@@ -466,7 +466,7 @@ pub fn pack_providers_with(
 /// The cargo children get the environment of the caller and no limit. A
 /// service that packs the providers of another party uses
 /// [`pack_providers_from_specs_with`].
-#[doc(hidden)] // Not API: only the integration tests use it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn pack_providers_from_specs(
     specs: &[(String, String)],
     release: bool,
