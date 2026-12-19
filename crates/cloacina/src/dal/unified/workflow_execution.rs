@@ -24,7 +24,6 @@ use super::DAL;
 use super::models::{
     NewUnifiedExecutionEvent, NewUnifiedWorkflowExecution, UnifiedWorkflowExecution,
 };
-use super::retention::TERMINAL_EXECUTION_STATUSES;
 use crate::database::schema::unified::{delivery_outbox, execution_events, workflow_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
@@ -32,6 +31,9 @@ use crate::models::execution_event::ExecutionEventType;
 use crate::models::workflow_execution::{NewWorkflowExecution, WorkflowExecutionRecord};
 use crate::run_alerts::{self, RunOutcome};
 use diesel::prelude::*;
+
+/// Statuses after which a workflow execution never changes again.
+pub(crate) const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
 
 /// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACINA-T-0594 /
 /// API-02: it fixes a bug where the REST route silently dropped the
@@ -226,7 +228,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for completed runs
-    /// ([`run_alerts`]), the same transaction also writes the notice row.
+    /// (`run_alerts`), the same transaction also writes the notice row.
     pub async fn mark_completed(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         self.mark_completed_with_notice(id, run_alerts::is_enabled(RunOutcome::Completed))
             .await
@@ -316,7 +318,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for failed runs
-    /// ([`run_alerts`]), the same transaction also writes the notice row.
+    /// (`run_alerts`), the same transaction also writes the notice row.
     pub async fn mark_failed(
         &self,
         id: UniversalUuid,
@@ -402,7 +404,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///   start) change nothing on a `Cancelled` task;
     /// - an execution event `workflow_cancelled`, and, when the server
     ///   switched on run-finished notices for cancelled runs
-    ///   ([`run_alerts`]), the notice row.
+    ///   (`run_alerts`), the notice row.
     ///
     /// A run that has ended changes nothing: the answer has `cancelled:
     /// false` and its status. `None`: no run has the id.
@@ -569,7 +571,6 @@ impl<'a> WorkflowExecutionDAL<'a> {
         workflow_name: Option<&str>,
         reason: &str,
     ) -> Result<usize, ValidationError> {
-        use crate::dal::unified::retention::TERMINAL_EXECUTION_STATUSES;
         use crate::database::schema::unified::workflow_execution_package_pins as pins;
         use diesel::connection::Connection;
 

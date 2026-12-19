@@ -71,7 +71,14 @@ flag-reference = ["dep:clap"]
 # the tests of this crate, and cloacina-compiler and cloacina-python turn it
 # on in their dev-dependencies. It makes public the items that only tests
 # call (CLOACINA-T-1435).
-test-support = ["dep:visibility"]
+test-support = ["dep:visibility", "server-internal"]
+# Not part of the public API, and not covered by semver. It is for the
+# binaries of this workspace only: cloacina-server and cloacina-agent turn it
+# on. It compiles the code that only they use (the service DAL, the fleet
+# packets, the server parts of delivery and the run alerts) and makes it
+# public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
+# because the tests of the workspace test that code too.
+server-internal = ["dep:visibility"]
 
 [dependencies]
 # Workspace dependencies
@@ -165,8 +172,8 @@ cel-parser = "0.10"
 # CLOACINA-T-1370: read the plugin interface version from the descriptor of
 # a library that fidius refuses for its ABI. Already in the lock graph.
 libloading = "0.9"
-# Only with `test-support`: makes an item `pub` that is `pub(crate)` in a
-# normal build (CLOACINA-T-1435).
+# Only with `test-support` or `server-internal`: makes an item `pub` that is
+# `pub(crate)` in a normal build (CLOACINA-T-1435, CLOACINA-T-1449).
 visibility = { version = "0.1", optional = true }
 
 # CLOACINA-T-1054: `packaging::build_child` kills a timed-out build child's

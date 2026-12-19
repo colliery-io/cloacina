@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test-support` feature makes them public for the tests of the Cloacina
   crates. The feature is not part of the public API, and semver does not
   cover it.
+- **Items that only the Cloacina binaries use are no longer public**
+  (CLOACINA-T-1449). A normal build does not compile them, or makes them
+  `pub(crate)`: the DAL of the service tables (`dal::unified::{api_keys,
+  oidc_sessions, oidc_login_flows, local_accounts, login_throttle, ws_tickets,
+  fleet_agents, fleet_agent_keys, fleet_result_inbox, agent_pools,
+  agent_limits, agent_desired, agent_pool_scale, reactor_assignments,
+  reactor_checkpoints, tenant_settings, tenant_package_sources,
+  tenant_declarations, workflow_secret_refs, retention}` and their `DAL`
+  accessors), `fleet::{poll, reactor}` and their re-exports,
+  `delivery::{sweeper, DeliverySweeper, SweeperConfig, CompositeDeliverySink,
+  run_pg_listener}`, `delivery::envelope::push_from_row`, `run_alerts`, the
+  row structs of five of those tables in `dal::unified::models`, and
+  `database::schema::postgres`. The `server-internal` feature builds them for
+  `cloacina-server` and `cloacina-agent`. The feature is not part of the
+  public API, and semver does not cover it.
 - **Reactor and accumulator code moved out of `cloacina::computation_graph`**
   (CLOACINA-T-1571). Embedded Rust code that names an old path does not
   compile; use the new path. The old paths have no re-export. Macro output,

@@ -23,20 +23,27 @@
 //! This crate sends nothing.
 //!
 //! The rows are off by default. A server with an alert webhook calls
-//! [`enable`] at start-up with the outcomes it sends. With no call, the DAL
+//! `enable` at start-up with the outcomes it sends. With no call, the DAL
 //! writes no row and nothing else changes.
+//!
+//! The module is public, with `enable`, `schedule_of_run` and the parsers,
+//! only with the feature `server-internal` (CLOACINA-T-1449). Without it, the
+//! DAL uses the rest in the crate.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use chrono::{DateTime, Utc};
-use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::dal::DAL;
 use crate::dal::unified::models::NewUnifiedDeliveryOutbox;
-use crate::database::schema::unified::{schedule_executions, schedules};
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
-use crate::error::ValidationError;
+#[cfg(feature = "server-internal")]
+use {
+    crate::dal::DAL,
+    crate::database::schema::unified::{schedule_executions, schedules},
+    crate::error::ValidationError,
+    chrono::{DateTime, Utc},
+    diesel::prelude::*,
+};
 
 /// The outbox recipient of run-finished notices.
 pub const RECIPIENT: &str = "alert_webhook";
@@ -53,29 +60,12 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// All outcomes.
-    pub const ALL: [RunOutcome; 3] = [
-        RunOutcome::Failed,
-        RunOutcome::Completed,
-        RunOutcome::Cancelled,
-    ];
-
     /// The lower-case name: `failed`, `completed`, `cancelled`.
     pub fn as_str(&self) -> &'static str {
         match self {
             RunOutcome::Failed => "failed",
             RunOutcome::Completed => "completed",
             RunOutcome::Cancelled => "cancelled",
-        }
-    }
-
-    /// Reads a lower-case name.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "failed" => Some(RunOutcome::Failed),
-            "completed" => Some(RunOutcome::Completed),
-            "cancelled" => Some(RunOutcome::Cancelled),
-            _ => None,
         }
     }
 
@@ -88,15 +78,38 @@ impl RunOutcome {
     }
 }
 
+/// The parts of `RunOutcome` that only the server uses.
+#[cfg(feature = "server-internal")]
+impl RunOutcome {
+    /// All outcomes.
+    pub const ALL: [RunOutcome; 3] = [
+        RunOutcome::Failed,
+        RunOutcome::Completed,
+        RunOutcome::Cancelled,
+    ];
+
+    /// Reads a lower-case name.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "failed" => Some(RunOutcome::Failed),
+            "completed" => Some(RunOutcome::Completed),
+            "cancelled" => Some(RunOutcome::Cancelled),
+            _ => None,
+        }
+    }
+}
+
 /// The outcomes that write a notice, as a bit mask. 0 = none.
 static ENABLED: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(feature = "server-internal")]
 fn mask_of(outcomes: &[RunOutcome]) -> u8 {
     outcomes.iter().fold(0, |mask, o| mask | o.bit())
 }
 
 /// Switches on the notices for these outcomes, for the whole process. An empty
 /// list switches them off.
+#[cfg(feature = "server-internal")]
 pub fn enable(outcomes: &[RunOutcome]) {
     ENABLED.store(mask_of(outcomes), Ordering::Relaxed);
 }
@@ -128,7 +141,11 @@ impl RunFinishedNotice {
         // Two plain fields: serialization cannot fail.
         serde_json::to_vec(self).unwrap_or_default()
     }
+}
 
+/// The parts of `RunFinishedNotice` that only the server uses.
+#[cfg(feature = "server-internal")]
+impl RunFinishedNotice {
     /// Reads the payload of an outbox row. `None` when it is not a notice.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
@@ -160,6 +177,7 @@ pub(crate) fn outbox_row(
 }
 
 /// The schedule that started a run.
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSchedule {
     /// `cron` or `trigger`.
@@ -170,6 +188,7 @@ pub struct RunSchedule {
 
 /// The schedule that started this run, or `None` when no schedule did (a
 /// manual run, or a run started from code).
+#[cfg(feature = "server-internal")]
 pub async fn schedule_of_run(
     dal: &DAL,
     execution_id: UniversalUuid,

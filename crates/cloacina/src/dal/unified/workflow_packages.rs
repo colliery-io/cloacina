@@ -192,7 +192,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         package_name: &str,
         version: &str,
     ) -> Result<(), RegistryError> {
-        use crate::dal::unified::retention::TERMINAL_EXECUTION_STATUSES;
+        use crate::dal::unified::workflow_execution::TERMINAL_EXECUTION_STATUSES;
         use crate::database::schema::unified::{
             package_artifacts, package_providers, workflow_execution_package_pins as pins,
             workflow_executions,
