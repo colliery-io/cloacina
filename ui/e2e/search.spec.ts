@@ -157,6 +157,20 @@ test("finds a workflow by name and by a word of its doc or of a task doc", async
   test.setTimeout(600_000);
   await uploadOnce(page, DOCS_PY_PACKAGE, "demo-py-workflow");
   await waitBuilt(page, "demo-py-workflow");
+  // A Python package has its tasks, and so its task docs, only once the
+  // reconciler has loaded it, after the build.
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get(
+          `${SERVER_URL}/v1/tenants/${TENANT}/workflows/demo-py-workflow`,
+          { headers: auth },
+        );
+        return res.ok() ? ((await res.json()).tasks ?? []).length : 0;
+      },
+      { timeout: 120_000, intervals: [2_000] },
+    )
+    .toBeGreaterThan(0);
 
   await page.goto("/");
   await openWithSlash(page);

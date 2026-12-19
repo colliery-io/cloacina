@@ -571,14 +571,19 @@ pub fn search(sources: &Sources, query: &str) -> Vec<Group> {
 #[derive(Default)]
 struct DocCache {
     connection: String,
-    /// By package: the package id and version they are of, and the docs.
+    /// By package: the key of the summary they were read for
+    /// ([`version_key`]), and the docs.
     workflows: HashMap<String, (String, Vec<String>)>,
     /// By graph name.
     graphs: HashMap<String, Vec<String>>,
 }
 
+/// The package id, the version and the tasks of a workflow. The docs are read
+/// again when one of them changes. The tasks are in the key because a Python
+/// package has no tasks, and so no task docs, until the reconciler loads it:
+/// a page read before that has the workflow doc only.
 fn version_key(w: &WorkflowSummary) -> String {
-    format!("{}@{}", w.id, w.version)
+    format!("{}@{}@{}", w.id, w.version, w.tasks.join(","))
 }
 
 /// The workflow doc, and the description and doc of each task.
@@ -1083,6 +1088,28 @@ fn Palette(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_docs_are_read_again_when_the_tasks_of_a_workflow_change() {
+        // A Python package has no tasks until the reconciler loads it; the
+        // page read before that has no task docs.
+        let summary = |tasks: &[&str]| -> WorkflowSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": "p1", "package_name": "demo-py-workflow",
+                "workflow_name": "demo_py_workflow", "version": "0.1.0",
+                "description": null, "tasks": tasks, "created_at": "",
+            }))
+            .unwrap()
+        };
+        assert_ne!(
+            version_key(&summary(&[])),
+            version_key(&summary(&["prepare"]))
+        );
+        assert_eq!(
+            version_key(&summary(&["prepare"])),
+            version_key(&summary(&["prepare"]))
+        );
+    }
 
     fn sources() -> Sources {
         Sources {
