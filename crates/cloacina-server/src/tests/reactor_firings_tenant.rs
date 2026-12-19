@@ -20,10 +20,11 @@
 //! firings and its state through it. The runner of the tenant reads firings
 //! through its own pool. The test builds the scheduler as `run` builds it.
 
+use super::support::make_tenant;
 use super::*;
 
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
-use cloacina::database::{DatabaseAdmin, TenantConfig};
+use cloacina::database::DatabaseAdmin;
 use diesel::prelude::*;
 
 fn unique(label: &str) -> String {
@@ -31,21 +32,6 @@ fn unique(label: &str) -> String {
         "t1080_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     )
-}
-
-/// Makes a tenant. `cleanup` drops it at the end of the test
-/// (CLOACINA-T-1193).
-async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
-    let name = cleanup.tenant(&unique(label));
-    admin
-        .create_tenant(TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: String::new(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 /// The scheduler of a server: the admin DAL, and the own DAL of each tenant.
@@ -72,7 +58,7 @@ async fn a_named_tenants_reactor_firing_reaches_its_runners_subscription() {
     let admin_db = cloacina::Database::new(TEST_DB_URL, "cloacina", 2);
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "firing").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("firing")).await;
     let cache = Arc::new(TenantDatabaseCache::new(TEST_DB_URL.to_string()));
     let tenant_db = cache.resolve(&tenant, &admin_db).await.expect("resolve");
     let scheduler = server_scheduler(&admin_db, &cache);
@@ -142,8 +128,8 @@ async fn two_tenants_with_a_graph_of_the_same_name_keep_separate_state() {
     let admin_db = cloacina::Database::new(TEST_DB_URL, "cloacina", 2);
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let first = make_tenant(&cleanup, &admin, "state_a").await;
-    let second = make_tenant(&cleanup, &admin, "state_b").await;
+    let first = make_tenant(&cleanup, &admin, &unique("state_a")).await;
+    let second = make_tenant(&cleanup, &admin, &unique("state_b")).await;
     let cache = Arc::new(TenantDatabaseCache::new(TEST_DB_URL.to_string()));
     let scheduler = server_scheduler(&admin_db, &cache);
     let graph = unique("graph");

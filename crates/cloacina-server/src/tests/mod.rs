@@ -107,6 +107,9 @@ fn test_a_new_route_with_no_row_stops_the_start() {
 mod role_cleanup;
 use role_cleanup::Cleanup;
 
+/// The helpers that more than one test module uses (CLOACINA-T-1453).
+mod support;
+
 /// The ownership checks on the agent routes and the delivery socket
 /// (CLOACINA-T-1050, CLOACINA-T-1051, CLOACINA-T-1052).
 mod agent_ownership;

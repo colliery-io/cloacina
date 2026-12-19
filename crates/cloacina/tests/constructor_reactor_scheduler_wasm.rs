@@ -45,6 +45,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+mod common {
+    pub mod macro_manifest;
+}
+
 use cloacina::accumulator::Accumulator;
 use cloacina::cloacina_computation_graph::ReactorConstructorRef;
 use cloacina::computation_graph::scheduler::{
@@ -54,6 +58,7 @@ use cloacina::computation_graph::scheduler::{
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
+use common::macro_manifest::macro_manifest_json;
 
 // ---------------------------------------------------------------------------
 // Fixture build + staging (mirrors constructor_reactor_wasm.rs)
@@ -87,24 +92,6 @@ fn component() -> &'static [u8] {
     })
 }
 
-fn macro_manifest_json() -> &'static str {
-    static JSON: OnceLock<String> = OnceLock::new();
-    JSON.get_or_init(|| {
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", "emit_manifest"])
-            .current_dir(fixture_dir())
-            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
-            .output()
-            .expect("spawn cargo run --bin emit_manifest");
-        assert!(
-            out.status.success(),
-            "emit_manifest failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).expect("emit_manifest stdout is UTF-8")
-    })
-}
-
 /// Stage the built component + sidecar manifest as a provider package under
 /// `root/reactor-constructor-pkg/`, the layout the provider search path expects.
 fn stage(root: &Path) {
@@ -119,7 +106,11 @@ fn stage(root: &Path) {
          [wasm]\ncomponent = \"reactor_constructor_fixture.wasm\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("provider.json"), macro_manifest_json()).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        macro_manifest_json(&fixture_dir()),
+    )
+    .unwrap();
 }
 
 // ---------------------------------------------------------------------------

@@ -27,6 +27,7 @@
 //! - Two servers on one database apply a file once.
 //! - `GET /v1/tenants-file` gives the state and the declarations.
 
+use super::support::{dal, file, send};
 use super::*;
 
 use crate::actuator::{ActuatorError, FleetActuator, ReconcileOutcome};
@@ -36,21 +37,12 @@ use cloacina::dal::unified::DeclarationStatus;
 use cloacina::dal::unified::audit_events::AuditEventFilter;
 use cloacina::database::DatabaseAdmin;
 
-fn dal(state: &AppState) -> cloacina::dal::DAL {
-    cloacina::dal::DAL::new(state.database.clone())
-}
-
 /// A tenant name of this test, held by `cleanup`.
 fn tenant(cleanup: &Cleanup, label: &str) -> String {
     cleanup.tenant(&format!(
         "t1515_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     ))
-}
-
-/// A tenants file with `tenants` (YAML, indented by two spaces).
-fn file(tenants: &str) -> String {
-    format!("apiVersion: cloacina.io/v1\nkind: Tenants\nallow_empty: true\ntenants:\n{tenants}")
 }
 
 async fn apply(state: &AppState, text: &str) -> Outcome {
@@ -141,27 +133,6 @@ async fn delete_tenant(state: &AppState, token: &str, tenant: &str) {
         .unwrap();
     let (status, body) = send_request(build_router(state.clone()), request).await;
     assert_eq!(status, StatusCode::OK, "delete {tenant}: {body:?}");
-}
-
-async fn send(
-    state: &AppState,
-    token: &str,
-    method: &str,
-    uri: &str,
-    body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    let mut request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("Authorization", format!("Bearer {token}"));
-    let body = match body {
-        Some(b) => {
-            request = request.header("content-type", "application/json");
-            Body::from(b.to_string())
-        }
-        None => Body::empty(),
-    };
-    send_request(build_router(state.clone()), request.body(body).unwrap()).await
 }
 
 /// A first apply makes each tenant (schema, desired count, runner), its

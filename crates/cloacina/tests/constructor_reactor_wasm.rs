@@ -39,12 +39,17 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
+mod common {
+    pub mod macro_manifest;
+}
+
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::reactor::runtime::{
     CompiledGraphFn, InputStrategy, ManualCommand, ReactionMode, ReactorFireDecider, ReactorRuntime,
 };
 use cloacina::registry::loader::constructor_loader::load_reactor_constructor;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
+use common::macro_manifest::macro_manifest_json;
 use serde::Serialize;
 
 /// Per-instance config the loader binds once at load (mirrors the fixture's
@@ -80,24 +85,6 @@ fn component() -> &'static [u8] {
     })
 }
 
-fn macro_manifest_json() -> &'static str {
-    static JSON: OnceLock<String> = OnceLock::new();
-    JSON.get_or_init(|| {
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", "emit_manifest"])
-            .current_dir(fixture_dir())
-            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
-            .output()
-            .expect("spawn cargo run --bin emit_manifest");
-        assert!(
-            out.status.success(),
-            "emit_manifest failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).expect("emit_manifest stdout is UTF-8")
-    })
-}
-
 fn stage(root: &Path) {
     let dir = root.join("reactor-constructor-pkg");
     std::fs::create_dir_all(&dir).unwrap();
@@ -110,12 +97,16 @@ fn stage(root: &Path) {
          [wasm]\ncomponent = \"reactor_constructor_fixture.wasm\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("provider.json"), macro_manifest_json()).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        macro_manifest_json(&fixture_dir()),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
 async fn macro_authored_manifest_is_a_reactor() {
-    let provider = ProviderManifest::from_json(macro_manifest_json())
+    let provider = ProviderManifest::from_json(macro_manifest_json(&fixture_dir()))
         .expect("macro provider manifest parses against the real contract crate");
     let manifest = provider
         .constructor("gate")
