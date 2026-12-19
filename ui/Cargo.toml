@@ -52,6 +52,8 @@ web-sys = { version = "0.3", features = [
     "MessageEvent",
     "Node",
     "KeyboardEvent",
+    "MouseEvent",
+    "DomRect",
     "Navigator",
     "ScrollIntoViewOptions",
     "ScrollLogicalPosition",

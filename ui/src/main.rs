@@ -37,6 +37,7 @@ mod ops;
 mod routes;
 mod search;
 mod shell;
+mod split;
 mod util;
 
 fn main() {

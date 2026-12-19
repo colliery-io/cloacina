@@ -130,6 +130,18 @@ The page of a workflow has three tabs: its current execution, an operational his
 
 <img src="../../../images/web-ui/04-executions.png" alt="Executions list" />
 
+The page of an execution, a workflow, a trigger or a graph has the list of its section in a pane on the left.
+The pane shows a mark on the open item. A click on another row opens that item, and the pane keeps its scroll position.
+When you open an item from a filtered list, the pane keeps the filter.
+The name of the pane opens the full list with that filter.
+An item that you open from a link, after a reload or from another page has the pane with no filter.
+
+With the focus on a row of the pane, the Up and Down arrow keys open the item before or after it.
+The « button hides the pane to a narrow rail, and » shows it again. The tab keeps that choice for all four sections.
+A task doc or a node doc opens over the item, not as a third column.
+Below a width of 768 pixels, the UI hides the pane: the item takes the full width, and the breadcrumb leads back to the list.
+An execution that you open from the pane shows **Executions / execution** in the breadcrumb.
+
 The page of an execution shows the task graph in status colors, the task table, a timeline and the live **Event log**. A skipped task is on a branch that the execution did not take.
 **Run again** starts a new execution of the workflow.
 

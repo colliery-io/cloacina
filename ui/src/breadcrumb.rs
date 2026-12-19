@@ -22,8 +22,8 @@
 //! workflow page shows Workflows / package / execution, one opened from a
 //! trigger page shows Triggers / trigger / execution. A move from one
 //! execution to another ("Run again") keeps the trail. Each other way in (a
-//! list, Overview, a reload, a pasted link, a new tab) shows the plain parent:
-//! Executions / execution.
+//! list, the list pane of the split view, Overview, a reload, a pasted link,
+//! a new tab) shows the plain parent: Executions / execution.
 
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
@@ -124,10 +124,34 @@ fn page_of(path: &str) -> Page {
     }
 }
 
+/// Set by the list pane of the split view (CLOACINA-T-1543) just before it
+/// opens a row. The next move is then from the list.
+#[derive(Clone, Copy)]
+struct ListMove(StoredValue<bool>);
+
+/// Installs the mark of a move from the list pane. Above the shell, so the
+/// breadcrumb and the pages share it.
+pub fn provide_list_move() {
+    provide_context(ListMove(StoredValue::new(false)));
+}
+
+/// Marks the next move as one from the list pane.
+pub fn mark_list_move() {
+    if let Some(ListMove(m)) = use_context::<ListMove>() {
+        m.set_value(true);
+    }
+}
+
 /// How the operator arrived at `to`, after a move from `from` that had the
-/// arrival `from_arrival`. Only an execution page has one.
-pub fn arrival_after(from: &str, from_arrival: Option<&Arrival>, to: &str) -> Option<Arrival> {
-    if !matches!(page_of(to), Page::Execution(_)) {
+/// arrival `from_arrival`. `from_list` is a move from the list pane. Only an
+/// execution page has an arrival.
+pub fn arrival_after(
+    from: &str,
+    from_arrival: Option<&Arrival>,
+    to: &str,
+    from_list: bool,
+) -> Option<Arrival> {
+    if !matches!(page_of(to), Page::Execution(_)) || from_list {
         return None;
     }
     match page_of(from) {
@@ -208,14 +232,17 @@ pub fn trail(path: &str, arrival: Option<&Arrival>, names: &Names) -> Vec<Crumb>
 #[component]
 pub fn Breadcrumb() -> impl IntoView {
     let location = use_location();
+    let list_move = use_context::<ListMove>();
     // The current path and how the operator arrived at it. A new path takes
     // its arrival from the path before; the same path keeps it.
     let place = Memo::new(move |before: Option<&(String, Option<Arrival>)>| {
         let path = location.pathname.get();
+        let from_list =
+            list_move.is_some_and(|ListMove(m)| m.try_update_value(std::mem::take) == Some(true));
         match before {
             Some((from, arrival)) if *from == path => (path, arrival.clone()),
             Some((from, arrival)) => {
-                let arrival = arrival_after(from, arrival.as_ref(), &path);
+                let arrival = arrival_after(from, arrival.as_ref(), &path, from_list);
                 (path, arrival)
             }
             None => (path, None),
@@ -298,7 +325,7 @@ mod tests {
 
     #[test]
     fn an_execution_opened_from_a_workflow_page_shows_the_workflow() {
-        let arrival = arrival_after("/workflows/demo-slow-rust", None, &execution());
+        let arrival = arrival_after("/workflows/demo-slow-rust", None, &execution(), false);
         assert_eq!(arrival, Some(Arrival::Workflow("demo-slow-rust".into())));
         let names = Names {
             workflow: Some("demo_slow_workflow".into()),
@@ -320,7 +347,7 @@ mod tests {
     #[test]
     fn an_execution_opened_from_a_trigger_page_shows_the_trigger() {
         let from = trigger_href(SCHEDULE);
-        let arrival = arrival_after(&from, None, &execution());
+        let arrival = arrival_after(&from, None, &execution(), false);
         assert_eq!(arrival, Some(Arrival::Trigger(SCHEDULE.into())));
         let names = Names {
             workflow: None,
@@ -339,7 +366,7 @@ mod tests {
     #[test]
     fn an_execution_opened_from_any_other_page_shows_executions() {
         for from in ["/executions", "/", "/workflows", "/triggers", "/graphs/g"] {
-            let arrival = arrival_after(from, None, &execution());
+            let arrival = arrival_after(from, None, &execution(), false);
             assert_eq!(arrival, None, "from {from}");
             assert_eq!(
                 labels(&trail(&execution(), arrival.as_ref(), &Names::default())),
@@ -362,16 +389,35 @@ mod tests {
         let arrival = Arrival::Workflow("etl".into());
         let next = execution_href("ffff0000-0000-0000-0000-000000000000");
         assert_eq!(
-            arrival_after(&execution(), Some(&arrival), &next),
+            arrival_after(&execution(), Some(&arrival), &next, false),
             Some(arrival.clone())
         );
-        assert_eq!(arrival_after(&execution(), None, &next), None);
+        assert_eq!(arrival_after(&execution(), None, &next, false), None);
         // A page that is not an execution has no arrival.
         assert_eq!(
-            arrival_after("/workflows/etl", None, "/workflows/etl/x"),
+            arrival_after("/workflows/etl", None, "/workflows/etl/x", false),
             None
         );
-        assert_eq!(arrival_after(&execution(), Some(&arrival), "/"), None);
+        assert_eq!(
+            arrival_after(&execution(), Some(&arrival), "/", false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_move_from_the_list_pane_shows_executions() {
+        // CLOACINA-T-1543: the pane is the Executions list, so the trail of
+        // the execution it opens is Executions / execution.
+        let arrival = Arrival::Workflow("etl".into());
+        let next = execution_href("ffff0000-0000-0000-0000-000000000000");
+        assert_eq!(
+            arrival_after(&execution(), Some(&arrival), &next, true),
+            None
+        );
+        assert_eq!(
+            arrival_after("/workflows/etl", None, &execution(), true),
+            None
+        );
     }
 
     #[test]

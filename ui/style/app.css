@@ -549,6 +549,75 @@ a.app-rowlink:focus-visible::after { outline: 2px solid var(--ice); outline-offs
 a.app-quietlink { text-decoration: none; }
 a.app-quietlink:hover { text-decoration: underline; }
 
+/* ---------- Split view (CLOACINA-T-1543) ---------- */
+/* With an item open, the list of its section is a pane on the left: 264 px,
+   or a 36 px rail when it is hidden. The pane sticks under the top bar and
+   scrolls on its own. At the list itself the wrapper has no layout. */
+.app-splitview { --app-pane-w: 264px; }
+.app-splitview--collapsed { --app-pane-w: 36px; }
+.app-splitview--open {
+  display: grid;
+  grid-template-columns: var(--app-pane-w) minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+.app-splitview__item { min-width: 0; }
+.app-pane {
+  position: sticky;
+  top: calc(var(--cl-header-h, 52px) + 16px);
+  max-height: calc(100vh - var(--cl-header-h, 52px) - 38px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.app-pane__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.app-splitview--collapsed .app-pane__head { padding: 6px 3px; border-bottom: none; justify-content: center; }
+.app-pane__title { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.app-pane__all { font-size: var(--fs-sm); font-weight: 600; color: var(--fg-bright); text-decoration: none; }
+.app-pane__all:hover { text-decoration: underline; }
+.app-pane__toggle {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.app-pane__toggle:hover { background: var(--control-hover); color: var(--fg-bright); }
+.app-pane__toggle:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-pane__list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; flex: 1; min-height: 0; }
+.app-pane__note { margin: 0; padding: 10px; font-size: var(--fs-xs); color: var(--faint); }
+.app-pane__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  text-decoration: none;
+}
+.app-pane__row:hover { background: var(--control-hover); }
+.app-pane__row:focus-visible { outline: 2px solid var(--ice); outline-offset: -2px; }
+/* The open item. */
+.app-pane__row--current { background: var(--inset); box-shadow: inset 2px 0 0 var(--ice); }
+.app-pane__row--current .app-pane__name { color: var(--fg-bright); }
+.app-pane__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.app-pane__name { font-size: var(--fs-sm); font-weight: 500; }
+.app-pane__time { flex: none; }
+
 /* ---------- Small screens ---------- */
 /* At 768 px and below (the width where AppShell makes the sidebar a drawer):
    the menu button, the brand mark, the tenant and the health control share the
@@ -570,6 +639,10 @@ a.app-quietlink:hover { text-decoration: underline; }
   .app-tenant__trigger { max-width: 140px; }
   .app-tenant__item,
   .app-tenant__add { padding: 9px 8px; }
+  /* The split view: the item takes the full width; the breadcrumb is the
+     way back to the list. */
+  .app-pane { display: none; }
+  .app-splitview--open { display: block; }
   /* The search control is an icon; the palette takes the full width. */
   .app-search { width: 36px; min-height: 36px; justify-content: center; padding: 0; cursor: pointer; }
   .app-search__label,
