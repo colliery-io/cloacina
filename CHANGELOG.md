@@ -135,6 +135,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Package description format 3** (CLOACINA-T-1531).
+  `PACKAGE_DESCRIPTION_VERSION` is 3, not 2. The metadata document of a
+  package holds the doc of the workflow, the doc of each graph, and the doc
+  of each reactor and accumulator. The compiler describes again each stored
+  package of an older format.
+
 ### Upgrade notes
 
 ## [0.14.0] - 2026-12-13
