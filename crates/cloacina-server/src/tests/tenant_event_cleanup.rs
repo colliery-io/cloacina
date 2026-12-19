@@ -20,10 +20,11 @@
 //! there. The tests of the CLI run with no database. Thus this test is here,
 //! with the other tenant tests.
 
+use super::support::make_tenant;
 use super::*;
 
+use cloacina::database::DatabaseAdmin;
 use cloacina::database::universal_types::UniversalTimestamp;
-use cloacina::database::{DatabaseAdmin, TenantConfig};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
@@ -38,19 +39,6 @@ fn unique(label: &str) -> String {
         "t1223_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     )
-}
-
-async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
-    let name = cleanup.tenant(&unique(label));
-    admin
-        .create_tenant(TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: String::new(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 /// One execution with one event 100 days old, in the schema of the tenant.
@@ -85,8 +73,8 @@ async fn the_cleanup_of_one_tenant_leaves_the_other() {
     let cleanup = Cleanup::new();
     let admin_db = cloacina::Database::new(TEST_DB_URL, "cloacina", 2);
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let cleaned = make_tenant(&cleanup, &admin, "cleaned").await;
-    let kept = make_tenant(&cleanup, &admin, "kept").await;
+    let cleaned = make_tenant(&cleanup, &admin, &unique("cleaned")).await;
+    let kept = make_tenant(&cleanup, &admin, &unique("kept")).await;
 
     let mut conn = PgConnection::establish(TEST_DB_URL).expect("connect");
     add_old_event(&mut conn, &cleaned);

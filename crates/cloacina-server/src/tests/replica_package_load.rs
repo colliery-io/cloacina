@@ -20,6 +20,7 @@
 //! scheduler. These tests need Postgres, like the other router tests of this
 //! crate.
 
+use super::support::tenant_database;
 use super::*;
 
 use cloacina::dal::DAL;
@@ -52,12 +53,6 @@ async fn replica_state() -> AppState {
         .with_graph_scheduler(state.graph_scheduler.clone()),
     );
     state
-}
-
-/// A database of the schema of the tenant that no server state owns.
-fn tenant_database(tenant: &str) -> cloacina::Database {
-    cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
-        .expect("tenant database")
 }
 
 /// The metadata document of the workflow of the fixture, with one task, as a

@@ -27,6 +27,7 @@
 //! - A task in the server process reads the mounted files for a permitted
 //!   package only, with no KEK.
 
+use super::support::{dal, file, send};
 use super::*;
 
 use crate::secrets::RunnerSecretResolver;
@@ -37,21 +38,12 @@ use cloacina::SecretResolver;
 use cloacina::SecretResolverError;
 use cloacina::security::{KEK_ENV_VAR, SecretStore, tenant_org_id};
 
-fn dal(state: &AppState) -> cloacina::dal::DAL {
-    cloacina::dal::DAL::new(state.database.clone())
-}
-
 /// A tenant name of this test, held by `cleanup`.
 fn tenant(cleanup: &Cleanup, label: &str) -> String {
     cleanup.tenant(&format!(
         "t1518_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     ))
-}
-
-/// A tenants file with `tenants` (YAML, indented by two spaces).
-fn file(tenants: &str) -> String {
-    format!("apiVersion: cloacina.io/v1\nkind: Tenants\nallow_empty: true\ntenants:\n{tenants}")
 }
 
 async fn apply(state: &AppState, text: &str) -> Outcome {
@@ -68,27 +60,6 @@ async fn rows(state: &AppState, tenant: &str) -> Vec<(String, String, Vec<String
         .into_iter()
         .map(|r| (r.name, r.k8s_secret, r.packages, r.declared))
         .collect()
-}
-
-async fn send(
-    state: &AppState,
-    token: &str,
-    method: &str,
-    uri: &str,
-    body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    let mut request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("Authorization", format!("Bearer {token}"));
-    let body = match body {
-        Some(b) => {
-            request = request.header("content-type", "application/json");
-            Body::from(b.to_string())
-        }
-        None => Body::empty(),
-    };
-    send_request(build_router(state.clone()), request.body(body).unwrap()).await
 }
 
 /// Delete `tenant` through the API. The API refuses to delete a declared

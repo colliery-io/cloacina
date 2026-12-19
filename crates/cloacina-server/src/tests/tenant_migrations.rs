@@ -25,13 +25,14 @@
 //! (`TenantSchemas::Named`), not each schema, because all tests share the
 //! test database.
 
+use super::support::{admin_database, all_migrations};
 use super::*;
 
 use crate::startup_migrations::{StartMigrationError, TenantSchemas, migrate_at_start};
-use cloacina::database::{DatabaseAdmin, POSTGRES_MIGRATIONS};
+use cloacina::database::DatabaseAdmin;
 use diesel::connection::SimpleConnection;
-use diesel::migration::{Migration, MigrationSource};
-use diesel::pg::{Pg, PgConnection};
+use diesel::migration::Migration;
+use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel_migrations::MigrationHarness;
 
@@ -56,14 +57,6 @@ struct SchemaOfTable {
 
 fn connect() -> PgConnection {
     PgConnection::establish(TEST_DB_URL).expect("connect")
-}
-
-/// Each migration of this server version, oldest first.
-fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
-    let mut migrations =
-        MigrationSource::<Pg>::migrations(&POSTGRES_MIGRATIONS).expect("migrations");
-    migrations.sort_by(|a, b| a.name().version().cmp(&b.name().version()));
-    migrations
 }
 
 /// Makes a tenant schema as an older server version made it: the migrations
@@ -165,10 +158,6 @@ async fn schema_a_tenant_query_lands_in(tenant: &str, table: &'static str) -> Op
     };
     database.close();
     landed
-}
-
-fn admin_database() -> cloacina::Database {
-    cloacina::Database::new(TEST_DB_URL, "cloacina", 2)
 }
 
 /// The defect: an older version makes a tenant, then a start of this version

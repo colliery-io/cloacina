@@ -38,6 +38,11 @@ petgraph = "0.8"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 
+[features]
+# The helpers for the tests of the Cloacina crates (CLOACINA-T-1453). The
+# feature is not part of the public API, and semver does not cover it.
+test-support = []
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 

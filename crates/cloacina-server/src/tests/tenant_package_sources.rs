@@ -25,6 +25,7 @@
 //!
 //! They need Postgres, like the other router tests of this crate.
 
+use super::support::make_state_tenant;
 use super::*;
 
 use base64::Engine as _;
@@ -51,23 +52,6 @@ fn set_kek(bytes: [u8; 32]) {
 fn unset_kek() {
     // FIXME: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::remove_var(KEK_ENV_VAR) };
-}
-
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1483_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .create_tenant(cloacina::database::TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 async fn clean_up(state: &AppState, tenant: &str) {
@@ -157,8 +141,8 @@ async fn a_tenant_admin_sets_lists_and_removes_its_sources() {
     set_kek([3u8; 32]);
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "seta").await;
-    let b = make_tenant(&cleanup, &state, "setb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1483", "seta").await;
+    let b = make_state_tenant(&cleanup, &state, "t1483", "setb").await;
     let admin_a = create_tenant_api_key(&state, &a, "admin").await;
     let admin_b = create_tenant_api_key(&state, &b, "admin").await;
 
@@ -296,7 +280,7 @@ async fn with_no_secrets_key_only_a_url_is_stored() {
     unset_kek();
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "nokek").await;
+    let a = make_state_tenant(&cleanup, &state, "t1483", "nokek").await;
     let admin = create_tenant_api_key(&state, &a, "admin").await;
 
     let (name, body) = each_kind().remove(0);
@@ -325,8 +309,8 @@ async fn only_the_tenant_admin_and_the_platform_admin_reach_the_sources() {
     let state = test_state().await;
     let platform = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "authza").await;
-    let b = make_tenant(&cleanup, &state, "authzb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1483", "authza").await;
+    let b = make_state_tenant(&cleanup, &state, "t1483", "authzb").await;
     let body =
         serde_json::json!({ "kind": "cargo_registry", "url": "https://cargo.example.com/index" });
 
@@ -366,8 +350,8 @@ async fn the_build_side_reads_the_tenants_own_sources_and_removal_deletes_them()
     set_kek([5u8; 32]);
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "reada").await;
-    let b = make_tenant(&cleanup, &state, "readb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1483", "reada").await;
+    let b = make_state_tenant(&cleanup, &state, "t1483", "readb").await;
     let admin_a = create_tenant_api_key(&state, &a, "admin").await;
     for (name, body) in each_kind() {
         let (status, answer) =
