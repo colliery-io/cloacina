@@ -21,13 +21,16 @@
 
 use crate::database::schema::unified::audit_events;
 use crate::database::schema::unified::{
-    accumulator_boundaries, accumulator_checkpoints, agent_pools, contexts, delivery_outbox,
-    execution_events, fleet_agents, fleet_result_inbox, key_trust_acls, login_throttle,
-    package_artifacts, package_providers, package_signatures, reactor_owner_addresses,
-    reactor_state, recovery_events, schedule_executions, schedules, secrets, signing_keys,
-    state_accumulator_buffers, task_attempt_errors, task_attempt_outputs, task_execution_metadata,
-    task_executions, tenant_data_keys, trusted_keys, workflow_execution_package_pins,
-    workflow_executions, workflow_packages, workflow_registry, ws_tickets,
+    accumulator_boundaries, accumulator_checkpoints, contexts, delivery_outbox, execution_events,
+    key_trust_acls, package_artifacts, package_providers, package_signatures,
+    reactor_owner_addresses, reactor_state, recovery_events, schedule_executions, schedules,
+    secrets, signing_keys, state_accumulator_buffers, task_attempt_errors, task_attempt_outputs,
+    task_execution_metadata, task_executions, tenant_data_keys, trusted_keys,
+    workflow_execution_package_pins, workflow_executions, workflow_packages, workflow_registry,
+};
+#[cfg(feature = "server-internal")]
+use crate::database::schema::unified::{
+    agent_pools, fleet_agents, fleet_result_inbox, login_throttle, ws_tickets,
 };
 use crate::database::universal_types::{
     UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
@@ -386,6 +389,7 @@ pub struct NewUnifiedDeliveryOutbox {
 
 // =====================================================================// Fleet Result Inbox Models (CLOACINA-T-1015)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// An agent report kept for the server replica that waits for it.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_result_inbox)]
@@ -397,6 +401,7 @@ pub(crate) struct UnifiedFleetResultInbox {
     pub created_at: UniversalTimestamp,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = fleet_result_inbox)]
 pub struct NewUnifiedFleetResultInbox {
@@ -409,6 +414,7 @@ pub struct NewUnifiedFleetResultInbox {
 
 // =====================================================================// Unified WS Ticket Models (CLOACINA-T-0916)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Single-use WebSocket auth ticket row. DB-backed so a ticket minted on one
 /// server replica redeems on any other (no session affinity required).
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -425,6 +431,7 @@ pub struct UnifiedWsTicket {
     pub redeemed_at: Option<UniversalTimestamp>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = ws_tickets)]
 pub struct NewUnifiedWsTicket {
@@ -441,6 +448,7 @@ pub struct NewUnifiedWsTicket {
 
 // =====================================================================// Unified Login-Throttle Models (CLOACINA-T-0923)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// One failed-login counter. `throttle_key` is opaque and carries its own scope
 /// prefix (`u:<tenant-or-_>/<username>` or `ip:<source>`) so the two scopes
 /// share a table without colliding.
@@ -455,6 +463,7 @@ pub struct UnifiedLoginThrottle {
     pub locked_until: Option<UniversalTimestamp>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable, AsChangeset)]
 #[diesel(table_name = login_throttle)]
 #[diesel(treat_none_as_null = true)]
@@ -469,6 +478,7 @@ pub struct NewUnifiedLoginThrottle {
 
 // =====================================================================// Unified Fleet Agent Models (CLOACINA-T-0916)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Row of the agent fleet roster. It stores the register and heartbeat state,
 /// so that selection, capacity views and the reclaim of dead agents are
 /// correct across replicas.
@@ -497,6 +507,7 @@ pub(crate) struct UnifiedFleetAgent {
     pub plugin_interface_version: Option<i32>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable, AsChangeset)]
 #[diesel(table_name = fleet_agents)]
 #[diesel(treat_none_as_null = true)]
@@ -521,6 +532,7 @@ pub struct NewUnifiedFleetAgent {
     pub plugin_interface_version: Option<i32>,
 }
 
+#[cfg(feature = "server-internal")]
 /// One agent pool of a tenant (CLOACINA-T-1021). `settings` is a JSON object;
 /// the server owns its shape.
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -533,6 +545,7 @@ pub struct UnifiedAgentPool {
     pub updated_at: UniversalTimestamp,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = agent_pools)]
 pub struct NewUnifiedAgentPool {

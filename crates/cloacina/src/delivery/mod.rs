@@ -30,19 +30,25 @@
 //!   sends the `NOTIFY`.
 //!
 //! The relay does **no polling** in normal operation: it waits for its wake
-//! signal. The sweeper ([`sweeper`], CLOACINA-T-0628) is the only periodic scan. It is a
+//! signal. The sweeper (`sweeper`, CLOACINA-T-0628) is the only periodic scan. It is a
 //! safety net for a lost `NOTIFY` or a crash, not the delivery path.
 //!
 //! The server runs the relay on PostgreSQL only. The drain loop works on both
 //! backends, so the unit tests run it on SQLite.
+//!
+//! The sweeper, `run_pg_listener`, `CompositeDeliverySink` and
+//! `envelope::push_from_row` build only with the feature `server-internal`
+//! (CLOACINA-T-1449).
 
 pub mod envelope;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "server-internal"))]
 mod pg_tls;
+#[cfg(feature = "server-internal")]
 pub mod sweeper;
 pub use envelope::{
     ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
 };
+#[cfg(feature = "server-internal")]
 pub use sweeper::{DeliverySweeper, SweeperConfig};
 
 use std::sync::Arc;
@@ -82,7 +88,7 @@ pub enum DeliveryOutcome {
 ///
 /// The server has a WebSocket sink (CLOACINA-T-0627) that pushes the row in the
 /// substrate envelope. The engine has a sink for the accumulators of reactors
-/// (CLOACINA-T-0851). [`CompositeDeliverySink`] joins sinks.
+/// (CLOACINA-T-0851). `CompositeDeliverySink` joins sinks.
 #[async_trait]
 pub trait DeliverySink: Send + Sync {
     async fn deliver(&self, row: &DeliveryOutbox) -> Result<DeliveryOutcome, DeliveryError>;
@@ -101,16 +107,19 @@ pub trait DeliverySink: Send + Sync {
 ///
 /// When no sink delivers the row, the composite gives the first error. With no
 /// error, it gives [`DeliveryOutcome::NoRoute`].
+#[cfg(feature = "server-internal")]
 pub struct CompositeDeliverySink {
     sinks: Vec<Arc<dyn DeliverySink>>,
 }
 
+#[cfg(feature = "server-internal")]
 impl CompositeDeliverySink {
     pub fn new(sinks: Vec<Arc<dyn DeliverySink>>) -> Self {
         Self { sinks }
     }
 }
 
+#[cfg(feature = "server-internal")]
 #[async_trait]
 impl DeliverySink for CompositeDeliverySink {
     async fn deliver(&self, row: &DeliveryOutbox) -> Result<DeliveryOutcome, DeliveryError> {
@@ -287,7 +296,7 @@ impl DeliveryRelay {
 /// `conn_str` is a libpq URL from the server configuration, because `Database`
 /// does not keep it. The connection takes TLS from the `sslmode` of the URL,
 /// with the same rule as the main pool (CLOACINA-T-1481, `pg_tls`).
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "server-internal"))]
 pub async fn run_pg_listener(
     conn_str: String,
     channel: String,
@@ -317,7 +326,7 @@ pub async fn run_pg_listener(
 
 /// One `LISTEN` session. It returns `Ok(())` only at a shutdown. A lost
 /// connection returns `Err`, so that the caller connects again.
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "server-internal"))]
 async fn listen_once(
     conn_str: &str,
     channel: &str,

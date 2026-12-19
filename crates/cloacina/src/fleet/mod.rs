@@ -21,14 +21,21 @@
 //! `FleetExecutor` and the agent endpoints) and the `cloacina-agent` binary
 //! (CLOACINA-T-0632) share them. The other wire types of the protocol are in
 //! the `cloacina-fleet-protocol` crate (CLOACINA-T-1448).
+//!
+//! The poll and reactor packets build only with the feature `server-internal`
+//! (CLOACINA-T-1449).
 
+#[cfg(feature = "server-internal")]
 pub mod poll;
+#[cfg(feature = "server-internal")]
 pub mod reactor;
 
+#[cfg(feature = "server-internal")]
 pub use poll::{
     POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
     poll_outcome, poll_outcome_with_cursor, poll_result_from_outcome,
 };
+#[cfg(feature = "server-internal")]
 pub use reactor::{
     REACTOR_COMMAND_KIND_PREFIX, REACTOR_EVENT_KIND_PREFIX, REACTOR_JOB_CAPABILITY,
     REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart, ReactorStartPacket,

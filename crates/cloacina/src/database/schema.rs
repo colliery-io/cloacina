@@ -1384,7 +1384,7 @@ pub mod unified {
 
 // Backend-specific module alias. Code that needs native Postgres typing
 // imports from `schema::postgres::*` instead of the unified-types schema above.
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "server-internal"))]
 pub mod postgres {
     pub(crate) use super::postgres_schema::*;
 }

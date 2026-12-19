@@ -486,7 +486,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         // transaction.
         macro_rules! pin_check_and_remove {
             ($tx:expr, $rows:expr, $package_name:expr, $version:expr) => {{
-                use crate::dal::unified::retention::TERMINAL_EXECUTION_STATUSES;
+                use crate::dal::unified::workflow_execution::TERMINAL_EXECUTION_STATUSES;
                 use crate::database::schema::unified::{
                     package_artifacts, package_providers, workflow_execution_package_pins as pins,
                     workflow_executions,

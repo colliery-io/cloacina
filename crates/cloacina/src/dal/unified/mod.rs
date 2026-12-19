@@ -43,84 +43,99 @@
 use crate::database::{AnyPool, BackendType, Database};
 
 // Sub-modules for each entity type
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod agent_desired;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod agent_limits;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod agent_pool_scale;
+#[cfg(feature = "server-internal")]
 pub mod agent_pools;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod api_keys;
 pub mod audit_events;
 pub mod checkpoint;
 pub mod context;
 pub mod delivery_outbox;
 pub mod execution_event;
+#[cfg(feature = "server-internal")]
 pub mod fleet_agent_keys;
+#[cfg(feature = "server-internal")]
 pub mod fleet_agents;
+#[cfg(feature = "server-internal")]
 pub mod fleet_result_inbox;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod local_accounts;
+#[cfg(feature = "server-internal")]
 pub mod login_throttle;
 pub mod models;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod oidc_login_flows;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod oidc_sessions;
 pub mod priority_grants;
+#[cfg(feature = "server-internal")]
 pub mod reactor_assignments;
+#[cfg(feature = "server-internal")]
 pub mod reactor_checkpoints;
 pub mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
+#[cfg(feature = "server-internal")]
 pub mod retention;
 pub mod schedule;
 pub mod schedule_execution;
 pub mod task_execution;
 pub mod task_execution_metadata;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod tenant_declarations;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod tenant_package_sources;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod tenant_settings;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod workflow_secret_refs;
+#[cfg(feature = "server-internal")]
 pub mod ws_tickets;
 
 // Re-export DAL components
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use agent_desired::AgentDesiredDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use agent_limits::AgentLimitsDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use agent_pool_scale::AgentPoolScaleDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub use agent_pool_scale::PoolScaleState;
+#[cfg(feature = "server-internal")]
 pub(crate) use agent_pools::AgentPoolsDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use api_keys::ApiKeyDAL;
 pub(crate) use audit_events::AuditEventDAL;
 pub(crate) use checkpoint::CheckpointDAL;
 pub(crate) use context::ContextDAL;
 pub(crate) use delivery_outbox::DeliveryOutboxDAL;
 pub(crate) use execution_event::ExecutionEventDAL;
+#[cfg(feature = "server-internal")]
 pub(crate) use fleet_agent_keys::FleetAgentKeyDAL;
+#[cfg(feature = "server-internal")]
 pub(crate) use fleet_agents::FleetAgentDAL;
+#[cfg(feature = "server-internal")]
 pub use fleet_agents::{FleetAgent, FleetAgentRegistration};
+#[cfg(feature = "server-internal")]
 pub(crate) use fleet_result_inbox::FleetResultInboxDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use local_accounts::LocalAccountDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub use local_accounts::{LocalAccount, LoginOutcome};
+#[cfg(feature = "server-internal")]
 pub(crate) use login_throttle::LoginThrottleDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use oidc_login_flows::OidcLoginFlowDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use oidc_sessions::OidcSessionDAL;
 pub use priority_grants::PrioritySetter;
 pub(crate) use priority_grants::{PriorityGrantDAL, PriorityGrantRow};
@@ -128,7 +143,9 @@ pub use reactor_subscriptions::ReactorSubscription;
 pub(crate) use reactor_subscriptions::{ReactorFiring, ReactorSubscriptionsDAL};
 pub(crate) use reactor_subscriptions::{compile_predicate, truncate_predicate_text};
 pub(crate) use recovery_event::RecoveryEventDAL;
+#[cfg(feature = "server-internal")]
 pub(crate) use retention::RetentionDAL;
+#[cfg(feature = "server-internal")]
 pub use retention::RunHistoryDeleted;
 pub(crate) use schedule::ScheduleDAL;
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
@@ -138,20 +155,22 @@ pub use schedule_execution::{
 };
 pub(crate) use task_execution::TaskExecutionDAL;
 pub(crate) use task_execution_metadata::TaskExecutionMetadataDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use tenant_declarations::TenantDeclarationsDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub use tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub use tenant_package_sources::TenantPackageSourceRow;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use tenant_package_sources::TenantPackageSourcesDAL;
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use tenant_settings::TenantSettingsDAL;
 pub(crate) use workflow_execution::WorkflowExecutionDAL;
 pub(crate) use workflow_packages::WorkflowPackagesDAL;
 pub use workflow_registry_storage::UnifiedRegistryStorage;
+#[cfg(feature = "server-internal")]
 pub use ws_tickets::WsTicketAuth;
+#[cfg(feature = "server-internal")]
 pub(crate) use ws_tickets::WsTicketDAL;
 
 /// The unified Data Access Layer struct.
@@ -207,6 +226,136 @@ impl DAL {
         self.database.pool()
     }
 
+    /// Returns the reactor owner-address DAL (CLOACINA-T-0851 / CLOACINA-A-0012
+    /// Amendment 3). It is a routing hint only: only the advisory lock
+    /// decides ownership. It works on both backends, so tests can check the
+    /// takeover race without PostgreSQL.
+    pub fn reactor_owner_addresses(&self) -> reactor_owner_addresses::ReactorOwnerAddressesDAL<'_> {
+        reactor_owner_addresses::ReactorOwnerAddressesDAL::new(self)
+    }
+
+    /// Returns a checkpoint DAL for computation graph state persistence.
+    pub fn checkpoint(&self) -> CheckpointDAL<'_> {
+        CheckpointDAL::new(self)
+    }
+
+    /// Returns a context DAL for context operations.
+    pub fn context(&self) -> ContextDAL<'_> {
+        ContextDAL::new(self)
+    }
+
+    /// Returns a workflow execution DAL for workflow execution operations.
+    pub fn workflow_execution(&self) -> WorkflowExecutionDAL<'_> {
+        WorkflowExecutionDAL::new(self)
+    }
+
+    /// Returns a task execution DAL for task operations.
+    pub fn task_execution(&self) -> TaskExecutionDAL<'_> {
+        TaskExecutionDAL::new(self)
+    }
+
+    /// Returns a task execution metadata DAL for metadata operations.
+    pub fn task_execution_metadata(&self) -> TaskExecutionMetadataDAL<'_> {
+        TaskExecutionMetadataDAL::new(self)
+    }
+
+    /// Returns a delivery outbox DAL: the durable push channel between
+    /// services. Each row names one recipient, and the DAL tracks its ack.
+    pub fn delivery_outbox(&self) -> DeliveryOutboxDAL<'_> {
+        DeliveryOutboxDAL::new(self)
+    }
+
+    /// Returns the audit-event DAL (CLOACINA-T-1024): who did what, when, in
+    /// which tenant. Use it on the admin database.
+    pub fn audit_events(&self) -> AuditEventDAL<'_> {
+        AuditEventDAL::new(self)
+    }
+
+    /// Returns a recovery event DAL for recovery operations.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn recovery_event(&self) -> RecoveryEventDAL<'_> {
+        RecoveryEventDAL::new(self)
+    }
+
+    /// Returns an execution event DAL for execution event operations.
+    pub fn execution_event(&self) -> ExecutionEventDAL<'_> {
+        ExecutionEventDAL::new(self)
+    }
+
+    /// Returns a unified schedule DAL for schedule operations.
+    pub fn schedule(&self) -> ScheduleDAL<'_> {
+        ScheduleDAL::new(self)
+    }
+
+    /// Returns a unified schedule execution DAL for schedule execution operations.
+    pub fn schedule_execution(&self) -> ScheduleExecutionDAL<'_> {
+        ScheduleExecutionDAL::new(self)
+    }
+
+    /// Returns the DAL of who set the priority of a package or a schedule
+    /// (CLOACINA-T-1123).
+    pub fn priority_grants(&self) -> PriorityGrantDAL<'_> {
+        PriorityGrantDAL::new(self)
+    }
+
+    /// Returns a workflow packages DAL for package operations.
+    pub fn workflow_packages(&self) -> WorkflowPackagesDAL<'_> {
+        WorkflowPackagesDAL::new(self)
+    }
+
+    /// Returns a reactor subscriptions DAL for reactor-triggered workflow
+    /// fan-out (COLLIERY-I-0099 / CLOACINA-T-0598).
+    pub fn reactor_subscriptions(&self) -> ReactorSubscriptionsDAL<'_> {
+        ReactorSubscriptionsDAL::new(self)
+    }
+
+    /// Creates a workflow registry implementation with the given storage backend.
+    ///
+    /// # Arguments
+    ///
+    /// * `storage` - A storage backend implementing `RegistryStorage`
+    ///
+    /// # Panics
+    ///
+    /// Panics if the function cannot create the workflow registry.
+    /// Use [`try_workflow_registry`](Self::try_workflow_registry) for fallible construction.
+    pub fn workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
+        &self,
+        storage: S,
+    ) -> crate::registry::workflow_registry::WorkflowRegistryImpl<S> {
+        self.try_workflow_registry(storage)
+            .expect("Failed to create workflow registry")
+    }
+
+    /// Creates a workflow registry implementation with the given storage backend.
+    ///
+    /// This is the fallible version of [`workflow_registry`](Self::workflow_registry).
+    ///
+    /// # Arguments
+    ///
+    /// * `storage` - A storage backend implementing `RegistryStorage`
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the function cannot initialize the workflow registry.
+    pub fn try_workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
+        &self,
+        storage: S,
+    ) -> Result<
+        crate::registry::workflow_registry::WorkflowRegistryImpl<S>,
+        crate::registry::error::RegistryError,
+    > {
+        crate::registry::workflow_registry::WorkflowRegistryImpl::new(
+            storage,
+            self.database.clone(),
+        )
+    }
+}
+
+/// The accessors of the DAL modules that only the binaries use
+/// (feature `server-internal`, CLOACINA-T-1449).
+#[cfg(feature = "server-internal")]
+impl DAL {
     /// Returns an agent-capacity-limits DAL (Postgres only). CLOACINA-T-0808.
     #[cfg(feature = "postgres")]
     pub fn agent_limits(&self) -> AgentLimitsDAL<'_> {
@@ -299,55 +448,10 @@ impl DAL {
         reactor_checkpoints::ReactorCheckpointsDAL::new(self)
     }
 
-    /// Returns the reactor owner-address DAL (CLOACINA-T-0851 / CLOACINA-A-0012
-    /// Amendment 3). It is a routing hint only: only the advisory lock
-    /// decides ownership. It works on both backends, so tests can check the
-    /// takeover race without PostgreSQL.
-    pub fn reactor_owner_addresses(&self) -> reactor_owner_addresses::ReactorOwnerAddressesDAL<'_> {
-        reactor_owner_addresses::ReactorOwnerAddressesDAL::new(self)
-    }
-
     /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACINA-T-0801.
     #[cfg(feature = "postgres")]
     pub fn oidc_login_flows(&self) -> OidcLoginFlowDAL<'_> {
         OidcLoginFlowDAL::new(self)
-    }
-
-    /// Returns a checkpoint DAL for computation graph state persistence.
-    pub fn checkpoint(&self) -> CheckpointDAL<'_> {
-        CheckpointDAL::new(self)
-    }
-
-    /// Returns a context DAL for context operations.
-    pub fn context(&self) -> ContextDAL<'_> {
-        ContextDAL::new(self)
-    }
-
-    /// Returns a workflow execution DAL for workflow execution operations.
-    pub fn workflow_execution(&self) -> WorkflowExecutionDAL<'_> {
-        WorkflowExecutionDAL::new(self)
-    }
-
-    /// Returns a task execution DAL for task operations.
-    pub fn task_execution(&self) -> TaskExecutionDAL<'_> {
-        TaskExecutionDAL::new(self)
-    }
-
-    /// Returns a task execution metadata DAL for metadata operations.
-    pub fn task_execution_metadata(&self) -> TaskExecutionMetadataDAL<'_> {
-        TaskExecutionMetadataDAL::new(self)
-    }
-
-    /// Returns a delivery outbox DAL: the durable push channel between
-    /// services. Each row names one recipient, and the DAL tracks its ack.
-    pub fn delivery_outbox(&self) -> DeliveryOutboxDAL<'_> {
-        DeliveryOutboxDAL::new(self)
-    }
-
-    /// Returns the audit-event DAL (CLOACINA-T-1024): who did what, when, in
-    /// which tenant. Use it on the admin database.
-    pub fn audit_events(&self) -> AuditEventDAL<'_> {
-        AuditEventDAL::new(self)
     }
 
     /// Returns a fleet-agent roster DAL. CLOACINA-T-0916. It stores the
@@ -376,89 +480,9 @@ impl DAL {
         WsTicketDAL::new(self)
     }
 
-    /// Returns a recovery event DAL for recovery operations.
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) fn recovery_event(&self) -> RecoveryEventDAL<'_> {
-        RecoveryEventDAL::new(self)
-    }
-
     /// Returns the run-history retention DAL (CLOACINA-T-1023): bounded
     /// deletes of finished executions and their dependent rows.
     pub fn retention(&self) -> RetentionDAL<'_> {
         RetentionDAL::new(self)
-    }
-
-    /// Returns an execution event DAL for execution event operations.
-    pub fn execution_event(&self) -> ExecutionEventDAL<'_> {
-        ExecutionEventDAL::new(self)
-    }
-
-    /// Returns a unified schedule DAL for schedule operations.
-    pub fn schedule(&self) -> ScheduleDAL<'_> {
-        ScheduleDAL::new(self)
-    }
-
-    /// Returns a unified schedule execution DAL for schedule execution operations.
-    pub fn schedule_execution(&self) -> ScheduleExecutionDAL<'_> {
-        ScheduleExecutionDAL::new(self)
-    }
-
-    /// Returns the DAL of who set the priority of a package or a schedule
-    /// (CLOACINA-T-1123).
-    pub fn priority_grants(&self) -> PriorityGrantDAL<'_> {
-        PriorityGrantDAL::new(self)
-    }
-
-    /// Returns a workflow packages DAL for package operations.
-    pub fn workflow_packages(&self) -> WorkflowPackagesDAL<'_> {
-        WorkflowPackagesDAL::new(self)
-    }
-
-    /// Returns a reactor subscriptions DAL for reactor-triggered workflow
-    /// fan-out (COLLIERY-I-0099 / CLOACINA-T-0598).
-    pub fn reactor_subscriptions(&self) -> ReactorSubscriptionsDAL<'_> {
-        ReactorSubscriptionsDAL::new(self)
-    }
-
-    /// Creates a workflow registry implementation with the given storage backend.
-    ///
-    /// # Arguments
-    ///
-    /// * `storage` - A storage backend implementing `RegistryStorage`
-    ///
-    /// # Panics
-    ///
-    /// Panics if the function cannot create the workflow registry.
-    /// Use [`try_workflow_registry`](Self::try_workflow_registry) for fallible construction.
-    pub fn workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> crate::registry::workflow_registry::WorkflowRegistryImpl<S> {
-        self.try_workflow_registry(storage)
-            .expect("Failed to create workflow registry")
-    }
-
-    /// Creates a workflow registry implementation with the given storage backend.
-    ///
-    /// This is the fallible version of [`workflow_registry`](Self::workflow_registry).
-    ///
-    /// # Arguments
-    ///
-    /// * `storage` - A storage backend implementing `RegistryStorage`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the function cannot initialize the workflow registry.
-    pub fn try_workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> Result<
-        crate::registry::workflow_registry::WorkflowRegistryImpl<S>,
-        crate::registry::error::RegistryError,
-    > {
-        crate::registry::workflow_registry::WorkflowRegistryImpl::new(
-            storage,
-            self.database.clone(),
-        )
     }
 }

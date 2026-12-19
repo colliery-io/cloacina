@@ -180,10 +180,12 @@
 //!
 //! Service support, used by `cloacina-server` and `cloacina-agent`:
 //!
-//! - [`fleet`]: the poll and reactor packets of the fleet protocol. The other
-//!   wire types are in the `cloacina-fleet-protocol` crate.
+//! - [`fleet`]: the plugin interface version and the release rules of the
+//!   fleet. The poll and reactor packets build only with `server-internal`.
+//!   The other wire types are in the `cloacina-fleet-protocol` crate.
 //! - [`delivery`]: the relay that pushes rows of the delivery outbox.
-//! - [`run_alerts`]: run-finished notices for the alert webhook.
+//! - `run_alerts` (feature `server-internal`): run-finished notices for the
+//!   alert webhook.
 //! - [`task_logs`]: the log span of a task attempt, and error details.
 //! - [`metric_labels`]: bounded label values for workflow metrics.
 //! - [`logging`]: `tracing` setup.
@@ -198,6 +200,14 @@
 //!
 //! The `test-support` feature is only for the tests of the Cloacina crates.
 //! It is not part of the public API, and semver does not cover it.
+//!
+//! The `server-internal` feature is only for the binaries of the Cloacina
+//! workspace: `cloacina-server` and `cloacina-agent`. It builds the code that
+//! only they use: the DAL of the service tables (keys, sessions, accounts,
+//! agents, pools, tenants, retention), the poll and reactor packets of the
+//! fleet, the sweeper and the `LISTEN` loop of the delivery outbox, and the
+//! run alerts. It is not part of the public API, and semver does not cover
+//! it. The `test-support` feature turns it on.
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;
@@ -298,7 +308,8 @@ pub mod python_runtime;
 pub mod reactor;
 pub mod registry;
 pub mod retry;
-pub mod run_alerts;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod run_alerts;
 pub mod runner;
 pub mod runtime;
 pub mod workflow_instance;
