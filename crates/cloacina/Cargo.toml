@@ -68,9 +68,9 @@ constructors-wasm = [
 flag-reference = ["dep:clap"]
 # Not part of the public API, and not covered by semver. It is for the
 # tests of this workspace only: the self dev-dependency below turns it on for
-# the tests of this crate, and cloacina-compiler, cloacina-python and
-# cloacina-server turn it on in their dev-dependencies. It makes public the
-# items that only tests call (CLOACINA-T-1435).
+# the tests of this crate, and cloacina-compiler and cloacina-python turn it
+# on in their dev-dependencies. It makes public the items that only tests
+# call (CLOACINA-T-1435).
 test-support = ["dep:visibility"]
 
 [dependencies]
