@@ -24,6 +24,7 @@
 //! share the test database. A runner on the schema of another test runs the
 //! work of that test.
 
+use super::support::make_state_tenant;
 use super::*;
 
 use crate::tenant_runner_cache::{TenantRunnerCache, ensure_runners};
@@ -57,26 +58,6 @@ impl cloacina::Task for CountTask {
     fn dependencies(&self) -> &[cloacina::TaskNamespace] {
         &[]
     }
-}
-
-/// Makes a tenant schema with the admin API, not with a route. In these
-/// tests, no request calls a route for the tenant, unless the test says so.
-/// `cleanup` drops the schema at the end of the test (CLOACINA-T-1193).
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1031_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .create_tenant(cloacina::database::TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 /// A database of the tenant that no server state of the test owns. Thus the
@@ -205,7 +186,7 @@ async fn clean_up(states: &[&AppState], tenants: &[&String]) {
 async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "nocall").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1031", "nocall").await;
     let dal = tenant_dal(&tenant);
     let runs = load_workflow(&state, &tenant);
     let schedule = due_schedule(&dal, YEARLY, "skip").await;
@@ -253,7 +234,7 @@ async fn a_tenant_schedule_fires_with_no_call_for_the_tenant() {
 async fn after_a_restart_schedules_fire_and_missed_fires_follow_the_policy() {
     let first = test_state().await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &first, "restart").await;
+    let tenant = make_state_tenant(&cleanup, &first, "t1031", "restart").await;
     let dal = tenant_dal(&tenant);
     load_workflow(&first, &tenant);
     let skip = due_schedule(&dal, YEARLY, "skip").await;
@@ -344,9 +325,9 @@ async fn tenants_above_the_limit_keep_their_runners_and_schedules() {
         ),
     ));
     let cleanup = Cleanup::new();
-    let first = make_tenant(&cleanup, &state, "limit_a").await;
-    let second = make_tenant(&cleanup, &state, "limit_b").await;
-    let third = make_tenant(&cleanup, &state, "limit_c").await;
+    let first = make_state_tenant(&cleanup, &state, "t1031", "limit_a").await;
+    let second = make_state_tenant(&cleanup, &state, "t1031", "limit_b").await;
+    let third = make_state_tenant(&cleanup, &state, "t1031", "limit_c").await;
     let dal = tenant_dal(&first);
     let runs = load_workflow(&state, &first);
 
@@ -395,7 +376,7 @@ async fn two_runners_for_one_tenant_fire_a_schedule_once() {
     let one = test_state().await;
     let two = test_state().await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &one, "replicas").await;
+    let tenant = make_state_tenant(&cleanup, &one, "t1031", "replicas").await;
     let dal = tenant_dal(&tenant);
     let runs_one = load_workflow(&one, &tenant);
     let runs_two = load_workflow(&two, &tenant);
@@ -442,8 +423,8 @@ async fn the_pass_follows_the_list_of_tenant_schemas() {
 
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let stays = make_tenant(&cleanup, &state, "stays").await;
-    let goes = make_tenant(&cleanup, &state, "goes").await;
+    let stays = make_state_tenant(&cleanup, &state, "t1031", "stays").await;
+    let goes = make_state_tenant(&cleanup, &state, "t1031", "goes").await;
     let both = [stays.clone(), goes.clone()];
 
     assert_eq!(apply_tenant_list(&state, &[], &both).await, (2, 0));
@@ -510,7 +491,7 @@ async fn the_pass_stops_a_runner_whose_schema_was_made_again() {
 
     let other = test_state().await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &other, "remade").await;
+    let tenant = make_state_tenant(&cleanup, &other, "t1031", "remade").await;
     let listed = [tenant.clone()];
     assert_eq!(apply_tenant_list(&other, &[], &listed).await, (1, 0));
     let old = runner_of(&other, &tenant).await;
@@ -547,7 +528,7 @@ async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
 
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "window").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1031", "window").await;
     let listed = [tenant.clone()];
     assert_eq!(apply_tenant_list(&state, &[], &listed).await, (1, 0));
     let old = runner_of(&state, &tenant).await;

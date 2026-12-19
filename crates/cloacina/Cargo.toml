@@ -198,7 +198,7 @@ metrics-util = { version = "0.20", features = ["debugging"] }
 serial_test = "4"
 # CLOACINA-T-1334: the local HTTP test server (`http_server`) for the tests of
 # the shared HTTP base.
-cloacina-testing = { workspace = true }
+cloacina-testing = { workspace = true, features = ["test-support"] }
 # CLOACINA-T-1398: a local HTTPS server with a test CA, for the extra CA
 # bundle test. Already in the lock graph (fidius-host, the agent).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -42,9 +42,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+mod common {
+    pub mod macro_manifest;
+}
+
 use cloacina::Context;
 use cloacina::registry::loader::constructor_loader::load_task_constructor;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
+use common::macro_manifest::macro_manifest_json;
 use serde::Serialize;
 
 /// Per-instance config the loader binds once at load (mirrors the fixture's
@@ -83,26 +88,6 @@ fn component() -> &'static [u8] {
     })
 }
 
-/// Materialize the manifest from the macro-generated `__constructor_manifest()` by
-/// running the fixture's host `emit_manifest` bin (the CLOACINA-T-0827 packaging stand-in).
-fn macro_manifest_json() -> &'static str {
-    static JSON: OnceLock<String> = OnceLock::new();
-    JSON.get_or_init(|| {
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", "emit_manifest"])
-            .current_dir(fixture_dir())
-            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
-            .output()
-            .expect("spawn cargo run --bin emit_manifest");
-        assert!(
-            out.status.success(),
-            "emit_manifest failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).expect("emit_manifest stdout is UTF-8")
-    })
-}
-
 /// Stage the component + package.toml + the macro-generated constructor manifest.
 fn stage(root: &Path) {
     let dir = root.join("task-constructor-macro-pkg");
@@ -117,7 +102,11 @@ fn stage(root: &Path) {
     )
     .unwrap();
     // The provider index is the macro-generated `__provider_manifest()` verbatim.
-    std::fs::write(dir.join("provider.json"), macro_manifest_json()).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        macro_manifest_json(&fixture_dir()),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -125,7 +114,7 @@ async fn macro_authored_manifest_carries_the_declared_surface() {
     // The macro-generated `__constructor_manifest()` describes the constructor: a Task
     // named "prefix", interface v1, with the single required `name` param the
     // author declared via `#[param(required)]`.
-    let provider = ProviderManifest::from_json(macro_manifest_json())
+    let provider = ProviderManifest::from_json(macro_manifest_json(&fixture_dir()))
         .expect("macro provider manifest parses against the real contract crate");
     assert_eq!(provider.name, "prefix");
     let manifest = provider

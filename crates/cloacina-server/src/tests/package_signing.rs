@@ -23,6 +23,7 @@
 //! Each test makes its own tenants (a schema each) and removes them. The test
 //! makes each key.
 
+use super::support::{make_state_tenant, tenant_database};
 use super::*;
 
 use cloacina::crypto::{GeneratedKeypair, generate_signing_keypair};
@@ -56,31 +57,6 @@ async fn state_with(require: bool, server_org: Option<cloacina::UniversalUuid>) 
         ..SecurityConfig::default()
     };
     state
-}
-
-/// Makes a tenant schema. `cleanup` drops it at the end of the test
-/// (CLOACINA-T-1193).
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1062_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .create_tenant(cloacina::database::TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
-}
-
-/// A database of the schema of the tenant that no server state owns.
-fn tenant_database(tenant: &str) -> cloacina::Database {
-    cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
-        .expect("tenant database")
 }
 
 /// Stops the tenant runners of the state, revokes nothing, and removes the
@@ -192,7 +168,7 @@ async fn a_signed_upload_by_a_key_of_the_tenant_is_accepted_and_the_row_has_the_
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "ok").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "ok").await;
     let org = tenant_org_id(&tenant);
     let keypair = generate_signing_keypair();
     trust(&state, &tenant, &token, &keypair).await;
@@ -249,7 +225,7 @@ async fn a_signed_upload_after_the_tenant_runner_stops_is_stored() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "stopped").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "stopped").await;
     let org = tenant_org_id(&tenant);
     let keypair = generate_signing_keypair();
     trust(&state, &tenant, &token, &keypair).await;
@@ -279,7 +255,7 @@ async fn each_refused_upload_has_its_own_code() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "refuse").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "refuse").await;
     let org = tenant_org_id(&tenant);
     let trusted = generate_signing_keypair();
     trust(&state, &tenant, &token, &trusted).await;
@@ -424,8 +400,8 @@ async fn the_same_bytes_in_two_tenants_keep_two_rows() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let first = make_tenant(&cleanup, &state, "one").await;
-    let second = make_tenant(&cleanup, &state, "two").await;
+    let first = make_state_tenant(&cleanup, &state, "t1062", "one").await;
+    let second = make_state_tenant(&cleanup, &state, "t1062", "two").await;
     let first_key = generate_signing_keypair();
     let second_key = generate_signing_keypair();
     trust(&state, &first, &token, &first_key).await;
@@ -485,7 +461,7 @@ async fn a_key_of_the_server_org_signs_for_a_tenant_and_the_row_has_the_server_o
     let state = state_with(true, Some(server_org)).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "srv").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "srv").await;
     let tenant_org = tenant_org_id(&tenant);
     let keypair = generate_signing_keypair();
     let km = DbKeyManager::new(DAL::new(state.database.clone()));
@@ -566,8 +542,8 @@ async fn with_signatures_off_an_unsigned_upload_passes_and_a_sent_signature_is_c
     let state = state_with(false, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let unsigned = make_tenant(&cleanup, &state, "off_a").await;
-    let signed = make_tenant(&cleanup, &state, "off_b").await;
+    let unsigned = make_state_tenant(&cleanup, &state, "t1062", "off_a").await;
+    let signed = make_state_tenant(&cleanup, &state, "t1062", "off_b").await;
     let bytes = package_bytes();
 
     // An old client: no field.
@@ -664,7 +640,7 @@ async fn a_signed_package_passes_the_load_check_and_is_refused_at_the_next_load_
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "load").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "load").await;
     let keypair = generate_signing_keypair();
     let key_id = trust(&state, &tenant, &token, &keypair).await;
 
@@ -937,7 +913,7 @@ async fn a_revoked_keys_package_starts_no_new_run_on_any_replica() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "revoke").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "revoke").await;
     let keypair = generate_signing_keypair();
     let key_id = trust(&state, &tenant, &token, &keypair).await;
     let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
@@ -996,7 +972,7 @@ async fn runs_in_flight_are_cancelled_and_the_schedule_goes_with_the_refusal() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "inflight").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "inflight").await;
     let keypair = generate_signing_keypair();
     let key_id = trust(&state, &tenant, &token, &keypair).await;
     let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
@@ -1056,8 +1032,8 @@ async fn a_revoke_of_a_server_org_key_reaches_each_tenant_it_signed_for() {
     let state = state_with(true, Some(server_org)).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let first = make_tenant(&cleanup, &state, "srv_a").await;
-    let second = make_tenant(&cleanup, &state, "srv_b").await;
+    let first = make_state_tenant(&cleanup, &state, "t1062", "srv_a").await;
+    let second = make_state_tenant(&cleanup, &state, "t1062", "srv_b").await;
     let keypair = generate_signing_keypair();
     let km = DbKeyManager::new(DAL::new(state.database.clone()));
     let server_key = km
@@ -1100,7 +1076,7 @@ async fn a_package_with_a_second_live_signature_keeps_running() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "second").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "second").await;
     let old_key = generate_signing_keypair();
     let new_key = generate_signing_keypair();
     let old_id = trust(&state, &tenant, &token, &old_key).await;
@@ -1176,7 +1152,7 @@ async fn a_revoke_of_a_key_trusted_through_a_trust_acl_unloads_its_package() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "acl_key").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "acl_key").await;
     let keypair = generate_signing_keypair();
     let (child_org, key_id) = trust_through_acl(&state, &tenant, &keypair).await;
     let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
@@ -1223,7 +1199,7 @@ async fn a_revoke_of_the_trust_acl_unloads_the_package_and_cancels_its_runs() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "acl").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "acl").await;
     let keypair = generate_signing_keypair();
     let (child_org, _) = trust_through_acl(&state, &tenant, &keypair).await;
     let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
@@ -1269,7 +1245,7 @@ async fn a_trust_acl_revoke_keeps_a_package_that_a_live_key_also_signs() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "acl_second").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "acl_second").await;
     let child_key = generate_signing_keypair();
     let tenant_key = generate_signing_keypair();
     let (child_org, _) = trust_through_acl(&state, &tenant, &child_key).await;
@@ -1318,7 +1294,7 @@ async fn with_signatures_not_required_a_revoke_changes_nothing() {
     let state = state_with(false, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "off").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "off").await;
     let keypair = generate_signing_keypair();
     let key_id = trust(&state, &tenant, &token, &keypair).await;
     let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
@@ -1349,7 +1325,7 @@ async fn with_signatures_not_required_a_revoke_changes_nothing() {
 async fn an_unsigned_package_put_into_a_tenant_is_refused_at_load() {
     let state = state_with(true, None).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "unsigned").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1062", "unsigned").await;
     let org = tenant_org_id(&tenant);
     let bytes = package_bytes();
 
