@@ -1035,11 +1035,11 @@ fn the_compiler_image_holds_uv_and_python() {
     let images = [
         (
             "deploy/docker/compiler.Dockerfile",
-            include_str!("../../../../deploy/docker/compiler.Dockerfile"),
+            include_str!("../../../../../deploy/docker/compiler.Dockerfile"),
         ),
         (
             "docker/Dockerfile.compiler",
-            include_str!("../../../../docker/Dockerfile.compiler"),
+            include_str!("../../../../../docker/Dockerfile.compiler"),
         ),
     ];
     let mut uv_versions = Vec::new();
@@ -1079,8 +1079,8 @@ fn the_compiler_image_holds_uv_and_python() {
 #[test]
 fn the_compiler_images_hold_one_pinned_sccache() {
     let images = [
-        include_str!("../../../../deploy/docker/compiler.Dockerfile"),
-        include_str!("../../../../docker/Dockerfile.compiler"),
+        include_str!("../../../../../deploy/docker/compiler.Dockerfile"),
+        include_str!("../../../../../docker/Dockerfile.compiler"),
     ];
     let arg = |dockerfile: &str, name: &str| -> String {
         dockerfile
