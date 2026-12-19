@@ -402,7 +402,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     /// They wait for an ack or a sweeper reclaim, not for a new delivery on a
     /// wake.
     ///
-    /// The result has no run-finished notices ([`crate::run_alerts`]). No sink
+    /// The result has no run-finished notices (`run_alerts`). No sink
     /// delivers them, and the alert sender of the server reads them by
     /// recipient. A backlog of them would fill the batch of the relay
     /// (CLOACINA-T-1024).
@@ -425,7 +425,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     /// ([`renew_delivered`](Self::renew_delivered)) counts as a delivery. Thus
     /// a recipient that still works on a row keeps it out of this scan.
     ///
-    /// The result has no run-finished notices ([`crate::run_alerts`]): the
+    /// The result has no run-finished notices (`run_alerts`): the
     /// alert sender of the server does its own retry of them (CLOACINA-T-1024).
     pub async fn list_stuck(
         &self,

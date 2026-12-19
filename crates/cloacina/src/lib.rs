@@ -201,13 +201,17 @@
 //! The `test-support` feature is only for the tests of the Cloacina crates.
 //! It is not part of the public API, and semver does not cover it.
 //!
-//! The `server-internal` feature is only for the binaries of the Cloacina
-//! workspace: `cloacina-server` and `cloacina-agent`. It builds the code that
-//! only they use: the DAL of the service tables (keys, sessions, accounts,
-//! agents, pools, tenants, retention), the poll and reactor packets of the
-//! fleet, the sweeper and the `LISTEN` loop of the delivery outbox, and the
-//! run alerts. It is not part of the public API, and semver does not cover
-//! it. The `test-support` feature turns it on.
+//! The `server-internal` feature is only for two binaries of Cloacina:
+//! `cloacina-server` and `cloacina-agent`. It builds the code that only they
+//! use:
+//!
+//! - the DAL of the service tables;
+//! - the poll and reactor packets of the fleet;
+//! - the sweeper and the `LISTEN` loop of the delivery outbox;
+//! - the run alerts.
+//!
+//! It is not part of the public API, and semver does not cover it. The
+//! `test-support` feature turns it on.
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;

@@ -228,7 +228,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for completed runs
-    /// ([`run_alerts`]), the same transaction also writes the notice row.
+    /// (`run_alerts`), the same transaction also writes the notice row.
     pub async fn mark_completed(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         self.mark_completed_with_notice(id, run_alerts::is_enabled(RunOutcome::Completed))
             .await
@@ -318,7 +318,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// update and the execution event.
     ///
     /// When the server switched on run-finished notices for failed runs
-    /// ([`run_alerts`]), the same transaction also writes the notice row.
+    /// (`run_alerts`), the same transaction also writes the notice row.
     pub async fn mark_failed(
         &self,
         id: UniversalUuid,
@@ -404,7 +404,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///   start) change nothing on a `Cancelled` task;
     /// - an execution event `workflow_cancelled`, and, when the server
     ///   switched on run-finished notices for cancelled runs
-    ///   ([`run_alerts`]), the notice row.
+    ///   (`run_alerts`), the notice row.
     ///
     /// A run that has ended changes nothing: the answer has `cancelled:
     /// false` and its status. `None`: no run has the id.
