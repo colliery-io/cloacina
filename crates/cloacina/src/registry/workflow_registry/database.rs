@@ -2766,10 +2766,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     pub async fn build_queue_stats(&self) -> Result<BuildQueueStats, RegistryError> {
         build_queue_stats(&self.database).await
     }
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The stored metadata document of a package row, with the reason of a
     /// failed describe. `None` when the row does not exist.
     pub async fn get_package_description(

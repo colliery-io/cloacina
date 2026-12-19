@@ -341,3 +341,24 @@ async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it(
     assert_eq!(body["fired"], 1, "{body}");
     assert_eq!(body["executions"][0]["workflow_name"], WORKFLOW, "{body}");
 }
+
+/// A replica reads the stored metadata document of a package through the
+/// `WorkflowRegistry` trait. This crate builds `cloacina` without the
+/// `test-support` feature. Thus the call must reach the inherent method of
+/// `WorkflowRegistryImpl`, not the trait method again, which overflowed the
+/// stack (CLOACINA-T-1574).
+#[tokio::test]
+#[serial]
+async fn the_registry_trait_reads_a_stored_package_description() {
+    let state = test_state().await;
+    let registry = DAL::new(state.database.clone()).workflow_registry(
+        cloacina::dal::UnifiedRegistryStorage::new(state.database.clone()),
+    );
+    let stored = cloacina::registry::WorkflowRegistry::get_package_description(
+        &registry,
+        uuid::Uuid::new_v4(),
+    )
+    .await
+    .expect("read the description");
+    assert!(stored.is_none(), "no row has this ID");
+}
