@@ -13,6 +13,11 @@ import { API_KEY, SERVER_URL, TENANT } from "./env";
  */
 export const DOCS_RUST_PACKAGE = process.env.E2E_DOCS_RUST_PACKAGE ?? "";
 export const DOCS_PY_PACKAGE = process.env.E2E_DOCS_PY_PACKAGE ?? "";
+/**
+ * Version 0.1.1 of `demo-py-workflow`, with another `why` of `transform`
+ * (CLOACINA-T-1576). The lane packs it beside the first version.
+ */
+export const DOCS_PY_PACKAGE_V2 = process.env.E2E_DOCS_PY_PACKAGE_V2 ?? "";
 
 /** The author guide that a page with no doc links to (CLOACINA-T-1546). */
 export const AUTHOR_GUIDE_URL =
@@ -35,6 +40,11 @@ async function workflow(page: Page, name: string) {
 /** Upload `archive` through the UI, unless the workflow `name` is there. */
 export async function uploadOnce(page: Page, archive: string, name: string) {
   if ((await workflow(page, name)).ok()) return;
+  await upload(page, archive);
+}
+
+/** Upload `archive` through the UI. */
+export async function upload(page: Page, archive: string) {
   await page.goto("/workflows/upload");
   await page.setInputFiles('input[type="file"][accept=".cloacina"]', archive);
   await page.getByRole("button", { name: "Upload" }).click();

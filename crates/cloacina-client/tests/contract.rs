@@ -219,6 +219,12 @@ async fn full_rest_surface_contract() {
         .await;
     assert!(matches!(no_version, Err(ClientError::NotFound(_))));
 
+    // CLOACINA-T-1576: the detail of a version that does not exist is a 404.
+    let no_detail = client
+        .get_workflow_version("does-not-exist", "0.0.0", None)
+        .await;
+    assert!(matches!(no_detail, Err(ClientError::NotFound(_))));
+
     // ---- triggers ----
     let triggers = client
         .list_triggers(Some(10), Some(0), None)

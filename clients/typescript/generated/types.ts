@@ -1780,6 +1780,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a version of a package
+         * @description The workflow detail of one stored version: its tasks, their dependencies and docs, and its build status. The version can be active, a candidate, failed or superseded. The detail has no `priority`.
+         */
+        get: operations["get_workflow_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate": {
         parameters: {
             query?: never;
@@ -4818,8 +4838,9 @@ export interface components {
             version: string;
         };
         /**
-         * @description `GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
-         *     and the real build state (pending/building/failed/success).
+         * @description `GET /tenants/{tenant_id}/workflows/{name}` and
+         *     `GET /tenants/{tenant_id}/workflows/{name}/versions/{version}` response: the
+         *     summary fields and the real build state (pending/building/failed/success).
          */
         WorkflowDetail: {
             build_error?: string | null;
@@ -11708,6 +11729,69 @@ export interface operations {
                 };
             };
             /** @description No package of this name exists. When a workflow has the name, the error names the packages that hold it. Codes: `workflow_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_workflow_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Package name */
+                name: string;
+                /** @description Package version */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workflow detail of the version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDetail"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such version of the package, for example a deleted one. Codes: `workflow_version_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;

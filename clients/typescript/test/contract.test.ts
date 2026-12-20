@@ -451,6 +451,16 @@ describe.skipIf(!RUN)("TS SDK live-server contract", () => {
     expect((err as CloacinaApiError).code).toBe("workflow_version_not_found");
   });
 
+  it("GET /v1/tenants/{t}/workflows/{name}/versions/{version} 404s for an unknown version", async () => {
+    const err = await client
+      .getWorkflowVersion("does-not-exist", "0.0.0")
+      .then(() => null)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CloacinaApiError);
+    expect((err as CloacinaApiError).status).toBe(404);
+    expect((err as CloacinaApiError).code).toBe("workflow_version_not_found");
+  });
+
   // ---- triggers ----
 
   it("GET /v1/tenants/{t}/triggers returns the paged envelope", async () => {

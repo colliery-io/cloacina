@@ -393,6 +393,13 @@ package has the name, the `404 workflow_not_found` error names the packages
 that hold a workflow of that name. When no workflow has the name either, the
 error says so. The search reads only the tenant of the request.
 
+- **Read a version**: `GET /v1/tenants/{tenant_id}/workflows/{name}/versions/{version}`
+  gives the workflow detail of that version, in any state: its tasks, their
+  dependencies and docs, the workflow doc and the build status. An execution
+  runs on the version it started with, so its tasks and docs are there also
+  after a newer version replaced it. The detail has no `priority`. A version
+  that does not exist, or was deleted, is `404 workflow_version_not_found`.
+  `GET .../workflows/{package UUID}` gives an active row or a candidate only.
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
   was active becomes superseded. A candidate that waits for a build becomes
