@@ -1202,6 +1202,18 @@ impl Client {
         if let Some(o) = query.offset {
             push("offset", o.to_string());
         }
+        if let Some(p) = &query.id_prefix {
+            push("id_prefix", urlencoding::encode(p).into_owned());
+        }
+        if let Some(s) = &query.since {
+            push("since", urlencoding::encode(s).into_owned());
+        }
+        if let Some(u) = &query.until {
+            push("until", urlencoding::encode(u).into_owned());
+        }
+        if let Some(w) = query.waiting {
+            push("waiting", w.to_string());
+        }
         self.get_json(&path).await
     }
 

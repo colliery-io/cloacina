@@ -136,6 +136,7 @@ fn executions_query(qs: &str) -> ListExecutionsQuery {
         offset: query_value(qs, "offset")
             .and_then(|o| o.parse::<i64>().ok())
             .filter(|o| *o > 0),
+        ..Default::default()
     }
 }
 

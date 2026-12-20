@@ -54,10 +54,12 @@ from .execution_context_response import ExecutionContextResponse
 from .execution_detail import ExecutionDetail
 from .execution_event import ExecutionEvent
 from .execution_events_response import ExecutionEventsResponse
+from .execution_failed_task import ExecutionFailedTask
 from .execution_package import ExecutionPackage
 from .execution_summary import ExecutionSummary
 from .execution_tasks_response import ExecutionTasksResponse
 from .execution_trigger import ExecutionTrigger
+from .execution_waiting_task import ExecutionWaitingTask
 from .fire_mode import FireMode
 from .fire_reactor_request import FireReactorRequest
 from .fire_reactor_request_inputs import FireReactorRequestInputs
@@ -273,10 +275,12 @@ __all__ = (
     "ExecutionDetail",
     "ExecutionEvent",
     "ExecutionEventsResponse",
+    "ExecutionFailedTask",
     "ExecutionPackage",
     "ExecutionSummary",
     "ExecutionTasksResponse",
     "ExecutionTrigger",
+    "ExecutionWaitingTask",
     "FireMode",
     "FireReactorRequest",
     "FireReactorRequestInputs",

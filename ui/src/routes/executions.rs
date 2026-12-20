@@ -105,6 +105,7 @@ pub fn Executions() -> impl IntoView {
             workflow: Some(workflow.get()).filter(|w| !w.is_empty()),
             limit: Some(PAGE_SIZE),
             offset: Some(offset.get()),
+            ..Default::default()
         };
         async move { c.list_executions(&q, None).await }
     });
