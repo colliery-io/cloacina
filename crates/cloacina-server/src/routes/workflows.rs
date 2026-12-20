@@ -675,8 +675,8 @@ async fn workflow_doc_of(
 }
 
 /// The workflow detail of one inspected package row. `with_priority` adds the
-/// priority of the loaded workflow; the detail of a version that may not be in
-/// service has none, as that priority is of the version in service.
+/// priority of the loaded workflow. That priority is of the version in
+/// service, so the detail of another version has none.
 async fn workflow_detail_of(
     state: &AppState,
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
