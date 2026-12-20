@@ -196,27 +196,34 @@ test("executions: a direct link opens the split unfiltered, with the row marked 
   // A row far down the list.
   const deep = all[all.length - 1];
   const href = `/executions/${deep.id}`;
+  // Count the scrolls of the pane's list from the first paint.
+  await page.addInitScript(() => {
+    (window as unknown as { paneScrolls: number }).paneScrolls = 0;
+    document.addEventListener(
+      "scroll",
+      (e) => {
+        if ((e.target as Element).classList?.contains("app-pane__list")) {
+          (window as unknown as { paneScrolls: number }).paneScrolls += 1;
+        }
+      },
+      true,
+    );
+  });
 
   await page.goto(href);
   await expect(page.getByTestId("execution-status")).toBeVisible();
   await expectMarked(page, href);
   await expect(page.getByTestId("list-pane-filter")).toHaveCount(0);
   await expect(page.getByTestId("list-pane-all")).toHaveAttribute("href", "/executions");
-  const metrics = () =>
-    pane(page)
-      .locator(".app-pane__list")
-      .evaluate((el) => {
-        const row = el.querySelector('[aria-current="page"]');
-        const r = row?.getBoundingClientRect();
-        const l = el.getBoundingClientRect();
-        return `scrollTop=${el.scrollTop} scrollHeight=${el.scrollHeight} clientHeight=${el.clientHeight} list=${l.top}..${l.bottom} row=${r?.top}..${r?.bottom}`;
-      });
-  await expect
-    .poll(() => inView(page, paneRow(page, href)), { message: "the open row is in view" })
-    .toBe(true)
-    .catch(async (e) => {
-      throw new Error(`${e}\n${await metrics()}`);
-    });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { paneScrolls: number }).paneScrolls)).toBe(1);
+  // The web fonts swap in after the first paint; the row stays in view.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  expect(await inView(page, paneRow(page, href)), "the open row is in view").toBe(true);
+  // One scroll, and nothing moved the list after it.
+  expect(await page.evaluate(() => (window as unknown as { paneScrolls: number }).paneScrolls)).toBe(1);
   expect(await paneScroll(page)).toBeGreaterThan(0);
   // The page itself did not scroll.
   expect(await page.evaluate(() => window.scrollY)).toBe(0);

@@ -193,8 +193,10 @@ while the item changes, so it keeps its scroll position.
 - The section keeps the query of its list while the operator stays in the
   section, and the pane lists with it. A section opened at an item (a link,
   a reload, another page) has a pane with no filter.
-- The open row has `aria-current="page"`. When it is out of view, the pane
-  scrolls to it.
+- The open row has `aria-current="page"`. When the pane first draws the row
+  of a newly open item and the row is out of view, the pane scrolls it to the
+  middle, once. The rows have fixed line heights (`style/app.css`), so the
+  swap of the web fonts after the first paint does not move the row.
 - Up and Down on a row open the row before or after it
   (`breadcrumb::mark_list_move` first, so the breadcrumb of an execution
   opened from the pane is Executions / execution).
@@ -217,8 +219,12 @@ The palette reads its data each time it opens: the lists of workflows,
 triggers and graphs, and the newest 200 executions. The API has no filter by
 id prefix, so an execution is found by its id only when it is one of those.
 The docs come from the workflow page and the graph page (`get_workflow`,
-`get_graph`), at most four requests at a time, kept for each package version
-and each graph until a reload or a change of tenant. Typing sends no request.
+`get_graph`), at most four requests at a time, until a reload or a change of
+tenant. The docs of a workflow are kept for its package id, version and tasks.
+The graph list has no version, so the docs of a graph are kept for its nodes
+and for the id and version of the package that holds its source (the
+`source_package` of the graph page). A change of either reads the page again.
+Typing sends no request.
 
 A result is a link, so a Cmd-click opens it in a new tab; Cmd-Enter does the
 same from the field. A run action opens `RunWorkflowModal`.

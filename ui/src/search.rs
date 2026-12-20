@@ -34,8 +34,9 @@
 //!   which the server applies.
 //! - Triggers: the list of triggers, by name, workflow or cron expression.
 //! - Graphs: the list of graphs (name, reactor, accumulators), and the page
-//!   of each graph (the graph doc and the docs of its nodes), read once in
-//!   the tab.
+//!   of each graph (the graph doc and the docs of its nodes). The page is
+//!   read again when the graph changes: its nodes, or the package that holds
+//!   its source.
 //!
 //! The palette reads the lists each time it opens.
 
@@ -635,7 +636,50 @@ struct DocCache {
     /// ([`version_key`]), and the docs.
     workflows: HashMap<String, (String, Vec<String>)>,
     /// By graph name.
-    graphs: HashMap<String, Vec<String>>,
+    graphs: HashMap<String, GraphDocs>,
+}
+
+/// The docs of one graph, as read from its page.
+struct GraphDocs {
+    /// The package that holds the source of the graph, from its page.
+    package: Option<String>,
+    /// The key the docs were read for ([`graph_key`]).
+    key: String,
+    docs: Vec<String>,
+}
+
+/// The nodes of a graph, and the id and version of the package that holds its
+/// source (`package` names it; `workflows` is the list of packages). The
+/// graph list has no version of its own, so the docs are read again when one
+/// of these changes. The fires, the health and the pause are not in the key:
+/// they change while the graph stays the same.
+fn graph_key(g: &GraphStatus, package: Option<&str>, workflows: &[WorkflowSummary]) -> String {
+    let topology = g
+        .topology
+        .as_ref()
+        .and_then(|t| serde_json::to_string(t).ok())
+        .unwrap_or_default();
+    let version = package
+        .and_then(|p| workflows.iter().find(|w| w.package_name == p))
+        .map(|w| format!("{}@{}", w.id, w.version))
+        .unwrap_or_default();
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        g.reactor.as_deref().unwrap_or_default(),
+        g.accumulators.join(","),
+        g.reaction_mode.as_deref().unwrap_or_default(),
+        g.input_strategy.as_deref().unwrap_or_default(),
+        topology,
+        version,
+    )
+}
+
+/// Whether the cache holds the docs of `g` for the graph as the lists give it.
+fn graph_current(cache: &DocCache, g: &GraphStatus, workflows: &[WorkflowSummary]) -> bool {
+    cache
+        .graphs
+        .get(&g.name)
+        .is_some_and(|c| c.key == graph_key(g, c.package.as_deref(), workflows))
 }
 
 /// The package id, the version and the tasks of a workflow. The docs are read
@@ -722,7 +766,12 @@ fn sources_of(lists: &Lists, cache: &DocCache) -> Sources {
             .map(|g| GraphRecord {
                 name: g.name.clone(),
                 nodes: g.reactor.iter().chain(&g.accumulators).cloned().collect(),
-                docs: cache.graphs.get(&g.name).cloned().unwrap_or_default(),
+                docs: cache
+                    .graphs
+                    .get(&g.name)
+                    .filter(|_| graph_current(cache, g, &lists.workflows))
+                    .map(|c| c.docs.clone())
+                    .unwrap_or_default(),
             })
             .collect(),
     }
@@ -805,7 +854,7 @@ fn load(
             lists
                 .graphs
                 .iter()
-                .filter(|g| !c.graphs.contains_key(&g.name))
+                .filter(|g| !graph_current(c, g, &lists.workflows))
                 .map(|g| g.name.clone())
                 .collect()
         });
@@ -825,8 +874,8 @@ fn load(
                 .map(|name| {
                     let client = client.clone();
                     async move {
-                        let docs = client.get_graph(&name).await.ok();
-                        (name, docs.map(|g| graph_docs(&g)))
+                        let page = client.get_graph(&name).await.ok();
+                        (name, page)
                     }
                 })
                 .buffer_unordered(DETAIL_REQUESTS)
@@ -841,10 +890,23 @@ fn load(
                         c.workflows.insert(package, (key, docs));
                     }
                 }
-                for (name, docs) in graph_pages {
-                    if let Some(docs) = docs {
-                        c.graphs.insert(name, docs);
-                    }
+                for (name, page) in graph_pages {
+                    // The key of the graph as the list gives it.
+                    let (Some(page), Some(listed)) =
+                        (page, lists.graphs.iter().find(|g| g.name == name))
+                    else {
+                        continue;
+                    };
+                    let package = page.source_package.clone();
+                    let key = graph_key(listed, package.as_deref(), &lists.workflows);
+                    c.graphs.insert(
+                        name,
+                        GraphDocs {
+                            package,
+                            key,
+                            docs: graph_docs(&page),
+                        },
+                    );
                 }
             });
             set_lists(data, cache.with_value(|c| sources_of(&lists, c)));
@@ -1216,6 +1278,81 @@ mod tests {
             version_key(&summary(&["prepare"])),
             version_key(&summary(&["prepare"]))
         );
+    }
+
+    #[test]
+    fn the_docs_of_a_graph_are_read_again_when_the_graph_changes() {
+        let graph = |accumulators: &[&str], fires: u64, health: &str| -> GraphStatus {
+            serde_json::from_value(serde_json::json!({
+                "name": "docs_graph", "health": {"state": health},
+                "accumulators": accumulators, "paused": false,
+                "reactor": "docs_reactor", "reaction_mode": "when_any",
+                "input_strategy": "latest", "fires": fires,
+            }))
+            .unwrap()
+        };
+        let package = |id: &str, version: &str| -> WorkflowSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "package_name": "docs-graph-pkg",
+                "workflow_name": "docs-graph-pkg", "version": version,
+                "description": null, "tasks": [], "created_at": "",
+            }))
+            .unwrap()
+        };
+        let pkg = Some("docs-graph-pkg");
+        let v1 = [package("p1", "0.1.0")];
+        let key = graph_key(&graph(&["prices"], 0, "running"), pkg, &v1);
+
+        // Fires, health and pause change while the graph stays the same.
+        assert_eq!(graph_key(&graph(&["prices"], 42, "stopped"), pkg, &v1), key);
+        // A new version of its package, or a new upload of the same version.
+        assert_ne!(
+            graph_key(
+                &graph(&["prices"], 0, "running"),
+                pkg,
+                &[package("p2", "0.2.0")]
+            ),
+            key
+        );
+        assert_ne!(
+            graph_key(
+                &graph(&["prices"], 0, "running"),
+                pkg,
+                &[package("p3", "0.1.0")]
+            ),
+            key
+        );
+        // Another node.
+        assert_ne!(
+            graph_key(&graph(&["prices", "orders"], 0, "running"), pkg, &v1),
+            key
+        );
+        // With no package known, the nodes are the key.
+        assert_eq!(
+            graph_key(&graph(&["prices"], 0, "running"), None, &v1),
+            graph_key(&graph(&["prices"], 0, "running"), None, &[])
+        );
+
+        // The cache holds the docs only for the key they were read for.
+        let mut cache = DocCache::default();
+        cache.graphs.insert(
+            "docs_graph".into(),
+            GraphDocs {
+                package: pkg.map(String::from),
+                key,
+                docs: vec!["history".into()],
+            },
+        );
+        assert!(graph_current(
+            &cache,
+            &graph(&["prices"], 7, "running"),
+            &v1
+        ));
+        assert!(!graph_current(
+            &cache,
+            &graph(&["prices"], 7, "running"),
+            &[package("p2", "0.2.0")]
+        ));
     }
 
     fn sources() -> Sources {
