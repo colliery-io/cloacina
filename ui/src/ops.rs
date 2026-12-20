@@ -20,21 +20,37 @@
 //! live pages never cold-start. The latest snapshot is a raw JSON value;
 //! views pull the fields they show. Never reset on reconnect (stale-while-
 //! revalidate, not a "down" flash); reset only when the connection changes.
+//!
+//! The server has stopped answering (CLOACINA-T-1542) when the socket closed
+//! and no frame came for [`LOST_AFTER_MS`] after it: a reconnect that works
+//! brings a frame well within that time. The health control of the top bar
+//! shows that as a fault.
 
 use futures_util::StreamExt;
 use leptos::prelude::*;
 
 use crate::auth::{client_for, use_auth};
 
+/// How long the socket may stay closed, with no frame, before the server
+/// counts as not answering. The loop reconnects 2 s after a close, and the
+/// server sends a snapshot every 5 s.
+pub const LOST_AFTER_MS: f64 = 10_000.0;
+
 #[derive(Clone, Copy)]
-pub struct OpsMetrics(pub RwSignal<Option<serde_json::Value>>);
+struct OpsMetrics {
+    latest: RwSignal<Option<serde_json::Value>>,
+    lost: RwSignal<bool>,
+}
 
 /// Install the ops-metrics context + the per-connection subscription loop.
 /// Call once under the auth guard (shell mount).
 pub fn provide_ops_metrics() {
     let auth = use_auth();
     let latest = RwSignal::new(Option::<serde_json::Value>::None);
-    provide_context(OpsMetrics(latest));
+    let lost = RwSignal::new(false);
+    // When the socket closed, with no frame since (ms since the epoch).
+    let down_since = StoredValue::new(None::<f64>);
+    provide_context(OpsMetrics { latest, lost });
 
     // Generation counter kills the previous loop when the active connection
     // changes (the React version keyed the effect on `client`).
@@ -72,9 +88,23 @@ pub fn provide_ops_metrics() {
         let my_gen = generation.with_value(|g| g + 1);
         generation.set_value(my_gen);
         latest.set(None); // new tenant → don't show the old tenant's snapshot
+        down_since.set_value(None);
+        lost.set(false);
+        // Once a second: the socket has been closed too long.
+        let watchdog = async move {
+            loop {
+                gloo_timers::future::TimeoutFuture::new(1_000).await;
+                let gone = down_since
+                    .get_value()
+                    .is_some_and(|t| js_sys::Date::now() - t >= LOST_AFTER_MS);
+                if gone && !lost.get_untracked() {
+                    lost.set(true);
+                }
+            }
+        };
         // Aborted on effect cleanup (CLOACINA-T-0952): a connection change
         // or logout closes the socket at once, not at the next frame.
-        crate::live::spawn_until_cleanup(async move {
+        let stream_loop = async move {
             let Ok(client) = client_for(&conn) else {
                 return;
             };
@@ -97,24 +127,44 @@ pub fn provide_ops_metrics() {
                     }
                     let Ok(push) = push else { continue };
                     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&push.payload) {
+                        down_since.set_value(None);
+                        if lost.get_untracked() {
+                            lost.set(false);
+                        }
                         latest.set(Some(v));
                     }
                 }
                 if generation.with_value(|g| *g) != my_gen {
                     return;
                 }
+                // The socket closed. The first close of an outage starts it.
+                if down_since.get_value().is_none() {
+                    down_since.set_value(Some(js_sys::Date::now()));
+                }
                 gloo_timers::future::TimeoutFuture::new(2_000).await;
                 if generation.with_value(|g| *g) != my_gen {
                     return;
                 }
             }
+        };
+        crate::live::spawn_until_cleanup(async move {
+            futures_util::future::join(stream_loop, watchdog).await;
         });
     });
 }
 
+fn ops() -> OpsMetrics {
+    use_context::<OpsMetrics>().expect("OpsMetrics installed under the shell")
+}
+
 /// The latest ops snapshot (None only before the first frame after connect).
+/// A closed socket keeps the last snapshot.
 pub fn use_ops_metrics() -> RwSignal<Option<serde_json::Value>> {
-    use_context::<OpsMetrics>()
-        .expect("OpsMetrics installed under the shell")
-        .0
+    ops().latest
+}
+
+/// True while the server does not answer: the socket closed and no frame came
+/// for [`LOST_AFTER_MS`].
+pub fn use_ops_lost() -> Signal<bool> {
+    ops().lost.into()
 }

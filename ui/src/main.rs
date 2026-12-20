@@ -19,20 +19,25 @@
 //! The Rust/WASM successor to the React SPA (I-0117/I-0129/I-0130): same
 //! routes, same auth/session semantics, same-origin API via the
 //! contract-tested `cloacina-client` (wasm transport, T-0932), styled by the
-//! Aurora design system (`colliery-io-aurora` 0.4: light and dark themes,
+//! Aurora design system (`colliery-io-aurora`: light, dark and hyper themes,
 //! following the OS by default, with a toggle in the top bar).
 
 mod app;
 mod auth;
 mod brand;
+mod breadcrumb;
 mod charts;
 mod components;
 mod config;
 mod data;
 mod live;
+mod markdown;
+mod nav;
 mod ops;
 mod routes;
+mod search;
 mod shell;
+mod split;
 mod util;
 
 fn main() {

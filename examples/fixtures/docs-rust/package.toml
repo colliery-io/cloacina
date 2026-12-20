@@ -1,0 +1,14 @@
+[package]
+name = "docs-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "docs_workflow"
+# A package with a `#[computation_graph]` must declare its graph_name.
+graph_name = "docs_graph"
+language = "rust"
+description = "Docs fixture: a workflow, a reactor, accumulators and a graph, each with a doc"
+author = "Cloacina Test Fixtures"

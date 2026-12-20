@@ -15,7 +15,7 @@ async function shot(page, name: string) {
 }
 
 async function clickFirstRow(page) {
-  // table rows navigate via onClick; click the first body row.
+  // A table row is a link that covers the row; click the first body row.
   const row = page.locator("tbody tr").first();
   if (await row.count()) { await row.click({ timeout: 4000 }); return true; }
   return false;

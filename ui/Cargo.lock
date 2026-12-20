@@ -274,6 +274,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "leptos_router",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tokio",
@@ -311,9 +312,9 @@ checksum = "2550f75b8cfac212855f6b1885455df8eaee8fe8e246b647d69146142e016084"
 
 [[package]]
 name = "colliery-io-aurora"
-version = "0.6.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9648d31bc6cad7c7db5c770bc924bfbc59e5312c478c484d278eac5dfec6dd49"
+checksum = "fb340934e0db168d85deae29c967ea1d0918527835baa910cc5be319c957c8a6"
 dependencies = [
  "js-sys",
  "leptos",
@@ -1551,6 +1552,24 @@ dependencies = [
  "syn 3.0.8",
  "version_check",
 ]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "quinn"

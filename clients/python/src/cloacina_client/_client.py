@@ -664,6 +664,8 @@ class Client(_Base):
         )
 
     def get_trigger(self, name: str, tenant: str | None = None):
+        """One schedule and its recent executions. ``name`` is a schedule id,
+        which no other schedule shares, or a trigger name or workflow name."""
         return _unwrap(
             get_trigger.sync_detailed(
                 self.tenant_segment(tenant), name, client=self._gen

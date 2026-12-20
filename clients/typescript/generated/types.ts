@@ -925,7 +925,7 @@ export interface paths {
         };
         /**
          * Read an execution
-         * @description One execution, its status, and the package versions it runs on with the source of each.
+         * @description One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.
          */
         get: operations["get_execution"];
         put?: never;
@@ -1369,7 +1369,7 @@ export interface paths {
         };
         /**
          * Read a schedule
-         * @description The schedule and its recent executions.
+         * @description The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
          */
         get: operations["get_trigger"];
         put?: never;
@@ -2831,6 +2831,14 @@ export interface components {
             status: string;
             /** @description The tenant of the execution. */
             tenant_id: string;
+            trigger?: components["schemas"]["ExecutionTrigger"] | null;
+            /**
+             * @description What started the execution, as in a row of the executions list.
+             *     `"manual"`: an operator started it with the REST execute endpoint, or
+             *     fired a trigger by hand. `null`: a cron schedule, a trigger or a
+             *     reactor started it, or code did.
+             */
+            trigger_origin?: string | null;
         };
         /** @description One row in the execution event log. */
         ExecutionEvent: {
@@ -2908,6 +2916,25 @@ export interface components {
             tasks: components["schemas"]["TaskExecutionDetail"][];
             /** @description The tenant of the execution. */
             tenant_id: string;
+        };
+        /**
+         * @description The schedule that started an execution (CLOACINA-T-1568). The fields have
+         *     the names of the trigger list.
+         */
+        ExecutionTrigger: {
+            /** @description The cron expression of a `cron` schedule. */
+            cron_expression?: string | null;
+            /**
+             * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+             *     `name` for a `cron` or `trigger` schedule.
+             */
+            id: string;
+            /** @description `cron`, `trigger` or `backfill`. */
+            schedule_type: string;
+            /** @description The name of a `trigger` schedule. */
+            trigger_name?: string | null;
+            /** @description The workflow that the schedule starts. */
+            workflow_name: string;
         };
         /**
          * @description How a manual REST fire fills the input cache of the reactor.
@@ -3020,6 +3047,25 @@ export interface components {
             tenant_id: string;
         };
         /**
+         * @description The doc of one reactor or accumulator, split as a task doc is: `what`
+         *     and `why`, each in markdown.
+         */
+        GraphNodeDoc: {
+            /** @description The "what": a summary of the node. `None` when the doc has none. */
+            doc_what?: string | null;
+            /** @description The "why": the reason for the node. `None` when the doc has none. */
+            doc_why?: string | null;
+            /** @description The kind of the node: reactor or accumulator. */
+            kind: components["schemas"]["GraphNodeKind"];
+            /** @description The name of the reactor or accumulator. */
+            name: string;
+        };
+        /**
+         * @description The kind of a documented graph node.
+         * @enum {string}
+         */
+        GraphNodeKind: "reactor" | "accumulator";
+        /**
          * @description One row in `GET /v1/health/graphs`, and the `GET /v1/health/graphs/{name}`
          *     response body.
          */
@@ -3034,6 +3080,13 @@ export interface components {
              */
             fires?: number;
             /**
+             * @description The author's doc of the graph, in markdown: the doc comment or
+             *     docstring that the build reads from the package source. `None` when
+             *     the graph has no doc, or a build before graph docs made its package.
+             *     Only the detail endpoint of one graph sets it.
+             */
+            graph_doc?: string | null;
+            /**
              * @description Graph health snapshot; `{"state": "running" | "stopped"}` when no
              *     detailed health is available. Free-form JSON for now.
              */
@@ -3047,6 +3100,11 @@ export interface components {
             last_fired_at?: string | null;
             /** @description The name of the computation graph. */
             name: string;
+            /**
+             * @description The docs of the reactor and the accumulators of this graph, for each
+             *     one that has a doc. Only the detail endpoint of one graph sets it.
+             */
+            node_docs?: components["schemas"]["GraphNodeDoc"][];
             /** @description Pause state of the reactor of the graph. */
             paused: boolean;
             /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
@@ -3453,6 +3511,13 @@ export interface components {
                  */
                 fires?: number;
                 /**
+                 * @description The author's doc of the graph, in markdown: the doc comment or
+                 *     docstring that the build reads from the package source. `None` when
+                 *     the graph has no doc, or a build before graph docs made its package.
+                 *     Only the detail endpoint of one graph sets it.
+                 */
+                graph_doc?: string | null;
+                /**
                  * @description Graph health snapshot; `{"state": "running" | "stopped"}` when no
                  *     detailed health is available. Free-form JSON for now.
                  */
@@ -3466,6 +3531,11 @@ export interface components {
                 last_fired_at?: string | null;
                 /** @description The name of the computation graph. */
                 name: string;
+                /**
+                 * @description The docs of the reactor and the accumulators of this graph, for each
+                 *     one that has a doc. Only the detail endpoint of one graph sets it.
+                 */
+                node_docs?: components["schemas"]["GraphNodeDoc"][];
                 /** @description Pause state of the reactor of the graph. */
                 paused: boolean;
                 /** @description Reaction mode of the bound reactor: `"when_any"` | `"when_all"`. */
@@ -4560,7 +4630,10 @@ export interface components {
                  *     that is off.
                  */
                 enabled: boolean;
-                /** @description Schedule UUID. */
+                /**
+                 * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+                 *     `name`.
+                 */
                 id: string;
                 /**
                  * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
@@ -4899,7 +4972,10 @@ export interface components {
         TriggerPauseResponse: {
             /** @description Schedule UUID. */
             id: string;
-            /** @description The name in the request path (trigger or workflow name). */
+            /**
+             * @description The key in the request path (schedule id, trigger name or workflow
+             *     name).
+             */
             name: string;
             /** @description Current paused state after the operation. */
             paused: boolean;
@@ -4964,7 +5040,10 @@ export interface components {
              *     that is off.
              */
             enabled: boolean;
-            /** @description Schedule UUID. */
+            /**
+             * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+             *     `name`.
+             */
             id: string;
             /**
              * @description RFC 3339 timestamp of the last poll of this trigger by the scheduler.
@@ -5168,6 +5247,13 @@ export interface components {
             uploaded_by?: string | null;
             /** @description The version of the package. */
             version: string;
+            /**
+             * @description The author's doc of the workflow, in markdown: the doc comment or
+             *     docstring that the build reads from the package source. `None` when
+             *     the workflow has no doc, or a build before workflow docs made its
+             *     package.
+             */
+            workflow_doc?: string | null;
             /**
              * @description Executable workflow name (the identifier for an execute). Under the
              *     standard convention it is not the same as `package_name` (package
@@ -10367,7 +10453,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;
@@ -10563,7 +10649,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;
@@ -10624,7 +10710,7 @@ export interface operations {
             path: {
                 /** @description Tenant identifier */
                 tenant_id: string;
-                /** @description Trigger or workflow name */
+                /** @description Schedule id, trigger name or workflow name */
                 name: string;
             };
             cookie?: never;

@@ -24,7 +24,7 @@ leptos_router = { version = "0.8" }
 
 # Aurora — Colliery's Leptos design system (tokens, primitives, frame, data
 # components, graph; light + dark themes). Lib name is `aurora_leptos`.
-colliery-io-aurora = "0.6.1"
+colliery-io-aurora = "0.7.2"
 
 # The same contract-tested Rust SDK the CLI uses — wasm transport (T-0932).
 cloacina-client = { path = "../crates/cloacina-client" }
@@ -38,6 +38,7 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = [
     "Window",
+    "Element",
     "Storage",
     "Location",
     "History",
@@ -47,11 +48,27 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "HtmlInputElement",
     "HtmlElement",
+    "BroadcastChannel",
+    "MessageEvent",
+    "Node",
+    "KeyboardEvent",
+    "MouseEvent",
+    "DomRect",
+    "Navigator",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
 ] }
 js-sys = "0.3"
 urlencoding = "2.1"
 futures-util = "0.3"
 cloacina-api-types = { path = "../crates/cloacina-api-types" }
+# Package docs (CLOACINA-T-1532). No default features: only the HTML writer.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+
+[features]
+# A page at /e2e/markdown that shows fixed sample docs, for the Playwright
+# component tests (e2e-component/). Never in a shipped build.
+e2e-fixtures = []
 
 # Native tests only: the upload test serves one request on a local port.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

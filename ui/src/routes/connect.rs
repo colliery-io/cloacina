@@ -38,6 +38,35 @@ use crate::brand::Brand;
 use crate::config::{APP_VERSION, runtime_config};
 
 const SSO_SERVER_KEY: &str = "cloacina.sso.server";
+/// The link to return to, kept while the browser is at the identity provider.
+const SSO_NEXT_KEY: &str = "cloacina.sso.next";
+
+/// The address of the connect screen for a tab that was opened at `link`
+/// with no connection: the link goes along in `?next=`.
+pub fn connect_path(link: Option<&str>) -> String {
+    match link {
+        Some(link) => format!("/connect?next={}", urlencoding::encode(link)),
+        None => "/connect".to_string(),
+    }
+}
+
+/// Where a sign-in goes: the link in `next` when it is a path of this app,
+/// else the Overview.
+fn return_path(next: Option<&str>) -> String {
+    match next {
+        Some(path)
+            if path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.contains('\\')
+                && !path.chars().any(char::is_control)
+                && path != "/connect"
+                && !path.starts_with("/connect?") =>
+        {
+            path.to_string()
+        }
+        _ => "/".to_string(),
+    }
+}
 
 /// The label of the tab of a sign-in method.
 fn tab_label(method: LoginMethod) -> &'static str {
@@ -88,7 +117,9 @@ fn session_storage() -> Option<web_sys::Storage> {
 
 /// Pull `#memberships=<b64url>` off the URL, stripping the fragment from the
 /// URL bar / history immediately (the keys never reach a server or a log).
-fn take_sso_fragment() -> Option<(String, Vec<Membership>)> {
+/// Gives the server URL and the return link that `start_sso` kept, and the
+/// memberships.
+fn take_sso_fragment() -> Option<(String, Option<String>, Vec<Membership>)> {
     let window = web_sys::window()?;
     let hash = window.location().hash().ok()?;
     if !hash.contains("memberships=") {
@@ -109,14 +140,16 @@ fn take_sso_fragment() -> Option<(String, Vec<Membership>)> {
     let server = session_storage()
         .and_then(|s| s.get_item(SSO_SERVER_KEY).ok().flatten())
         .unwrap_or_default();
+    let next = session_storage().and_then(|s| s.get_item(SSO_NEXT_KEY).ok().flatten());
     if let Some(s) = session_storage() {
         let _ = s.remove_item(SSO_SERVER_KEY);
+        let _ = s.remove_item(SSO_NEXT_KEY);
     }
     let memberships = decode_memberships(&raw)?;
     if memberships.is_empty() {
         return None;
     }
-    Some((server, memberships))
+    Some((server, next, memberships))
 }
 
 #[component]
@@ -125,6 +158,15 @@ pub fn Connect() -> impl IntoView {
     let navigate = use_navigate();
     let query = use_query_map();
     let add_mode = move || query.read().get("add").as_deref() == Some("1");
+    // Where the sign-in goes: the link the tab was opened at (`?next=`, or
+    // the one kept across the SSO round trip), else the Overview.
+    let sso_next = StoredValue::new(None::<String>);
+    let return_to = move || {
+        let next = query
+            .with_untracked(|q| q.get("next"))
+            .or_else(|| sso_next.get_value());
+        return_path(next.as_deref())
+    };
 
     let cfg = runtime_config();
 
@@ -182,7 +224,7 @@ pub fn Connect() -> impl IntoView {
         let navigate = navigate.clone();
         Effect::new(move |_| {
             if auth.connection().is_some() && !add_mode() && sso_picker.get().is_none() {
-                navigate("/", Default::default());
+                navigate(&return_to(), Default::default());
             }
         });
     }
@@ -250,7 +292,7 @@ pub fn Connect() -> impl IntoView {
                 .await;
                 submitting.set(false);
                 match result {
-                    Ok(()) => navigate("/", Default::default()),
+                    Ok(()) => navigate(&return_to(), Default::default()),
                     Err(e) => error.set(e),
                 }
             });
@@ -268,6 +310,9 @@ pub fn Connect() -> impl IntoView {
         submitting.set(true);
         if let Some(s) = session_storage() {
             let _ = s.set_item(SSO_SERVER_KEY, &server);
+            if let Some(next) = query.with_untracked(|q| q.get("next")) {
+                let _ = s.set_item(SSO_NEXT_KEY, &next);
+            }
         }
         if let Some(w) = web_sys::window() {
             let _ = w
@@ -281,7 +326,8 @@ pub fn Connect() -> impl IntoView {
     {
         let navigate = navigate.clone();
         let default_server = cfg.default_server_url.clone();
-        if let Some((stashed_server, memberships)) = take_sso_fragment() {
+        if let Some((stashed_server, next, memberships)) = take_sso_fragment() {
+            sso_next.set_value(next);
             let server = if stashed_server.is_empty() {
                 default_server.trim_end_matches('/').to_string()
             } else {
@@ -305,7 +351,7 @@ pub fn Connect() -> impl IntoView {
                         .await;
                     submitting.set(false);
                     match res {
-                        Ok(()) => navigate("/", Default::default()),
+                        Ok(()) => navigate(&return_to(), Default::default()),
                         Err(e) => error.set(e),
                     }
                 });
@@ -347,7 +393,7 @@ pub fn Connect() -> impl IntoView {
                 let res = auth.enter_memberships(conns, &tenant_pick).await;
                 submitting.set(false);
                 match res {
-                    Ok(()) => navigate("/", Default::default()),
+                    Ok(()) => navigate(&return_to(), Default::default()),
                     Err(e) => error.set(e),
                 }
             });
@@ -376,7 +422,7 @@ pub fn Connect() -> impl IntoView {
     view! {
         <div class="app-connect">
             // The theme choice is on the gate too (there is no top bar here).
-            <div class="app-connect__theme"><ThemeToggle /></div>
+            <div class="app-connect__theme"><ThemeToggle hyper=true /></div>
             <CenterScreen>
                 <Show
                     when=move || sso_picker.get().is_some()
@@ -559,6 +605,35 @@ mod tests {
             default: None,
         };
         assert_eq!(tabs_of(Some(&answer)), (vec![], None));
+    }
+
+    #[test]
+    fn the_connect_screen_carries_the_link_the_tab_was_opened_at() {
+        assert_eq!(connect_path(None), "/connect");
+        assert_eq!(
+            connect_path(Some("/workflows/demo?tab=history#top")),
+            "/connect?next=%2Fworkflows%2Fdemo%3Ftab%3Dhistory%23top"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_returns_to_a_path_of_the_app_only() {
+        assert_eq!(return_path(None), "/");
+        assert_eq!(
+            return_path(Some("/workflows/demo?tab=history")),
+            "/workflows/demo?tab=history"
+        );
+        assert_eq!(return_path(Some("/executions/abc")), "/executions/abc");
+        // Not a path of this origin.
+        assert_eq!(return_path(Some("https://example.com/")), "/");
+        assert_eq!(return_path(Some("//example.com/")), "/");
+        assert_eq!(return_path(Some("/\\example.com/")), "/");
+        assert_eq!(return_path(Some("/a\nb")), "/");
+        assert_eq!(return_path(Some("executions")), "/");
+        assert_eq!(return_path(Some("")), "/");
+        // The connect screen is not a place to return to.
+        assert_eq!(return_path(Some("/connect")), "/");
+        assert_eq!(return_path(Some("/connect?add=1")), "/");
     }
 
     #[test]
