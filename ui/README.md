@@ -81,9 +81,8 @@ angreal test ui-e2e --visual --update-baselines   # write the baselines again
 
 The lane seeds three executions and waits until each has ended before it
 takes the shots, so each run shows the same pages. The spec masks only the
-text that changes between two runs: relative times, execution ids, durations,
-the name, status, duration and error cells of the task table on the workflow
-page (their order changes between runs) and the build times on
+text that changes between two runs: relative times, execution ids, durations
+(the task table of the workflow page included) and the build times on
 Overview. `e2e/visual.css` gives each masked
 inline text a fixed width, so a mask has the same size on each run. A shot
 fails when one pixel differs.

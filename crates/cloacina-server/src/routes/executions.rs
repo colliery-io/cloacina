@@ -910,12 +910,12 @@ pub async fn get_execution_events(
 }
 
 /// GET /tenants/:tenant_id/executions/:id/tasks: the task rows of an
-/// execution.
+/// execution, in the byte order of the task name (CLOACINA-T-1579).
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/tasks",
     summary = "Read the tasks of an execution",
-    description = "One row for each task: its status, attempts, times, errors, and why a waiting task waits.",
+    description = "One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows are in the byte order of the task name, on Postgres and SQLite.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),

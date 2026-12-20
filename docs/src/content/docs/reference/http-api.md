@@ -525,6 +525,13 @@ notices are on for cancelled executions, the alert webhook gets one. The audit
 record gets `execution.cancel`. The server does not change an execution that
 has ended. The answer is then `200`, with `cancelled: false`.
 
+### Task rows
+
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks` gives one row for
+each task of an execution. The rows are in the byte order of the full task
+name (`tenant::package::workflow::task`), so `Zip` comes before `a`. The order
+is the same on Postgres and SQLite, and on each read.
+
 ### Task wait reasons
 
 `wait_reason` on a task row says why a task waits while the agent fleet holds

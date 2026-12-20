@@ -48,7 +48,8 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
 use cloacina_api_types::{
-    ExecutionDetail as ExecutionDetailBody, ExecutionEvent, ExecutionPackage, WorkflowDetail,
+    ExecutionDetail as ExecutionDetailBody, ExecutionEvent, ExecutionPackage, TaskExecutionDetail,
+    WorkflowDetail, WorkflowTaskNode,
 };
 
 use crate::auth::{client_for, use_auth};
@@ -66,6 +67,53 @@ fn is_terminal(status: &str) -> bool {
 
 fn local_id(name: &str) -> String {
     name.rsplit("::").next().unwrap_or(name).to_string()
+}
+
+/// The ids of the task graph in order: a task comes after each task it
+/// depends on, and of the tasks that can come next, the first by name comes
+/// first. Dependencies outside the graph are not waited for.
+fn graph_order(graph: &[WorkflowTaskNode]) -> Vec<&str> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut waits: BTreeMap<&str, BTreeSet<&str>> = graph
+        .iter()
+        .map(|n| {
+            let deps = n
+                .dependencies
+                .iter()
+                .map(String::as_str)
+                .filter(|d| graph.iter().any(|m| m.id == *d))
+                .collect();
+            (n.id.as_str(), deps)
+        })
+        .collect();
+    let mut order = Vec::with_capacity(waits.len());
+    // A cycle leaves tasks that never come free; they are left out.
+    while let Some(next) = waits
+        .iter()
+        .find(|(_, deps)| deps.is_empty())
+        .map(|(id, _)| *id)
+    {
+        waits.remove(next);
+        for deps in waits.values_mut() {
+            deps.remove(next);
+        }
+        order.push(next);
+    }
+    order
+}
+
+/// The task rows in the order of the task graph (CLOACINA-T-1579). Rows the
+/// order does not name come last, in the order of the server (by task name).
+fn in_graph_order(
+    mut tasks: Vec<TaskExecutionDetail>,
+    graph: &[WorkflowTaskNode],
+) -> Vec<TaskExecutionDetail> {
+    let order = graph_order(graph);
+    tasks.sort_by_cached_key(|t| {
+        let id = local_id(&t.task_name);
+        order.iter().position(|o| *o == id).unwrap_or(order.len())
+    });
+    tasks
 }
 
 /// What the page says started an execution.
@@ -435,6 +483,8 @@ pub fn ExecutionView(
             .map(|w| w.task_graph)
             .unwrap_or_default()
     });
+    // The rows of the task table, in the order of the task graph.
+    let table_tasks = Signal::derive(move || in_graph_order(task_list.get(), &task_graph.get()));
 
     // CLOACINA-T-1546: the doc of the task that was clicked, in the panel of
     // the workflow page. Memos, so a poll that brings the same data draws
@@ -777,7 +827,7 @@ pub fn ExecutionView(
                             </thead>
                             <tbody>
                                 <For
-                                    each=move || task_list.get()
+                                    each=move || table_tasks.get()
                                     key=|t| (
                                         t.id.clone(),
                                         t.status.clone(),
@@ -952,6 +1002,65 @@ mod tests {
             "build_error": null,
         }))
         .unwrap()
+    }
+
+    fn node(id: &str, deps: &[&str]) -> WorkflowTaskNode {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "dependencies": deps,
+            "description": null,
+        }))
+        .unwrap()
+    }
+
+    fn row(name: &str) -> TaskExecutionDetail {
+        serde_json::from_value(serde_json::json!({
+            "id": name,
+            "task_name": format!("public::load::load_workflow::{name}"),
+            "status": "Completed",
+            "started_at": null,
+            "completed_at": null,
+            "attempt": 1,
+            "max_attempts": 1,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "sub_status": null,
+            "last_error": null,
+            "error_details": null,
+            "log_url": null,
+        }))
+        .unwrap()
+    }
+
+    fn names(rows: &[TaskExecutionDetail]) -> Vec<String> {
+        rows.iter().map(|t| local_id(&t.task_name)).collect()
+    }
+
+    #[test]
+    fn the_task_rows_follow_the_task_graph_then_the_name() {
+        // extract first; then audit and clean, free at the same step, by
+        // name; then load, which waits for both.
+        let graph = [
+            node("load", &["clean", "audit"]),
+            node("clean", &["extract"]),
+            node("audit", &["extract"]),
+            node("extract", &[]),
+        ];
+        let rows = ["audit", "clean", "extract", "load"].map(row).to_vec();
+        assert_eq!(
+            names(&in_graph_order(rows, &graph)),
+            ["extract", "audit", "clean", "load"]
+        );
+    }
+
+    #[test]
+    fn rows_the_graph_does_not_name_come_last_in_the_server_order() {
+        let graph = [node("b", &["a"]), node("a", &["outside"])];
+        let rows = ["y", "b", "x", "a"].map(row).to_vec();
+        assert_eq!(names(&in_graph_order(rows, &graph)), ["a", "b", "y", "x"]);
+        // With no graph (not loaded yet, or an old package) the rows stay.
+        let rows = ["b", "a"].map(row).to_vec();
+        assert_eq!(names(&in_graph_order(rows, &[])), ["b", "a"]);
     }
 
     #[test]

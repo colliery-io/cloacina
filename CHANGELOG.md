@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The tasks of an execution come back in one fixed order**
+  (CLOACINA-T-1579). `GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`
+  gives the rows in the byte order of the full task name, the same on
+  Postgres and SQLite; before, the order was that of the database and could
+  change between reads. The task table of the web UI lists the tasks in the
+  order of the task graph (a task after the tasks it depends on, then by
+  name).
 - **A new shell for the web UI** (CLOACINA-T-1542). The top bar has the
   tenant switcher, a breadcrumb of the page and a health control. An
   execution opened from a workflow page or a trigger page shows that path in

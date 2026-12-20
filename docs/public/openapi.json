@@ -4108,7 +4108,7 @@
           "executions"
         ],
         "summary": "Read the tasks of an execution",
-        "description": "One row for each task: its status, attempts, times, errors, and why a waiting task waits.",
+        "description": "One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows are in the byte order of the task name, on Postgres and SQLite.",
         "operationId": "get_execution_tasks",
         "parameters": [
           {
@@ -11327,7 +11327,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TaskExecutionDetail"
-            }
+            },
+            "description": "One row for each task, in the byte order of the full task name."
           },
           "tenant_id": {
             "type": "string"
