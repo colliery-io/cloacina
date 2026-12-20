@@ -185,8 +185,9 @@ pub struct WorkflowSourceResponse {
     pub files: Vec<WorkflowSourceFile>,
 }
 
-/// `GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
-/// and the real build state (pending/building/failed/success).
+/// `GET /tenants/{tenant_id}/workflows/{name}` and
+/// `GET /tenants/{tenant_id}/workflows/{name}/versions/{version}` response: the
+/// summary fields and the real build state (pending/building/failed/success).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowDetail {
@@ -259,7 +260,8 @@ pub struct WorkflowDetail {
     /// The workflow priority that its code declares (`asked`, 5 when it
     /// declares none). Also the one that its executions get now (`given`):
     /// `asked`, held to the limit of the publisher at this time. Absent for a
-    /// package with no build yet.
+    /// package with no build yet, and in the detail of one version
+    /// (`.../versions/{version}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<crate::priority::PriorityGrant>,
     /// Present when `given` is lower than `asked`. It says what the code

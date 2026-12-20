@@ -21,8 +21,9 @@ T = TypeVar("T", bound="WorkflowDetail")
 
 @_attrs_define
 class WorkflowDetail:
-    """`GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
-    and the real build state (pending/building/failed/success).
+    """`GET /tenants/{tenant_id}/workflows/{name}` and
+    `GET /tenants/{tenant_id}/workflows/{name}/versions/{version}` response: the
+    summary fields and the real build state (pending/building/failed/success).
 
         Attributes:
             build_status (str):
