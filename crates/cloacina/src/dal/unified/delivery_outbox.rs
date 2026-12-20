@@ -402,7 +402,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     /// They wait for an ack or a sweeper reclaim, not for a new delivery on a
     /// wake.
     ///
-    /// The result has no run-finished notices ([`crate::run_alerts`]). No sink
+    /// The result has no run-finished notices (`run_alerts`). No sink
     /// delivers them, and the alert sender of the server reads them by
     /// recipient. A backlog of them would fill the batch of the relay
     /// (CLOACINA-T-1024).
@@ -425,7 +425,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
     /// ([`renew_delivered`](Self::renew_delivered)) counts as a delivery. Thus
     /// a recipient that still works on a row keeps it out of this scan.
     ///
-    /// The result has no run-finished notices ([`crate::run_alerts`]): the
+    /// The result has no run-finished notices (`run_alerts`): the
     /// alert sender of the server does its own retry of them (CLOACINA-T-1024).
     pub async fn list_stuck(
         &self,
@@ -489,18 +489,6 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
-    /// The count of open (not acked) rows: the outbox depth for monitoring (CLOACINA-T-0628).
-    #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    pub(crate) async fn count_open(&self) -> Result<i64, ValidationError> {
-        let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
-            delivery_outbox::table
-                .filter(delivery_outbox::delivery_state.ne(STATE_ACKED))
-                .count()
-                .get_result(conn)
-        })?;
-        Ok(count)
-    }
-
     /// Deletes up to `limit` `acked` rows whose ack is older than `cutoff`
     /// (CLOACINA-T-1023). An acked row is terminal: nothing reads it again, so
     /// it only has to outlive the ack long enough to help debugging.
@@ -533,6 +521,22 @@ impl<'a> DeliveryOutboxDAL<'a> {
             .execute(conn)
         })?;
         Ok(deleted)
+    }
+}
+
+/// The methods that only the sweeper of the server uses (CLOACINA-T-1449).
+#[cfg(feature = "server-internal")]
+impl<'a> DeliveryOutboxDAL<'a> {
+    /// The count of open (not acked) rows: the outbox depth for monitoring (CLOACINA-T-0628).
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn count_open(&self) -> Result<i64, ValidationError> {
+        let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
+            delivery_outbox::table
+                .filter(delivery_outbox::delivery_state.ne(STATE_ACKED))
+                .count()
+                .get_result(conn)
+        })?;
+        Ok(count)
     }
 }
 

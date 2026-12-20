@@ -25,6 +25,7 @@ pub use cloacina_api_types::delivery::{
     ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ReactorFiring, ServerMessage,
 };
 
+#[cfg(feature = "server-internal")]
 use crate::models::delivery_outbox::DeliveryOutbox;
 
 /// Makes a `push` frame from an outbox row. The frame holds the payload in base64.
@@ -32,6 +33,7 @@ use crate::models::delivery_outbox::DeliveryOutbox;
 /// Before the type moved to a different crate, this function was
 /// `ServerMessage::push_from_row`. Rust does not allow an inherent impl on a
 /// type of a different crate.
+#[cfg(feature = "server-internal")]
 pub fn push_from_row(row: &DeliveryOutbox) -> ServerMessage {
     ServerMessage::push(
         row.id,

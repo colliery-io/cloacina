@@ -74,8 +74,7 @@ use crate::error::ValidationError;
 use diesel::prelude::*;
 use std::collections::HashSet;
 
-/// Statuses after which a workflow execution never changes again.
-pub(crate) const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
+use super::workflow_execution::TERMINAL_EXECUTION_STATUSES;
 
 /// Upper bound on executions per batch. Ids travel as bind parameters, so this
 /// also keeps every statement well under SQLite's parameter limit.
