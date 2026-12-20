@@ -116,17 +116,78 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(task.into())
     }
 
-    /// Gets all tasks of a workflow execution.
+    /// Gets all tasks of a workflow execution, ordered by task name.
+    ///
+    /// The order is the byte order of the full task name (CLOACINA-T-1579).
+    /// It is the same on Postgres and SQLite, whatever the collation of the
+    /// database. A task name is unique within an execution.
     pub async fn get_all_tasks_for_workflow(
         &self,
         workflow_execution_id: UniversalUuid,
     ) -> Result<Vec<TaskExecution>, ValidationError> {
-        let tasks: Vec<UnifiedTaskExecution> = crate::interact_on_backend!(self.dal, |conn| {
+        let mut tasks: Vec<UnifiedTaskExecution> = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
                 .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
                 .load(conn)
         })?;
+        tasks.sort_by(|a, b| a.task_name.cmp(&b.task_name));
 
         Ok(tasks.into_iter().map(Into::into).collect())
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use crate::dal::DAL;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use crate::models::workflow_execution::NewWorkflowExecution;
+
+    #[tokio::test]
+    async fn the_tasks_of_an_execution_come_back_in_task_name_order() {
+        let url = format!(
+            "file:task_order_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        let dal = DAL::new(db);
+        let wf = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "orders".into(),
+                workflow_version: "1.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        // Made out of order, with a capital that a case-blind collation
+        // would sort after "a".
+        for name in ["load", "Zip", "extract", "a_first"] {
+            dal.task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: wf,
+                    task_name: format!("public::embedded::orders::{name}"),
+                    status: "NotStarted".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+        }
+
+        let names: Vec<String> = dal
+            .task_execution()
+            .get_all_tasks_for_workflow(wf)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.task_name.rsplit("::").next().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["Zip", "a_first", "extract", "load"]);
     }
 }

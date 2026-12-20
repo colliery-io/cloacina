@@ -150,6 +150,8 @@ mod priority_routes;
 /// A run asked for on a replica that has not loaded the package yet
 /// (CLOACINA-T-1312).
 mod replica_package_load;
+/// The tasks route gives the tasks in task name order (CLOACINA-T-1579).
+mod task_order;
 /// The tasks route gives why a task waits (CLOACINA-T-1148).
 mod wait_reason;
 

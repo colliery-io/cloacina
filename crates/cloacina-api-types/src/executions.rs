@@ -400,6 +400,7 @@ pub struct TaskAttemptErrorDetail {
 pub struct ExecutionTasksResponse {
     pub tenant_id: String,
     pub execution_id: String,
+    /// One row for each task, in the byte order of the full task name.
     pub tasks: Vec<TaskExecutionDetail>,
 }
 

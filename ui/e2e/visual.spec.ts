@@ -63,13 +63,9 @@ function masks(page: Page): Locator[] {
     page.locator(".cl-feed__text"), // Overview, Recently finished
     page.locator('table[aria-label="Executions"] td.cl-tnum'),
     page.locator(".cl-kv").filter({ hasText: "Duration" }).locator(".cl-kv__value"),
-    // The task table of the workflow page: the server lists the tasks in an
-    // order that changes between runs, so the name, status, duration and
-    // error of a row change. The attempt and output columns are the same in
-    // each row, so they stay.
-    page.locator(
-      'table[aria-label="Tasks"] tbody td:is(:nth-child(1), :nth-child(2), :nth-child(4), :nth-child(5))',
-    ),
+    // The task table of the workflow page lists the tasks in one fixed order
+    // (CLOACINA-T-1579), so only its Duration column is masked.
+    page.locator('table[aria-label="Tasks"] tbody td:nth-child(4)'),
     // The time of the last build, in the Compiler and Reconciler rows.
     page.locator('[data-testid="platform-row-compiler"] td:nth-child(3)'),
     page.locator('[data-testid="platform-row-reconciler"] td:nth-child(3)'),
