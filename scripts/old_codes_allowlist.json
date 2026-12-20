@@ -20,7 +20,7 @@
   "crates/cloacina-macros/src/tasks.rs": 1,
   "crates/cloacina-python/Cargo.toml": 1,
   "crates/cloacina-python/src/computation_graph.rs": 1,
-  "crates/cloacina-python/src/computation_graph_tests.rs": 1,
+  "crates/cloacina-python/src/computation_graph_tests/tests.rs": 1,
   "crates/cloacina-python/src/import_guard.rs": 1,
   "crates/cloacina-python/src/loader.rs": 2,
   "crates/cloacina-python/src/task.rs": 2,

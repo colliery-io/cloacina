@@ -184,6 +184,7 @@ jobs:
               - 'examples/fixtures/workflow-secrets-py/**'
               - 'crates/cloacina-server/src/tenants_file/**'
               - 'crates/cloacina-server/src/fleet_executor.rs'
+              - 'crates/cloacina-server/src/fleet_executor/**'
               - 'crates/cloacina-server/src/secrets.rs'
               - 'charts/cloacina-server/templates/tenants-configmap.yaml'
               - 'charts/cloacina-server/values.schema.json'
