@@ -66,7 +66,9 @@ mod postgres_tests {
     #[serial]
     async fn test_find_signature_present_and_absent() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        // An earlier test that panics with the guard held poisons the lock;
+        // the fixture holds only a pool, so it is still good to use.
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let database = fixture.get_database();
         let registry = build_registry(database.clone());
 
