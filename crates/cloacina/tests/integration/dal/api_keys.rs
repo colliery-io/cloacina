@@ -26,7 +26,7 @@ mod postgres_tests {
     #[serial]
     async fn test_create_and_validate_key() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let dal = fixture.get_dal();
 
         let (plaintext, hash) = generate_api_key();
@@ -58,7 +58,7 @@ mod postgres_tests {
     #[serial]
     async fn test_validate_unknown_hash_returns_none() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let dal = fixture.get_dal();
 
         let result = dal
@@ -73,7 +73,7 @@ mod postgres_tests {
     #[serial]
     async fn test_list_keys() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let dal = fixture.get_dal();
 
         let (_, hash) = generate_api_key();
@@ -97,7 +97,7 @@ mod postgres_tests {
     #[serial]
     async fn test_revoke_key() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let dal = fixture.get_dal();
 
         let (_, hash) = generate_api_key();
@@ -140,7 +140,7 @@ mod postgres_tests {
         use cloacina::dal::unified::api_keys::RevokeOutcome;
 
         let fixture = get_or_init_fixture().await;
-        let mut fixture = fixture.lock().unwrap();
+        let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         fixture.reset_database().await;
         fixture.initialize().await;
         let dal = fixture.get_dal();
@@ -212,7 +212,7 @@ mod postgres_tests {
     #[serial]
     async fn test_has_any_keys() {
         let fixture = get_or_init_fixture().await;
-        let fixture = fixture.lock().unwrap();
+        let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
         let dal = fixture.get_dal();
 
         // After creating at least one key, has_any_keys should be true
