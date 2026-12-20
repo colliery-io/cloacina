@@ -378,3 +378,23 @@ The broker address is not in the package: `{{ KAFKA_BROKER }}` reads
   The `what` and `why` task
   docs come from the `#[task]` doc comments or the `@task` docstrings. Each
   `WorkflowTaskNode` of the API gives them as `doc_what` and `doc_why`.
+
+  The compiler also reads, as markdown:
+  - the workflow doc: the doc comment of the `#[workflow]` module (Rust), or
+    the module docstring of the `entry_module` of a Python workflow package.
+    `WorkflowDetail` gives it as `workflow_doc`.
+  - the graph doc: the doc comment of the `#[computation_graph]` module
+    (Rust), or the module docstring of the `entry_module` of a Python graph
+    package. `GraphStatus` gives it as `graph_doc`.
+  - the reactor and accumulator docs. In Rust, they are the doc comment of
+    the `#[reactor]` struct or of the accumulator function. In Python, they
+    are the docstring of the `@cloaca.reactor` class or of the accumulator
+    function. They split
+    into `what` and `why` as task docs do. `GraphStatus` gives them in
+    `node_docs`.
+
+  A package built before version 3 of the metadata document has none of
+  these docs until the compiler describes it again.
+
+  To write these docs, see
+  [Write Package Docs for the Web UI](../../how-to/service/document-a-package/).

@@ -13,12 +13,16 @@ import cloaca
 @cloaca.boundary_schema(bid=float, ask=float)
 @cloaca.passthrough_accumulator
 def py_alpha(event):
+    """what: the latest bid and ask.
+
+    why: the decision node trades only on a narrow spread.
+    """
     return event
 
 
 @cloaca.reactor(name="demo_py_graph_rx", accumulators=["py_alpha"], mode="when_any")
 class _DemoReactor:
-    pass
+    """Fires the graph on each quote."""
 
 
 with cloaca.ComputationGraphBuilder(

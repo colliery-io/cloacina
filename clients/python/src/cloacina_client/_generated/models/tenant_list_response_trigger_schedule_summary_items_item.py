@@ -19,7 +19,8 @@ class TenantListResponseTriggerScheduleSummaryItemsItem:
         created_at (str): RFC 3339 timestamp.
         enabled (bool): `false` when the schedule is off. The scheduler does not fire a schedule
             that is off.
-        id (str): Schedule UUID.
+        id (str): Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+            `name`.
         schedule_type (str): `cron` or `trigger`.
         workflow_name (str): The name of the workflow that the schedule starts.
         cron_expression (None | str | Unset): The cron expression of a `cron` schedule. `None` for a `trigger`

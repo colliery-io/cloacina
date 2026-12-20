@@ -1761,7 +1761,12 @@ async fn test_described_build_stores_the_document_and_opens_no_library() {
             why: None,
         },
     )]);
-    document.overlay_source_parse(&docs, &[], &[]);
+    document.overlay_source_parse(
+        &docs,
+        &crate::registry::package_description::PackageDocs::default(),
+        &[],
+        &[],
+    );
 
     registry
         .mark_build_success_described(

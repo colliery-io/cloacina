@@ -20,24 +20,38 @@
 //! force-fire and accumulator inject. UAT round 1 (CLOACI-T-0938) split the
 //! page into a Live view (topology + accumulators) and an Operational-history
 //! view (fire activity sparkline + recent fires table).
+//!
+//! Package docs (CLOACINA-T-1534): the Docs tab renders the graph doc, and a
+//! click on a reactor or accumulator node opens a side panel with its doc:
+//! the shared `DocPanel` (CLOACINA-T-1546).
+//! The selected tab is in `?tab=` (CLOACINA-T-1538).
 
 use aurora_leptos::components::{
-    Button, Dot, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabItem,
-    TabPanel, Table, Tabs,
+    Button, Dot, Empty, Loading, PageHeader, Panel, Pill, RelativeTime, Sparkline, TabPanel, Table,
+    Tabs,
 };
 use aurora_leptos::data::use_now;
 use aurora_leptos::graph::{Graph, GraphEdge, GraphNode};
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_location, use_params_map};
 
-use cloacina_api_types::FireReactorRequest;
+use cloacina_api_types::{FireReactorRequest, GraphNodeKind};
 
 use crate::auth::{client_for, use_auth};
-use crate::components::GraphInjectModal;
+use crate::components::{DocPanel, DocParts, GraphInjectModal, NoDocs, doc_text};
 use crate::data::poll_resource;
+use crate::markdown::Markdown;
+use crate::nav::{UrlTabs, url_tabs, use_url_tab};
 use crate::routes::graphs::health_state;
 use crate::util::{ago, health_color, node_kind_color};
+
+/// The tabs of the page. Live is the tab of the plain URL.
+const TABS: UrlTabs = &[
+    ("live", "Live"),
+    ("history", "Operational history"),
+    ("docs", "Docs"),
+];
 
 /// Last-event age label (UAT round 4): activity info only — the dot's color
 /// comes from the accumulator's availability STATE (live/socket_only/…),
@@ -53,6 +67,17 @@ fn last_event_label(last_event_at: Option<&str>) -> String {
             }
         }
         None => "no events yet".into(),
+    }
+}
+
+/// The reactor or accumulator that a topology node id names: the page draws
+/// them as `reactor:{name}` and `acc:{name}`. A compute node gives `None`.
+fn doc_node(id: &str) -> Option<(GraphNodeKind, String)> {
+    if let Some(name) = id.strip_prefix("reactor:") {
+        Some((GraphNodeKind::Reactor, name.to_string()))
+    } else {
+        id.strip_prefix("acc:")
+            .map(|name| (GraphNodeKind::Accumulator, name.to_string()))
     }
 }
 
@@ -82,8 +107,9 @@ pub fn GraphDetail() -> impl IntoView {
             .collect::<Vec<_>>()
     });
 
-    // Dual views (UAT round 1, T-0938).
-    let view_mode = RwSignal::new("live".to_string());
+    // Views (UAT round 1, T-0938). The tab is in `?tab=` (CLOACINA-T-1538).
+    let view_mode = use_url_tab(TABS);
+    let path = use_location().pathname;
     let reactor_name = Signal::derive(move || data.get().and_then(|d| d.reactor));
     let fires = poll_resource(move |c| {
         let reactor = reactor_name.get();
@@ -118,6 +144,35 @@ pub fn GraphDetail() -> impl IntoView {
             .flatten()
             .map(|t| t.buckets)
             .unwrap_or_default()
+    });
+
+    // Package docs (CLOACINA-T-1534). Memos, so a poll that brings the same
+    // doc does not draw it again.
+    let graph_doc = Memo::new(move |_| doc_text(data.get().and_then(|d| d.graph_doc)));
+    let doc_open = RwSignal::new(false);
+    let doc_target = RwSignal::new(Option::<(GraphNodeKind, String)>::None);
+    let doc_title =
+        Signal::derive(move || doc_target.get().map(|(_, name)| name).unwrap_or_default());
+    let node_doc = Memo::new(move |_| -> DocParts {
+        let Some((kind, name)) = doc_target.get() else {
+            return DocParts::default();
+        };
+        data.with(|d| {
+            d.as_ref()
+                .and_then(|d| {
+                    d.node_docs
+                        .iter()
+                        .find(|n| n.kind == kind && n.name == name)
+                })
+                .map(|n| (doc_text(n.doc_what.clone()), doc_text(n.doc_why.clone())))
+                .unwrap_or_default()
+        })
+    });
+    let open_node_doc = Callback::new(move |id: String| {
+        if let Some(node) = doc_node(&id) {
+            doc_target.set(Some(node));
+            doc_open.set(true);
+        }
     });
 
     let inject_open = RwSignal::new(false);
@@ -348,7 +403,7 @@ pub fn GraphDetail() -> impl IntoView {
         }
         view! {
             <div data-testid="graph-dag">
-                <Graph nodes=nodes edges=edges direction="LR" />
+                <Graph nodes=nodes edges=edges direction="LR" on_select=open_node_doc />
             </div>
         }
         .into_any()
@@ -358,7 +413,7 @@ pub fn GraphDetail() -> impl IntoView {
         view! {
             <div class="app-col app-col--loose">
                 // Topology: sources → reactor → compute nodes (WS-4).
-                <Panel title="Topology">{topology}</Panel>
+                <Panel title="Topology" caption="click a reactor or accumulator to read its doc">{topology}</Panel>
 
                 // Accumulator freshness + inject
                 <Panel title="Accumulators" caption="state · events · last event">
@@ -451,17 +506,54 @@ pub fn GraphDetail() -> impl IntoView {
                 when=move || !loading.get()
                 fallback=|| view! { <Loading label="Loading graph…" /> }
             >
-                <Tabs
-                    tabs=vec![TabItem::new("live", "Live"), TabItem::new("history", "Operational history")]
-                    value=view_mode
-                    label="Graph views"
-                >
-                    <TabPanel value="live">{live}</TabPanel>
-                    <TabPanel value="history">{history}</TabPanel>
-                </Tabs>
+                // Each tab is a link (CLOACINA-T-1538).
+                {move || view! {
+                    <Tabs tabs=url_tabs(&path.get(), TABS) value=view_mode label="Graph views">
+                        <TabPanel value="live">{live}</TabPanel>
+                        <TabPanel value="history">{history}</TabPanel>
+                        <TabPanel value="docs">
+                            <div class="app-panel" data-testid="graph-docs">
+                                <Show
+                                    when=move || graph_doc.with(Option::is_some)
+                                    // CLOACINA-T-1546: how to add a doc,
+                                    // and the author guide.
+                                    fallback=|| view! {
+                                        <NoDocs
+                                            message="This graph has no doc."
+                                            hint="Write a doc comment on the #[computation_graph] module, or the \
+                                                  docstring of the entry module of a Python package. Then publish \
+                                                  a new version."
+                                        />
+                                    }
+                                >
+                                    <Markdown source=Signal::derive(move || graph_doc.get().unwrap_or_default()) />
+                                </Show>
+                            </div>
+                        </TabPanel>
+                    </Tabs>
+                }}
             </Show>
 
             <GraphInjectModal open=inject_open accumulator=inject_target />
+            <DocPanel open=doc_open title=doc_title docs=node_doc />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reactor_or_accumulator_node_names_its_doc() {
+        assert_eq!(
+            doc_node("reactor:docs_reactor"),
+            Some((GraphNodeKind::Reactor, "docs_reactor".to_string()))
+        );
+        assert_eq!(
+            doc_node("acc:history"),
+            Some((GraphNodeKind::Accumulator, "history".to_string()))
+        );
+        assert_eq!(doc_node("compute"), None);
     }
 }

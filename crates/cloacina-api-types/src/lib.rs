@@ -76,9 +76,9 @@ pub use error::ErrorBody;
 pub use executions::{
     CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionContextResponse,
     ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionPackage, ExecutionSummary,
-    ExecutionTasksResponse, ListExecutionsQuery, StoredContext, TaskAttemptErrorDetail,
-    TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail, TaskOutputQuery,
-    TaskOutputResponse, TaskWaitReason,
+    ExecutionTasksResponse, ExecutionTrigger, ListExecutionsQuery, StoredContext,
+    TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail,
+    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,
@@ -88,8 +88,8 @@ pub use fleet::{
     SetAgentLimitRequest, TenantAgentLimitInfo, agent_pool_of,
 };
 pub use health::{
-    AccumulatorStatus, GraphStatus, GraphTopology, GraphTopologyEdge, GraphTopologyNode,
-    ReactorFire, ReactorFireTimeseries, ReactorStatus,
+    AccumulatorStatus, GraphNodeDoc, GraphNodeKind, GraphStatus, GraphTopology, GraphTopologyEdge,
+    GraphTopologyNode, ReactorFire, ReactorFireTimeseries, ReactorStatus,
 };
 pub use input_interface::{DeclaredSurface, InputSlot};
 pub use instances::{

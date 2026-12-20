@@ -520,7 +520,7 @@ pub async fn list_executions(
     get,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}",
     summary = "Read an execution",
-    description = "One execution, its status, and the package versions it runs on with the source of each.",
+    description = "One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -573,6 +573,20 @@ pub async fn get_execution(
                         .into_response();
                 }
             };
+            // CLOACINA-T-1568: the schedule that started the execution.
+            let trigger = match cloacina::run_alerts::schedule_of_run(&dal, universal_id).await {
+                Ok(schedule) => schedule.map(|s| cloacina_api_types::ExecutionTrigger {
+                    id: s.schedule_id.0.to_string(),
+                    schedule_type: s.schedule_type,
+                    workflow_name: s.workflow_name,
+                    cron_expression: s.cron_expression,
+                    trigger_name: s.trigger_name,
+                }),
+                Err(e) => {
+                    return ApiError::internal_logged("read execution trigger failed", &e)
+                        .into_response();
+                }
+            };
             // Pass through the stored status string verbatim. Earlier code
             // had a per-variant match that returned the same value, which
             // was redundant. Trust the producer to write a valid status.
@@ -580,6 +594,8 @@ pub async fn get_execution(
                 tenant_id,
                 execution_id: exec_id,
                 status: execution.status.as_str().to_string(),
+                trigger_origin: execution.trigger_origin,
+                trigger,
                 priority: priority_of(execution.priority_asked, execution.priority),
                 packages,
             })

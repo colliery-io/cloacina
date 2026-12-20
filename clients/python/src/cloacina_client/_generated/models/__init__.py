@@ -57,6 +57,7 @@ from .execution_events_response import ExecutionEventsResponse
 from .execution_package import ExecutionPackage
 from .execution_summary import ExecutionSummary
 from .execution_tasks_response import ExecutionTasksResponse
+from .execution_trigger import ExecutionTrigger
 from .fire_mode import FireMode
 from .fire_reactor_request import FireReactorRequest
 from .fire_reactor_request_inputs import FireReactorRequestInputs
@@ -65,6 +66,8 @@ from .fire_trigger_request import FireTriggerRequest
 from .fire_trigger_response import FireTriggerResponse
 from .fired_execution import FiredExecution
 from .fleet_scale_info import FleetScaleInfo
+from .graph_node_doc import GraphNodeDoc
+from .graph_node_kind import GraphNodeKind
 from .graph_status import GraphStatus
 from .graph_topology import GraphTopology
 from .graph_topology_edge import GraphTopologyEdge
@@ -273,6 +276,7 @@ __all__ = (
     "ExecutionPackage",
     "ExecutionSummary",
     "ExecutionTasksResponse",
+    "ExecutionTrigger",
     "FireMode",
     "FireReactorRequest",
     "FireReactorRequestInputs",
@@ -281,6 +285,8 @@ __all__ = (
     "FireTriggerResponse",
     "FiredExecution",
     "FleetScaleInfo",
+    "GraphNodeDoc",
+    "GraphNodeKind",
     "GraphStatus",
     "GraphTopology",
     "GraphTopologyEdge",

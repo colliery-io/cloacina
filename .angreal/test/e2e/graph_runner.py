@@ -431,6 +431,13 @@ def graph_runner():
         )
         assert py["bound_graphs"] == ["demo_py_graph"], py
         print(f"  ok: the Python reactor runs on the agent and fired {py['fires']} time(s)")
+        # CLOACINA-T-1534: the graph detail of a reactor on an agent has the docs.
+        detail = stack.api("GET", "/v1/health/graphs/demo_py_graph")
+        assert "Demo Python computation graph" in (detail.get("graph_doc") or ""), detail
+        docs = {(d["kind"], d["name"]): d for d in detail["node_docs"]}
+        assert "the latest bid and ask" in (docs[("accumulator", "py_alpha")]["doc_what"] or ""), docs
+        assert ("reactor", PY_REACTOR) in docs, docs
+        print("  ok: the graph detail of the Python graph on the agent has its docs")
 
         # A Python polling accumulator: it polls in the worker of its reactor.
         print("  publishing tenant-code-polling-py")

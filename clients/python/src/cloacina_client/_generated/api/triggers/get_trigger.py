@@ -80,7 +80,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | TriggerDetailResponse]:
     """Read a schedule
 
-     The schedule and its recent executions.
+     The schedule and its recent executions. The path names the schedule by its id, which no other
+    schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
 
     Args:
         tenant_id (str):
@@ -114,7 +115,8 @@ def sync(
 ) -> ErrorBody | TriggerDetailResponse | None:
     """Read a schedule
 
-     The schedule and its recent executions.
+     The schedule and its recent executions. The path names the schedule by its id, which no other
+    schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
 
     Args:
         tenant_id (str):
@@ -143,7 +145,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | TriggerDetailResponse]:
     """Read a schedule
 
-     The schedule and its recent executions.
+     The schedule and its recent executions. The path names the schedule by its id, which no other
+    schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
 
     Args:
         tenant_id (str):
@@ -175,7 +178,8 @@ async def asyncio(
 ) -> ErrorBody | TriggerDetailResponse | None:
     """Read a schedule
 
-     The schedule and its recent executions.
+     The schedule and its recent executions. The path names the schedule by its id, which no other
+    schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.
 
     Args:
         tenant_id (str):

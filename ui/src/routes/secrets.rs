@@ -17,13 +17,14 @@
 //! Tenant secrets (CLOACI-I-0133 / T-0862), parity port of `Secrets.tsx`:
 //! metadata list + create / rotate / delete. Value inputs are WRITE-ONLY —
 //! never populated from a GET (reads carry no values), and rotate seeds the
-//! KNOWN field names with empty values.
+//! KNOWN field names with empty values. The "Secrets" tab of the Access
+//! page (CLOACINA-T-1541).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aurora_leptos::components::{
-    Alert, Button, ConfirmDialog, Loading, Modal, PageHeader, PasswordInput, Table, TextInput,
+    Alert, Button, ConfirmDialog, Empty, Loading, Modal, PasswordInput, Table, TextInput,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
@@ -31,6 +32,7 @@ use leptos::prelude::*;
 use cloacina_api_types::{CreateSecretRequest, RotateSecretRequest, SecretMetadataResponse};
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocsLink, docs_page};
 use crate::data::poll_resource;
 
 /// One editable field row: (key, value) signals.
@@ -186,14 +188,13 @@ pub fn Secrets() -> impl IntoView {
     });
 
     view! {
-        <div class="app-page app-narrow">
-            <PageHeader
-                title="Secrets"
-                sub=format!(
+        <div class="app-col app-col--loose app-narrow">
+            <span class="app-hint">
+                {format!(
                     "Encrypted, named-field credentials for tenant {}. Values are write-only — never shown after creation; rotation takes effect on the next fire.",
                     tenant()
-                )
-            />
+                )}
+            </span>
 
             // Create — admin only.
             <Show
@@ -270,7 +271,14 @@ pub fn Secrets() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <span class="app-hint">"No secrets yet."</span> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No secrets yet."
+                            hint="An admin creates one with the form above, or with `cloacinactl secret create`."
+                        >
+                            <DocsLink page=docs_page::SECRETS label="Read how to manage secrets" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Secrets">

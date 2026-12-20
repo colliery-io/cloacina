@@ -1789,6 +1789,159 @@ static T1074_MARK: extern "C" fn() = {{
         scheduler.shutdown_all().await;
     }
 
+    /// CLOACINA-T-1531: a build reads the docs of each level from the source:
+    /// the workflow doc, the task docs, the graph doc, and the docs of the
+    /// reactor and the accumulators. A Rust package, a Python workflow
+    /// package and a Python graph package.
+    #[tokio::test]
+    #[serial]
+    async fn the_build_stores_the_docs_of_each_level() {
+        use cloacina_api_types::GraphNodeKind;
+
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+        let mut registry = sqlite_registry().await;
+        let nodes = |docs: &[cloacina_api_types::GraphNodeDoc]| {
+            docs.iter()
+                .map(|d| (d.kind, d.name.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        // Rust: a workflow module, its tasks, a graph module, a reactor and a
+        // state accumulator.
+        let (_stage, pkg) = stage_rust_fixture("docs-rust", "");
+        let rust_id = build_and_record(&mut registry, pack_dir(&pkg), &config).await;
+        let rust = stored_document(&registry, rust_id).await;
+        assert_eq!(
+            rust.workflow_doc.as_deref(),
+            Some(
+                "# Docs workflow\n\nExtracts a batch, then loads it.\n\n\
+                 ```mermaid\ngraph LR\n  extract --> load\n```"
+            )
+        );
+        let extract = rust.tasks.iter().find(|t| t.id == "extract").unwrap();
+        assert_eq!(
+            extract.doc_what.as_deref(),
+            Some("stages the batch.\n\n- reads the source\n- marks the context")
+        );
+        assert_eq!(
+            extract.doc_why.as_deref(),
+            Some("the load reads only a staged batch.")
+        );
+        let load = rust.tasks.iter().find(|t| t.id == "load").unwrap();
+        assert_eq!(load.doc_what.as_deref(), Some("Loads the staged batch."));
+        assert!(load.doc_why.is_none());
+        let graph_doc = rust.graph_docs.get("docs_graph").expect("the graph doc");
+        assert!(graph_doc.starts_with("# Doubler\n"), "{graph_doc}");
+        assert!(graph_doc.contains("```mermaid\ngraph LR\n  alpha --> compute --> output\n```"));
+        assert_eq!(
+            nodes(&rust.node_docs),
+            vec![
+                (GraphNodeKind::Reactor, "docs_reactor".to_string()),
+                (GraphNodeKind::Accumulator, "history".to_string()),
+            ]
+        );
+        assert_eq!(
+            rust.node_docs[1].doc_what.as_deref(),
+            Some("the last five readings.")
+        );
+
+        // Python workflow: the module docstring of the entry module.
+        let python_id =
+            build_and_record(&mut registry, fixture_archive("demo-py-workflow"), &config).await;
+        let python = stored_document(&registry, python_id).await;
+        let workflow_doc = python.workflow_doc.expect("the Python workflow doc");
+        assert!(
+            workflow_doc.starts_with("Demo Python task workflow"),
+            "{workflow_doc}"
+        );
+        assert!(python.graph_docs.is_empty());
+        let prepare = python.tasks.iter().find(|t| t.id == "prepare").unwrap();
+        assert!(prepare.doc_why.is_some());
+
+        // Python graph: the module docstring is the graph doc; the reactor
+        // class and the accumulator function have docstrings.
+        let graph_id =
+            build_and_record(&mut registry, fixture_archive("demo-py-graph"), &config).await;
+        let graph = stored_document(&registry, graph_id).await;
+        assert!(graph.workflow_doc.is_none());
+        assert!(
+            graph.graph_docs["demo_py_graph"].starts_with("Demo Python computation graph"),
+            "{:?}",
+            graph.graph_docs
+        );
+        assert_eq!(
+            nodes(&graph.node_docs),
+            vec![
+                (GraphNodeKind::Reactor, "demo_py_graph_rx".to_string()),
+                (GraphNodeKind::Accumulator, "py_alpha".to_string()),
+            ]
+        );
+        assert_eq!(
+            graph.node_docs[1].doc_why.as_deref(),
+            Some("the decision node trades only on a narrow spread.")
+        );
+
+        // The registry gives the docs of one graph, with the nodes it names.
+        let (doc, graph_nodes) = registry
+            .graph_docs(
+                "docs_graph",
+                Some("docs_reactor"),
+                &["alpha".to_string(), "history".to_string()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(doc.as_ref(), Some(graph_doc));
+        assert_eq!(nodes(&graph_nodes), nodes(&rust.node_docs));
+        let (doc, graph_nodes) = registry
+            .graph_docs("demo_py_graph", Some("demo_py_graph_rx"), &[])
+            .await
+            .unwrap();
+        assert!(doc.is_some());
+        assert_eq!(
+            nodes(&graph_nodes),
+            vec![(GraphNodeKind::Reactor, "demo_py_graph_rx".to_string())]
+        );
+    }
+
+    /// CLOACINA-T-1531: a document written before format 3 has no docs. It
+    /// loads, with empty docs. The pass of the compiler describes it again,
+    /// and the docs are then in it.
+    #[tokio::test]
+    #[serial]
+    async fn a_document_from_before_the_docs_loads_and_the_pass_adds_them() {
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+        let mut registry = sqlite_registry().await;
+        let id = build_and_record(&mut registry, fixture_archive("demo-py-graph"), &config).await;
+
+        // The document as a compiler before format 3 wrote it.
+        let mut value = serde_json::to_value(stored_document(&registry, id).await).unwrap();
+        value["format_version"] = serde_json::json!(2);
+        for key in ["workflow_doc", "graph_docs", "node_docs"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let old: PackageDescription = serde_json::from_value(value).unwrap();
+        assert!(registry.store_package_description(id, &old).await.unwrap());
+
+        let loaded = stored_document(&registry, id).await;
+        assert_eq!(loaded.format_version, 2);
+        assert!(loaded.workflow_doc.is_none());
+        assert!(loaded.graph_docs.is_empty());
+        assert!(loaded.node_docs.is_empty());
+        let (doc, nodes) = registry
+            .graph_docs("demo_py_graph", Some("demo_py_graph_rx"), &[])
+            .await
+            .unwrap();
+        assert!(doc.is_none() && nodes.is_empty());
+
+        assert_eq!(describe_pass(&registry, &config).await, 1);
+        let again = stored_document(&registry, id).await;
+        assert_eq!(again.format_version, PACKAGE_DESCRIPTION_VERSION);
+        assert!(again.graph_docs.contains_key("demo_py_graph"));
+        assert_eq!(again.node_docs.len(), 2);
+    }
+
     /// A built package with no document (from a compiler before the document)
     /// does not load in the metadata-only mode. Its row does not change. The
     /// in-process load still loads it.

@@ -455,6 +455,8 @@ pub async fn list_graphs(
                 // row would add a registry scan per graph; the list doesn't use
                 // it. The single-graph endpoint populates it.
                 source_package: None,
+                graph_doc: None,
+                node_docs: Vec::new(),
             }
         })
         .collect();
@@ -512,12 +514,12 @@ pub async fn get_graph(
         // Match the registry's declared surfaces by the reactor name, then by any
         // accumulator. `None` when nothing matches (untyped package / unknown).
         // CLOACINA-T-1247: in the registry of the graph's own tenant.
+        let registry = match g.tenant_id.as_deref() {
+            Some(tenant) => tenant_registry(&state, tenant).await,
+            None => None,
+        };
         let source_package = {
-            let registry = match g.tenant_id.as_deref() {
-                Some(tenant) => tenant_registry(&state, tenant).await,
-                None => None,
-            };
-            match registry {
+            match &registry {
                 Some(registry) => {
                     let mut pkg = None;
                     if let Some(reactor) = g.reactor.as_deref() {
@@ -542,6 +544,13 @@ pub async fn get_graph(
                 None => None,
             }
         };
+        // CLOACINA-T-1531: the docs of the graph and of its nodes.
+        let (graph_doc, node_docs) = match &registry {
+            Some(registry) => {
+                graph_docs(registry, &g.name, g.reactor.as_deref(), &g.accumulators).await
+            }
+            None => (None, Vec::new()),
+        };
 
         Json(GraphStatus {
             name: g.name,
@@ -562,6 +571,8 @@ pub async fn get_graph(
                 .and_then(chrono::DateTime::from_timestamp_millis)
                 .map(|dt| dt.to_rfc3339()),
             source_package,
+            graph_doc,
+            node_docs,
         })
         .into_response()
     } else {
@@ -1096,6 +1107,8 @@ fn reported_graphs(
             fires: 0,
             last_fired_at: None,
             source_package: None,
+            graph_doc: None,
+            node_docs: Vec::new(),
         })
         .collect()
 }
@@ -1190,8 +1203,34 @@ async fn runner_get_graph(
             }
         }
         graph.source_package = package;
+        // CLOACINA-T-1531: the docs of the graph and of its nodes.
+        (graph.graph_doc, graph.node_docs) = graph_docs(
+            &registry,
+            &graph.name,
+            graph.reactor.as_deref(),
+            &graph.accumulators,
+        )
+        .await;
     }
     Json(graph).into_response()
+}
+
+/// The docs of a graph and of its reactor and accumulators, from the metadata
+/// documents of the registry. A registry error gives no docs: the docs are
+/// for display, and the rest of the answer stands.
+async fn graph_docs(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    graph_name: &str,
+    reactor: Option<&str>,
+    accumulators: &[String],
+) -> (Option<String>, Vec<cloacina_api_types::GraphNodeDoc>) {
+    match registry.graph_docs(graph_name, reactor, accumulators).await {
+        Ok(docs) => docs,
+        Err(e) => {
+            warn!(graph = %graph_name, error = %e, "could not read the graph docs");
+            (None, Vec::new())
+        }
+    }
 }
 
 /// `POST /v1/health/reactors/{name}/fire` for a reactor that runs on an agent.
@@ -1944,6 +1983,8 @@ mod tests {
                     fires: 7,
                     last_fired_at: None,
                     source_package: None,
+                    graph_doc: None,
+                    node_docs: Vec::new(),
                 }],
                 accumulators: vec![AccumulatorStatus {
                     name: "alpha".to_string(),

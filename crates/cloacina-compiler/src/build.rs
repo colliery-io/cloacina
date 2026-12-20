@@ -27,7 +27,7 @@ use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::packaging::build_child::{
     ChildPolicy, ChildRlimits, ChildStep, build_child_command, kill_child_group,
 };
-use cloacina::registry::package_description::PackageDescription;
+use cloacina::registry::package_description::{PackageDescription, PackageDocs};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::security::audit;
 use sha2::{Digest, Sha256};
@@ -237,19 +237,36 @@ pub(crate) async fn describe_stored(
 }
 
 /// What the compiler reads from the unpacked package source. It does not run
-/// the source. It reads the docs of each task, the declared params and
-/// secrets, and the declared surfaces.
+/// the source. It reads the docs: of each task, of the workflow, and of the
+/// graphs and their nodes. It also reads the declared params and secrets,
+/// and the declared surfaces.
 fn parse_source(
     source_dir: &Path,
+    manifest: &toml::Value,
     language: &str,
 ) -> (
     TaskDocsMap,
+    PackageDocs,
     Vec<cloacina::input_interface::InputSlot>,
     Vec<cloacina_api_types::DeclaredSurface>,
 ) {
-    // CLOACINA-T-0752: parse "what & why" docs from the unpacked source while we
-    // still have it. Best-effort and independent of the cargo build.
-    let task_docs = crate::doc_parse::parse_task_docs(source_dir, language);
+    // CLOACINA-T-0752, CLOACINA-T-1531: parse the docs from the unpacked
+    // source while we still have it. Best-effort and independent of the
+    // cargo build.
+    let metadata_str = |key: &str| {
+        manifest
+            .get("metadata")
+            .and_then(|m| m.get(key))
+            .and_then(|v| v.as_str())
+    };
+    let docs = crate::doc_parse::parse_docs(
+        source_dir,
+        &crate::doc_parse::DocSource {
+            language,
+            entry_module: metadata_str("entry_module"),
+            graph_name: metadata_str("graph_name"),
+        },
+    );
 
     // CLOACINA-T-0760: parse declared workflow params from the source too. For
     // Python this is the *only* source of declared params (no cdylib FFI); for
@@ -268,7 +285,7 @@ fn parse_source(
     // `cloaca.boundary_schema(...)`) from the same source. Empty for Rust.
     let declared_surfaces = crate::param_parse::parse_boundary_schemas(source_dir, language);
 
-    (task_docs, declared_params, declared_surfaces)
+    (docs.tasks, docs.package, declared_params, declared_surfaces)
 }
 
 /// Describe a package that is already built and in service
@@ -327,8 +344,14 @@ pub(crate) async fn describe_existing(
         config,
     )
     .await?;
-    let (task_docs, declared_params, declared_surfaces) = parse_source(&source_dir, &language);
-    document.overlay_source_parse(&task_docs, &declared_params, &declared_surfaces);
+    let (task_docs, package_docs, declared_params, declared_surfaces) =
+        parse_source(&source_dir, &manifest, &language);
+    document.overlay_source_parse(
+        &task_docs,
+        &package_docs,
+        &declared_params,
+        &declared_surfaces,
+    );
     Ok(document)
 }
 
@@ -435,7 +458,8 @@ async fn run_build(
         .await
         .map_err(BuildError::internal)?;
 
-    let (task_docs, declared_params, declared_surfaces) = parse_source(&source_dir, &language);
+    let (task_docs, package_docs, declared_params, declared_surfaces) =
+        parse_source(&source_dir, &manifest, &language);
 
     info!(
         %package_id,
@@ -729,7 +753,12 @@ async fn run_build(
             // The docs, and for Python the declared params, secrets and
             // surfaces, come from the source parse, not from the code.
             if let Some(doc) = document.as_mut() {
-                doc.overlay_source_parse(&task_docs, &declared_params, &declared_surfaces);
+                doc.overlay_source_parse(
+                    &task_docs,
+                    &package_docs,
+                    &declared_params,
+                    &declared_surfaces,
+                );
             }
             Ok((
                 success.artifact,

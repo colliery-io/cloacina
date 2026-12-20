@@ -34,7 +34,8 @@ pub struct ListTriggersQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerScheduleSummary {
-    /// Schedule UUID.
+    /// Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+    /// `name`.
     pub id: String,
     /// `cron` or `trigger`.
     pub schedule_type: String,
@@ -124,7 +125,8 @@ pub struct TriggerPauseResponse {
     pub tenant_id: String,
     /// Schedule UUID.
     pub id: String,
-    /// The name in the request path (trigger or workflow name).
+    /// The key in the request path (schedule id, trigger name or workflow
+    /// name).
     pub name: String,
     /// `"paused"` or `"resumed"`.
     pub status: String,

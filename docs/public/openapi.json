@@ -3698,7 +3698,7 @@
           "executions"
         ],
         "summary": "Read an execution",
-        "description": "One execution, its status, and the package versions it runs on with the source of each.",
+        "description": "One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.",
         "operationId": "get_execution",
         "parameters": [
           {
@@ -6550,7 +6550,7 @@
           "triggers"
         ],
         "summary": "Read a schedule",
-        "description": "The schedule and its recent executions.",
+        "description": "The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.",
         "operationId": "get_trigger",
         "parameters": [
           {
@@ -6565,7 +6565,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6846,7 +6846,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6933,7 +6933,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -11002,6 +11002,24 @@
           "tenant_id": {
             "type": "string",
             "description": "The tenant of the execution."
+          },
+          "trigger": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionTrigger",
+                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution, for an execution that no schedule started, and\nafter a delete of the schedule."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger_origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What started the execution, as in a row of the executions list.\n`\"manual\"`: an operator started it with the REST execute endpoint, or\nfired a trigger by hand. `null`: a cron schedule, a trigger or a\nreactor started it, or code did."
           }
         }
       },
@@ -11187,6 +11205,43 @@
           }
         }
       },
+      "ExecutionTrigger": {
+        "type": "object",
+        "description": "The schedule that started an execution (CLOACINA-T-1568). The fields have\nthe names of the trigger list.",
+        "required": [
+          "id",
+          "schedule_type",
+          "workflow_name"
+        ],
+        "properties": {
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cron expression of a `cron` schedule."
+          },
+          "id": {
+            "type": "string",
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule."
+          },
+          "schedule_type": {
+            "type": "string",
+            "description": "`cron`, `trigger` or `backfill`."
+          },
+          "trigger_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of a `trigger` schedule."
+          },
+          "workflow_name": {
+            "type": "string",
+            "description": "The workflow that the schedule starts."
+          }
+        }
+      },
       "FireMode": {
         "type": "string",
         "description": "How a manual REST fire fills the input cache of the reactor.\n\nIt matches the two WS write commands (`ForceFire` / `FireWith`), but with\ntyped input for an operator.",
@@ -11341,6 +11396,46 @@
           }
         }
       },
+      "GraphNodeDoc": {
+        "type": "object",
+        "description": "The doc of one reactor or accumulator, split as a task doc is: `what`\nand `why`, each in markdown.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "doc_what": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The \"what\": a summary of the node. `None` when the doc has none."
+          },
+          "doc_why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The \"why\": the reason for the node. `None` when the doc has none."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GraphNodeKind",
+            "description": "The kind of the node: reactor or accumulator."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the reactor or accumulator."
+          }
+        }
+      },
+      "GraphNodeKind": {
+        "type": "string",
+        "description": "The kind of a documented graph node.",
+        "enum": [
+          "reactor",
+          "accumulator"
+        ]
+      },
       "GraphStatus": {
         "type": "object",
         "description": "One row in `GET /v1/health/graphs`, and the `GET /v1/health/graphs/{name}`\nresponse body.",
@@ -11364,6 +11459,13 @@
             "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
             "minimum": 0
           },
+          "graph_doc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author's doc of the graph, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe graph has no doc, or a build before graph docs made its package.\nOnly the detail endpoint of one graph sets it."
+          },
           "health": {
             "description": "Graph health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON for now."
           },
@@ -11384,6 +11486,13 @@
           "name": {
             "type": "string",
             "description": "The name of the computation graph."
+          },
+          "node_docs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphNodeDoc"
+            },
+            "description": "The docs of the reactor and the accumulators of this graph, for each\none that has a doc. Only the detail endpoint of one graph sets it."
           },
           "paused": {
             "type": "boolean",
@@ -12041,6 +12150,13 @@
                   "description": "Total graph fires since load: the live fire counter of the reactor.\nThe UI gets the recent throughput from the change between two\npolls.",
                   "minimum": 0
                 },
+                "graph_doc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The author's doc of the graph, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe graph has no doc, or a build before graph docs made its package.\nOnly the detail endpoint of one graph sets it."
+                },
                 "health": {
                   "description": "Graph health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON for now."
                 },
@@ -12061,6 +12177,13 @@
                 "name": {
                   "type": "string",
                   "description": "The name of the computation graph."
+                },
+                "node_docs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GraphNodeDoc"
+                  },
+                  "description": "The docs of the reactor and the accumulators of this graph, for each\none that has a doc. Only the detail endpoint of one graph sets it."
                 },
                 "paused": {
                   "type": "boolean",
@@ -13993,7 +14116,7 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "Schedule UUID."
+                  "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
                 },
                 "last_poll_at": {
                   "type": [
@@ -14632,7 +14755,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name in the request path (trigger or workflow name)."
+            "description": "The key in the request path (schedule id, trigger name or workflow\nname)."
           },
           "paused": {
             "type": "boolean",
@@ -14744,7 +14867,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
           },
           "last_poll_at": {
             "type": [
@@ -15098,6 +15221,13 @@
           "version": {
             "type": "string",
             "description": "The version of the package."
+          },
+          "workflow_doc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The author's doc of the workflow, in markdown: the doc comment or\ndocstring that the build reads from the package source. `None` when\nthe workflow has no doc, or a build before workflow docs made its\npackage."
           },
           "workflow_name": {
             "type": "string",
