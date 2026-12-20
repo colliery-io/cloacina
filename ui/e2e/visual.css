@@ -1,0 +1,30 @@
+/*
+ * Applied by visual.spec.ts while each shot is taken (CLOACINA-T-1572).
+ *
+ * A masked inline text is a box as wide as its text: "9s ago" and "12s ago",
+ * or two ids in a proportional font, give masks of two widths, and the text
+ * after the mask moves. Here each such text has a fixed width, so its mask
+ * has the same size on each run.
+ */
+time.cl-reltime,
+.cl-feed__actor,
+.app-attention__names .cl-tnum,
+a.app-plainlink[href^="/executions/"] {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+time.cl-reltime {
+  width: 8ch;
+}
+
+.cl-feed__actor,
+.app-attention__names .cl-tnum {
+  width: 9ch;
+}
+
+a.app-plainlink[href^="/executions/"] {
+  width: 60ch;
+}

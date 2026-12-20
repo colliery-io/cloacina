@@ -36,55 +36,128 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-brand--lg .app-brand__name { font-size: 22px; }
 
 /* ---------- Shell (AppShell + SideNav) ---------- */
+/* The top bar after the brand: tenant, breadcrumb, a flexible space, health. */
 .app-topbar { display: flex; align-items: center; gap: var(--space-sm); width: 100%; min-width: 0; }
-.app-topbar__server {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
 .app-topbar__spacer { flex: 1; }
-.app-nav-cta { padding: 0 0 var(--space-xs); }
-.app-nav-cta .cl-btn { width: 100%; }
-.app-conn { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.app-conn__label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--faint);
-}
-.app-conn__url {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--faint);
+
+/* Breadcrumb: the parents shrink first, so the current page stays readable. */
+.app-crumbs { min-width: 0; font-size: var(--fs-sm); }
+.app-crumbs__list { display: flex; align-items: center; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.app-crumbs__item {
+  flex: 0 100 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.app-linkbtn {
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font: inherit;
-  font-size: 11.5px;
   color: var(--muted);
 }
-.app-linkbtn:hover { color: var(--fg); }
-.app-linkbtn:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; border-radius: var(--radius-sm); }
+.app-crumbs__item + .app-crumbs__item::before { content: "/"; margin: 0 6px; color: var(--faint); }
+.app-crumbs__item--current { flex-shrink: 1; color: var(--fg-bright); font-weight: 600; }
+.app-crumbs__link { color: var(--muted); text-decoration: none; border-radius: var(--radius-sm); }
+.app-crumbs__link:hover { color: var(--fg); text-decoration: underline; }
+.app-crumbs__link:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
 
-/* Tenant switcher: a flip-up list of the saved connections. */
-.app-tenant { position: relative; }
+/* Search control: a button that looks like a field, with its shortcuts. */
+.app-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: 260px;
+  background: var(--control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  padding: 4px 6px 4px 9px;
+  cursor: text;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+.app-search:hover { background: var(--control-hover); }
+.app-search:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-search__label { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-search__keys { display: inline-flex; gap: 4px; }
+.app-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 5px;
+  color: var(--fg-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
+/* The palette: Aurora's Modal, near the top of the screen; a field, the
+   results in groups, and a line of keys. */
+.cl-modal:has(.app-palette) { width: min(640px, calc(100vw - 32px)); }
+.cl-modal:has(.app-palette) .cl-modal__body { padding: 12px; }
+.app-palette { display: flex; flex-direction: column; gap: 8px; }
+.app-palette__input { width: 100%; box-sizing: border-box; }
+.app-palette__list { max-height: min(420px, 55vh); overflow-y: auto; }
+.app-palette__group + .app-palette__group { margin-top: 6px; }
+.app-palette__heading {
+  padding: 6px 8px 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.app-palette__option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  text-decoration: none;
+  min-width: 0;
+}
+.app-palette__option--active { background: var(--control-hover); }
+.app-palette__title { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+.app-palette__detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+.app-palette__status { padding: 10px 8px; font-size: var(--fs-sm); color: var(--fg-2); }
+.app-palette__hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.app-palette__keys { padding: 6px 8px 0; border-top: 1px solid var(--border-soft); font-size: 11px; color: var(--faint); }
+
+/* Health control: a dot and the state; its menu opens at the right edge. */
+.app-health { flex: none; }
+.app-health__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  padding: 5px 9px;
+  cursor: pointer;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.app-health__trigger:hover { background: var(--control-hover); }
+.app-health__trigger:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-health__caret { color: var(--faint); }
+.app-health .cl-menu__dropdown { min-width: 260px; max-width: min(360px, calc(100vw - 24px)); }
+.app-health__check { display: inline-block; width: 1em; color: var(--ice); }
+.app-health__fact {
+  padding: 2px 10px 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.app-health__note { padding: 6px 10px; font-size: var(--fs-xs); color: var(--bad); }
+
+/* Tenant switcher: a drop-down list of the saved connections. */
+.app-tenant { position: relative; flex: none; }
 .app-tenant__trigger {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  max-width: 200px;
   background: var(--control);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-md);
@@ -102,15 +175,15 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-tenant__caret { color: var(--faint); }
 .app-tenant__list {
   position: absolute;
-  bottom: calc(100% + 6px);
+  top: calc(100% + 6px);
   left: 0;
-  right: 0;
+  min-width: 220px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   padding: 4px;
-  z-index: 30;
+  z-index: 60;
 }
 .app-tenant__row { display: flex; align-items: center; }
 .app-tenant__item,
@@ -164,16 +237,14 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-right { text-align: right; }
 .app-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); }
 .app-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-sm); }
-.app-grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; }
 /* A main column and a side column (7 : 5). */
 .app-split { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--space-lg); align-items: start; }
 @media (max-width: 1100px) {
-  .app-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .app-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .app-grid-3, .app-grid-4, .app-grid-6 { grid-template-columns: minmax(0, 1fr); }
+  .app-grid-3, .app-grid-4 { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- Text ---------- */
@@ -221,25 +292,36 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 
 /* ---------- Markers ---------- */
 /* A small coloured square (the orchestration kind marker). The hue
-   modifiers follow node_kind_color in util.rs. Teal marks a computation
-   graph or an accumulator, ice a workflow, violet a reactor. */
+   modifiers follow node_kind_color in util.rs. Ice marks a workflow,
+   violet a reactor. */
 .app-square { display: inline-block; width: 9px; height: 9px; border-radius: var(--radius-xs); flex: none; }
 .app-square--lg { width: 10px; height: 10px; }
-.app-square--teal { background: var(--teal); }
 .app-square--ice { background: var(--ice); }
 .app-square--violet { background: var(--violet); }
 /* An icon in a hue: the icon draws in currentColor. */
 .app-hue { display: inline-flex; align-items: center; }
 
 /* ---------- Overview ---------- */
-.app-health {
-  background: var(--panel-2);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
-  padding: var(--space-xs) var(--space-sm);
+/* The "Needs attention" list: one row per item, with a kind, the names,
+   the detail and a time. */
+.app-attention { list-style: none; margin: 0; padding: 0; }
+.app-attention__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 9px var(--space-md);
+  border-bottom: 1px solid var(--border-soft);
   min-width: 0;
 }
-.app-health__name { font-size: var(--fs-xs); font-weight: 500; color: var(--fg); }
+.app-attention__row:last-child { border-bottom: none; }
+.app-attention__kind { flex: none; width: 116px; font-size: var(--fs-xs); color: var(--muted); }
+.app-attention__names { display: flex; align-items: baseline; gap: var(--space-xs); flex: none; max-width: 45%; min-width: 0; }
+.app-attention__detail { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--fg-2); }
+@media (max-width: 720px) {
+  .app-attention__row { flex-wrap: wrap; }
+  .app-attention__names { max-width: 100%; }
+  .app-attention__detail { flex-basis: 100%; white-space: normal; }
+}
 .app-runcard { display: flex; align-items: center; gap: var(--space-sm); color: var(--fg); text-decoration: none; }
 .app-runcard__name { font-size: var(--fs-sm); color: var(--fg); }
 
@@ -254,18 +336,6 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-heatmap { display: flex; align-items: flex-end; gap: 3px; height: 64px; }
 /* Height is the run duration relative to the longest run: inline. */
 .app-heatmap__bar { flex: 1; max-width: 14px; border-radius: var(--radius-xs); opacity: 0.8; }
-.app-search {
-  width: 300px;
-  box-sizing: border-box;
-  background: var(--field);
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-md);
-  padding: 8px var(--space-sm);
-  color: var(--faint);
-  font-size: var(--fs-xs);
-  text-decoration: none;
-}
-.app-search:hover { border-color: var(--ice); color: var(--muted); }
 .app-panel--feed { padding: 2px var(--space-md); }
 .app-panel--feed .cl-feed__item:last-child { border-bottom: none; }
 .app-pad { padding: var(--space-xs) 2px; }
@@ -346,7 +416,6 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
 .app-fieldrow { display: flex; gap: 8px; align-items: flex-end; }
 .app-w-role { width: 120px; flex: none; }
 .app-w-actions { width: 220px; }
-.app-theme-note { margin-top: 6px; }
 .app-narrow-sm { max-width: 560px; }
 /* The package drop zone on the upload page (a button that opens the picker). */
 .app-dropzone {
@@ -451,9 +520,134 @@ circle.app-brandmark__node { fill: var(--brand-stroke); }
   color: var(--faint);
 }
 
+/* A button with the look of the text it holds: the task name that opens the
+   task doc (CLOACINA-T-1546). */
+.app-textbtn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.app-textbtn:hover { text-decoration: underline; }
+.app-textbtn:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+/* ---------- Links (CLOACINA-T-1538) ---------- */
+/* A table row that is a link. The link of the row covers the whole row, so a
+   click anywhere on the row opens it, and the browser can open it in a new
+   tab. The other links and the buttons of the row sit above it. */
+.app-linkrow { position: relative; }
+a.app-rowlink { text-decoration: none; }
+a.app-rowlink::after { content: ""; position: absolute; inset: 0; }
+a.app-rowlink:focus-visible { outline: none; }
+a.app-rowlink:focus-visible::after { outline: 2px solid var(--ice); outline-offset: -2px; }
+.app-linkrow a:not(.app-rowlink),
+.app-linkrow button { position: relative; z-index: 1; }
+/* A link that keeps the look of the text it replaces. */
+a.app-quietlink { text-decoration: none; }
+a.app-quietlink:hover { text-decoration: underline; }
+
+/* ---------- Split view (CLOACINA-T-1543) ---------- */
+/* With an item open, the list of its section is a pane on the left: 264 px,
+   or a 36 px rail when it is hidden. The pane sticks under the top bar and
+   scrolls on its own. At the list itself the wrapper has no layout. */
+.app-splitview { --app-pane-w: 264px; }
+.app-splitview--collapsed { --app-pane-w: 36px; }
+.app-splitview--open {
+  display: grid;
+  grid-template-columns: var(--app-pane-w) minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+.app-splitview__item { min-width: 0; }
+.app-pane {
+  position: sticky;
+  top: calc(var(--cl-header-h, 52px) + 16px);
+  max-height: calc(100vh - var(--cl-header-h, 52px) - 38px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.app-pane__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.app-splitview--collapsed .app-pane__head { padding: 6px 3px; border-bottom: none; justify-content: center; }
+.app-pane__title { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.app-pane__all { font-size: var(--fs-sm); font-weight: 600; color: var(--fg-bright); text-decoration: none; }
+.app-pane__all:hover { text-decoration: underline; }
+.app-pane__toggle {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.app-pane__toggle:hover { background: var(--control-hover); color: var(--fg-bright); }
+.app-pane__toggle:focus-visible { outline: 2px solid var(--ice); outline-offset: 1px; }
+.app-pane__list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; flex: 1; min-height: 0; }
+.app-pane__note { margin: 0; padding: 10px; font-size: var(--fs-xs); color: var(--faint); }
+.app-pane__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  text-decoration: none;
+}
+.app-pane__row:hover { background: var(--control-hover); }
+.app-pane__row:focus-visible { outline: 2px solid var(--ice); outline-offset: -2px; }
+/* The open item. */
+.app-pane__row--current { background: var(--inset); box-shadow: inset 2px 0 0 var(--ice); }
+.app-pane__row--current .app-pane__name { color: var(--fg-bright); }
+.app-pane__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.app-pane__name { font-size: var(--fs-sm); font-weight: 500; }
+.app-pane__time { flex: none; }
+
 /* ---------- Small screens ---------- */
-@media (max-width: 767px) {
-  .app-topbar__server { display: none; }
-  .app-search { width: 100%; }
-  .app-topbar .cl-segmented__item { padding: 4px 8px; }
+/* At 768 px and below (the width where AppShell makes the sidebar a drawer):
+   the menu button, the brand mark, the tenant and the health control share the
+   first row; the breadcrumb takes a row of its own. The two wrappers of the
+   top bar give their children to the header row (`display: contents`). Each
+   control is at least 36 px high, for a thumb. The shell selectors carry the
+   `.cl-appshell` parent: Aurora's stylesheet is injected after this one, so
+   a rule of the same weight would lose to it. */
+@media (max-width: 768px) {
+  .cl-appshell .cl-appshell__header { flex-wrap: wrap; row-gap: 6px; }
+  .cl-appshell .cl-appshell__header-content,
+  .app-topbar { display: contents; }
+  .app-brand__name { display: none; }
+  .app-crumbs { order: 1; flex-basis: 100%; }
+  .app-tenant__trigger,
+  .app-health__trigger,
+  .cl-appshell__menu { min-height: 36px; }
+  .cl-appshell__menu { min-width: 36px; }
+  .app-tenant__trigger { max-width: 140px; }
+  .app-tenant__item,
+  .app-tenant__add { padding: 9px 8px; }
+  /* The split view: the item takes the full width; the breadcrumb is the
+     way back to the list. */
+  .app-pane { display: none; }
+  .app-splitview--open { display: block; }
+  /* The search control is an icon; the palette takes the full width. */
+  .app-search { width: 36px; min-height: 36px; justify-content: center; padding: 0; cursor: pointer; }
+  .app-search__label,
+  .app-search__keys { display: none; }
+  .cl-modal-overlay:has(.app-palette) { padding: 0; }
+  .cl-modal:has(.app-palette) { width: 100%; border-radius: 0; border-left: none; border-right: none; border-top: none; }
+  .app-palette__keys { display: none; }
 }

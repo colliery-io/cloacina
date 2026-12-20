@@ -3694,7 +3694,7 @@
           "executions"
         ],
         "summary": "Read an execution",
-        "description": "One execution, its status, and the package versions it runs on with the source of each.",
+        "description": "One execution, its status, the schedule that started it, and the package versions it runs on with the source of each.",
         "operationId": "get_execution",
         "parameters": [
           {
@@ -6544,7 +6544,7 @@
           "triggers"
         ],
         "summary": "Read a schedule",
-        "description": "The schedule and its recent executions.",
+        "description": "The schedule and its recent executions. The path names the schedule by its id, which no other schedule shares, or by a trigger name or workflow name, which names the newest schedule that has it.",
         "operationId": "get_trigger",
         "parameters": [
           {
@@ -6559,7 +6559,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6840,7 +6840,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -6927,7 +6927,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "Trigger or workflow name",
+            "description": "Schedule id, trigger name or workflow name",
             "required": true,
             "schema": {
               "type": "string"
@@ -10964,6 +10964,24 @@
           },
           "tenant_id": {
             "type": "string"
+          },
+          "trigger": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionTrigger",
+                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution, for an execution that no schedule started, and\nafter a delete of the schedule."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger_origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What started the execution, as in a row of the executions list.\n`\"manual\"`: an operator started it with the REST execute endpoint, or\nfired a trigger by hand. `null`: a cron schedule, a trigger or a\nreactor started it, or code did."
           }
         }
       },
@@ -11134,6 +11152,43 @@
           },
           "tenant_id": {
             "type": "string"
+          }
+        }
+      },
+      "ExecutionTrigger": {
+        "type": "object",
+        "description": "The schedule that started an execution (CLOACINA-T-1568). The fields have\nthe names of the trigger list.",
+        "required": [
+          "id",
+          "schedule_type",
+          "workflow_name"
+        ],
+        "properties": {
+          "cron_expression": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cron expression of a `cron` schedule."
+          },
+          "id": {
+            "type": "string",
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule."
+          },
+          "schedule_type": {
+            "type": "string",
+            "description": "`cron`, `trigger` or `backfill`."
+          },
+          "trigger_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of a `trigger` schedule."
+          },
+          "workflow_name": {
+            "type": "string",
+            "description": "The workflow that the schedule starts."
           }
         }
       },
@@ -13914,7 +13969,7 @@
                 },
                 "id": {
                   "type": "string",
-                  "description": "Schedule UUID."
+                  "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
                 },
                 "last_poll_at": {
                   "type": [
@@ -14519,7 +14574,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name in the request path (trigger or workflow name)."
+            "description": "The key in the request path (schedule id, trigger name or workflow\nname)."
           },
           "paused": {
             "type": "boolean",
@@ -14624,7 +14679,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name`."
           },
           "last_poll_at": {
             "type": [

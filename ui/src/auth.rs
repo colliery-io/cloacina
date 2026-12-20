@@ -20,6 +20,10 @@
 //! * the credential is a bearer key in `sessionStorage` (NFR-005) — cleared
 //!   on tab close; storage keys `cloacina.connections` / `cloacina.active`
 //!   are UNCHANGED so a session survives the React→Leptos swap;
+//! * a tab that starts with no connection asks the other tabs of the origin
+//!   for theirs on a `BroadcastChannel` (CLOACINA-T-1569), and keeps the
+//!   answer in its own `sessionStorage`. The key is never in `localStorage`
+//!   or a cookie, so it is gone when the last tab closes;
 //! * the app holds a LIST of labeled connections (one per tenant) with an
 //!   active one (T-0779) — the tenant switcher flips between them;
 //! * minted (local/OIDC) keys are silently re-minted every 10 minutes via
@@ -28,15 +32,31 @@
 //! * `can_write` / `can_admin` derive from the whoami-resolved role and fail
 //!   CLOSED while the role is unknown (T-0803).
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use base64::Engine;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use cloacina_client::{Client, ClientBuilder};
 
 const STORE_KEY: &str = "cloacina.connections";
 const ACTIVE_KEY: &str = "cloacina.active";
 const LEGACY_KEY: &str = "cloacina.connection";
+/// Set while the tab has no connection because its user removed it. Such a
+/// tab does not ask the other tabs: Disconnect holds across a reload.
+const DISCONNECTED_KEY: &str = "cloacina.disconnected";
+
+/// The `BroadcastChannel` on which the tabs of one origin pass the
+/// connection (CLOACINA-T-1569).
+const CHANNEL: &str = "cloacina.connection";
+/// The longest that a tab with no connection waits for the other tabs.
+const ANSWER_WAIT_MS: u32 = 200;
+/// After the first answer, the wait for the answers of the other tabs.
+const MORE_ANSWERS_WAIT_MS: u32 = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
@@ -65,8 +85,83 @@ pub struct Membership {
     pub role: String,
 }
 
+/// What a connected tab gives to a tab that asks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Handoff {
+    connections: Vec<Connection>,
+    /// The label of the active connection of the answering tab.
+    active: String,
+    /// When the user last pressed a key or a pointer button in the answering
+    /// tab, in milliseconds since the epoch. 0: never.
+    last_input: f64,
+}
+
+impl Handoff {
+    fn is_valid(&self) -> bool {
+        self.connections.iter().any(|c| c.label == self.active)
+    }
+}
+
+/// A message on `CHANNEL`, as JSON text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TabMessage {
+    /// A tab with no connection asks for one.
+    Request { id: String },
+    /// A connected tab answers the request `to`.
+    Answer {
+        to: String,
+        #[serde(flatten)]
+        handoff: Handoff,
+    },
+    /// A tab refreshed a minted key. The server revoked the old key, so each
+    /// tab that holds it takes the new one.
+    KeyChanged { old_key: String, new_key: String },
+}
+
+/// The answer that a new tab takes: the one of the tab that its user used
+/// last. A Cmd-click is a pointer press, so that is the tab the link was
+/// opened from. Of two equal answers, the first.
+fn pick_answer(answers: Vec<Handoff>) -> Option<Handoff> {
+    answers.into_iter().reduce(|best, next| {
+        if next.last_input > best.last_input {
+            next
+        } else {
+            best
+        }
+    })
+}
+
+fn post(channel: &web_sys::BroadcastChannel, message: &TabMessage) {
+    if let Ok(raw) = serde_json::to_string(message) {
+        let _ = channel.post_message(&wasm_bindgen::JsValue::from_str(&raw));
+    }
+}
+
+/// The link the tab was opened at: path, query and fragment. `None` for the
+/// Overview and for the connect screen.
+fn opened_link() -> Option<String> {
+    let location = web_sys::window()?.location();
+    let path = location.pathname().ok()?;
+    if path == "/" || path == "/connect" {
+        return None;
+    }
+    Some(format!(
+        "{path}{}{}",
+        location.search().unwrap_or_default(),
+        location.hash().unwrap_or_default()
+    ))
+}
+
 fn session_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok().flatten()
+}
+
+/// True when the user of this tab removed its connection.
+fn was_disconnected() -> bool {
+    session_storage()
+        .and_then(|s| s.get_item(DISCONNECTED_KEY).ok().flatten())
+        .is_some()
 }
 
 fn load_state() -> (Vec<Connection>, Option<String>) {
@@ -111,6 +206,11 @@ fn persist(connections: &[Connection], active: Option<&str>) {
     if let Ok(raw) = serde_json::to_string(connections) {
         let _ = store.set_item(STORE_KEY, &raw);
     }
+    if connections.is_empty() {
+        let _ = store.set_item(DISCONNECTED_KEY, "1");
+    } else {
+        let _ = store.remove_item(DISCONNECTED_KEY);
+    }
     match active {
         Some(a) => {
             let _ = store.set_item(ACTIVE_KEY, a);
@@ -134,6 +234,12 @@ pub fn client_for(conn: &Connection) -> Result<Client, String> {
 pub struct Auth {
     pub connections: RwSignal<Vec<Connection>>,
     pub active: RwSignal<Option<String>>,
+    /// False while a tab that started with no connection waits for the other
+    /// tabs. The app shows no page until it is true.
+    pub ready: RwSignal<bool>,
+    /// The link the tab was opened at with no connection. Cleared when
+    /// another tab gives the connection.
+    return_to: StoredValue<Option<String>>,
 }
 
 impl Auth {
@@ -169,6 +275,53 @@ impl Auth {
         self.connection()
             .map(|c| c.is_admin.unwrap_or(false) || c.role.as_deref() == Some("admin"))
             .unwrap_or(false)
+    }
+
+    /// The link the tab was opened at, for the sign-in to return to. Given
+    /// once: a later Disconnect goes to the plain connect screen.
+    pub fn take_return_to(&self) -> Option<String> {
+        let link = self.return_to.get_value();
+        self.return_to.set_value(None);
+        link
+    }
+
+    /// What this tab gives to a tab that asks. `None`: not connected.
+    fn handoff(&self, last_input: f64) -> Option<Handoff> {
+        let handoff = Handoff {
+            connections: self.connections.get_untracked(),
+            active: self.active.get_untracked()?,
+            last_input,
+        };
+        handoff.is_valid().then_some(handoff)
+    }
+
+    /// Take the connections of another tab.
+    fn adopt(&self, handoff: Handoff) {
+        self.return_to.set_value(None);
+        persist(&handoff.connections, Some(&handoff.active));
+        self.connections.set(handoff.connections);
+        self.active.set(Some(handoff.active));
+    }
+
+    /// Another tab refreshed `old_key`: take the key that replaced it.
+    fn replace_key(&self, old_key: &str, new_key: &str) {
+        if !self
+            .connections
+            .get_untracked()
+            .iter()
+            .any(|c| c.api_key == old_key)
+        {
+            return;
+        }
+        self.connections.update(|list| {
+            for c in list.iter_mut().filter(|c| c.api_key == old_key) {
+                c.api_key = new_key.to_string();
+            }
+        });
+        persist(
+            &self.connections.get_untracked(),
+            self.active.get_untracked().as_deref(),
+        );
     }
 
     fn upsert(&self, conn: Connection, make_active: bool) {
@@ -264,6 +417,7 @@ impl Auth {
             let _ = store.remove_item(STORE_KEY);
             let _ = store.remove_item(ACTIVE_KEY);
             let _ = store.remove_item(LEGACY_KEY);
+            let _ = store.set_item(DISCONNECTED_KEY, "1");
         }
     }
 
@@ -290,19 +444,123 @@ pub fn decode_memberships(raw: &str) -> Option<Vec<Membership>> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Install the auth context + the two background loops (silent refresh,
-/// restored-session role resolution). Call once at app root.
+/// Join the channel of the tabs of this origin (CLOACINA-T-1569). A connected
+/// tab answers each request for the connection; a tab that is not connected
+/// never answers. With `ask`, the tab asks for the connection, takes the
+/// answer of the tab its user used last, and sets `auth.ready` after at most
+/// `ANSWER_WAIT_MS`.
+fn join_tabs(auth: Auth, ask: bool) -> Option<web_sys::BroadcastChannel> {
+    let channel = web_sys::BroadcastChannel::new(CHANNEL).ok();
+
+    let last_input = Rc::new(Cell::new(0.0));
+    for event in ["pointerdown", "keydown"] {
+        let last_input = last_input.clone();
+        let _ = window_event_listener_untyped(event, move |_| {
+            last_input.set(js_sys::Date::now());
+        });
+    }
+
+    let answers: Rc<RefCell<Vec<Handoff>>> = Rc::default();
+    // End the wait, with the best answer if there is one.
+    let finish = {
+        let answers = answers.clone();
+        move || {
+            if auth.ready.get_untracked() {
+                return;
+            }
+            if let Some(handoff) = pick_answer(answers.take()) {
+                auth.adopt(handoff);
+            }
+            auth.ready.set(true);
+        }
+    };
+    let Some(channel) = channel else {
+        finish();
+        return None;
+    };
+
+    let request_id = ask.then(|| format!("{:x}", (js_sys::Math::random() * 1e15) as u64));
+    let on_message = {
+        let channel = channel.clone();
+        let request_id = request_id.clone();
+        let finish = finish.clone();
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            let Some(message) = event
+                .data()
+                .as_string()
+                .and_then(|raw| serde_json::from_str::<TabMessage>(&raw).ok())
+            else {
+                return;
+            };
+            match message {
+                TabMessage::Request { id } => {
+                    if let Some(handoff) = auth.handoff(last_input.get()) {
+                        post(&channel, &TabMessage::Answer { to: id, handoff });
+                    }
+                }
+                TabMessage::Answer { to, handoff } => {
+                    if auth.ready.get_untracked()
+                        || request_id.as_deref() != Some(to.as_str())
+                        || !handoff.is_valid()
+                    {
+                        return;
+                    }
+                    let first = answers.borrow().is_empty();
+                    answers.borrow_mut().push(handoff);
+                    if first {
+                        let finish = finish.clone();
+                        leptos::task::spawn_local(async move {
+                            gloo_timers::future::TimeoutFuture::new(MORE_ANSWERS_WAIT_MS).await;
+                            finish();
+                        });
+                    }
+                }
+                TabMessage::KeyChanged { old_key, new_key } => {
+                    auth.replace_key(&old_key, &new_key);
+                }
+            }
+        })
+    };
+    channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    // The listener lives as long as the tab.
+    on_message.forget();
+
+    if let Some(id) = request_id {
+        post(&channel, &TabMessage::Request { id });
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(ANSWER_WAIT_MS).await;
+            finish();
+        });
+    }
+    Some(channel)
+}
+
+/// Install the auth context, the channel between tabs and the two background
+/// loops (silent refresh, restored-session role resolution). Call once at
+/// app root.
 pub fn provide_auth() -> Auth {
     let (connections, active) = load_state();
+    // A tab with no connection asks the other tabs, unless its user
+    // disconnected it.
+    let ask = connections.is_empty() && !was_disconnected();
+    let return_to = if connections.is_empty() {
+        opened_link()
+    } else {
+        None
+    };
     let auth = Auth {
         connections: RwSignal::new(connections),
         active: RwSignal::new(active),
+        ready: RwSignal::new(!ask),
+        return_to: StoredValue::new(return_to),
     };
     provide_context(auth);
+    let channel = join_tabs(auth, ask);
 
     // T-0800: silent refresh — every 10 min re-mint the ACTIVE connection's
     // key (minted TTL ~15m). A non-refreshable pasted key errors once; we
-    // remember the label and stop asking for it.
+    // remember the key and stop asking for it. The other tabs that hold the
+    // old key get the new one (CLOACINA-T-1569): the server revoked theirs.
     leptos::task::spawn_local(async move {
         let mut non_refreshable: Vec<String> = Vec::new();
         loop {
@@ -310,7 +568,7 @@ pub fn provide_auth() -> Auth {
             let Some(conn) = auth.connection() else {
                 continue;
             };
-            if non_refreshable.contains(&conn.label) {
+            if non_refreshable.contains(&conn.api_key) {
                 continue;
             }
             let Ok(client) = client_for(&conn) else {
@@ -319,11 +577,19 @@ pub fn provide_auth() -> Auth {
             match client.refresh().await {
                 Ok(res) => {
                     if let Some(key) = res.get("key").and_then(|v| v.as_str()) {
-                        let key = key.to_string();
-                        auth.patch(&conn.label, move |c| c.api_key = key.clone());
+                        auth.replace_key(&conn.api_key, key);
+                        if let Some(channel) = &channel {
+                            post(
+                                channel,
+                                &TabMessage::KeyChanged {
+                                    old_key: conn.api_key.clone(),
+                                    new_key: key.to_string(),
+                                },
+                            );
+                        }
                     }
                 }
-                Err(_) => non_refreshable.push(conn.label.clone()),
+                Err(_) => non_refreshable.push(conn.api_key.clone()),
             }
         }
     });
@@ -357,4 +623,106 @@ pub fn provide_auth() -> Auth {
 
 pub fn use_auth() -> Auth {
     use_context::<Auth>().expect("Auth context installed at app root")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(label: &str, key: &str) -> Connection {
+        Connection {
+            label: label.to_string(),
+            server_url: "http://192.0.2.1:8080".to_string(),
+            api_key: key.to_string(),
+            tenant: label.to_string(),
+            role: Some("admin".to_string()),
+            is_admin: None,
+        }
+    }
+
+    fn handoff(active: &str, last_input: f64) -> Handoff {
+        Handoff {
+            connections: vec![conn("public", "clk_a"), conn("acme", "clk_b")],
+            active: active.to_string(),
+            last_input,
+        }
+    }
+
+    #[test]
+    fn a_new_tab_takes_the_answer_of_the_tab_used_last() {
+        assert_eq!(pick_answer(vec![]), None);
+        let picked = pick_answer(vec![
+            handoff("public", 10.0),
+            handoff("acme", 30.0),
+            handoff("public", 20.0),
+        ]);
+        assert_eq!(picked.map(|h| h.active).as_deref(), Some("acme"));
+        // Equal: the first answer.
+        let picked = pick_answer(vec![handoff("public", 0.0), handoff("acme", 0.0)]);
+        assert_eq!(picked.map(|h| h.active).as_deref(), Some("public"));
+    }
+
+    #[test]
+    fn an_answer_is_valid_only_with_its_active_connection() {
+        assert!(handoff("acme", 0.0).is_valid());
+        assert!(!handoff("other", 0.0).is_valid());
+        let empty = Handoff {
+            connections: vec![],
+            active: "public".to_string(),
+            last_input: 0.0,
+        };
+        assert!(!empty.is_valid());
+    }
+
+    #[test]
+    fn the_messages_between_tabs_are_tagged_json() {
+        let request = TabMessage::Request { id: "r1".into() };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"type": "request", "id": "r1"})
+        );
+
+        let answer = TabMessage::Answer {
+            to: "r1".into(),
+            handoff: Handoff {
+                connections: vec![conn("public", "clk_a")],
+                active: "public".into(),
+                last_input: 5.0,
+            },
+        };
+        let json = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "answer",
+                "to": "r1",
+                "connections": [{
+                    "label": "public",
+                    "serverUrl": "http://192.0.2.1:8080",
+                    "apiKey": "clk_a",
+                    "tenant": "public",
+                    "role": "admin",
+                }],
+                "active": "public",
+                "last_input": 5.0,
+            })
+        );
+        assert_eq!(serde_json::from_value::<TabMessage>(json).unwrap(), answer);
+
+        let changed = TabMessage::KeyChanged {
+            old_key: "clk_a".into(),
+            new_key: "clk_c".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&changed).unwrap(),
+            serde_json::json!({"type": "key_changed", "old_key": "clk_a", "new_key": "clk_c"})
+        );
+    }
+
+    #[test]
+    fn text_that_is_not_a_message_is_not_read() {
+        assert!(serde_json::from_str::<TabMessage>("{\"type\":\"other\"}").is_err());
+        assert!(serde_json::from_str::<TabMessage>("{\"type\":\"answer\",\"to\":\"r1\"}").is_err());
+        assert!(serde_json::from_str::<TabMessage>("hello").is_err());
+    }
 }

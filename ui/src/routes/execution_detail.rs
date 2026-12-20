@@ -25,6 +25,15 @@
 //!
 //! Wave-4 follow-ups (CLOACI-T-0935): the TaskGantt timeline and the
 //! task-source modal (TaskCodeModal).
+//!
+//! Links (CLOACINA-T-1538, CLOACINA-T-1568): the meta card links the
+//! workflow, and says what started the execution: "manual", or a link to the
+//! trigger that the server names.
+//!
+//! Task docs (CLOACINA-T-1546): a click on a task, in the task graph or on
+//! its name in the task table, opens the doc panel of the workflow page with
+//! the `what` and `why` of the task. The docs are those of the package version
+//! in service. The page shows them only when the execution ran that version.
 
 use aurora_leptos::components::{
     Button, DetailList, KeyValue, LiveIndicator, LiveState, Loading, LogLine, LogView, PageHeader,
@@ -36,10 +45,14 @@ use futures_util::StreamExt;
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 
-use cloacina_api_types::ExecutionEvent;
+use cloacina_api_types::{
+    ExecutionDetail as ExecutionDetailBody, ExecutionEvent, ExecutionPackage, WorkflowDetail,
+};
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocPanel, task_doc};
 use crate::data::{once_resource, poll_resource};
+use crate::nav::{trigger_href, trigger_label, workflow_href};
 use crate::util::{clock_time, format_duration};
 
 fn is_terminal(status: &str) -> bool {
@@ -51,6 +64,75 @@ fn is_terminal(status: &str) -> bool {
 
 fn local_id(name: &str) -> String {
     name.rsplit("::").next().unwrap_or(name).to_string()
+}
+
+/// What the page says started an execution.
+#[derive(Debug, Clone, PartialEq)]
+enum StartedBy {
+    /// The origin that the server recorded: "manual".
+    Origin(String),
+    /// The schedule that the server names. `href` is its trigger page; a
+    /// schedule that is not a cron schedule or a trigger has no page.
+    Trigger { label: String, href: Option<String> },
+    /// The server names no origin and no schedule: an execution that code
+    /// started, a schedule that is gone, or a server from before the field.
+    Unknown,
+}
+
+/// What started the execution, from the execution detail alone.
+fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
+    let Some(trigger) = &detail.trigger else {
+        return match &detail.trigger_origin {
+            Some(origin) => StartedBy::Origin(origin.clone()),
+            None => StartedBy::Unknown,
+        };
+    };
+    if !matches!(trigger.schedule_type.as_str(), "cron" | "trigger") {
+        return StartedBy::Trigger {
+            label: trigger.schedule_type.clone(),
+            href: None,
+        };
+    }
+    // The trigger page has the schedule id in its URL, so two cron schedules
+    // of one workflow open each its own page (CLOACINA-T-1570).
+    StartedBy::Trigger {
+        label: trigger_label(
+            trigger.trigger_name.as_deref(),
+            trigger.cron_expression.as_deref(),
+            &trigger.workflow_name,
+        ),
+        href: Some(trigger_href(&trigger.id)),
+    }
+}
+
+/// Why the page cannot show the task docs of the package version that the
+/// execution ran, or `None` when it can. `ran` is the versions that the
+/// execution detail names, and `current` is the version of `package` in
+/// service. The API gives the docs of the version in service only, so the page
+/// shows them only for an execution that ran that version.
+fn docs_unavailable(
+    ran: &[ExecutionPackage],
+    package: &str,
+    current: Option<&WorkflowDetail>,
+) -> Option<String> {
+    let Some(current) = current else {
+        return Some(format!(
+            "The server has no package {package}, so the docs of this execution are not available."
+        ));
+    };
+    match ran.iter().find(|p| p.package_name == current.package_name) {
+        Some(p) if p.package_id == current.id => None,
+        Some(p) => Some(format!(
+            "This execution ran version {} of {}. Another version is in service now, \
+             and the docs of version {} are not available.",
+            p.version, p.package_name, p.version
+        )),
+        None => Some(
+            "The server does not name the package version that this execution ran, \
+             so its docs are not available."
+                .to_string(),
+        ),
+    }
 }
 
 /// The errors of the attempts before the task's current one, each with its
@@ -349,6 +431,40 @@ pub fn ExecutionView(
             .unwrap_or_default()
     });
 
+    // CLOACINA-T-1546: the doc of the task that was clicked, in the panel of
+    // the workflow page. Memos, so a poll that brings the same data draws
+    // nothing.
+    let doc_task = RwSignal::new(None::<String>);
+    let doc_open = RwSignal::new(false);
+    let docs_missing = Memo::new(move |_| {
+        let (Some(execution), Some(package)) = (detail.get(), workflow.get()) else {
+            return Some("Loading the docs…".to_string());
+        };
+        let ran = execution.map(|d| d.packages).unwrap_or_default();
+        let current = package.ok().flatten();
+        docs_unavailable(&ran, &pkg_name.get(), current.as_ref())
+    });
+    let task_docs = Memo::new(move |_| {
+        let id = doc_task.get().unwrap_or_default();
+        task_graph.with(|graph| task_doc(graph, &id))
+    });
+    let open_task_doc = Callback::new(move |id: String| {
+        doc_task.set(Some(id));
+        doc_open.set(true);
+    });
+
+    // The package and the workflow, for the link to the workflow page. A
+    // memo, so a poll that brings the same names draws nothing.
+    let names = Memo::new(move |_| (pkg_name.get(), workflow_name.get()));
+    // What started the execution (CLOACINA-T-1568), from the detail.
+    let started = Memo::new(move |_| {
+        detail
+            .get()
+            .and_then(|r| r.ok())
+            .map(|d| started_by(&d))
+            .unwrap_or(StartedBy::Unknown)
+    });
+
     // Start/end derived from task rows (detail endpoint exposes only status).
     let started_at = Signal::derive(move || {
         task_list
@@ -387,8 +503,8 @@ pub fn ExecutionView(
         )
     });
 
-    let rerunning = RwSignal::new(false);
-    let rerun = move || {
+    let running_again = RwSignal::new(false);
+    let run_again = move || {
         let wf = workflow_name.get_untracked();
         if wf.is_empty() {
             return;
@@ -396,7 +512,7 @@ pub fn ExecutionView(
         let Some(conn) = auth.connection() else {
             return;
         };
-        rerunning.set(true);
+        running_again.set(true);
         leptos::task::spawn_local(async move {
             let result = async {
                 let client = client_for(&conn)?;
@@ -406,7 +522,7 @@ pub fn ExecutionView(
                     .map_err(|e| e.to_string())
             }
             .await;
-            rerunning.set(false);
+            running_again.set(false);
             if let Ok(res) = result {
                 navigate.with_value(|n| {
                     n(
@@ -420,15 +536,15 @@ pub fn ExecutionView(
 
     let live = Signal::derive(move || !terminal.get());
 
-    let rerun_button = move || {
+    let run_again_button = move || {
         view! {
             <Button
                 variant="default"
-                loading=rerunning
+                loading=running_again
                 disabled=Signal::derive(move || workflow_name.get().is_empty())
-                on_click=Callback::new(move |_| rerun())
+                on_click=Callback::new(move |_| run_again())
             >
-                "↻ Re-run"
+                "Run again"
             </Button>
         }
     };
@@ -440,7 +556,7 @@ pub fn ExecutionView(
                     <a href=move || format!("/executions/{}", id.get()) class="app-meta app-meta--md app-muted app-plainlink">
                         {move || format!("{} — open full view →", id.get())}
                     </a>
-                    {rerun_button}
+                    {run_again_button}
                 </div>
             }
             .into_any()
@@ -455,7 +571,7 @@ pub fn ExecutionView(
                             sub=id.get()
                             back_href="/executions"
                             back_label="Executions"
-                            actions=Box::new(move || view! { {rerun_button} }.into_any())
+                            actions=Box::new(move || view! { {run_again_button} }.into_any())
                         />
                     }
                 }}
@@ -495,6 +611,36 @@ pub fn ExecutionView(
                         </Show>
                     </div>
                     <DetailList stacked=true dividers=false>
+                        // The workflow page already names its workflow.
+                        {(!embedded).then(|| view! {
+                            <KeyValue label="Workflow">
+                                {move || {
+                                    let (package, workflow) = names.get();
+                                    if package.is_empty() {
+                                        return view! { "—" }.into_any();
+                                    }
+                                    view! {
+                                        <a class="app-link" href=workflow_href(&package)>{workflow}</a>
+                                    }
+                                    .into_any()
+                                }}
+                            </KeyValue>
+                        })}
+                        <KeyValue label="Started by">
+                            <span data-testid="execution-started-by">
+                                {move || match started.get() {
+                                    StartedBy::Origin(origin) => view! { {origin} }.into_any(),
+                                    StartedBy::Trigger { label, href: Some(href) } => view! {
+                                        <a class="app-link" href=href>{label}</a>
+                                    }
+                                    .into_any(),
+                                    StartedBy::Trigger { label, href: None } => {
+                                        view! { {label} }.into_any()
+                                    }
+                                    StartedBy::Unknown => view! { "—" }.into_any(),
+                                }}
+                            </span>
+                        </KeyValue>
                         <KeyValue label="Started">
                             {move || match started_at.get() {
                                 Some(ts) => view! { <RelativeTime iso=ts /> }.into_any(),
@@ -511,8 +657,9 @@ pub fn ExecutionView(
             </Show>
 
             // Task graph (pack graph.rs; nodes colored by live task status)
+            // A click on a task opens its doc (CLOACINA-T-1546).
             <Show when=move || !task_graph.get().is_empty()>
-                <div>
+                <div data-testid="execution-graph">
                     <SectionHeader title="Task graph" live=live />
                     {move || {
                         let by_task: std::collections::HashMap<String, String> = task_list
@@ -546,7 +693,9 @@ pub fn ExecutionView(
                                 })
                             })
                             .collect::<Vec<_>>();
-                        view! { <Graph nodes=nodes edges=edges direction="LR" /> }
+                        view! {
+                            <Graph nodes=nodes edges=edges direction="LR" on_select=open_task_doc />
+                        }
                     }}
                 </div>
             </Show>
@@ -587,9 +736,27 @@ pub fn ExecutionView(
                                     children=move |t| {
                                         let start = t.started_at.clone().unwrap_or_else(|| t.created_at.clone());
                                         let end = t.completed_at.clone();
+                                        let task = local_id(&t.task_name);
+                                        let open_doc = {
+                                            let task = task.clone();
+                                            move |_| open_task_doc.run(task.clone())
+                                        };
                                         view! {
                                             <tr>
-                                                <td>{local_id(&t.task_name)}</td>
+                                                // The name opens the doc of the
+                                                // task (CLOACINA-T-1546). The
+                                                // other cells keep their own
+                                                // controls.
+                                                <td>
+                                                    <button
+                                                        type="button"
+                                                        class="app-textbtn"
+                                                        title="Read the doc of this task"
+                                                        on:click=open_doc
+                                                    >
+                                                        {task}
+                                                    </button>
+                                                </td>
                                                 <td>
                                                     <StatusBadge status=t.status.clone() />
                                                     // Why a waiting task waits
@@ -667,6 +834,159 @@ pub fn ExecutionView(
                     <LogView lines=log_lines max_height="380px" empty="No events yet." label="Event log" />
                 </Show>
             </div>
+
+            <DocPanel
+                open=doc_open
+                title=Signal::derive(move || doc_task.get().unwrap_or_default())
+                docs=task_docs
+                unavailable=docs_missing
+            />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloacina_api_types::ExecutionTrigger;
+
+    /// The detail of a server that sends `body` with the fields that every
+    /// server sends.
+    fn detail(body: serde_json::Value) -> ExecutionDetailBody {
+        let mut all = serde_json::json!({
+            "tenant_id": "public",
+            "execution_id": "0a1b",
+            "status": "Completed",
+        });
+        all.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        serde_json::from_value(all).unwrap()
+    }
+
+    fn trigger(kind: &str, name: Option<&str>, cron: Option<&str>) -> serde_json::Value {
+        serde_json::to_value(ExecutionTrigger {
+            id: "s1".into(),
+            schedule_type: kind.into(),
+            workflow_name: "load".into(),
+            cron_expression: cron.map(Into::into),
+            trigger_name: name.map(Into::into),
+        })
+        .unwrap()
+    }
+
+    /// The version `version` of the package `load`, with the UUID `id`.
+    fn ran(id: &str, version: &str) -> ExecutionPackage {
+        ExecutionPackage {
+            package_name: "load".into(),
+            version: version.into(),
+            package_id: id.into(),
+            source: None,
+        }
+    }
+
+    /// The version of `load` in service, with the fields that every server
+    /// sends.
+    fn in_service(id: &str, version: &str) -> WorkflowDetail {
+        serde_json::from_value(serde_json::json!({
+            "tenant_id": "public",
+            "id": id,
+            "package_name": "load",
+            "workflow_name": "load_workflow",
+            "version": version,
+            "description": null,
+            "tasks": [],
+            "created_at": "2026-01-01T00:00:00Z",
+            "build_status": "success",
+            "build_error": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_docs_show_for_the_version_that_ran() {
+        let current = in_service("p2", "2.0.0");
+        assert_eq!(
+            docs_unavailable(&[ran("p2", "2.0.0")], "load", Some(&current)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_docs_of_a_version_that_is_not_in_service_are_not_available() {
+        let current = in_service("p2", "2.0.0");
+        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", Some(&current)).unwrap();
+        assert!(reason.contains("ran version 1.0.0 of load"), "{reason}");
+        assert!(reason.contains("not available"), "{reason}");
+        // A second upload of the same version string is another version.
+        assert!(docs_unavailable(&[ran("p1", "2.0.0")], "load", Some(&current)).is_some());
+    }
+
+    #[test]
+    fn the_docs_are_not_available_when_the_version_is_not_known() {
+        let current = in_service("p2", "2.0.0");
+        // An execution from before version pins names no version.
+        assert!(docs_unavailable(&[], "load", Some(&current)).is_some());
+        // The package is not on the server.
+        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", None).unwrap();
+        assert!(reason.contains("no package load"), "{reason}");
+    }
+
+    #[test]
+    fn a_manual_execution_says_manual() {
+        let d = detail(serde_json::json!({ "trigger_origin": "manual", "trigger": null }));
+        assert_eq!(started_by(&d), StartedBy::Origin("manual".into()));
+    }
+
+    #[test]
+    fn an_execution_links_the_trigger_that_the_server_names() {
+        let named = detail(serde_json::json!({
+            "trigger_origin": null,
+            "trigger": trigger("trigger", Some("on file"), None),
+        }));
+        assert_eq!(
+            started_by(&named),
+            StartedBy::Trigger {
+                label: "on file".into(),
+                href: Some("/triggers/s1".into()),
+            }
+        );
+
+        let cron = detail(serde_json::json!({
+            "trigger": trigger("cron", None, Some("0 * * * *")),
+        }));
+        assert_eq!(
+            started_by(&cron),
+            StartedBy::Trigger {
+                label: "cron 0 * * * *".into(),
+                href: Some("/triggers/s1".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_schedule_with_no_trigger_page_is_plain_text() {
+        let d = detail(serde_json::json!({
+            "trigger": trigger("backfill", None, Some("0 * * * *")),
+        }));
+        assert_eq!(
+            started_by(&d),
+            StartedBy::Trigger {
+                label: "backfill".into(),
+                href: None,
+            }
+        );
+    }
+
+    #[test]
+    fn started_by_is_unknown_when_the_server_names_nothing() {
+        // A server from before the field sends neither.
+        assert_eq!(
+            started_by(&detail(serde_json::json!({}))),
+            StartedBy::Unknown
+        );
+        // The schedule is gone, or code started the execution.
+        let gone = detail(serde_json::json!({ "trigger_origin": null, "trigger": null }));
+        assert_eq!(started_by(&gone), StartedBy::Unknown);
     }
 }

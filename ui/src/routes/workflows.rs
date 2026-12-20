@@ -17,25 +17,25 @@
 //! Workflows list (Aurora Dark spec 06; reshaped by UAT round 1,
 //! CLOACI-T-0938): a headed table — package, version, tasks, updated,
 //! recent-run dots — with the same left-justified, labeled action columns
-//! as /triggers ("Pause", "Run") so every clickable is self-explanatory.
+//! as /triggers ("Pause", "Run") so every clickable is self-explanatory. Each
+//! row is a link to its workflow (CLOACINA-T-1538).
 
 use aurora_leptos::components::{
-    Button, Empty, IconPause, IconPlay, Loading, PageHeader, Pill, RelativeTime, Table, TableRow,
+    Button, Empty, IconPause, IconPlay, Loading, PageHeader, Pill, RelativeTime, Table,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
-use leptos_router::hooks::use_navigate;
 
 use cloacina_api_types::{ExecutionSummary, ListExecutionsQuery};
 
 use crate::auth::{client_for, use_auth};
 use crate::components::{RunCircles, RunWorkflowModal};
 use crate::data::poll_resource;
+use crate::nav::{workflow_href, workflow_suffix};
 
 #[component]
 pub fn Workflows() -> impl IntoView {
     let auth = use_auth();
-    let navigate = StoredValue::new(use_navigate());
 
     let workflows = poll_resource(|c| async move { c.list_workflows(None).await });
     let recent = poll_resource(|c| async move {
@@ -102,7 +102,7 @@ pub fn Workflows() -> impl IntoView {
         <div class="app-page">
             <PageHeader
                 title="Workflows"
-                sub="Registered packages; run history right off each row."
+                sub="Registered packages and their recent executions."
                 actions=Box::new(move || view! {
                     <Show when=move || auth.can_write()>
                         <Button href="/workflows/upload">"↑ Upload package"</Button>
@@ -116,17 +116,24 @@ pub fn Workflows() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <Empty message="No workflows uploaded yet." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No workflows yet."
+                            hint="Upload a package, or run `cloacinactl package upload <file>.cloacina`."
+                            href="/workflows/upload"
+                            link="Upload package"
+                        />
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Workflows">
                             <thead>
                                 <tr>
-                                    <th>"Package"</th>
+                                    <th>"Package / workflow"</th>
                                     <th>"Version"</th>
                                     <th>"Tasks"</th>
                                     <th>"Updated"</th>
-                                    <th>"Recent runs"</th>
+                                    <th>"Recent executions"</th>
                                     <th class="app-w-action">"Pause"</th>
                                     <th class="app-w-action">"Run"</th>
                                 </tr>
@@ -136,7 +143,6 @@ pub fn Workflows() -> impl IntoView {
                                     each=move || items.get()
                                     key=|w| (w.id.clone(), w.paused, w.version.clone())
                                     children=move |w| {
-                                        let pkg_for_nav = w.package_name.clone();
                                         let pkg_for_pause = w.package_name.clone();
                                         let pkg_for_run = w.package_name.clone();
                                         let wf_for_run = w.workflow_name.clone();
@@ -153,16 +159,16 @@ pub fn Workflows() -> impl IntoView {
                                             view! { <RunCircles runs=runs /> }
                                         };
                                         view! {
-                                            <TableRow on_click=Callback::new(move |_| {
-                                                navigate.with_value(|n| n(
-                                                    &format!("/workflows/{}", urlencoding::encode(&pkg_for_nav)),
-                                                    Default::default(),
-                                                ))
-                                            })>
+                                            <tr class="cl-table__row--click app-linkrow">
                                                 <td>
                                                     <span class="app-row app-row--tight">
                                                         <span class="app-square app-square--lg app-square--ice"></span>
-                                                        <span class="app-name">{w.package_name.clone()}</span>
+                                                        <a class="app-name app-rowlink" href=workflow_href(&w.package_name)>
+                                                            {w.package_name.clone()}
+                                                        </a>
+                                                        {workflow_suffix(&w.package_name, &w.workflow_name).map(|s| view! {
+                                                            <span class="app-meta app-muted">{s}</span>
+                                                        })}
                                                         <Show when=move || paused>
                                                             <Pill color=token::GOLD>"paused"</Pill>
                                                         </Show>
@@ -195,7 +201,6 @@ pub fn Workflows() -> impl IntoView {
                                                                         "Pause — refuse new executions"
                                                                     }
                                                                     disabled=pausing
-                                                                    stop_propagation=true
                                                                     on_click=Callback::new(move |_| toggle_pause(pkg.clone(), !paused))
                                                                 >
                                                                     {if paused {
@@ -220,7 +225,6 @@ pub fn Workflows() -> impl IntoView {
                                                                     size="xs"
                                                                     aria_label="Run workflow"
                                                                     title="Run this workflow now (opens the typed-input form)"
-                                                                    stop_propagation=true
                                                                     on_click=Callback::new(move |_| {
                                                                         run_target.set(Some((pkg.clone(), wf.clone())));
                                                                         run_open.set(true);
@@ -232,7 +236,7 @@ pub fn Workflows() -> impl IntoView {
                                                         }
                                                     </Show>
                                                 </td>
-                                            </TableRow>
+                                            </tr>
                                         }
                                     }
                                 />

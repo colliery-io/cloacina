@@ -79,7 +79,7 @@ followExecutionEvents(client, id, { webSocket: WebSocket as never });
 
 **Stream operational metrics.** Only the TypeScript SDK has this helper. `followOpsMetrics(client, options)` gives snapshots of the server, compiler, fleet and reconciler metrics from the `ops_metrics:global` recipient.
 
-The key must have the `ops.read` permission. A tenant key gets the metrics of its tenant. A platform admin key gets the metrics of all tenants. Show the most recent snapshot.
+The key must have the `ops.read` permission. A tenant key gets the metrics of its tenant. A platform admin key gets the metrics of all tenants. Show the most recent snapshot. The fields of a snapshot are in [Operations Snapshot](../../websocket-protocol/#operations-snapshot).
 
 ```ts
 import { followOpsMetrics } from "@cloacina/client";

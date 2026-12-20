@@ -5,12 +5,12 @@
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { DOCS_RUST_PACKAGE, uploadOnce, waitBuilt } from "./docs-packages";
+import { DOCS_RUST_PACKAGE, expectAuthorGuideLink, uploadOnce, waitBuilt } from "./docs-packages";
 import { API_KEY, SERVER_URL, seedConnection } from "./env";
 
 /**
- * CLOACINA-T-1534: the graph detail page shows the graph doc in a Docs
- * section, and a click on a reactor or accumulator node opens a side panel
+ * CLOACINA-T-1534: the graph detail page shows the graph doc in its Docs
+ * tab (CLOACINA-T-1538), and a click on a reactor or accumulator node opens a side panel
  * with its doc. The spec uploads `docs-rust` through the UI, unless the
  * workflow docs spec already did (graph `docs_graph`, reactor
  * `docs_reactor`, accumulators `alpha` with no doc and `history`). The
@@ -59,7 +59,8 @@ test("a Rust graph shows its doc and the doc of each node", async ({ page }) => 
   await page.goto("/graphs/docs_graph");
   await expect(page.getByRole("heading", { name: "docs_graph" })).toBeVisible();
 
-  // The graph doc: markdown and a Mermaid diagram.
+  // The graph doc, in the Docs tab: markdown and a Mermaid diagram.
+  await page.getByRole("tab", { name: "Docs" }).click();
   const docs = page.getByTestId("graph-docs");
   await expect(docs.locator(".app-markdown h1")).toHaveText("Doubler");
   await expect(docs.locator(".app-markdown code").first()).toHaveText("alpha");
@@ -67,25 +68,28 @@ test("a Rust graph shows its doc and the doc of each node", async ({ page }) => 
   await expect(diagram).toHaveAttribute("data-state", "ok");
   await expect(diagram.locator(".app-mermaid__diagram svg")).toContainText("compute");
 
-  // The reactor.
+  // The topology is in the Live tab. The reactor.
+  await page.getByRole("tab", { name: "Live" }).click();
   let panel = await openNode(page, "reactor:docs_reactor", "docs_reactor");
-  await expect(panel.getByTestId("node-doc-what")).toContainText("fires the graph on each new reading");
-  await expect(panel.getByTestId("node-doc-why")).toContainText(
+  await expect(panel.getByTestId("doc-what")).toContainText("fires the graph on each new reading");
+  await expect(panel.getByTestId("doc-why")).toContainText(
     "the graph must answer each reading at once",
   );
   await closePanel(page);
 
   // An accumulator with a doc.
   panel = await openNode(page, "acc:history", "history");
-  await expect(panel.getByTestId("node-doc-what")).toContainText("the last five readings");
-  await expect(panel.getByTestId("node-doc-why")).toContainText(
+  await expect(panel.getByTestId("doc-what")).toContainText("the last five readings");
+  await expect(panel.getByTestId("doc-why")).toContainText(
     "an operator reads the recent values",
   );
   await closePanel(page);
 
-  // An accumulator with no doc.
+  // An accumulator with no doc: one line, with the author guide
+  // (CLOACINA-T-1546).
   panel = await openNode(page, "acc:alpha", "alpha");
-  await expect(panel.getByText("No docs")).toBeVisible();
+  await expect(panel.getByTestId("doc-none")).toContainText("No doc.");
+  await expectAuthorGuideLink(panel);
   await expect(panel.locator(".app-markdown")).toHaveCount(0);
   await closePanel(page);
 
@@ -104,13 +108,15 @@ test("a Python graph shows its module docstring and node docstrings", async ({ p
   await page.goto("/graphs/demo_py_graph");
   await expect(page.getByRole("heading", { name: "demo_py_graph" })).toBeVisible();
 
+  await page.getByRole("tab", { name: "Docs" }).click();
   await expect(page.getByTestId("graph-docs").locator(".app-markdown")).toContainText(
     "Demo Python computation graph",
   );
+  await page.getByRole("tab", { name: "Live" }).click();
 
   let panel = await openNode(page, "acc:py_alpha", "py_alpha");
-  await expect(panel.getByTestId("node-doc-what")).toContainText("the latest bid and ask");
-  await expect(panel.getByTestId("node-doc-why")).toContainText(
+  await expect(panel.getByTestId("doc-what")).toContainText("the latest bid and ask");
+  await expect(panel.getByTestId("doc-why")).toContainText(
     "the decision node trades only on a narrow spread",
   );
   await closePanel(page);
@@ -122,4 +128,24 @@ test("a Python graph shows its module docstring and node docstrings", async ({ p
   // A compute node has no doc panel.
   await page.locator('svg.cl-dag [data-id="decision"]').click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("a graph with no doc says how to add one and links to the author guide", async ({ page }) => {
+  // CLOACINA-T-1546. Each graph of the lane has a doc, so the test takes the
+  // doc out of the server's answer for `demo_py_graph`.
+  await page.route("**/v1/health/graphs/demo_py_graph", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), graph_doc: null } });
+  });
+  await seedConnection(page);
+  await page.goto("/graphs/demo_py_graph?tab=docs");
+
+  const docs = page.getByTestId("graph-docs");
+  await expect(docs).toContainText("This graph has no doc.");
+  await expect(docs).toContainText("#[computation_graph]");
+  await expectAuthorGuideLink(docs);
+  await expect(docs.locator(".app-markdown")).toHaveCount(0);
+  // The page polls the graph, so a request can still be in the route when
+  // the test ends; without this its error lands on the next test.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });

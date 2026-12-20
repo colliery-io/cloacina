@@ -162,44 +162,64 @@ pub(crate) fn outbox_row(
 /// The schedule that started a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSchedule {
-    /// `cron` or `trigger`.
+    /// The ID of the schedule.
+    pub schedule_id: UniversalUuid,
+    /// `cron`, `trigger` or `backfill`.
     pub schedule_type: String,
+    /// The workflow that the schedule starts.
+    pub workflow_name: String,
+    /// The name of a trigger schedule. `None` for a schedule with no name.
+    pub trigger_name: Option<String>,
+    /// The cron expression of a cron schedule.
+    pub cron_expression: Option<String>,
     /// The time the cron schedule asked for. `None` for a trigger.
     pub scheduled_time: Option<DateTime<Utc>>,
 }
 
-/// The schedule that started this run, or `None` when no schedule did (a
-/// manual run, or a run started from code).
+/// The columns of `schedules` that [`schedule_of_run`] reads.
+type ScheduleColumns = (String, String, Option<String>, Option<String>);
+
+/// The schedule that started this run. `None` when no schedule did (a manual
+/// run, or a run started from code), and after a delete of the schedule.
 pub async fn schedule_of_run(
     dal: &DAL,
     execution_id: UniversalUuid,
 ) -> Result<Option<RunSchedule>, ValidationError> {
-    let found: Option<(String, Option<UniversalTimestamp>)> =
-        crate::interact_on_backend!(dal, |conn| {
-            let link: Option<(UniversalUuid, Option<UniversalTimestamp>)> =
-                schedule_executions::table
-                    .filter(schedule_executions::workflow_execution_id.eq(Some(execution_id)))
-                    .order(schedule_executions::created_at.desc())
-                    .select((
-                        schedule_executions::schedule_id,
-                        schedule_executions::scheduled_time,
-                    ))
-                    .first(conn)
-                    .optional()?;
-            let Some((schedule_id, scheduled_time)) = link else {
-                return Ok(None);
-            };
-            let schedule_type: Option<String> = schedules::table
-                .find(schedule_id)
-                .select(schedules::schedule_type)
-                .first(conn)
-                .optional()?;
-            Ok::<_, diesel::result::Error>(schedule_type.map(|t| (t, scheduled_time)))
-        })?;
-    Ok(found.map(|(schedule_type, scheduled_time)| RunSchedule {
-        schedule_type,
-        scheduled_time: scheduled_time.map(|t| t.0),
-    }))
+    let found: Option<RunSchedule> = crate::interact_on_backend!(dal, |conn| {
+        let link: Option<(UniversalUuid, Option<UniversalTimestamp>)> = schedule_executions::table
+            .filter(schedule_executions::workflow_execution_id.eq(Some(execution_id)))
+            .order(schedule_executions::created_at.desc())
+            .select((
+                schedule_executions::schedule_id,
+                schedule_executions::scheduled_time,
+            ))
+            .first(conn)
+            .optional()?;
+        let Some((schedule_id, scheduled_time)) = link else {
+            return Ok(None);
+        };
+        let schedule: Option<ScheduleColumns> = schedules::table
+            .find(schedule_id)
+            .select((
+                schedules::schedule_type,
+                schedules::workflow_name,
+                schedules::trigger_name,
+                schedules::cron_expression,
+            ))
+            .first(conn)
+            .optional()?;
+        Ok::<_, diesel::result::Error>(schedule.map(
+            |(schedule_type, workflow_name, trigger_name, cron_expression)| RunSchedule {
+                schedule_id,
+                schedule_type,
+                workflow_name,
+                trigger_name,
+                cron_expression,
+                scheduled_time: scheduled_time.map(|t| t.0),
+            },
+        ))
+    })?;
+    Ok(found)
 }
 
 #[cfg(test)]

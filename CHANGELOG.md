@@ -9,18 +9,137 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Hyper theme in the web UI** (CLOACINA-T-1536). The theme toggle and the
-  Settings page offer Aurora's hyper theme (neon on dark), next to light,
-  dark and system.
+- **Split view in the web UI** (CLOACINA-T-1543). The page of an execution,
+  a workflow, a trigger or a graph shows the list of its section in a pane
+  on the left, with the open item marked. A click on another row opens that
+  item and keeps the scroll position of the pane. The pane keeps the filter
+  of the list the item was opened from. The Up and Down arrow keys open the
+  row before or after. The pane hides to a rail, and the tab keeps that
+  choice. Below 768 px the pane is hidden. The full-width lists stay at
+  `/executions`, `/workflows`, `/triggers` and `/graphs`.
+- **Search in the web UI** (CLOACINA-T-1544). The top bar has a search
+  control, and `/` or Cmd-K (Ctrl-K) opens it on any page; `/` does nothing
+  while you type in a field. It finds pages, workflows (by name, description,
+  or a word of the workflow doc or a task doc), executions (by the first
+  characters of the id, or by workflow name), triggers (by name, workflow or
+  cron expression) and graphs (by name, node, or a word of a doc). Type
+  `run` to list the workflows: Enter opens the run dialog of the one you
+  pick. It searches the newest 200 executions; the API has no filter by id
+  prefix.
+- **Each trigger has its own URL** (CLOACINA-T-1570). The read, pause and
+  resume routes of a trigger (`GET /v1/tenants/{tenant_id}/triggers/{name}`,
+  `POST .../pause`, `POST .../resume`) also take the schedule `id` of a row
+  of the trigger list. A name still works, and names the newest schedule
+  that has it. Two cron schedules of one workflow (the schedule of the
+  package and a named instance) share the workflow name, so a link by name
+  could open the wrong one. The web UI opens a trigger at
+  `/triggers/{id}`, from the trigger list, Overview and Started by on an
+  execution. An older `/triggers/{name}` URL opens the one trigger with that
+  name, or lists the triggers that share it.
+- **An execution names the trigger that started it** (CLOACINA-T-1568).
+  `GET /v1/tenants/{tenant_id}/executions/{exec_id}` has two new fields.
+  `trigger` is the schedule that started the execution (`id`,
+  `schedule_type`, `workflow_name`, `cron_expression`, `trigger_name`), or
+  `null` for a manual execution, for an execution that no schedule started,
+  and after a delete of the schedule. `trigger_origin` is `"manual"` or
+  `null`, as in a row of the executions list. The Started by field of the
+  execution page in the web UI links that one trigger. It no longer lists
+  each trigger of the workflow.
+- **Hyper theme in the web UI** (CLOACINA-T-1536). The theme menu of the top
+  bar and the theme toggle of the connect screen offer Aurora's hyper theme
+  (neon on dark), next to light, dark and system.
+- **The ops metrics snapshot says where tasks run** (CLOACINA-T-1566). The
+  `server` object of an `ops_metrics:global` snapshot has a new field,
+  `tasks_run_in_process`. It is `true` when the server runs each task in its
+  own process (`--single-trust` with the in-process executor), and `false`
+  when each task goes to the agent fleet. The field is an addition: a client
+  that ignores unknown fields needs no change. `ServerHealthLite` of
+  `cloacina-api-types` has the field as `Option<bool>`. The web UI reads it:
+  with no agents, the Health page and Overview show a fault when the tasks
+  wait for an agent.
 
 ### Changed
 
+- **A new shell for the web UI** (CLOACINA-T-1542). The top bar has the
+  tenant switcher, a breadcrumb of the page and a health control. An
+  execution opened from a workflow page or a trigger page shows that path in
+  the breadcrumb; other ways in show Executions. The health control shows
+  "Healthy" or the number of issues, from the same rows as the Health page,
+  and "Not answering" when the live connection to the server closes and does
+  not come back in 10 seconds. Its menu lists the issues and has the theme,
+  the server URL and version, and Disconnect. The sidebar has three groups:
+  Overview and Executions; Orchestration (Workflows, Triggers, Graphs); and
+  Platform (Health, Access). The Settings page, the "Run workflow" button of
+  the sidebar, the connection footer of the sidebar and the "server" badge
+  of the top bar are removed. `/settings` redirects to Overview. Below
+  768 px the breadcrumb has a row of its own.
+- **A new tab of the web UI opens connected** (CLOACINA-T-1569). A tab that
+  starts with no connection takes it from a connected tab of the same origin,
+  so a Cmd-click on a row or a pasted link opens the page, on the tenant of
+  the tab it came from. The API key stays in `sessionStorage`. With no
+  connected tab, the connect screen shows, and the sign-in returns to the
+  link. Disconnect is for one tab.
+- **Task docs on the execution page of the web UI** (CLOACINA-T-1546). A
+  click on a task of an execution, in the task graph or on its name in the
+  task table, opens the doc panel of the workflow page with the task's `what`
+  and `why`. The panel shows the docs when the execution ran the package
+  version in service. For another version it says that the docs of that
+  version are not available. A task, a reactor or an accumulator with no doc
+  shows one line with a link to the author guide, and a workflow or a graph
+  with no doc says in its Docs tab where to write one, with the same link.
+  These places said "No docs" before.
 - **Skipped is orange in the web UI** (CLOACINA-T-1537). The web UI uses
   Aurora 0.7.2, whose skipped colour no longer looks like failed. The
   skipped count on the workflow page uses the skipped colour, not the
   scheduled one.
+- **Overview of the web UI opens with what needs attention**
+  (CLOACINA-T-1545). The page starts with a "Needs attention" list: the
+  executions that failed in the last 24 hours with the failed task and its
+  error (the five newest, and a link to all failed executions), the running
+  executions with a task that waits and the reason, the triggers whose last
+  poll failed, the components and graphs that are not healthy, and the paused
+  workflows. Each name is a link. With no item, one line says so. "Running
+  now" and "Recently finished" follow, each with a link to Executions with a
+  status filter. The platform rows are the component rows of the Health page
+  and link to it. The four count tiles, the search link, the health strip of
+  six tiles and the "Computation graphs" section are removed.
+- **One Health page in the web UI** (CLOACINA-T-1540). The page
+  `/platform/health` replaces Operations and Agent fleet. Its Components tab
+  has one row per component and shows the server's version. Its Agents tab
+  (`?tab=agents`) has the agents, the tenant's agent limit and provision /
+  deprovision. `/operations` and `/fleet` redirect to it. A tenant with no
+  agents shows as a neutral state on a server that runs tasks in its own
+  process, and as a fault on a server that does not.
+- **Links, URL state and page titles in the web UI** (CLOACINA-T-1538). A
+  row of the Executions, Workflows and Triggers lists is a link, so the
+  browser can open it in a new tab. The execution page links its workflow and
+  has a Started by field. Trigger rows and the trigger page link the
+  workflow. The workflow and graph pages keep the selected tab in the URL
+  (`?tab=`), and their docs are in a Docs tab. The browser title names the
+  page or the item.
+- **One Access page in the web UI** (CLOACINA-T-1541). API keys, Secrets and
+  Accounts are the tabs of one page, `/access`, and the sidebar has one
+  Access link. The tab is in the URL (`/access?tab=secrets`,
+  `/access?tab=accounts`). `/keys`, `/secrets` and `/accounts` redirect to
+  the matching tab.
+- **One vocabulary and empty states that name the next action in the web UI**
+  (CLOACINA-T-1539). "Execution" is the noun on every page and "Run" the
+  verb: the workflow page's "Execute" and the trigger page's "Run now" are
+  "Run", and the execution page's "Re-run" is "Run again". The Triggers page
+  says "triggers" in its empty and loading states, and the graphs page title
+  is "Graphs". A workflow row and the workflow page show `package / workflow`.
+  Each empty list says how to get its first item, with the upload page, the
+  `cloacinactl` command or a link to the docs. The Graphs page with no graphs
+  shows one empty state. The tabs of the Access page are links, as on the
+  Health, workflow and graph pages.
 
 ### Changed (breaking)
+
+- **Package description format 3** (CLOACINA-T-1531).
+  `PACKAGE_DESCRIPTION_VERSION` is 3, not 2. The metadata document of a
+  package holds the doc of the workflow, the doc of each graph, and the doc
+  of each reactor and accumulator. The compiler describes again each stored
+  package of an older format.
 
 ### Upgrade notes
 

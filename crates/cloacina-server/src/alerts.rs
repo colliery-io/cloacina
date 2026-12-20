@@ -1043,7 +1043,11 @@ mod tests {
             task("acme::etl_pkg::nightly_etl::report", "Skipped", 1, None),
         ];
         let schedule = RunSchedule {
+            schedule_id: cloacina::UniversalUuid::new_v4(),
             schedule_type: "cron".to_string(),
+            workflow_name: "nightly_etl".to_string(),
+            trigger_name: None,
+            cron_expression: Some("0 2 * * *".to_string()),
             scheduled_time: Some(at(-5).0),
         };
         let payload = build_payload(
@@ -1114,7 +1118,11 @@ mod tests {
         assert!(payload.failed_tasks.is_empty());
 
         let trigger = RunSchedule {
+            schedule_id: cloacina::UniversalUuid::new_v4(),
             schedule_type: "trigger".to_string(),
+            workflow_name: "wf".to_string(),
+            trigger_name: Some("on_file".to_string()),
+            cron_expression: None,
             scheduled_time: None,
         };
         let embedded = [task("public::embedded::wf::only", "Completed", 1, None)];

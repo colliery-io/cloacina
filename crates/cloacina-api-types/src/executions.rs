@@ -97,6 +97,17 @@ pub struct ExecutionDetail {
     pub tenant_id: String,
     pub execution_id: String,
     pub status: String,
+    /// What started the execution, as in a row of the executions list.
+    /// `"manual"`: an operator started it with the REST execute endpoint, or
+    /// fired a trigger by hand. `null`: a cron schedule, a trigger or a
+    /// reactor started it, or code did.
+    #[serde(default)]
+    pub trigger_origin: Option<String>,
+    /// The schedule that started the execution (CLOACINA-T-1568). `null` for
+    /// a manual execution, for an execution that no schedule started, and
+    /// after a delete of the schedule.
+    #[serde(default)]
+    pub trigger: Option<ExecutionTrigger>,
     /// The workflow priority of the execution: asked and given.
     /// `null` for an execution from before priorities.
     #[serde(default)]
@@ -106,6 +117,24 @@ pub struct ExecutionDetail {
     /// or from before version pins.
     #[serde(default)]
     pub packages: Vec<ExecutionPackage>,
+}
+
+/// The schedule that started an execution (CLOACINA-T-1568). The fields have
+/// the names of the trigger list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionTrigger {
+    /// Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+    /// `name` for a `cron` or `trigger` schedule.
+    pub id: String,
+    /// `cron`, `trigger` or `backfill`.
+    pub schedule_type: String,
+    /// The workflow that the schedule starts.
+    pub workflow_name: String,
+    /// The cron expression of a `cron` schedule.
+    pub cron_expression: Option<String>,
+    /// The name of a `trigger` schedule.
+    pub trigger_name: Option<String>,
 }
 
 /// One package version an execution runs on (CLOACINA-T-1372).

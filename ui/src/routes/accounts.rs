@@ -17,18 +17,20 @@
 //! Tenant-admin local-account management (CLOACI-T-0798), parity port of
 //! `Accounts.tsx`: create / list / disable / reset-password for the
 //! connected tenant's self-managed accounts. Non-admin keys see the
-//! explanatory alert (fail-closed gating).
+//! explanatory alert (fail-closed gating). The "Accounts" tab of the Access
+//! page (CLOACINA-T-1541).
 
 use std::sync::Arc;
 
 use aurora_leptos::components::{
-    Alert, Button, ConfirmDialog, Loading, Modal, PageHeader, PasswordInput, Pill, Select, Table,
+    Alert, Button, ConfirmDialog, Empty, Loading, Modal, PasswordInput, Pill, Select, Table,
     TextInput,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocsLink, docs_page};
 use crate::data::poll_resource;
 
 /// Account row decoded from the (Value-typed) accounts listing.
@@ -158,14 +160,13 @@ pub fn Accounts() -> impl IntoView {
     });
 
     view! {
-        <div class="app-page app-narrow">
-            <PageHeader
-                title="Local accounts"
-                sub=format!(
+        <div class="app-col app-col--loose app-narrow">
+            <span class="app-hint">
+                {format!(
                     "Self-managed username/password accounts for tenant {}. Users sign in at the connect screen with these credentials.",
                     tenant()
-                )
-            />
+                )}
+            </span>
 
             // Create — admin only.
             <Show
@@ -211,7 +212,11 @@ pub fn Accounts() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <span class="app-hint">"No local accounts yet."</span> }
+                    fallback=|| view! {
+                        <Empty message="No local accounts yet." hint="An admin creates one with the form above.">
+                            <DocsLink page=docs_page::ACCOUNTS label="Read how to set up local accounts" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="Local accounts">

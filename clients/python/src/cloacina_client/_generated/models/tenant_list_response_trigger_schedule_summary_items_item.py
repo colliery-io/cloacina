@@ -18,7 +18,8 @@ class TenantListResponseTriggerScheduleSummaryItemsItem:
     Attributes:
         created_at (str): RFC 3339 timestamp.
         enabled (bool):
-        id (str): Schedule UUID.
+        id (str): Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
+            `name`.
         schedule_type (str): `cron` or `trigger`.
         workflow_name (str):
         cron_expression (None | str | Unset):

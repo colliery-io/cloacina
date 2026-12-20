@@ -16,13 +16,13 @@
 
 //! API key management (Aurora Dark spec 12), parity port of `Keys.tsx`:
 //! card rows, create + ONE-TIME plaintext reveal, revoke-confirm. Uses the
-//! tenant-scoped key endpoints (T-0784 self-service).
+//! tenant-scoped key endpoints (T-0784 self-service). The "API keys" tab of
+//! the Access page (CLOACINA-T-1541), whose header holds the create button.
 
 use std::sync::Arc;
 
 use aurora_leptos::components::{
-    Button, ConfirmDialog, Empty, Loading, Modal, PageHeader, Pill, SecretReveal, Select, Table,
-    TextInput,
+    Button, ConfirmDialog, Empty, Loading, Modal, Pill, SecretReveal, Select, Table, TextInput,
 };
 use aurora_leptos::tokens::token;
 use leptos::prelude::*;
@@ -30,6 +30,7 @@ use leptos::prelude::*;
 use cloacina_api_types::{KeyInfo, KeyRole};
 
 use crate::auth::{client_for, use_auth};
+use crate::components::{DocsLink, docs_page};
 use crate::data::poll_resource;
 
 fn role_of(s: &str) -> KeyRole {
@@ -41,8 +42,9 @@ fn role_of(s: &str) -> KeyRole {
     }
 }
 
+/// - `create_open`: opens the create dialog. The Access page header sets it.
 #[component]
-pub fn Keys() -> impl IntoView {
+pub fn Keys(create_open: RwSignal<bool>) -> impl IntoView {
     let auth = use_auth();
     let list = poll_resource(|c| async move { c.list_tenant_keys(None).await });
     let items = Signal::derive(move || {
@@ -53,7 +55,6 @@ pub fn Keys() -> impl IntoView {
     });
     let loading = Signal::derive(move || list.get().is_none());
 
-    let create_open = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let role = RwSignal::new("read".to_string());
     let error = RwSignal::new(String::new());
@@ -127,16 +128,10 @@ pub fn Keys() -> impl IntoView {
     });
 
     view! {
-        <div class="app-page">
-            <PageHeader
-                title="API Keys"
-                sub="Tenant-scoped keys for the SDK, CLI, and agents. Shown once at creation."
-                actions=Box::new(move || view! {
-                    <Show when=move || auth.can_admin()>
-                        <Button on_click=Callback::new(move |_| create_open.set(true))>"+ Create key"</Button>
-                    </Show>
-                }.into_any())
-            />
+        <div class="app-col app-col--loose">
+            <span class="app-hint">
+                "Tenant-scoped keys for the SDK, CLI, and agents. Shown once at creation."
+            </span>
 
             <Show
                 when=move || !loading.get()
@@ -144,7 +139,14 @@ pub fn Keys() -> impl IntoView {
             >
                 <Show
                     when=move || !items.get().is_empty()
-                    fallback=|| view! { <Empty message="No API keys for this tenant yet." /> }
+                    fallback=|| view! {
+                        <Empty
+                            message="No API keys for this tenant yet."
+                            hint="An admin creates one with + Create key, or with `cloacinactl key create`."
+                        >
+                            <DocsLink page=docs_page::API_KEYS label="Read how to manage API keys" />
+                        </Empty>
+                    }
                 >
                     <div class="app-panel app-panel--flush">
                         <Table label="API keys">
