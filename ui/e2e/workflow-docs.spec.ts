@@ -7,11 +7,43 @@ import { expect, test, type Page } from "@playwright/test";
 import { API_KEY, SERVER_URL, TENANT, seedConnection } from "./env";
 import {
   DOCS_PY_PACKAGE,
+  DOCS_PY_PACKAGE_V2,
   DOCS_RUST_PACKAGE,
   expectAuthorGuideLink,
+  upload,
   uploadOnce,
   waitBuilt,
 } from "./docs-packages";
+
+const auth = { Authorization: `Bearer ${API_KEY}` };
+const PY_VERSIONS = `${SERVER_URL}/v1/tenants/${TENANT}/workflows/demo-py-workflow/versions`;
+
+/** Make `version` of demo-py-workflow the version in service. */
+async function activate(page: Page, version: string) {
+  const res = await page.request.post(`${PY_VERSIONS}/${version}/activate`, { headers: auth });
+  expect(res.ok(), `activate ${version}: HTTP ${res.status()}`).toBe(true);
+}
+
+/**
+ * Wait until `version` of demo-py-workflow is in service and loaded: a Python
+ * package has its tasks once the reconciler has loaded it.
+ */
+async function waitInService(page: Page, version: string) {
+  await expect
+    .poll(
+      async () => {
+        const res = await page.request.get(
+          `${SERVER_URL}/v1/tenants/${TENANT}/workflows/demo-py-workflow`,
+          { headers: auth },
+        );
+        if (!res.ok()) return `HTTP ${res.status()}`;
+        const d = await res.json();
+        return `${d.version} ${String(d.build_status).toLowerCase()} tasks=${(d.tasks ?? []).length > 0}`;
+      },
+      { timeout: 300_000, intervals: [2_000] },
+    )
+    .toBe(`${version} success tasks=true`);
+}
 
 /**
  * Package docs on the workflow page (CLOACINA-T-1533). The lane packs a Rust
@@ -201,5 +233,66 @@ test.describe("workflow docs", () => {
     await expect(docs).toContainText("#[workflow]");
     await expectAuthorGuideLink(docs);
     await expect(docs.locator(".app-markdown")).toHaveCount(0);
+  });
+
+  test("an execution of a version no longer in service shows the docs of that version", async ({
+    page,
+  }) => {
+    test.skip(!DOCS_PY_PACKAGE || !DOCS_PY_PACKAGE_V2, "no docs packages provided by the harness");
+    test.setTimeout(900_000);
+    await uploadOnce(page, DOCS_PY_PACKAGE, "demo-py-workflow");
+    await waitBuilt(page, "demo-py-workflow");
+    // An earlier try of this test can have left 0.1.1 in service.
+    await activate(page, "0.1.0");
+    await waitInService(page, "0.1.0");
+
+    // An execution of 0.1.0.
+    const id = await startExecution(page, "demo_py_workflow", { source_id: "docs", batch_size: 1 });
+    await page.goto(`/executions/${id}`);
+    await expect(page.getByTestId("execution-status")).toContainText(/completed/i, {
+      timeout: 120_000,
+    });
+    const ran = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/executions/${id}`, {
+      headers: auth,
+    });
+    expect(((await ran.json()).packages ?? []).map((p: { version: string }) => p.version)).toEqual([
+      "0.1.0",
+    ]);
+
+    // Version 0.1.1 replaces it, with another doc of `transform`.
+    const versions = await (await page.request.get(PY_VERSIONS, { headers: auth })).json();
+    if (versions.items.some((v: { version: string }) => v.version === "0.1.1")) {
+      await activate(page, "0.1.1");
+    } else {
+      await upload(page, DOCS_PY_PACKAGE_V2);
+    }
+    await waitInService(page, "0.1.1");
+
+    // The execution shows the doc of the version it ran.
+    await page.goto(`/executions/${id}`);
+    await expect(page.getByTestId("execution-status")).toContainText(/completed/i);
+    const row = page
+      .getByRole("row")
+      .filter({ has: page.getByRole("button", { name: "transform", exact: true }) });
+    await row.getByRole("button", { name: "transform", exact: true }).click();
+    let panel = page.getByRole("dialog", { name: "transform" });
+    await expect(panel.getByTestId("doc-why")).toContainText(
+      "Runs in parallel with validate to demonstrate the fan-out shape.",
+    );
+    await expect(panel.getByTestId("doc-why")).not.toContainText("0.1.1");
+    await expect(panel.getByTestId("doc-unavailable")).toHaveCount(0);
+    await closePanel(page);
+
+    // The workflow page shows the version in service.
+    await page.goto("/workflows/demo-py-workflow");
+    panel = await openTask(page, "transform");
+    await expect(panel.getByTestId("doc-why")).toContainText(
+      "Version 0.1.1 runs it beside validate.",
+    );
+    await closePanel(page);
+
+    // The specs that follow find 0.1.0 in service.
+    await activate(page, "0.1.0");
+    await waitInService(page, "0.1.0");
   });
 });

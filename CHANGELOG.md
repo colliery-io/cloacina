@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Read one version of a package** (CLOACINA-T-1576).
+  `GET /v1/tenants/{tenant_id}/workflows/{name}/versions/{version}` gives the
+  workflow detail of that version, in service or not: its tasks, their docs
+  and the workflow doc. It has no `priority`. A missing or deleted version is
+  `404 workflow_version_not_found`. The Rust, TypeScript and Python clients
+  have `get_workflow_version` (`getWorkflowVersion`). The execution page of
+  the web UI shows the task docs of the version the execution ran, also after
+  a newer version replaced it. An execution that names no version, or a
+  version the server no longer has, shows a line that the docs are not
+  available.
 - **Split view in the web UI** (CLOACINA-T-1543). The page of an execution,
   a workflow, a trigger or a graph shows the list of its section in a pane
   on the left, with the open item marked. A click on another row opens that

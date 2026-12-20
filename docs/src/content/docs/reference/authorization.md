@@ -106,6 +106,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}` | tenant in the path | `workflows.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}/source` | tenant in the path | `workflows.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}/versions` | tenant in the path | `workflows.read` | none (read) |
+| GET | `/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}` | tenant in the path | `workflows.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}/instances` | tenant in the path | `workflows.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}` | tenant in the path | `workflows.read` | none (read) |
 | GET | `/v1/tenants/{tenant_id}/workflows/{name}/backfills` | tenant in the path | `workflows.read` | none (read) |

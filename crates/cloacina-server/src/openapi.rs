@@ -236,6 +236,7 @@ impl Modify for BodyErrorAddon {
         crate::routes::workflows::resume_workflow,
         crate::routes::workflows::delete_workflow,
         crate::routes::workflows::list_workflow_versions,
+        crate::routes::workflows::get_workflow_version,
         crate::routes::workflows::activate_workflow_version,
         crate::routes::workflows::list_packages_needing_new_build,
         crate::routes::instances::create_instance,

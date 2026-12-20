@@ -33,7 +33,9 @@
 //! Task docs (CLOACINA-T-1546): a click on a task, in the task graph or on
 //! its name in the task table, opens the doc panel of the workflow page with
 //! the `what` and `why` of the task. The docs are those of the package version
-//! in service. The page shows them only when the execution ran that version.
+//! that the execution ran, in service or not (CLOACINA-T-1576). An execution
+//! that names no version, or a version the server no longer has, shows a line
+//! that the docs are not available.
 
 use aurora_leptos::components::{
     Button, DetailList, KeyValue, LiveIndicator, LiveState, Loading, LogLine, LogView, PageHeader,
@@ -106,32 +108,35 @@ fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
 }
 
 /// Why the page cannot show the task docs of the package version that the
-/// execution ran, or `None` when it can. `ran` is the versions that the
-/// execution detail names, and `current` is the version of `package` in
-/// service. The API gives the docs of the version in service only, so the page
-/// shows them only for an execution that ran that version.
+/// execution ran, or `None` when it can (CLOACINA-T-1576). `ran` is that
+/// version, as the execution detail names it; `None` for an execution that
+/// names no version. `fetched` is the detail the server gives for that
+/// package name and version; `None` when the server has no such version.
 fn docs_unavailable(
-    ran: &[ExecutionPackage],
-    package: &str,
-    current: Option<&WorkflowDetail>,
+    ran: Option<&ExecutionPackage>,
+    fetched: Option<&WorkflowDetail>,
 ) -> Option<String> {
-    let Some(current) = current else {
-        return Some(format!(
-            "The server has no package {package}, so the docs of this execution are not available."
-        ));
-    };
-    match ran.iter().find(|p| p.package_name == current.package_name) {
-        Some(p) if p.package_id == current.id => None,
-        Some(p) => Some(format!(
-            "This execution ran version {} of {}. Another version is in service now, \
-             and the docs of version {} are not available.",
-            p.version, p.package_name, p.version
-        )),
-        None => Some(
+    let Some(ran) = ran else {
+        return Some(
             "The server does not name the package version that this execution ran, \
              so its docs are not available."
                 .to_string(),
-        ),
+        );
+    };
+    match fetched {
+        Some(w) if w.id == ran.package_id => None,
+        // A deleted version, uploaded again with the same number, is
+        // another upload.
+        Some(_) => Some(format!(
+            "Version {} of {} was deleted and uploaded again after this execution ran, \
+             so the docs of the version it ran are not available.",
+            ran.version, ran.package_name
+        )),
+        None => Some(format!(
+            "The server no longer has version {} of {}, so the docs of this execution \
+             are not available.",
+            ran.version, ran.package_name
+        )),
     }
 }
 
@@ -436,17 +441,63 @@ pub fn ExecutionView(
     // nothing.
     let doc_task = RwSignal::new(None::<String>);
     let doc_open = RwSignal::new(false);
-    let docs_missing = Memo::new(move |_| {
-        let (Some(execution), Some(package)) = (detail.get(), workflow.get()) else {
-            return Some("Loading the docs…".to_string());
-        };
-        let ran = execution.map(|d| d.packages).unwrap_or_default();
-        let current = package.ok().flatten();
-        docs_unavailable(&ran, &pkg_name.get(), current.as_ref())
+    // CLOACINA-T-1576: the docs are those of the version the execution ran,
+    // in service or not. `ran` is `None` until the detail loads, and
+    // `Some(None)` for an execution that names no version of the package.
+    let ran = Memo::new(move |_| {
+        let execution = detail.get()?.ok()?;
+        let package = pkg_name.get();
+        Some(
+            execution
+                .packages
+                .into_iter()
+                .find(|p| p.package_name == package),
+        )
     });
+    // The detail of that version, with the version it was read for: a
+    // refetch keeps the old value until the new one comes.
+    let ran_workflow = once_resource(move |c| {
+        let ran = ran.get().flatten();
+        async move {
+            let Some(p) = ran else {
+                return Ok(None);
+            };
+            match c
+                .get_workflow_version(&p.package_name, &p.version, None)
+                .await
+            {
+                Ok(w) => Ok(Some((p, Some(w)))),
+                Err(cloacina_client::ClientError::NotFound(_)) => Ok(Some((p, None))),
+                Err(e) => Err(e),
+            }
+        }
+    });
+    let docs_missing = Memo::new(move |_| {
+        const LOADING: &str = "Loading the docs…";
+        let Some(ran) = ran.get() else {
+            return Some(LOADING.to_string());
+        };
+        let Some(ran) = ran else {
+            return docs_unavailable(None, None);
+        };
+        match ran_workflow.get() {
+            Some(Ok(Some((asked, fetched)))) if asked == ran => {
+                docs_unavailable(Some(&ran), fetched.as_ref())
+            }
+            Some(Err(e)) => Some(format!("The docs of this execution could not be read: {e}")),
+            _ => Some(LOADING.to_string()),
+        }
+    });
+    // The panel shows these only when `docs_missing` is `None`.
     let task_docs = Memo::new(move |_| {
         let id = doc_task.get().unwrap_or_default();
-        task_graph.with(|graph| task_doc(graph, &id))
+        ran_workflow
+            .get()
+            .and_then(|r| r.ok())
+            .flatten()
+            .and_then(|(_, fetched)| fetched)
+            .map(|w| task_doc(&w.task_graph, &id))
+            .unwrap_or_default()
     });
     let open_task_doc = Callback::new(move |id: String| {
         doc_task.set(Some(id));
@@ -885,9 +936,9 @@ mod tests {
         }
     }
 
-    /// The version of `load` in service, with the fields that every server
-    /// sends.
-    fn in_service(id: &str, version: &str) -> WorkflowDetail {
+    /// The detail the server gives for a version of `load`, with the fields
+    /// that every server sends.
+    fn fetched(id: &str, version: &str) -> WorkflowDetail {
         serde_json::from_value(serde_json::json!({
             "tenant_id": "public",
             "id": id,
@@ -904,32 +955,32 @@ mod tests {
     }
 
     #[test]
-    fn the_docs_show_for_the_version_that_ran() {
-        let current = in_service("p2", "2.0.0");
+    fn the_docs_show_for_the_version_that_ran_in_service_or_not() {
+        // The server gives the detail of the version that ran, whichever
+        // version is in service now.
+        let ran = ran("p1", "1.0.0");
         assert_eq!(
-            docs_unavailable(&[ran("p2", "2.0.0")], "load", Some(&current)),
+            docs_unavailable(Some(&ran), Some(&fetched("p1", "1.0.0"))),
             None
         );
     }
 
     #[test]
-    fn the_docs_of_a_version_that_is_not_in_service_are_not_available() {
-        let current = in_service("p2", "2.0.0");
-        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", Some(&current)).unwrap();
-        assert!(reason.contains("ran version 1.0.0 of load"), "{reason}");
-        assert!(reason.contains("not available"), "{reason}");
-        // A second upload of the same version string is another version.
-        assert!(docs_unavailable(&[ran("p1", "2.0.0")], "load", Some(&current)).is_some());
-    }
-
-    #[test]
     fn the_docs_are_not_available_when_the_version_is_not_known() {
-        let current = in_service("p2", "2.0.0");
         // An execution from before version pins names no version.
-        assert!(docs_unavailable(&[], "load", Some(&current)).is_some());
-        // The package is not on the server.
-        let reason = docs_unavailable(&[ran("p1", "1.0.0")], "load", None).unwrap();
-        assert!(reason.contains("no package load"), "{reason}");
+        let reason = docs_unavailable(None, None).unwrap();
+        assert!(reason.contains("does not name"), "{reason}");
+        // The version, or its package, was deleted.
+        let reason = docs_unavailable(Some(&ran("p1", "1.0.0")), None).unwrap();
+        assert!(
+            reason.contains("no longer has version 1.0.0 of load"),
+            "{reason}"
+        );
+        // A deleted version, uploaded again with the same number, is another
+        // upload.
+        let reason =
+            docs_unavailable(Some(&ran("p1", "1.0.0")), Some(&fetched("p9", "1.0.0"))).unwrap();
+        assert!(reason.contains("deleted and uploaded again"), "{reason}");
     }
 
     #[test]

@@ -77,6 +77,11 @@ LANE_GRAPH = "demo_py_graph"
 DOCS_DIST = FIXTURES_DIR / "dist" / "ui-e2e-docs"
 DOCS_RUST_FIXTURE = "docs-rust"
 DOCS_PY_FIXTURE = "demo-py-workflow"
+# A second version of DOCS_PY_FIXTURE with another `transform` doc
+# (CLOACINA-T-1576): the docs spec uploads it after an execution of the first
+# version, and the execution keeps the docs of the version it ran.
+DOCS_PY_V2 = "0.1.1"
+DOCS_PY_V2_ARCHIVE = DOCS_DIST / f"{DOCS_PY_FIXTURE}-{DOCS_PY_V2}.cloacina"
 # A package with a cron trigger (CLOACINA-T-1538). The seed harness does not
 # upload it: the navigation spec uploads it through the UI and pauses its
 # trigger at the end, so its executions stay out of the other specs and out
@@ -149,9 +154,29 @@ def _pack_fixtures(home: Path):
         _pack_python(FIXTURES_DIR / fx, FIXTURES_DIST / f"{fx}.cloacina")
     _pack_rust(home, DOCS_RUST_FIXTURE, DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina")
     _pack_python(FIXTURES_DIR / DOCS_PY_FIXTURE, DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina")
+    _pack_python(_stage_docs_py_v2(home), DOCS_PY_V2_ARCHIVE)
     _pack_python(
         FIXTURES_DIR / TRIGGER_PY_FIXTURE, TRIGGER_DIST / f"{TRIGGER_PY_FIXTURE}.cloacina"
     )
+
+
+def _stage_docs_py_v2(home: Path) -> Path:
+    """Stage DOCS_PY_FIXTURE as version DOCS_PY_V2, with a `why` of
+    `transform` that names that version (CLOACINA-T-1576)."""
+    staged = home / f"staged-{DOCS_PY_FIXTURE}-{DOCS_PY_V2}"
+    if staged.exists():
+        shutil.rmtree(staged)
+    shutil.copytree(FIXTURES_DIR / DOCS_PY_FIXTURE, staged,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    toml = staged / "package.toml"
+    toml.write_text(toml.read_text().replace('version = "0.1.0"', f'version = "{DOCS_PY_V2}"', 1))
+    tasks = staged / "workflow" / "demo_py_workflow" / "tasks.py"
+    old_why = "why: Runs in parallel with validate to demonstrate the fan-out shape."
+    text = tasks.read_text()
+    if old_why not in text:
+        raise RuntimeError(f"{tasks}: the transform doc changed; update _stage_docs_py_v2")
+    tasks.write_text(text.replace(old_why, f"why: Version {DOCS_PY_V2} runs it beside validate."))
+    return staged
 
 
 def _pack_rust(home: Path, fx: str, archive: Path):
@@ -304,6 +329,7 @@ def _run_playwright(
         "E2E_BAD_PACKAGE": str(bad_pkg),
         "E2E_DOCS_RUST_PACKAGE": str(DOCS_DIST / f"{DOCS_RUST_FIXTURE}.cloacina"),
         "E2E_DOCS_PY_PACKAGE": str(DOCS_DIST / f"{DOCS_PY_FIXTURE}.cloacina"),
+        "E2E_DOCS_PY_PACKAGE_V2": str(DOCS_PY_V2_ARCHIVE),
         "E2E_TRIGGER_PY_PACKAGE": str(TRIGGER_DIST / f"{TRIGGER_PY_FIXTURE}.cloacina"),
         "CI": os.environ.get("CI", ""),
     }

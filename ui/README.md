@@ -117,11 +117,13 @@ task in the task graph (Operational history) opens a panel with the task's
 `what` and `why`.
 
 The execution page opens the same panel: a click on a task in its task
-graph, or on the task name in its task table. The API gives the docs of the
-package version in service only. So the panel shows the docs when the
-execution ran that version (the `package_id` in `packages` of the execution
-is the `id` of the workflow). For another version, the panel says that the
-docs of that version are not available.
+graph, or on the task name in its task table. The panel shows the docs of
+the version the execution ran: the page reads
+`GET .../workflows/{name}/versions/{version}` for the entry of `packages` of
+the execution. When the execution names no version, the server has no such
+version (404), or the version has another `id` than the `package_id` of the
+execution (deleted and uploaded again), the panel says that the docs are not
+available.
 
 The graph page shows the graph doc in its Docs tab. A click on a reactor
 or accumulator node in the topology (Live) opens the panel with the node's
