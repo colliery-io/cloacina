@@ -137,7 +137,8 @@ impl SecretGrant {
 
 /// Returns the alias map (`declared name -> stored secret`) of the data of a
 /// context. It holds only names, and no values.
-pub fn secret_bindings(context: &serde_json::Value) -> BTreeMap<String, String> {
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) fn secret_bindings(context: &serde_json::Value) -> BTreeMap<String, String> {
     context
         .get(SECRET_REFS_KEY)
         .and_then(|v| v.as_object())
@@ -187,6 +188,7 @@ pub async fn declared_secret_grant(
     }
 }
 
+#[cfg(feature = "server-internal")]
 /// A binding of a run request that the package does not declare
 /// (CLOACINA-T-1134).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +202,7 @@ pub struct UndeclaredBinding {
     pub message: String,
 }
 
+#[cfg(feature = "server-internal")]
 /// Returns the first name of `bindings` that `declared` does not hold. When
 /// `declared` is `None` (no stored document), it holds no name.
 pub fn undeclared_binding(
@@ -227,6 +230,7 @@ pub fn undeclared_binding(
     })
 }
 
+#[cfg(feature = "server-internal")]
 /// Returns the first binding of a run request of `package_name` that the
 /// package does not declare. The function reads the declaration through `dal`
 /// (the schema of the tenant), from the active version of the package. This is
@@ -269,7 +273,8 @@ pub async fn undeclared_run_binding(
 
 /// One request for a secret that the code refused. It holds only names, never a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecretRefusal {
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) struct SecretRefusal {
     pub tenant: String,
     pub package: String,
     pub version: Option<String>,
@@ -289,12 +294,14 @@ pub struct SecretRefusal {
 /// Writes a durable record of a refusal. The server registers one that
 /// writes an audit row.
 #[async_trait]
-pub trait SecretRefusalRecorder: Send + Sync {
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) trait SecretRefusalRecorder: Send + Sync {
     async fn record(&self, refusal: &SecretRefusal);
 }
 
 static RECORDER: RwLock<Option<Arc<dyn SecretRefusalRecorder>>> = RwLock::new(None);
 
+#[cfg(feature = "server-internal")]
 /// Registers the writer of refusal records for this process. A later call
 /// replaces the earlier one.
 pub fn register_secret_refusal_recorder(recorder: Arc<dyn SecretRefusalRecorder>) {
@@ -304,7 +311,8 @@ pub fn register_secret_refusal_recorder(recorder: Arc<dyn SecretRefusalRecorder>
 }
 
 /// Logs a refusal, and gives it to the registered writer, if there is one.
-pub async fn record_secret_refusal(refusal: &SecretRefusal) {
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) async fn record_secret_refusal(refusal: &SecretRefusal) {
     tracing::warn!(
         tenant = %refusal.tenant,
         package = %refusal.package,

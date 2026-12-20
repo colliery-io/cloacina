@@ -73,10 +73,10 @@ flag-reference = ["dep:clap"]
 # call (CLOACINA-T-1435).
 test-support = ["dep:visibility", "server-internal"]
 # Not part of the public API, and not covered by semver. It is for the
-# binaries of this workspace only: cloacina-server and cloacina-agent turn it
-# on. It compiles the code that only they use (the service DAL, the fleet
-# packets, the server parts of delivery and the run alerts) and makes it
-# public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
+# binaries of this workspace only: cloacina-server, cloacina-agent and
+# cloacina-compiler turn it on. It compiles the code that only they use (the
+# service DAL, the fleet packets, the server parts of delivery, security and
+# the run alerts) and makes it public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
 # because the tests of the workspace test that code too.
 server-internal = ["dep:visibility"]
 

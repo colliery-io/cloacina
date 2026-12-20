@@ -24,9 +24,12 @@
 //! - the fleet secret transport (`fleet_secret`) and secret grants (`secret_grant`);
 //! - security audit log events for a SIEM (`audit`).
 
+#[cfg(feature = "server-internal")]
 pub mod api_keys;
-pub mod audit;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod audit;
 mod db_key_manager;
+#[cfg(feature = "server-internal")]
 pub mod fleet_secret;
 mod key_manager;
 pub mod ownership;
@@ -36,9 +39,11 @@ mod secret_resolver;
 mod secret_store;
 mod tenant_org;
 mod verification;
+#[cfg(feature = "server-internal")]
 pub mod workflow_secret;
 
 pub use db_key_manager::DbKeyManager;
+#[cfg(feature = "server-internal")]
 pub use fleet_secret::{
     AgentKeyPool, FleetSecretError, InMemorySecretResolver, ServerKeyPool, decode_pool_public_key,
     resolve_and_wrap_secrets, secret_aad, secret_ref_names, wrap_field_map,
@@ -48,8 +53,11 @@ pub use package_signer::{
     DbPackageSigner, DetachedSignature, PackageSignError, PackageSignatureInfo, PackageSigner,
 };
 pub use secret_grant::{
-    DeclaredSecretResolver, SecretGrant, SecretGrantMode, SecretRefusal, SecretRefusalRecorder,
-    UndeclaredBinding, declared_secret_grant, record_secret_refusal,
+    DeclaredSecretResolver, SecretGrant, SecretGrantMode, declared_secret_grant,
+};
+#[cfg(feature = "server-internal")]
+pub use secret_grant::{
+    SecretRefusal, SecretRefusalRecorder, UndeclaredBinding, record_secret_refusal,
     register_secret_refusal_recorder, secret_bindings, undeclared_binding, undeclared_run_binding,
 };
 pub use secret_resolver::{
@@ -66,6 +74,7 @@ pub use verification::{
     verify_package_bytes_for_orgs, verify_package_offline, verify_stored_signature_for_orgs,
     verify_stored_signature_hash_for_orgs,
 };
+#[cfg(feature = "server-internal")]
 pub use workflow_secret::{
     WORKFLOW_SECRETS_DIR_ENV, WORKFLOW_SECRETS_ROOT, WorkflowSecretReadError, read_workflow_secret,
     workflow_secrets_root,

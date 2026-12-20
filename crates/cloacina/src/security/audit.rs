@@ -28,6 +28,7 @@
 
 use crate::database::universal_types::UniversalUuid;
 
+#[cfg(feature = "server-internal")]
 /// Returns the SHA-256 of a package archive, as lowercase hex. The registry
 /// keeps this content hash for a package. The audit record of an upload
 /// holds it (CLOACINA-T-1024).
@@ -71,33 +72,44 @@ pub mod events {
     /// Verification failure event type.
     pub(crate) const VERIFICATION_FAILURE: &str = "verification.failure";
 
+    #[cfg(feature = "server-internal")]
     /// Compiler build started event type. `cloacina-compiler` writes it once
     /// for each build claim, after it unpacks the source archive and just
     /// before the build starts. CLOACINA-T-0576.
     pub(crate) const COMPILER_BUILD_STARTED: &str = "compiler.build.started";
+    #[cfg(feature = "server-internal")]
     /// Compiler build finished event type. The compiler writes it once for
     /// each build claim, on each outcome (`success`, `failed`,
     /// `timeout_killed`). CLOACINA-T-0576.
     pub(crate) const COMPILER_BUILD_FINISHED: &str = "compiler.build.finished";
 
+    #[cfg(feature = "server-internal")]
     /// CLOACINA-T-0581: the event kinds of a tenant teardown. Each step of
     /// `remove_tenant` has one, so an operator can see what happened and
     /// which step failed.
     pub const TENANT_TEARDOWN_KEYS_REVOKED: &str = "tenant.teardown.keys_revoked";
+    #[cfg(feature = "server-internal")]
     pub const TENANT_TEARDOWN_RUNNER_EVICTED: &str = "tenant.teardown.runner_evicted";
+    #[cfg(feature = "server-internal")]
     pub const TENANT_TEARDOWN_DB_CACHE_EVICTED: &str = "tenant.teardown.db_cache_evicted";
+    #[cfg(feature = "server-internal")]
     /// The teardown removed the compiler, the agents and the fleet rows of the tenant (CLOACINA-T-1095).
     pub const TENANT_TEARDOWN_FLEET_REMOVED: &str = "tenant.teardown.fleet_removed";
+    #[cfg(feature = "server-internal")]
     pub const TENANT_TEARDOWN_SCHEMA_DROPPED: &str = "tenant.teardown.schema_dropped";
+    #[cfg(feature = "server-internal")]
     pub(crate) const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";
+    #[cfg(feature = "server-internal")]
     pub(crate) const TENANT_TEARDOWN_FAILED: &str = "tenant.teardown.failed";
 
+    #[cfg(feature = "server-internal")]
     /// CLOACINA-T-0751: an operator fired a reactor by hand, through the REST
     /// route `POST /v1/health/reactors/{name}/fire`. A manual fire skips the
     /// real event source. The audit log must mark the graph activity as
     /// operator-injected.
     pub(crate) const REACTOR_MANUAL_FIRE: &str = "reactor.manual_fire";
 
+    #[cfg(feature = "server-internal")]
     /// CLOACINA-T-0923: a login throttle key went over its failure limit, and
     /// the server now locks the key. The server writes it only on the lock
     /// **edge**, not on each attempt during the lock. Thus one incident gives
@@ -105,6 +117,7 @@ pub mod events {
     /// source-IP lock.
     pub(crate) const AUTH_LOGIN_LOCKOUT: &str = "auth.login.lockout";
 
+    #[cfg(feature = "server-internal")]
     /// An operator sent an event to an accumulator by hand, through REST
     /// (CLOACINA-T-0753). Like the manual reactor fire, this skips the real
     /// event source, so the audit log marks it operator-injected.
@@ -292,6 +305,7 @@ pub(crate) fn log_verification_failure(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// CLOACINA-T-0581: logs a tenant teardown step that succeeded. `event_type` is
 /// one of the `TENANT_TEARDOWN_*` constants. Each step also gives its count of
 /// rows or items, for example the number of revoked keys. Thus an operator can
@@ -311,6 +325,7 @@ pub fn log_tenant_teardown_step(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// CLOACINA-T-0581: logs the result of the full tenant teardown.
 pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duration_ms: u64) {
     if success {
@@ -330,6 +345,7 @@ pub fn log_tenant_teardown_outcome(tenant_id: &str, success: bool, total_duratio
     }
 }
 
+#[cfg(feature = "server-internal")]
 /// Logs the start of a compiler build. `cloacina-compiler` calls it once for
 /// each build claim. It calls it after it unpacks the source archive and
 /// calculates the content hashes, just before the build starts. CLOACINA-T-0576.
@@ -353,6 +369,7 @@ pub fn log_compiler_build_started(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// Logs the end of a compiler build. The compiler calls it exactly once for
 /// each build claim, on each outcome (`success`, `failed`, `timeout_killed`).
 /// CLOACINA-T-0576.
@@ -399,6 +416,7 @@ pub fn log_compiler_build_finished(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// CLOACINA-T-0751: logs a reactor fire that an operator starts by hand.
 ///
 /// A manual fire skips the real event source, so the audit log must mark the
@@ -426,6 +444,7 @@ pub fn log_reactor_manual_fire(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// Logs an event that an operator sends to an accumulator by hand, through REST (CLOACINA-T-0753).
 pub fn log_accumulator_manual_inject(
     accumulator: &str,
@@ -446,6 +465,7 @@ pub fn log_accumulator_manual_inject(
     );
 }
 
+#[cfg(feature = "server-internal")]
 /// Logs a lockout of a local login (CLOACINA-T-0923, COLLIERY-I-0117 OQ-13).
 ///
 /// The server calls it once, on the lock edge. `throttle_key` is the opaque

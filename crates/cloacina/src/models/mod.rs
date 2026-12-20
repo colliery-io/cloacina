@@ -68,7 +68,8 @@
 // pub mod auth_tokens;
 pub mod backfill;
 pub mod context;
-pub mod delivery_outbox;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod delivery_outbox;
 pub mod execution_event;
 pub mod recovery_event;
 pub mod schedule;
