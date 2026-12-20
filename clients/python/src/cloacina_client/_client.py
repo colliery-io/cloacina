@@ -858,6 +858,10 @@ class Client(_Base):
         workflow: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        id_prefix: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        waiting: bool | None = None,
         tenant: str | None = None,
     ):
         return _unwrap(
@@ -868,6 +872,10 @@ class Client(_Base):
                 workflow=workflow if workflow is not None else UNSET,
                 limit=limit if limit is not None else UNSET,
                 offset=offset if offset is not None else UNSET,
+                id_prefix=id_prefix if id_prefix is not None else UNSET,
+                since=since if since is not None else UNSET,
+                until=until if until is not None else UNSET,
+                waiting=waiting if waiting is not None else UNSET,
             )
         )
 
@@ -1340,6 +1348,10 @@ class AsyncClient(_Base):
         workflow: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        id_prefix: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        waiting: bool | None = None,
         tenant: str | None = None,
     ):
         return _unwrap(
@@ -1350,6 +1362,10 @@ class AsyncClient(_Base):
                 workflow=workflow if workflow is not None else UNSET,
                 limit=limit if limit is not None else UNSET,
                 offset=offset if offset is not None else UNSET,
+                id_prefix=id_prefix if id_prefix is not None else UNSET,
+                since=since if since is not None else UNSET,
+                until=until if until is not None else UNSET,
+                waiting=waiting if waiting is not None else UNSET,
             )
         )
 

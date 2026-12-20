@@ -201,6 +201,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                     workflow: Some(wf).filter(|w| !w.is_empty()),
                     limit: Some(40),
                     offset: Some(0),
+                    ..Default::default()
                 },
                 None,
             )

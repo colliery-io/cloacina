@@ -460,6 +460,36 @@ what started the execution:
 `trigger` is `null` for a manual execution and for an execution that no
 schedule started. It is also `null` after a delete of the schedule.
 
+### The executions list
+
+`GET /v1/tenants/{tenant_id}/executions` gives the executions, newest first.
+Each query parameter narrows the list:
+
+| Parameter | Keeps the executions |
+|---|---|
+| `status` | with this status, for example `Failed` |
+| `workflow` | of this workflow |
+| `id_prefix` | whose id starts with these hex digits: 1 to 32, dashes where the id has them, in either case |
+| `since` | that started at or after this RFC 3339 time |
+| `until` | that started before this RFC 3339 time |
+| `waiting` | with a task that waits, when `true` |
+
+`limit` (1 to 1000, default 100) and `offset` page the list. `total` is the
+count of every execution of the filter, not the size of the page. A bad
+`id_prefix`, `since` or `until` is `400 invalid_request`.
+
+Each row has two fields that say what needs a person:
+
+- `failed_task` is the task that failed first: `id`, `task_name` and
+  `last_error`. It is `null` when no task failed.
+- `waiting_task` is the task that has waited longest. It has `id`,
+  `task_name` and `wait_reason`, as on a task row (see
+  [Task wait reasons](#task-wait-reasons)). `waiting_tasks` is the count of
+  the tasks of the execution that wait. It is `null` when no task waits.
+
+The server reads the page, the count, and the tasks of the page: three
+queries for any page size.
+
 ### Priority
 
 The execute route, an instance and a backfill take `priority`, 0 (the highest)

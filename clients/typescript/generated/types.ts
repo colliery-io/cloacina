@@ -905,7 +905,7 @@ export interface paths {
         };
         /**
          * List executions
-         * @description Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+         * @description Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id), `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the count of every execution of the filter. Each row has the task that failed first, with its error, and the task that has waited longest, with why it waits.
          */
         get: operations["list_executions"];
         put?: never;
@@ -2819,6 +2819,15 @@ export interface components {
             execution_id: string;
             tenant_id: string;
         };
+        /** @description The failed task of a row of the executions list. */
+        ExecutionFailedTask: {
+            /** @description Task execution UUID. */
+            id: string;
+            /** @description The error message of the task's last failed attempt, when present. */
+            last_error?: string | null;
+            /** @description Task identifier within the workflow. */
+            task_name: string;
+        };
         /** @description One package version an execution runs on (CLOACINA-T-1372). */
         ExecutionPackage: {
             /** @description Package UUID of the version. */
@@ -2831,6 +2840,7 @@ export interface components {
         ExecutionSummary: {
             /** @description RFC 3339 timestamp; `null` while the execution runs. */
             completed_at?: string | null;
+            failed_task?: components["schemas"]["ExecutionFailedTask"] | null;
             /** @description Execution UUID. */
             id: string;
             priority?: components["schemas"]["PriorityGrant"] | null;
@@ -2844,6 +2854,7 @@ export interface components {
              *     execution with a "manual" pill.
              */
             trigger_origin?: string | null;
+            waiting_task?: components["schemas"]["ExecutionWaitingTask"] | null;
             workflow_name: string;
         };
         /** @description `GET /tenants/{tenant_id}/executions/{id}/tasks` response. */
@@ -2870,6 +2881,20 @@ export interface components {
             trigger_name?: string | null;
             /** @description The workflow that the schedule starts. */
             workflow_name: string;
+        };
+        /** @description The waiting task of a row of the executions list. */
+        ExecutionWaitingTask: {
+            /** @description Task execution UUID. */
+            id: string;
+            /** @description Task identifier within the workflow. */
+            task_name: string;
+            /** @description Why the task waits. */
+            wait_reason: components["schemas"]["TaskWaitReason"];
+            /**
+             * Format: int64
+             * @description How many tasks of the execution wait, this one included.
+             */
+            waiting_tasks: number;
         };
         /**
          * @description How a manual REST fire fills the input cache of the reactor.
@@ -4361,6 +4386,7 @@ export interface components {
             items: {
                 /** @description RFC 3339 timestamp; `null` while the execution runs. */
                 completed_at?: string | null;
+                failed_task?: components["schemas"]["ExecutionFailedTask"] | null;
                 /** @description Execution UUID. */
                 id: string;
                 priority?: components["schemas"]["PriorityGrant"] | null;
@@ -4374,6 +4400,7 @@ export interface components {
                  *     execution with a "manual" pill.
                  */
                 trigger_origin?: string | null;
+                waiting_task?: components["schemas"]["ExecutionWaitingTask"] | null;
                 workflow_name: string;
             }[];
             tenant_id: string;
@@ -7903,6 +7930,18 @@ export interface operations {
                 workflow?: string;
                 limit?: number;
                 offset?: number;
+                /**
+                 * @description Only executions whose id starts with these hex digits. The prefix
+                 *     can have dashes where the id has them; case does not matter. 1 to 32
+                 *     digits.
+                 */
+                id_prefix?: string;
+                /** @description Only executions that started at or after this RFC 3339 time. */
+                since?: string;
+                /** @description Only executions that started before this RFC 3339 time. */
+                until?: string;
+                /** @description `true`: only executions with a task that waits (see `waiting_task`). */
+                waiting?: boolean;
             };
             header?: never;
             path: {
@@ -7922,7 +7961,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_ExecutionSummary"];
                 };
             };
-            /** @description Invalid pagination. Codes: `invalid_pagination`. */
+            /** @description Invalid pagination, id prefix or time. Codes: `invalid_pagination`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;

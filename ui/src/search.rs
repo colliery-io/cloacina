@@ -25,17 +25,19 @@
 //!   one-line description, the task ids), and the page of each workflow (the
 //!   workflow doc, and the description and doc of each task). The page is
 //!   read once for each package version.
-//! - Executions: the newest [`EXECUTION_LIMIT`] executions, by the first
-//!   characters of the id or by the workflow name. The API has no filter by
-//!   id prefix, so an older execution is not found. "All executions of X"
-//!   opens Executions with the workflow filter, which the server applies.
+//! - Executions: asked of the server as the person types
+//!   (CLOACINA-T-1575), when the typing stops for [`LOOKUP_DELAY`]. A word of
+//!   [`MIN_ID_PREFIX`] or more hex digits asks for the executions whose id
+//!   starts with it, any execution of the tenant. Else a query that names a
+//!   workflow asks for the newest executions of the workflow that matches
+//!   best. "All executions of X" opens Executions with the workflow filter,
+//!   which the server applies.
 //! - Triggers: the list of triggers, by name, workflow or cron expression.
 //! - Graphs: the list of graphs (name, reactor, accumulators), and the page
 //!   of each graph (the graph doc and the docs of its nodes), read once in
 //!   the tab.
 //!
-//! The palette reads the lists each time it opens. It sends no request as
-//! the person types.
+//! The palette reads the lists each time it opens.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -58,8 +60,11 @@ use crate::nav::{
 use crate::routes::health::HEALTH_PATH;
 use crate::util::short_id;
 
-/// The executions that the palette reads: the newest ones.
-pub const EXECUTION_LIMIT: i64 = 200;
+/// The fewest hex digits that the palette asks the server for as an id
+/// prefix.
+pub const MIN_ID_PREFIX: usize = 3;
+/// How long the typing stops before the palette asks for executions.
+const LOOKUP_DELAY: Duration = Duration::from_millis(250);
 /// The most results of one kind.
 const GROUP_LIMIT: usize = 8;
 /// The most run actions: "run" alone lists the workflows.
@@ -563,6 +568,61 @@ pub fn search(sources: &Sources, query: &str) -> Vec<Group> {
     groups
 }
 
+/// What the palette asks the server for executions, for a query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// The executions whose id starts with these characters, in lower case.
+    IdPrefix(String),
+    /// The newest executions of this workflow.
+    Workflow(String),
+}
+
+impl Lookup {
+    fn query(&self) -> ListExecutionsQuery {
+        let (id_prefix, workflow) = match self {
+            Lookup::IdPrefix(p) => (Some(p.clone()), None),
+            Lookup::Workflow(w) => (None, Some(w.clone())),
+        };
+        ListExecutionsQuery {
+            id_prefix,
+            workflow,
+            limit: Some(GROUP_LIMIT as i64),
+            ..Default::default()
+        }
+    }
+}
+
+/// The lookup of executions for `query`: one word of [`MIN_ID_PREFIX`] or
+/// more hex digits (dashes allowed) is an id prefix; else the workflow that
+/// matches the query best, by name or package. `None` for a run query and for
+/// a query that is neither.
+pub fn lookup(sources: &Sources, query: &str) -> Option<Lookup> {
+    if run_query(query).is_some() {
+        return None;
+    }
+    let (words, whole) = words_of(query);
+    if let [word] = words.as_slice() {
+        let digits = word.iter().filter(|c| **c != '-').count();
+        if digits >= MIN_ID_PREFIX && word.iter().all(|c| c.is_ascii_hexdigit() || *c == '-') {
+            return Some(Lookup::IdPrefix(word.iter().collect()));
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    sources
+        .workflows
+        .iter()
+        .filter_map(|w| {
+            let m = match_fields(&ExecutionsOf(w).fields(), &words, &whole)?;
+            Some((m.score, w))
+        })
+        // The first of two equal ones: `max_by_key` keeps the last.
+        .rev()
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, w)| Lookup::Workflow(w.workflow.clone()))
+}
+
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------
@@ -618,7 +678,6 @@ fn graph_docs(g: &GraphStatus) -> Vec<String> {
 #[derive(Default)]
 struct Lists {
     workflows: Vec<WorkflowSummary>,
-    executions: Vec<ExecutionSummary>,
     triggers: Vec<TriggerScheduleSummary>,
     graphs: Vec<GraphStatus>,
 }
@@ -641,15 +700,8 @@ fn sources_of(lists: &Lists, cache: &DocCache) -> Sources {
                     .unwrap_or_default(),
             })
             .collect(),
-        executions: lists
-            .executions
-            .iter()
-            .map(|e| ExecutionRecord {
-                id: e.id.clone(),
-                workflow: e.workflow_name.clone(),
-                status: e.status.clone(),
-            })
-            .collect(),
+        // The executions come from the lookup, not from the lists.
+        executions: Vec::new(),
         triggers: lists
             .triggers
             .iter()
@@ -676,6 +728,28 @@ fn sources_of(lists: &Lists, cache: &DocCache) -> Sources {
     }
 }
 
+/// Puts the lists in `data`, and keeps the executions of the lookup.
+fn set_lists(data: RwSignal<Sources>, lists: Sources) {
+    data.update(|d| {
+        let executions = std::mem::take(&mut d.executions);
+        *d = Sources {
+            executions,
+            ..lists
+        };
+    });
+}
+
+/// The executions of a lookup, as the palette searches them.
+fn execution_records(rows: Vec<ExecutionSummary>) -> Vec<ExecutionRecord> {
+    rows.into_iter()
+        .map(|e| ExecutionRecord {
+            id: e.id,
+            workflow: e.workflow_name,
+            status: e.status,
+        })
+        .collect()
+}
+
 /// Reads the lists, then the pages of the workflows and graphs whose docs
 /// the cache does not hold, and puts the result in `data`.
 fn load(
@@ -693,19 +767,13 @@ fn load(
     let connection = format!("{}|{}|{}", conn.server_url, conn.tenant, conn.label);
     loading.set(true);
     leptos::task::spawn_local(async move {
-        let query = ListExecutionsQuery {
-            limit: Some(EXECUTION_LIMIT),
-            ..Default::default()
-        };
-        let (workflows, executions, triggers, graphs) = futures_util::join!(
+        let (workflows, triggers, graphs) = futures_util::join!(
             client.list_workflows(None),
-            client.list_executions(&query, None),
             client.list_triggers(Some(200), Some(0), None),
             client.list_graphs(),
         );
         let lists = Lists {
             workflows: workflows.map(|r| r.items).unwrap_or_default(),
-            executions: executions.map(|r| r.items).unwrap_or_default(),
             triggers: triggers.map(|r| r.items).unwrap_or_default(),
             graphs: graphs.map(|r| r.items).unwrap_or_default(),
         };
@@ -717,7 +785,7 @@ fn load(
                 };
             }
         });
-        data.set(cache.with_value(|c| sources_of(&lists, c)));
+        set_lists(data, cache.with_value(|c| sources_of(&lists, c)));
 
         // The docs: one request for each package version and each graph
         // that the cache does not hold.
@@ -779,7 +847,7 @@ fn load(
                     }
                 }
             });
-            data.set(cache.with_value(|c| sources_of(&lists, c)));
+            set_lists(data, cache.with_value(|c| sources_of(&lists, c)));
         }
         loading.set(false);
     });
@@ -916,10 +984,49 @@ fn Palette(
     loading: RwSignal<bool>,
     on_run: Callback<(String, String)>,
 ) -> impl IntoView {
+    let auth = use_auth();
     let navigate = StoredValue::new(use_navigate());
     let query = RwSignal::new(String::new());
     let active = RwSignal::new(0usize);
     let groups = Memo::new(move |_| data.with(|d| search(d, &query.get())));
+
+    // The executions of the query, asked of the server when the typing
+    // stops. Only the answer to the last lookup is kept.
+    let wanted = Memo::new(move |_| data.with(|d| lookup(d, &query.get())));
+    let looking = RwSignal::new(false);
+    let asked = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        let wanted = wanted.get();
+        let n = asked.get_value() + 1;
+        asked.set_value(n);
+        let Some(wanted) = wanted else {
+            looking.set(false);
+            data.update(|d| d.executions.clear());
+            return;
+        };
+        looking.set(true);
+        set_timeout(
+            move || {
+                if asked.try_get_value() != Some(n) {
+                    return;
+                }
+                let Some(client) = auth.connection().and_then(|c| client_for(&c).ok()) else {
+                    looking.set(false);
+                    return;
+                };
+                leptos::task::spawn_local(async move {
+                    let found = client.list_executions(&wanted.query(), None).await;
+                    if asked.try_get_value() != Some(n) {
+                        return;
+                    }
+                    let rows = found.map(|r| r.items).unwrap_or_default();
+                    data.update(|d| d.executions = execution_records(rows));
+                    looking.set(false);
+                });
+            },
+            LOOKUP_DELAY,
+        );
+    });
     let hits = Memo::new(move |_| {
         groups.with(|gs| {
             gs.iter()
@@ -1037,7 +1144,7 @@ fn Palette(
         if q.trim().is_empty() || !hits.with(|h| h.is_empty()) {
             return None;
         }
-        Some(if loading.get() {
+        Some(if loading.get() || looking.get() {
             view! { <div class="app-palette__status">"Searching…"</div> }.into_any()
         } else {
             view! {
@@ -1271,6 +1378,52 @@ mod tests {
         assert_eq!(hit.href, "/executions/0a1b2c3d-4e5f-6789-abcd-ef0123456789");
         // The middle of an id is not a match.
         assert!(search(&sources(), "4e5f").is_empty());
+    }
+
+    #[test]
+    fn hex_digits_ask_the_server_for_an_id_prefix() {
+        let s = sources();
+        assert_eq!(
+            lookup(&s, " 0A1B "),
+            Some(Lookup::IdPrefix("0a1b".to_string()))
+        );
+        assert_eq!(
+            lookup(&s, "0a1b2c3d-4e"),
+            Some(Lookup::IdPrefix("0a1b2c3d-4e".to_string()))
+        );
+        let q = Lookup::IdPrefix("0a1b".to_string()).query();
+        assert_eq!(q.id_prefix.as_deref(), Some("0a1b"));
+        assert_eq!(q.workflow, None);
+        assert_eq!(q.limit, Some(GROUP_LIMIT as i64));
+        // Too short, or two words, or not hex: no id prefix.
+        assert_eq!(lookup(&s, "0a"), None);
+        assert_eq!(lookup(&s, "0a-"), None);
+        assert_eq!(lookup(&s, "0a1b 2c3d"), None);
+        assert_eq!(lookup(&s, ""), None);
+    }
+
+    #[test]
+    fn a_workflow_name_asks_the_server_for_its_newest_executions() {
+        let s = sources();
+        assert_eq!(
+            lookup(&s, "slow"),
+            Some(Lookup::Workflow("demo_slow_workflow".to_string()))
+        );
+        assert_eq!(
+            lookup(&s, "docs-rust"),
+            Some(Lookup::Workflow("docs_workflow".to_string()))
+        );
+        // Both match "workflow": the first of the list.
+        assert_eq!(
+            lookup(&s, "workflow"),
+            Some(Lookup::Workflow("demo_slow_workflow".to_string()))
+        );
+        let q = Lookup::Workflow("docs_workflow".to_string()).query();
+        assert_eq!(q.workflow.as_deref(), Some("docs_workflow"));
+        assert_eq!(q.id_prefix, None);
+        // No workflow matches, and a run query asks for nothing.
+        assert_eq!(lookup(&s, "warehouse"), None);
+        assert_eq!(lookup(&s, "run docs"), None);
     }
 
     #[test]

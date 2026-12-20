@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 use cloacina::Context;
 use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::dal::unified::workflow_execution::{ExecutionListFilter, IdPrefix, ListedExecution};
 use cloacina::executor::WorkflowExecutor;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina_api_types::{
@@ -426,11 +427,15 @@ const MAX_EXECUTIONS_LIMIT: i64 = 1000;
 /// **CLOACINA-T-0594 / API-02:** accepts `?status=Failed`, `?workflow_name=foo`
 /// and `?limit=N&offset=M`. Before this fix, the route ignored these query
 /// params.
+///
+/// CLOACINA-T-1575: also `?id_prefix=`, `?since=`, `?until=` and
+/// `?waiting=true`; `total` counts every execution of the filter; each row
+/// has its failed task and its waiting task.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/executions",
     summary = "List executions",
-    description = "Filter with `status` and `workflow_name`; page with `limit` and `offset`.",
+    description = "Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id), `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the count of every execution of the filter. Each row has the task that failed first, with its error, and the task that has waited longest, with why it waits.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -438,7 +443,7 @@ const MAX_EXECUTIONS_LIMIT: i64 = 1000;
     ),
     responses(
         (status = 200, description = "Executions page", body = TenantListResponse<ExecutionSummary>),
-        (status = 400, description = "Invalid pagination. Codes: `invalid_pagination`.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid pagination, id prefix or time. Codes: `invalid_pagination`, `invalid_request`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
@@ -465,6 +470,21 @@ pub async fn list_executions(
             .into_response();
     }
 
+    let id_prefix = match q.id_prefix.as_deref().map(IdPrefix::parse).transpose() {
+        Ok(prefix) => prefix,
+        Err(message) => {
+            return ApiError::bad_request("invalid_request", format!("id_prefix: {message}"))
+                .into_response();
+        }
+    };
+    let (started_since, started_until) = match (
+        parse_start_time("since", q.since.as_deref()),
+        parse_start_time("until", q.until.as_deref()),
+    ) {
+        (Ok(since), Ok(until)) => (since, until),
+        (Err(e), _) | (_, Err(e)) => return e.into_response(),
+    };
+
     let tenant_db = match state
         .tenant_databases
         .resolve(&tenant_id, &state.database)
@@ -477,31 +497,28 @@ pub async fn list_executions(
     };
     let dal = cloacina::dal::DAL::new(tenant_db);
 
-    let filter = cloacina::dal::unified::workflow_execution::ExecutionListFilter {
+    let filter = ExecutionListFilter {
         status: q.status,
         workflow_name: q.workflow,
+        id_prefix,
+        started_since,
+        started_until,
+        waiting: q.waiting.unwrap_or(false),
         limit,
         offset,
     };
 
     match dal.workflow_execution().list_filtered(filter).await {
-        Ok(executions) => {
-            let items: Vec<ExecutionSummary> = executions
-                .into_iter()
-                .map(|e| ExecutionSummary {
-                    id: e.id.0.to_string(),
-                    workflow_name: e.workflow_name,
-                    status: e.status,
-                    started_at: e.started_at.0.to_rfc3339(),
-                    completed_at: e.completed_at.map(|t| t.0.to_rfc3339()),
-                    trigger_origin: e.trigger_origin,
-                    priority: priority_of(e.priority_asked, e.priority),
-                })
-                .collect();
-            // CLOACINA-T-0594 / API-03: unified `{items, total}` envelope.
-            // `total` is best-effort — equals the returned page size when
-            // we don't run a separate COUNT (high-cardinality table).
-            Json(TenantListResponse::new(tenant_id, items)).into_response()
+        Ok(page) => {
+            let items: Vec<ExecutionSummary> =
+                page.executions.into_iter().map(execution_summary).collect();
+            // CLOACINA-T-1575: `total` counts every execution of the filter.
+            Json(TenantListResponse::with_total(
+                tenant_id,
+                items,
+                usize::try_from(page.total).unwrap_or(0),
+            ))
+            .into_response()
         }
         Err(e) => {
             warn!(
@@ -510,6 +527,63 @@ pub async fn list_executions(
             );
             ApiError::internal_logged("list executions failed", &e).into_response()
         }
+    }
+}
+
+/// A start time of the list filter: an RFC 3339 time, or 400
+/// `invalid_request` that names the parameter.
+fn parse_start_time(
+    field: &str,
+    value: Option<&str>,
+) -> Result<Option<cloacina::database::universal_types::UniversalTimestamp>, ApiError> {
+    value
+        .map(|v| {
+            chrono::DateTime::parse_from_rfc3339(v)
+                .map(|t| {
+                    cloacina::database::universal_types::UniversalTimestamp(
+                        t.with_timezone(&chrono::Utc),
+                    )
+                })
+                .map_err(|_| {
+                    ApiError::bad_request(
+                        "invalid_request",
+                        format!("{field} must be an RFC 3339 time"),
+                    )
+                })
+        })
+        .transpose()
+}
+
+/// A row of the executions list (CLOACINA-T-1575: with its failed task and
+/// its waiting task).
+fn execution_summary(listed: ListedExecution) -> ExecutionSummary {
+    let e = listed.execution;
+    ExecutionSummary {
+        id: e.id.0.to_string(),
+        workflow_name: e.workflow_name,
+        status: e.status,
+        started_at: e.started_at.0.to_rfc3339(),
+        completed_at: e.completed_at.map(|t| t.0.to_rfc3339()),
+        trigger_origin: e.trigger_origin,
+        priority: priority_of(e.priority_asked, e.priority),
+        failed_task: listed
+            .failed_task
+            .map(|t| cloacina_api_types::ExecutionFailedTask {
+                id: t.task_id.0.to_string(),
+                task_name: t.task_name,
+                last_error: t.last_error,
+            }),
+        waiting_task: listed
+            .waiting_task
+            .map(|t| cloacina_api_types::ExecutionWaitingTask {
+                id: t.task_id.0.to_string(),
+                task_name: t.task_name,
+                wait_reason: cloacina_api_types::TaskWaitReason::new(
+                    &t.wait_reason,
+                    t.wait_message.unwrap_or_default(),
+                ),
+                waiting_tasks: t.waiting_tasks as u64,
+            }),
     }
 }
 

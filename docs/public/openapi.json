@@ -3582,7 +3582,7 @@
           "executions"
         ],
         "summary": "List executions",
-        "description": "Filter with `status` and `workflow_name`; page with `limit` and `offset`.",
+        "description": "Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id), `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the count of every execution of the filter. Each row has the task that failed first, with its error, and the task that has waited longest, with why it waits.",
         "operationId": "list_executions",
         "parameters": [
           {
@@ -3627,6 +3627,42 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "id_prefix",
+            "in": "query",
+            "description": "Only executions whose id starts with these hex digits. The prefix\ncan have dashes where the id has them; case does not matter. 1 to 32\ndigits.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only executions that started at or after this RFC 3339 time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only executions that started before this RFC 3339 time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true`: only executions with a task that waits (see `waiting_task`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -3641,7 +3677,7 @@
             }
           },
           "400": {
-            "description": "Invalid pagination. Codes: `invalid_pagination`.",
+            "description": "Invalid pagination, id prefix or time. Codes: `invalid_pagination`, `invalid_request`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11049,6 +11085,31 @@
           }
         }
       },
+      "ExecutionFailedTask": {
+        "type": "object",
+        "description": "The failed task of a row of the executions list.",
+        "required": [
+          "id",
+          "task_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Task execution UUID."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The error message of the task's last failed attempt, when present."
+          },
+          "task_name": {
+            "type": "string",
+            "description": "Task identifier within the workflow."
+          }
+        }
+      },
       "ExecutionPackage": {
         "type": "object",
         "description": "One package version an execution runs on (CLOACINA-T-1372).",
@@ -11098,6 +11159,17 @@
             ],
             "description": "RFC 3339 timestamp; `null` while the execution runs."
           },
+          "failed_task": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionFailedTask",
+                "description": "The task of the execution that failed first, with its error. `null`\nwhen no task failed, and from an older server."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "description": "Execution UUID."
@@ -11126,6 +11198,17 @@
               "null"
             ],
             "description": "What started the execution. `\"manual\"`: an operator started it with\nthe REST execute endpoint, or fired a trigger by hand. `null`: a cron\nschedule, a trigger or a reactor started it. The UI marks a manual\nexecution with a \"manual\" pill."
+          },
+          "waiting_task": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionWaitingTask",
+                "description": "The task of the execution that has waited longest, with why it waits.\n`null` when no task waits, and from an older server."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "workflow_name": {
             "type": "string"
@@ -11189,6 +11272,36 @@
           "workflow_name": {
             "type": "string",
             "description": "The workflow that the schedule starts."
+          }
+        }
+      },
+      "ExecutionWaitingTask": {
+        "type": "object",
+        "description": "The waiting task of a row of the executions list.",
+        "required": [
+          "id",
+          "task_name",
+          "wait_reason",
+          "waiting_tasks"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Task execution UUID."
+          },
+          "task_name": {
+            "type": "string",
+            "description": "Task identifier within the workflow."
+          },
+          "wait_reason": {
+            "$ref": "#/components/schemas/TaskWaitReason",
+            "description": "Why the task waits."
+          },
+          "waiting_tasks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many tasks of the execution wait, this one included.",
+            "minimum": 0
           }
         }
       },
@@ -13888,6 +14001,17 @@
                   ],
                   "description": "RFC 3339 timestamp; `null` while the execution runs."
                 },
+                "failed_task": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionFailedTask",
+                      "description": "The task of the execution that failed first, with its error. `null`\nwhen no task failed, and from an older server."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "id": {
                   "type": "string",
                   "description": "Execution UUID."
@@ -13916,6 +14040,17 @@
                     "null"
                   ],
                   "description": "What started the execution. `\"manual\"`: an operator started it with\nthe REST execute endpoint, or fired a trigger by hand. `null`: a cron\nschedule, a trigger or a reactor started it. The UI marks a manual\nexecution with a \"manual\" pill."
+                },
+                "waiting_task": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionWaitingTask",
+                      "description": "The task of the execution that has waited longest, with why it waits.\n`null` when no task waits, and from an older server."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "workflow_name": {
                   "type": "string"

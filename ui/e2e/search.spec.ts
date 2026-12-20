@@ -200,9 +200,21 @@ test("finds an execution by the first characters of its id, or by its workflow",
   context,
 }) => {
   test.skip(!FAILED_ID, "no failed execution id provided by the harness");
+  // CLOACINA-T-1575: the palette reads no page of newest executions; it asks
+  // the server for the executions whose id starts with what is typed, so it
+  // finds an execution of any age.
+  const listed: string[] = [];
+  page.on("request", (r) => {
+    if (/\/v1\/tenants\/[^/]+\/executions\?/.test(r.url())) listed.push(r.url());
+  });
   await page.goto("/");
   await openWithSlash(page);
-  await field(page).fill(FAILED_ID.slice(0, 6));
+  await expect(palette(page).getByRole("option").first()).toBeVisible();
+  expect(listed.filter((u) => u.includes("limit=200"))).toEqual([]);
+  const prefix = FAILED_ID.slice(0, 6);
+  const lookup = page.waitForRequest((r) => r.url().includes(`id_prefix=${prefix}`));
+  await field(page).fill(prefix);
+  expect((await lookup).url()).not.toContain("workflow=");
   const hit = group(page, "Executions").getByRole("option", {
     name: new RegExp(`^${FAILED_ID.slice(0, 8)} · demo_fail_workflow`),
   });

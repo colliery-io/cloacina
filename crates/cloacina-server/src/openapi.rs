@@ -381,6 +381,8 @@ impl Modify for BodyErrorAddon {
         ExecuteRequest,
         ExecuteResponse,
         ExecutionSummary,
+        cloacina_api_types::ExecutionFailedTask,
+        cloacina_api_types::ExecutionWaitingTask,
         ExecutionDetail,
         cloacina_api_types::ExecutionPackage,
         cloacina_api_types::ExecutionTrigger,

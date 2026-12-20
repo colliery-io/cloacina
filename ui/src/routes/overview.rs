@@ -15,24 +15,21 @@
  */
 
 //! Overview (CLOACINA-T-1545). It opens with "Needs attention": the failed
-//! executions of the last 24 hours, the executions with a task that waits,
-//! the triggers whose last poll failed, the components and graphs that are
-//! not healthy, and the paused workflows. Then the executions that run now,
-//! the ones that finished, and the platform rows of the Health page.
+//! executions that started in the last 24 hours, the executions with a task
+//! that waits, the triggers whose last poll failed, the components and graphs
+//! that are not healthy, and the paused workflows. Then the executions that
+//! run now, the ones that finished, and the platform rows of the Health page.
 //!
-//! Where the data comes from:
+//! Where the data comes from, on the poll tick:
 //!
-//! * the lists of executions, workflows, triggers and graphs, on the poll
-//!   tick;
-//! * the component rows of the Health page ([`use_component_rows`]);
-//! * the tasks of an execution, for the error of a failed execution and for
-//!   the wait reason. The list of executions has neither, so each needs one
-//!   request per execution. A failed execution does not change: the page asks
-//!   once for each one it shows. For the wait reason the page asks for the
-//!   [`WAIT_CHECK`] oldest running executions, once in [`WAIT_CHECK_TICKS`]
-//!   poll ticks.
+//! * the lists of executions, workflows, triggers and graphs. The server
+//!   filters the executions (failed since a time, running with a waiting
+//!   task), counts each filter, and gives each row its failed task with the
+//!   error and its waiting task with the reason (CLOACINA-T-1575). The page
+//!   makes no request per execution;
+//! * the component rows of the Health page ([`use_component_rows`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use aurora_leptos::components::{
     Card, Dot, FeedList, FeedRow, PageHeader, Pill, RelativeTime, SectionLabel, StatusBadge, Table,
@@ -42,35 +39,29 @@ use aurora_leptos::tokens::{status_color, token};
 use leptos::prelude::*;
 
 use cloacina_api_types::{
-    ExecutionSummary, GraphStatus, ListExecutionsQuery, TaskExecutionDetail,
-    TriggerScheduleSummary, WorkflowSummary,
+    ExecutionSummary, GraphStatus, ListExecutionsQuery, TenantListResponse, TriggerScheduleSummary,
+    WorkflowSummary,
 };
 
-use crate::auth::{client_for, use_auth};
-use crate::data::{fetch_with_retry, once_resource, poll_resource, poll_tick};
+use crate::auth::use_auth;
+use crate::data::poll_resource;
 use crate::nav::{execution_href, graph_href, trigger_href, workflow_href};
 use crate::routes::graphs::health_state;
 use crate::routes::health::{ComponentRow, HEALTH_PATH, Tone, use_component_rows};
 use crate::util::{format_duration, health_color, short_id};
 
-/// A failed execution needs attention for this long after it ends.
+/// A failed execution needs attention for this long after it starts.
 const FAILED_WINDOW_HOURS: u32 = 24;
 const FAILED_WINDOW_MS: f64 = FAILED_WINDOW_HOURS as f64 * 3_600_000.0;
 /// The most failed executions the list shows. The rest are one link.
 const FAILED_SHOWN: usize = 5;
-/// The most failed executions the page asks the server for.
-const FAILED_FETCH: usize = 50;
-/// The most running executions the page asks the server for.
-const RUNNING_FETCH: i64 = 200;
+/// The most executions with a waiting task the list shows. The rest are one
+/// link.
+const WAITING_SHOWN: usize = 5;
 /// The most rows of "Running now" and of "Recently finished".
 const ROWS_SHOWN: usize = 8;
 /// The newest executions the page reads to find the ones that finished.
 const RECENT_FETCH: i64 = 50;
-/// The most running executions the page reads the tasks of, to find a task
-/// that waits: the oldest ones.
-const WAIT_CHECK: usize = 10;
-/// The page looks for waiting tasks once in this many poll ticks.
-const WAIT_CHECK_TICKS: u64 = 6;
 
 const FAILED_PATH: &str = "/executions?status=Failed";
 const RUNNING_PATH: &str = "/executions?status=Running";
@@ -161,55 +152,42 @@ struct Attention {
     items: Vec<Item>,
     /// Failed executions of the window that the list does not show.
     failed_hidden: usize,
-    /// The window can hold more failed executions than the page read.
-    failed_more: bool,
+    /// Executions with a waiting task that the list does not show.
+    waiting_hidden: usize,
 }
 
-/// A running execution with a task that waits.
-#[derive(Clone, Debug, PartialEq)]
-struct WaitingExecution {
-    id: String,
-    workflow_name: String,
-    started_at: String,
-    reason: String,
+/// A page of the executions list and the count of its filter.
+#[derive(Clone, Debug, Default)]
+struct Counted {
+    items: Vec<ExecutionSummary>,
+    total: usize,
+}
+
+impl From<TenantListResponse<ExecutionSummary>> for Counted {
+    fn from(r: TenantListResponse<ExecutionSummary>) -> Self {
+        Self {
+            items: r.items,
+            total: r.total,
+        }
+    }
 }
 
 /// What the list is built from.
 struct Sources<'a> {
-    /// The failed executions, newest first.
-    failed: &'a [ExecutionSummary],
-    /// The error of a failed execution, by execution id.
-    errors: &'a BTreeMap<String, String>,
-    waiting: &'a [WaitingExecution],
+    /// The failed executions of the window, newest first.
+    failed: &'a Counted,
+    /// The running executions with a waiting task, newest first.
+    waiting: &'a Counted,
     triggers: &'a [TriggerScheduleSummary],
     components: &'a [ComponentRow],
     graphs: &'a [GraphStatus],
     workflows: &'a [WorkflowSummary],
 }
 
-/// The failed executions that ended in the window before `now_ms`. An
-/// execution with a time the browser cannot read stays in.
-fn failed_in_window<'a>(
-    failed: &'a [ExecutionSummary],
-    now_ms: f64,
-    parse: &impl Fn(&str) -> Option<f64>,
-) -> Vec<&'a ExecutionSummary> {
-    failed
-        .iter()
-        .filter(|e| {
-            let ended = e.completed_at.as_deref().unwrap_or(&e.started_at);
-            parse(ended).is_none_or(|at| now_ms - at <= FAILED_WINDOW_MS)
-        })
-        .collect()
-}
-
-/// The error of a failed execution, from its tasks: the failed task and its
-/// last error.
-fn failed_task_error(tasks: &[TaskExecutionDetail]) -> String {
-    let Some(task) = tasks
-        .iter()
-        .find(|t| t.status.eq_ignore_ascii_case("failed"))
-    else {
+/// The error of a failed execution: its failed task and that task's last
+/// error.
+fn failed_task_error(e: &ExecutionSummary) -> String {
+    let Some(task) = &e.failed_task else {
         return "no failed task".to_string();
     };
     let name = local_task(&task.task_name);
@@ -219,28 +197,33 @@ fn failed_task_error(tasks: &[TaskExecutionDetail]) -> String {
     }
 }
 
-/// Why an execution waits, from its tasks: the first task that waits and its
-/// reason. `None` when no task waits.
-fn wait_reason(tasks: &[TaskExecutionDetail]) -> Option<String> {
-    let mut waiting = tasks
-        .iter()
-        .filter_map(|t| t.wait_reason.as_ref().map(|w| (t, w)));
-    let (task, reason) = waiting.next()?;
-    let line = format!("{}: {}", local_task(&task.task_name), reason.message);
-    Some(match waiting.count() {
+/// Why an execution waits: its waiting task and the reason, and how many
+/// other tasks wait.
+fn wait_reason(e: &ExecutionSummary) -> String {
+    let Some(task) = &e.waiting_task else {
+        return String::new();
+    };
+    let line = format!(
+        "{}: {}",
+        local_task(&task.task_name),
+        task.wait_reason.message
+    );
+    match task.waiting_tasks.saturating_sub(1) {
         0 => line,
         1 => format!("{line} (and 1 more task)"),
         n => format!("{line} (and {n} more tasks)"),
-    })
+    }
 }
 
-/// The running executions the page reads the tasks of: the oldest
-/// [`WAIT_CHECK`].
-fn wait_candidates(running: &[ExecutionSummary]) -> Vec<ExecutionSummary> {
-    let mut oldest: Vec<_> = running.to_vec();
-    oldest.sort_by(|a, b| a.started_at.cmp(&b.started_at));
-    oldest.truncate(WAIT_CHECK);
-    oldest
+/// The start of the window of failed executions, `now_ms` being now: an RFC
+/// 3339 time.
+fn failed_since(now_ms: f64) -> String {
+    String::from(
+        js_sys::Date::new(&leptos::wasm_bindgen::JsValue::from_f64(
+            now_ms - FAILED_WINDOW_MS,
+        ))
+        .to_iso_string(),
+    )
 }
 
 /// The names of an execution: its workflow, then its id.
@@ -254,8 +237,8 @@ fn execution_links(packages: &HashMap<&str, &str>, workflow: &str, id: &str) -> 
     ]
 }
 
-/// Build the list. `parse` gives the ms since the epoch of an RFC 3339 time.
-fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> Attention {
+/// Build the list.
+fn attention(s: &Sources) -> Attention {
     let packages: HashMap<&str, &str> = s
         .workflows
         .iter()
@@ -263,13 +246,13 @@ fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> A
         .collect();
     let mut items = Vec::new();
 
-    let failed = failed_in_window(s.failed, now_ms, &parse);
-    for e in failed.iter().take(FAILED_SHOWN) {
+    let failed: Vec<_> = s.failed.items.iter().take(FAILED_SHOWN).collect();
+    for e in &failed {
         items.push(Item {
             kind: Kind::FailedExecution,
             tone: Tone::Bad,
             links: execution_links(&packages, &e.workflow_name, &e.id),
-            detail: s.errors.get(&e.id).cloned().unwrap_or_default(),
+            detail: failed_task_error(e),
             at: Some(
                 e.completed_at
                     .clone()
@@ -278,13 +261,22 @@ fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> A
         });
     }
 
-    for w in s.waiting {
+    // A task can start between the server's read of the rows and its read of
+    // the tasks: that row comes with no waiting task.
+    let waiting: Vec<_> = s
+        .waiting
+        .items
+        .iter()
+        .filter(|e| e.waiting_task.is_some())
+        .take(WAITING_SHOWN)
+        .collect();
+    for e in &waiting {
         items.push(Item {
             kind: Kind::WaitingTask,
             tone: Tone::Warn,
-            links: execution_links(&packages, &w.workflow_name, &w.id),
-            detail: w.reason.clone(),
-            at: Some(w.started_at.clone()),
+            links: execution_links(&packages, &e.workflow_name, &e.id),
+            detail: wait_reason(e),
+            at: Some(e.started_at.clone()),
         });
     }
 
@@ -352,18 +344,27 @@ fn attention(s: &Sources, now_ms: f64, parse: impl Fn(&str) -> Option<f64>) -> A
 
     Attention {
         items,
-        failed_hidden: failed.len().saturating_sub(FAILED_SHOWN),
-        failed_more: s.failed.len() >= FAILED_FETCH && failed.len() == s.failed.len(),
+        failed_hidden: s.failed.total.saturating_sub(failed.len()),
+        waiting_hidden: s.waiting.total.saturating_sub(waiting.len()),
     }
 }
 
-/// The line under the failed executions when the list does not show them all.
-fn more_failed_line(hidden: usize, more: bool) -> String {
+/// The line under the list when it does not show every failed execution.
+fn more_failed_line(hidden: usize) -> String {
     format!(
-        "{hidden}{} more failed execution{} in the last {FAILED_WINDOW_HOURS} hours",
-        if more { " or" } else { "" },
-        if hidden == 1 && !more { "" } else { "s" },
+        "{hidden} more failed execution{} started in the last {FAILED_WINDOW_HOURS} hours",
+        if hidden == 1 { "" } else { "s" },
     )
+}
+
+/// The line under the list when it does not show every execution with a
+/// waiting task.
+fn more_waiting_line(hidden: usize) -> String {
+    if hidden == 1 {
+        "1 more running execution with a waiting task".to_string()
+    } else {
+        format!("{hidden} more running executions with a waiting task")
+    }
 }
 
 /// A section title with a link on the right.
@@ -451,174 +452,83 @@ fn RunningCard(e: ExecutionSummary) -> impl IntoView {
 #[component]
 pub fn Overview() -> impl IntoView {
     let auth = use_auth();
-    let tick = poll_tick();
     let components = use_component_rows();
 
-    let executions = |status: Option<&'static str>, limit: i64| {
-        let list = poll_resource(move |c| async move {
-            c.list_executions(
-                &ListExecutionsQuery {
-                    status: status.map(str::to_string),
-                    workflow: None,
-                    limit: Some(limit),
-                    offset: Some(0),
-                },
-                None,
-            )
-            .await
+    // A page of executions and the count of its filter, read on each poll
+    // tick. `query` makes the filter at each read. `None` until the first
+    // answer.
+    let executions = |query: fn() -> ListExecutionsQuery| {
+        let list = poll_resource(move |c| {
+            let q = query();
+            async move { c.list_executions(&q, None).await }
         });
-        // `None` until the first answer.
-        Signal::derive(move || list.get().map(|r| r.map(|r| r.items).unwrap_or_default()))
+        Signal::derive(move || list.get().map(|r| r.map(Counted::from).unwrap_or_default()))
     };
-    let failed = executions(Some("Failed"), FAILED_FETCH as i64);
-    let running = executions(Some("Running"), RUNNING_FETCH);
-    let recent = executions(None, RECENT_FETCH);
+    let failed = executions(|| ListExecutionsQuery {
+        status: Some("Failed".to_string()),
+        since: Some(failed_since(js_sys::Date::now())),
+        limit: Some(FAILED_SHOWN as i64),
+        ..Default::default()
+    });
+    let waiting = executions(|| ListExecutionsQuery {
+        status: Some("Running".to_string()),
+        waiting: Some(true),
+        limit: Some(WAITING_SHOWN as i64),
+        ..Default::default()
+    });
+    let running = executions(|| ListExecutionsQuery {
+        status: Some("Running".to_string()),
+        limit: Some(ROWS_SHOWN as i64),
+        ..Default::default()
+    });
+    let recent = executions(|| ListExecutionsQuery {
+        limit: Some(RECENT_FETCH),
+        ..Default::default()
+    });
 
     let workflows = poll_resource(|c| async move { c.list_workflows(None).await });
     let triggers =
         poll_resource(|c| async move { c.list_triggers(Some(200), Some(0), None).await });
     let graphs = poll_resource(|c| async move { c.list_graphs().await });
 
-    let running_now = Signal::derive(move || {
-        running
-            .get()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| is_status(e, "running"))
-            .collect::<Vec<_>>()
-    });
+    let running_now = Signal::derive(move || running.get().unwrap_or_default().items);
     let finished = Signal::derive(move || {
         recent
             .get()
             .unwrap_or_default()
+            .items
             .into_iter()
             .filter(is_done)
             .take(ROWS_SHOWN)
             .collect::<Vec<_>>()
     });
 
-    // The error of each failed execution the list shows. A failed execution
-    // does not change, so the page asks once for each.
-    let errors = RwSignal::new(BTreeMap::<String, String>::new());
-    let asked = StoredValue::new(HashSet::<String>::new());
-    let shown_failed = Memo::new(move |_| {
-        failed_in_window(
-            &failed.get().unwrap_or_default(),
-            js_sys::Date::now(),
-            &parse_timestamp,
-        )
-        .into_iter()
-        .take(FAILED_SHOWN)
-        .map(|e| e.id.clone())
-        .collect::<Vec<_>>()
-    });
-    Effect::new(move |_| {
-        let ids = shown_failed.get();
-        let Some(conn) = auth.connection() else {
-            return;
-        };
-        for id in ids {
-            if asked.with_value(|a| a.contains(&id)) {
-                continue;
-            }
-            asked.update_value(|a| {
-                a.insert(id.clone());
-            });
-            let conn = conn.clone();
-            leptos::task::spawn_local(async move {
-                let tasks = async {
-                    let client = client_for(&conn)?;
-                    fetch_with_retry(|| client.get_execution_tasks(&conn.tenant, &id)).await
-                }
-                .await;
-                let detail = match tasks {
-                    Ok(r) => failed_task_error(&r.tasks),
-                    Err(_) => "error not loaded".to_string(),
-                };
-                errors.try_update(|m| {
-                    m.insert(id, detail);
-                });
-            });
-        }
-    });
-
-    // The executions with a task that waits. The page reads the tasks of the
-    // oldest running executions when the list of running executions first
-    // loads, and then once in WAIT_CHECK_TICKS poll ticks.
-    let slow_tick = Memo::new(move |_| tick.get() / WAIT_CHECK_TICKS);
-    let running_loaded = Memo::new(move |_| running.get().is_some());
-    let waiting = once_resource(move |c| {
-        slow_tick.get();
-        running_loaded.get();
-        let candidates = wait_candidates(&running_now.get_untracked());
-        let tenant = untrack(|| auth.connection())
-            .map(|c| c.tenant)
-            .unwrap_or_default();
-        async move {
-            let checks = candidates.into_iter().map(|e| {
-                let c = c.clone();
-                let tenant = tenant.clone();
-                async move {
-                    let tasks = c.get_execution_tasks(&tenant, &e.id).await.ok()?.tasks;
-                    wait_reason(&tasks).map(|reason| WaitingExecution {
-                        id: e.id,
-                        workflow_name: e.workflow_name,
-                        started_at: e.started_at,
-                        reason,
-                    })
-                }
-            });
-            let waiting: Vec<_> = futures_util::future::join_all(checks)
-                .await
-                .into_iter()
-                .flatten()
-                .collect();
-            Ok::<_, cloacina_client::ClientError>(waiting)
-        }
-    });
-    // An execution that ended after the last look does not wait.
-    let still_waiting = Signal::derive(move || {
-        let running: HashSet<String> = running_now.get().into_iter().map(|e| e.id).collect();
-        waiting
-            .get()
-            .and_then(|r| r.ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|w| running.contains(&w.id))
-            .collect::<Vec<_>>()
-    });
-
     let list = Signal::derive(move || {
-        attention(
-            &Sources {
-                failed: &failed.get().unwrap_or_default(),
-                errors: &errors.get(),
-                waiting: &still_waiting.get(),
-                triggers: &triggers
-                    .get()
-                    .and_then(|r| r.ok())
-                    .map(|r| r.items)
-                    .unwrap_or_default(),
-                components: &components.get().unwrap_or_default(),
-                graphs: &graphs
-                    .get()
-                    .and_then(|r| r.ok())
-                    .map(|r| r.items)
-                    .unwrap_or_default(),
-                workflows: &workflows
-                    .get()
-                    .and_then(|r| r.ok())
-                    .map(|r| r.items)
-                    .unwrap_or_default(),
-            },
-            js_sys::Date::now(),
-            parse_timestamp,
-        )
+        attention(&Sources {
+            failed: &failed.get().unwrap_or_default(),
+            waiting: &waiting.get().unwrap_or_default(),
+            triggers: &triggers
+                .get()
+                .and_then(|r| r.ok())
+                .map(|r| r.items)
+                .unwrap_or_default(),
+            components: &components.get().unwrap_or_default(),
+            graphs: &graphs
+                .get()
+                .and_then(|r| r.ok())
+                .map(|r| r.items)
+                .unwrap_or_default(),
+            workflows: &workflows
+                .get()
+                .and_then(|r| r.ok())
+                .map(|r| r.items)
+                .unwrap_or_default(),
+        })
     });
     // The page says "nothing" only when each source has answered.
     let loaded = Signal::derive(move || {
         failed.get().is_some()
-            && running.get().is_some()
+            && waiting.get().is_some()
             && workflows.get().is_some()
             && triggers.get().is_some()
             && graphs.get().is_some()
@@ -648,7 +558,7 @@ pub fn Overview() -> impl IntoView {
                     count=Signal::derive(move || loaded.get().then(|| list.get().items.len()))
                     action=Box::new(|| view! {
                         <span class="app-meta app-meta--md app-faint">
-                            {format!("failed executions: last {FAILED_WINDOW_HOURS} hours · ")}
+                            {format!("failed executions: started in the last {FAILED_WINDOW_HOURS} hours · ")}
                         </span>
                         <a href=FAILED_PATH class="app-link">"All failed executions"</a>
                     }.into_any())
@@ -667,10 +577,17 @@ pub fn Overview() -> impl IntoView {
                             view! { <span class="app-hint">"Loading…"</span> }.into_any()
                         };
                     }
-                    let more = (list.failed_hidden > 0).then(|| view! {
+                    let more_failed = (list.failed_hidden > 0).then(|| view! {
                         <li class="app-attention__row" data-testid="attention-more-failed">
                             <a href=FAILED_PATH class="app-link">
-                                {more_failed_line(list.failed_hidden, list.failed_more)}
+                                {more_failed_line(list.failed_hidden)}
+                            </a>
+                        </li>
+                    });
+                    let more_waiting = (list.waiting_hidden > 0).then(|| view! {
+                        <li class="app-attention__row" data-testid="attention-more-waiting">
+                            <a href=RUNNING_PATH class="app-link">
+                                {more_waiting_line(list.waiting_hidden)}
                             </a>
                         </li>
                     });
@@ -682,7 +599,8 @@ pub fn Overview() -> impl IntoView {
                                     .into_iter()
                                     .map(|item| view! { <AttentionRow item=item /> })
                                     .collect_view()}
-                                {more}
+                                {more_failed}
+                                {more_waiting}
                             </ul>
                         </div>
                     }
@@ -694,7 +612,7 @@ pub fn Overview() -> impl IntoView {
                 <section data-testid="running-now">
                     <SectionHeader
                         title="Running now"
-                        count=Signal::derive(move || running.get().map(|_| running_now.get().len()))
+                        count=Signal::derive(move || running.get().map(|r| r.total))
                         link="All running executions"
                         to=RUNNING_PATH
                     />
@@ -704,7 +622,7 @@ pub fn Overview() -> impl IntoView {
                     >
                         <div class="app-col">
                             <For
-                                each={move || running_now.get().into_iter().take(ROWS_SHOWN).collect::<Vec<_>>()}
+                                each=move || running_now.get()
                                 key=|e| e.id.clone()
                                 children=|e| view! { <RunningCard e=e /> }
                             />
@@ -794,17 +712,19 @@ pub fn Overview() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloacina_api_types::TaskWaitReason;
+    use cloacina_api_types::{ExecutionFailedTask, ExecutionWaitingTask, TaskWaitReason};
     use serde_json::json;
 
-    static NO_ERRORS: BTreeMap<String, String> = BTreeMap::new();
+    static NONE: Counted = Counted {
+        items: Vec::new(),
+        total: 0,
+    };
 
     impl Default for Sources<'_> {
         fn default() -> Self {
             Self {
-                failed: &[],
-                errors: &NO_ERRORS,
-                waiting: &[],
+                failed: &NONE,
+                waiting: &NONE,
                 triggers: &[],
                 components: &[],
                 graphs: &[],
@@ -813,29 +733,46 @@ mod tests {
         }
     }
 
-    const HOUR: f64 = 3_600_000.0;
-    /// "Now" of the tests: 100 hours after the epoch.
-    const NOW: f64 = 100.0 * HOUR;
-
-    /// The tests write a time as the hours since the epoch.
-    fn hours(ts: &str) -> Option<f64> {
-        ts.parse::<f64>().ok().map(|h| h * HOUR)
-    }
-
-    fn execution(id: &str, workflow: &str, status: &str, ended_hour: f64) -> ExecutionSummary {
+    fn execution(id: &str, workflow: &str, status: &str, at: &str) -> ExecutionSummary {
         ExecutionSummary {
             id: id.to_string(),
             workflow_name: workflow.to_string(),
             status: status.to_string(),
-            started_at: ended_hour.to_string(),
-            completed_at: Some(ended_hour.to_string()),
+            started_at: at.to_string(),
+            completed_at: Some(at.to_string()),
             trigger_origin: None,
             priority: None,
+            failed_task: None,
+            waiting_task: None,
         }
     }
 
-    fn failed(id: &str, ended_hour: f64) -> ExecutionSummary {
-        execution(id, "demo_fail_workflow", "Failed", ended_hour)
+    fn failed(id: &str, error: Option<&str>) -> ExecutionSummary {
+        ExecutionSummary {
+            failed_task: Some(ExecutionFailedTask {
+                id: "t-1".to_string(),
+                task_name: "public::pkg::wf::load".to_string(),
+                last_error: error.map(str::to_string),
+            }),
+            ..execution(id, "demo_fail_workflow", "Failed", "99")
+        }
+    }
+
+    fn waiting(id: &str, message: &str, waiting_tasks: u64) -> ExecutionSummary {
+        ExecutionSummary {
+            completed_at: None,
+            waiting_task: Some(ExecutionWaitingTask {
+                id: "t-2".to_string(),
+                task_name: "public::pkg::wf::step_1".to_string(),
+                wait_reason: TaskWaitReason::new(TaskWaitReason::NO_AGENT, message),
+                waiting_tasks,
+            }),
+            ..execution(id, "demo_slow_workflow", "Running", "98")
+        }
+    }
+
+    fn counted(items: Vec<ExecutionSummary>, total: usize) -> Counted {
+        Counted { items, total }
     }
 
     fn workflow(package: &str, name: &str, paused: bool) -> WorkflowSummary {
@@ -880,32 +817,6 @@ mod tests {
         .expect("a graph row")
     }
 
-    fn task(
-        name: &str,
-        status: &str,
-        error: Option<&str>,
-        waits: Option<&str>,
-    ) -> TaskExecutionDetail {
-        TaskExecutionDetail {
-            id: name.to_string(),
-            task_name: format!("public::pkg::wf::{name}"),
-            status: status.to_string(),
-            started_at: None,
-            completed_at: None,
-            attempt: 1,
-            max_attempts: 1,
-            created_at: "0".to_string(),
-            updated_at: "0".to_string(),
-            sub_status: None,
-            last_error: error.map(str::to_string),
-            error_details: None,
-            context_size_bytes: None,
-            log_url: None,
-            attempt_errors: Vec::new(),
-            wait_reason: waits.map(|m| TaskWaitReason::new(TaskWaitReason::NO_AGENT, m)),
-        }
-    }
-
     fn component(tone: Tone) -> ComponentRow {
         ComponentRow {
             key: "executor",
@@ -916,17 +827,13 @@ mod tests {
         }
     }
 
-    fn build(s: &Sources) -> Attention {
-        attention(s, NOW, hours)
-    }
-
     fn kinds(list: &Attention) -> Vec<Kind> {
         list.items.iter().map(|i| i.kind).collect()
     }
 
     #[test]
     fn nothing_to_show_gives_an_empty_list() {
-        let list = build(&Sources {
+        let list = attention(&Sources {
             components: &[component(Tone::Ok)],
             triggers: &[trigger(Some("poller"), "wf", None)],
             graphs: &[graph("g", "running")],
@@ -938,10 +845,9 @@ mod tests {
 
     #[test]
     fn a_failed_execution_has_its_error_and_links_its_workflow_and_itself() {
-        let errors = BTreeMap::from([("0a1b2c3d-4e5f".to_string(), "boom: it broke".to_string())]);
-        let list = build(&Sources {
-            failed: &[failed("0a1b2c3d-4e5f", 99.0)],
-            errors: &errors,
+        let rows = counted(vec![failed("0a1b2c3d-4e5f", Some("boom: it broke"))], 1);
+        let list = attention(&Sources {
+            failed: &rows,
             workflows: &[workflow("demo-fail-rust", "demo_fail_workflow", false)],
             ..Default::default()
         });
@@ -954,7 +860,7 @@ mod tests {
                     Link::to("demo_fail_workflow", "/workflows/demo-fail-rust"),
                     Link::to("0a1b2c3d", "/executions/0a1b2c3d-4e5f"),
                 ],
-                detail: "boom: it broke".to_string(),
+                detail: "load: boom: it broke".to_string(),
                 at: Some("99".to_string()),
             }]
         );
@@ -962,115 +868,56 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_execution_has_no_detail_until_its_error_loads() {
-        let list = build(&Sources {
-            failed: &[failed("e-1", 99.0)],
+    fn the_error_of_a_failed_execution_is_its_failed_task_and_the_last_error() {
+        assert_eq!(
+            failed_task_error(&failed("e", Some("  connection refused\n"))),
+            "load: connection refused"
+        );
+        assert_eq!(failed_task_error(&failed("e", None)), "load failed");
+        assert_eq!(
+            failed_task_error(&execution("e", "wf", "Failed", "99")),
+            "no failed task"
+        );
+        // The server lists no package of the workflow: its name is plain text.
+        let rows = counted(vec![failed("e-1", None)], 1);
+        let list = attention(&Sources {
+            failed: &rows,
             ..Default::default()
         });
-        assert_eq!(list.items[0].detail, "");
-        // The server lists no package of the workflow: its name is plain text.
         assert_eq!(list.items[0].links[0].href, None);
     }
 
     #[test]
-    fn a_failed_execution_from_before_the_window_is_left_out() {
-        let list = build(&Sources {
-            // 23 hours ago, 25 hours ago, and a time that cannot be read.
-            failed: &[
-                failed("new", 77.0),
-                failed("old", 75.0),
-                ExecutionSummary {
-                    completed_at: Some("not a time".to_string()),
-                    ..failed("odd", 0.0)
-                },
-            ],
-            ..Default::default()
-        });
-        let ids: Vec<_> = list
-            .items
-            .iter()
-            .map(|i| i.links[1].text.as_str())
-            .collect();
-        assert_eq!(ids, ["new", "odd"]);
-    }
-
-    #[test]
     fn the_list_shows_the_newest_failed_executions_and_counts_the_rest() {
-        let many: Vec<_> = (0..FAILED_SHOWN + 3)
-            .map(|n| failed(&format!("e-{n}"), 99.0))
+        let page: Vec<_> = (0..FAILED_SHOWN)
+            .map(|n| failed(&format!("e-{n}"), None))
             .collect();
-        let list = build(&Sources {
-            failed: &many,
+        let rows = counted(page, 48);
+        let list = attention(&Sources {
+            failed: &rows,
             ..Default::default()
         });
         assert_eq!(list.items.len(), FAILED_SHOWN);
         assert_eq!(list.items[0].links[1].text, "e-0");
-        assert_eq!(list.failed_hidden, 3);
-        assert!(!list.failed_more);
+        assert_eq!(list.failed_hidden, 43);
         assert_eq!(
-            more_failed_line(list.failed_hidden, list.failed_more),
-            "3 more failed executions in the last 24 hours"
+            more_failed_line(list.failed_hidden),
+            "43 more failed executions started in the last 24 hours"
         );
         assert_eq!(
-            more_failed_line(1, false),
-            "1 more failed execution in the last 24 hours"
-        );
-    }
-
-    #[test]
-    fn a_full_page_of_failed_executions_in_the_window_says_or_more() {
-        let full: Vec<_> = (0..FAILED_FETCH)
-            .map(|n| failed(&format!("e-{n}"), 99.0))
-            .collect();
-        let list = build(&Sources {
-            failed: &full,
-            ..Default::default()
-        });
-        assert_eq!(list.failed_hidden, FAILED_FETCH - FAILED_SHOWN);
-        assert!(list.failed_more);
-        assert_eq!(
-            more_failed_line(list.failed_hidden, list.failed_more),
-            "45 or more failed executions in the last 24 hours"
-        );
-
-        // The oldest one is from before the window: the page read them all.
-        let mut some_old = full;
-        some_old[FAILED_FETCH - 1] = failed("old", 1.0);
-        let list = build(&Sources {
-            failed: &some_old,
-            ..Default::default()
-        });
-        assert!(!list.failed_more);
-    }
-
-    #[test]
-    fn the_error_of_a_failed_execution_is_its_failed_task_and_the_last_error() {
-        let tasks = [
-            task("extract", "Completed", None, None),
-            task("load", "Failed", Some("  connection refused\n"), None),
-            task("report", "Skipped", None, None),
-        ];
-        assert_eq!(failed_task_error(&tasks), "load: connection refused");
-        assert_eq!(
-            failed_task_error(&[task("load", "Failed", None, None)]),
-            "load failed"
-        );
-        assert_eq!(
-            failed_task_error(&[task("load", "Completed", None, None)]),
-            "no failed task"
+            more_failed_line(1),
+            "1 more failed execution started in the last 24 hours"
         );
     }
 
     #[test]
     fn a_waiting_execution_has_the_reason_of_its_task() {
-        let waiting = [WaitingExecution {
-            id: "run-1".to_string(),
-            workflow_name: "demo_slow_workflow".to_string(),
-            started_at: "98".to_string(),
-            reason: "step_1: no live agent of tenant public".to_string(),
-        }];
-        let list = build(&Sources {
-            waiting: &waiting,
+        let rows = counted(
+            vec![waiting("run-1", "no live agent of tenant public", 1)],
+            1,
+        );
+        let list = attention(&Sources {
+            waiting: &rows,
             workflows: &[workflow("demo-slow-rust", "demo_slow_workflow", false)],
             ..Default::default()
         });
@@ -1087,46 +934,57 @@ mod tests {
                 at: Some("98".to_string()),
             }]
         );
+        assert_eq!(list.waiting_hidden, 0);
     }
 
     #[test]
-    fn the_wait_reason_names_the_first_waiting_task_and_counts_the_others() {
-        let running = task("a", "Running", None, None);
-        assert_eq!(wait_reason(std::slice::from_ref(&running)), None);
-        let one = [running.clone(), task("b", "Ready", None, Some("no agent"))];
-        assert_eq!(wait_reason(&one).as_deref(), Some("b: no agent"));
-        let two = [
-            task("b", "Ready", None, Some("no agent")),
-            task("c", "Ready", None, Some("no capacity")),
-        ];
+    fn the_wait_reason_names_the_waiting_task_and_counts_the_others() {
         assert_eq!(
-            wait_reason(&two).as_deref(),
-            Some("b: no agent (and 1 more task)")
+            wait_reason(&waiting("r", "no agent", 1)),
+            "step_1: no agent"
+        );
+        assert_eq!(
+            wait_reason(&waiting("r", "no agent", 2)),
+            "step_1: no agent (and 1 more task)"
+        );
+        assert_eq!(
+            wait_reason(&waiting("r", "no agent", 4)),
+            "step_1: no agent (and 3 more tasks)"
         );
     }
 
     #[test]
-    fn the_page_reads_the_tasks_of_the_oldest_running_executions() {
-        let running: Vec<_> = (0..WAIT_CHECK + 5)
-            .rev()
-            .map(|n| ExecutionSummary {
-                started_at: format!("2026-01-01T{n:02}:00:00+00:00"),
-                completed_at: None,
-                ..execution(&format!("e-{n:02}"), "wf", "Running", 0.0)
-            })
+    fn the_list_shows_some_waiting_executions_and_counts_the_rest() {
+        let page: Vec<_> = (0..WAITING_SHOWN)
+            .map(|n| waiting(&format!("r-{n}"), "no agent", 1))
             .collect();
-        let candidates = wait_candidates(&running);
-        assert_eq!(candidates.len(), WAIT_CHECK);
-        assert_eq!(candidates[0].id, "e-00");
+        let rows = counted(page, 12);
+        let list = attention(&Sources {
+            waiting: &rows,
+            ..Default::default()
+        });
+        assert_eq!(list.items.len(), WAITING_SHOWN);
+        assert_eq!(list.waiting_hidden, 7);
         assert_eq!(
-            candidates[WAIT_CHECK - 1].id,
-            format!("e-{:02}", WAIT_CHECK - 1)
+            more_waiting_line(7),
+            "7 more running executions with a waiting task"
         );
+        assert_eq!(
+            more_waiting_line(1),
+            "1 more running execution with a waiting task"
+        );
+        // A row whose task started meanwhile comes with no waiting task.
+        let started = counted(vec![execution("r", "wf", "Running", "98")], 1);
+        let list = attention(&Sources {
+            waiting: &started,
+            ..Default::default()
+        });
+        assert!(list.items.is_empty());
     }
 
     #[test]
     fn a_trigger_whose_last_poll_failed_is_in_the_list() {
-        let list = build(&Sources {
+        let list = attention(&Sources {
             triggers: &[
                 trigger(Some("nightly load"), "wf", Some("no agent took the poll")),
                 trigger(None, "cron_wf", Some("timeout")),
@@ -1160,7 +1018,7 @@ mod tests {
         paused.paused = true;
         let mut disabled = trigger(Some("b"), "wf", Some("old error"));
         disabled.enabled = false;
-        let list = build(&Sources {
+        let list = attention(&Sources {
             triggers: &[paused, disabled],
             ..Default::default()
         });
@@ -1176,7 +1034,7 @@ mod tests {
             component(Tone::Busy),
             component(Tone::Neutral),
         ];
-        let list = build(&Sources {
+        let list = attention(&Sources {
             components: &rows,
             ..Default::default()
         });
@@ -1192,7 +1050,7 @@ mod tests {
 
     #[test]
     fn a_stopped_or_failed_graph_is_in_the_list() {
-        let list = build(&Sources {
+        let list = attention(&Sources {
             graphs: &[
                 graph("market pipeline", "stopped"),
                 graph("risk", "failed"),
@@ -1212,7 +1070,7 @@ mod tests {
 
     #[test]
     fn a_paused_workflow_is_in_the_list() {
-        let list = build(&Sources {
+        let list = attention(&Sources {
             workflows: &[
                 workflow("demo-slow-rust", "demo_slow_workflow", true),
                 workflow("demo-fail-rust", "demo_fail_workflow", false),
@@ -1229,20 +1087,15 @@ mod tests {
 
     #[test]
     fn the_list_has_its_kinds_in_one_order() {
-        let waiting = [WaitingExecution {
-            id: "run-1".to_string(),
-            workflow_name: "wf".to_string(),
-            started_at: "98".to_string(),
-            reason: "a: no agent".to_string(),
-        }];
-        let list = build(&Sources {
-            failed: &[failed("e-1", 99.0)],
-            waiting: &waiting,
+        let failed_rows = counted(vec![failed("e-1", None)], 1);
+        let waiting_rows = counted(vec![waiting("run-1", "no agent", 1)], 1);
+        let list = attention(&Sources {
+            failed: &failed_rows,
+            waiting: &waiting_rows,
             triggers: &[trigger(Some("t"), "wf", Some("timeout"))],
             components: &[component(Tone::Bad)],
             graphs: &[graph("g", "stopped")],
             workflows: &[workflow("pkg", "wf", true)],
-            ..Default::default()
         });
         assert_eq!(
             kinds(&list),

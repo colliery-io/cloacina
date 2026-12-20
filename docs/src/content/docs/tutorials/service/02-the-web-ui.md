@@ -86,7 +86,7 @@ The search shows its results in groups:
 
 - **Pages**: the pages of the sidebar.
 - **Workflows**: by workflow or package name, the one-line description, a task name, or a word of the workflow doc or of a task doc. A match in a doc shows the words around it.
-- **Executions**: by the first characters of the execution id, or by workflow name. **All executions of** a workflow opens **Executions** with that workflow filter. The search reads the newest 200 executions, so it cannot find an older execution by its id.
+- **Executions**: by the first characters of the execution id (three or more), or by workflow name. The search asks the server when the typing stops, so it finds any execution of the tenant by its id. For a workflow name it shows the newest executions of the workflow that matches best. **All executions of** a workflow opens **Executions** with that workflow filter.
 - **Triggers**: by trigger name, workflow name or cron expression.
 - **Graphs**: by graph name, reactor or accumulator name, or a word of the graph doc or of a node doc.
 
@@ -102,10 +102,10 @@ When nothing matches, the search says what to try.
 
 **Overview** opens with **Needs attention**. The list shows these items:
 
-- The executions that failed in the last 24 hours, each with its failed task and the error of that task.
-  The list shows the five newest. A link opens all failed executions.
+- The failed executions that started in the last 24 hours, each with its failed task and the error of that task.
+  The list shows the five newest, and a line counts the others. A link opens all failed executions.
 - The running executions that have a task that waits, each with the reason.
-  The UI reads the tasks of the ten oldest running executions, one time each 30 seconds.
+  The list shows the five newest, and a line counts the others.
 - The triggers whose last poll failed, each with the error. A paused or disabled trigger is not in the list.
 - The components that are not healthy. These are the rows of the **Health** page that show a fault or a warning.
 - The graphs whose state is `stopped` or `failed`.
