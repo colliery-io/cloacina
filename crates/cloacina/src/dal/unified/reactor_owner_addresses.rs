@@ -24,7 +24,9 @@
 //! of ownership.
 
 use super::DAL;
-use super::models::{NewUnifiedReactorOwnerAddress, UnifiedReactorOwnerAddress};
+use super::models::NewUnifiedReactorOwnerAddress;
+#[cfg(feature = "server-internal")]
+use super::models::UnifiedReactorOwnerAddress;
 use crate::database::schema::unified::reactor_owner_addresses;
 use crate::database::universal_types::UniversalTimestamp;
 use crate::error::ValidationError;
@@ -121,6 +123,7 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "server-internal")]
     /// Looks up the published address of a reactor. `None` means "no hint":
     /// callers fall back to the outbox. It does NOT mean that the reactor has
     /// no owner.

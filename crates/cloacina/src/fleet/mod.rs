@@ -22,7 +22,8 @@
 //! (CLOACINA-T-0632) share them. The other wire types of the protocol are in
 //! the `cloacina-fleet-protocol` crate (CLOACINA-T-1448).
 //!
-//! The poll and reactor packets build only with the feature `server-internal`
+//! The poll and reactor packets, and the re-exports from `cloacina-api-types`
+//! that only the agent uses, build only with the feature `server-internal`
 //! (CLOACINA-T-1449).
 
 #[cfg(feature = "server-internal")]
@@ -51,13 +52,16 @@ pub const PLUGIN_INTERFACE_VERSION: u32 =
     cloacina_workflow_plugin::__fidius_CloacinaPlugin::CloacinaPlugin_INTERFACE_VERSION;
 
 // CLOACINA-T-1086: the release rules between a server and its agents.
+#[cfg(feature = "server-internal")]
 pub use cloacina_api_types::version;
 
 // CLOACINA-T-1027: the quantity parsers an agent reads its `--cpu` and
 // `--memory` totals with, and a task's placement.
+#[cfg(feature = "server-internal")]
 pub use cloacina_api_types::resources::{TaskPlacement, parse_cpu_millis, parse_memory_bytes};
 
 // CLOACINA-T-1028: the default of the agent's own share of its memory.
+#[cfg(feature = "server-internal")]
 pub use cloacina_api_types::fleet::{
     DEFAULT_AGENT_RESERVED_MEMORY, DEFAULT_AGENT_RESERVED_MEMORY_BYTES,
 };

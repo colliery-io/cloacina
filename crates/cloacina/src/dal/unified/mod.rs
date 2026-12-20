@@ -53,10 +53,12 @@ pub mod agent_pool_scale;
 pub mod agent_pools;
 #[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod api_keys;
-pub mod audit_events;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod audit_events;
 pub mod checkpoint;
 pub mod context;
-pub mod delivery_outbox;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod delivery_outbox;
 pub mod execution_event;
 #[cfg(feature = "server-internal")]
 pub mod fleet_agent_keys;
@@ -73,12 +75,15 @@ pub mod models;
 pub mod oidc_login_flows;
 #[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub mod oidc_sessions;
-pub mod priority_grants;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod priority_grants;
 #[cfg(feature = "server-internal")]
 pub mod reactor_assignments;
 #[cfg(feature = "server-internal")]
 pub mod reactor_checkpoints;
-pub mod reactor_owner_addresses;
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
 #[cfg(feature = "server-internal")]
@@ -137,7 +142,8 @@ pub(crate) use login_throttle::LoginThrottleDAL;
 pub(crate) use oidc_login_flows::OidcLoginFlowDAL;
 #[cfg(all(feature = "server-internal", feature = "postgres"))]
 pub(crate) use oidc_sessions::OidcSessionDAL;
-pub use priority_grants::PrioritySetter;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) use priority_grants::PrioritySetter;
 pub(crate) use priority_grants::{PriorityGrantDAL, PriorityGrantRow};
 pub use reactor_subscriptions::ReactorSubscription;
 pub(crate) use reactor_subscriptions::{ReactorFiring, ReactorSubscriptionsDAL};
@@ -230,7 +236,11 @@ impl DAL {
     /// Amendment 3). It is a routing hint only: only the advisory lock
     /// decides ownership. It works on both backends, so tests can check the
     /// takeover race without PostgreSQL.
-    pub fn reactor_owner_addresses(&self) -> reactor_owner_addresses::ReactorOwnerAddressesDAL<'_> {
+    #[cfg(any(feature = "postgres", feature = "server-internal"))]
+    #[cfg_attr(feature = "server-internal", visibility::make(pub))]
+    pub(crate) fn reactor_owner_addresses(
+        &self,
+    ) -> reactor_owner_addresses::ReactorOwnerAddressesDAL<'_> {
         reactor_owner_addresses::ReactorOwnerAddressesDAL::new(self)
     }
 
@@ -261,13 +271,15 @@ impl DAL {
 
     /// Returns a delivery outbox DAL: the durable push channel between
     /// services. Each row names one recipient, and the DAL tracks its ack.
-    pub fn delivery_outbox(&self) -> DeliveryOutboxDAL<'_> {
+    #[cfg_attr(feature = "server-internal", visibility::make(pub))]
+    pub(crate) fn delivery_outbox(&self) -> DeliveryOutboxDAL<'_> {
         DeliveryOutboxDAL::new(self)
     }
 
     /// Returns the audit-event DAL (CLOACINA-T-1024): who did what, when, in
     /// which tenant. Use it on the admin database.
-    pub fn audit_events(&self) -> AuditEventDAL<'_> {
+    #[cfg_attr(feature = "server-internal", visibility::make(pub))]
+    pub(crate) fn audit_events(&self) -> AuditEventDAL<'_> {
         AuditEventDAL::new(self)
     }
 
@@ -294,7 +306,8 @@ impl DAL {
 
     /// Returns the DAL of who set the priority of a package or a schedule
     /// (CLOACINA-T-1123).
-    pub fn priority_grants(&self) -> PriorityGrantDAL<'_> {
+    #[cfg_attr(feature = "server-internal", visibility::make(pub))]
+    pub(crate) fn priority_grants(&self) -> PriorityGrantDAL<'_> {
         PriorityGrantDAL::new(self)
     }
 

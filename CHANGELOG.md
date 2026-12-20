@@ -26,8 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `delivery::{sweeper, DeliverySweeper, SweeperConfig, CompositeDeliverySink,
   run_pg_listener}`, `delivery::envelope::push_from_row`, `run_alerts`, the
   row structs of five of those tables in `dal::unified::models`, and
-  `database::schema::postgres`. The `server-internal` feature builds them for
-  `cloacina-server` and `cloacina-agent`. The feature is not part of the
+  `database::schema::postgres`. Also: `dal::unified::{delivery_outbox,
+  audit_events, priority_grants, reactor_owner_addresses}`, their `DAL`
+  accessors and `dal::unified::PrioritySetter`; `models::delivery_outbox`;
+  `models::backfill::BackfillStatus`; `security::{api_keys, audit,
+  fleet_secret, workflow_secret}` and their re-exports; the refusal and
+  undeclared-binding items of `security` (`SecretRefusal`,
+  `SecretRefusalRecorder`, `record_secret_refusal`,
+  `register_secret_refusal_recorder`, `secret_bindings`, `UndeclaredBinding`,
+  `undeclared_binding`, `undeclared_run_binding`); and the `fleet`
+  re-exports `version`, `TaskPlacement`, `parse_cpu_millis`,
+  `parse_memory_bytes`, `DEFAULT_AGENT_RESERVED_MEMORY` and
+  `DEFAULT_AGENT_RESERVED_MEMORY_BYTES` (use `cloacina-api-types`). The
+  `server-internal` feature builds them for `cloacina-server`,
+  `cloacina-agent` and `cloacina-compiler`. The feature is not part of the
   public API, and semver does not cover it.
 - **Reactor and accumulator code moved out of `cloacina::computation_graph`**
   (CLOACINA-T-1571). Embedded Rust code that names an old path does not

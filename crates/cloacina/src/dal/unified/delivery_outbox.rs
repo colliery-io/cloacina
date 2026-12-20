@@ -45,6 +45,7 @@ use diesel::prelude::*;
 
 const STATE_PENDING: &str = "pending";
 const STATE_DELIVERED: &str = "delivered";
+#[cfg(feature = "server-internal")]
 const STATE_ACKED: &str = "acked";
 
 /// Data access layer for delivery-outbox operations with runtime backend selection.
@@ -113,6 +114,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, STATE_PENDING, STATE_DELIVERED, affected)
     }
 
+    #[cfg(feature = "server-internal")]
     /// `pending|delivered → acked`: recipient confirmed receipt.
     ///
     /// Accepts BOTH `pending` and `delivered` as source states, because the
@@ -140,6 +142,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, "pending|delivered", STATE_ACKED, affected)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Move every open row of `kind` and `tenant_id` from `from_recipient`
     /// to `to_recipient`, back to `pending` (CLOACINA-T-1320). The events of
     /// one reactor have a kind of their own. Thus this function moves them,
@@ -181,6 +184,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(moved)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Address one open row to `to_recipient`, back to `pending`
     /// (CLOACINA-T-1320): an event that reached an agent that is not the
     /// owner of its reactor. Returns whether the row moved.
@@ -207,6 +211,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(moved == 1)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Close every open row of `kind` for `recipient` (CLOACINA-T-1317):
     /// `pending|delivered → acked`. The dead-agent sweep uses it to close the
     /// reactor starts of a dead agent. It does this before it moves the other
@@ -236,6 +241,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(closed)
     }
 
+    #[cfg(feature = "server-internal")]
     /// `pending|delivered → acked` for an ack that a client sent
     /// (CLOACINA-T-1052). The recipient of the row must be `recipient`, in
     /// `tenant_id` (`None` matches a row with no tenant). The filter is in the
@@ -280,6 +286,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(affected == 1)
     }
 
+    #[cfg(feature = "server-internal")]
     /// `delivered → pending`: redelivery path (sweeper reclaim / reconnect resync).
     pub async fn reset_to_pending(&self, id: i64) -> Result<(), ValidationError> {
         let affected = crate::interact_on_backend!(self.dal, |conn| {
@@ -295,6 +302,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         transition_result(id, STATE_DELIVERED, STATE_PENDING, affected)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Reset every `delivered` row for `(recipient, tenant_id)` back to
     /// `pending`. The WebSocket reconnect (CLOACINA-T-0627) calls it. The relay then
     /// pushes the stuck `delivered` rows again through its normal sink path.
@@ -326,6 +334,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Reassign every row that is not `acked` from `from_recipient` to
     /// `to_recipient`. The rows go back to `pending`, with no `delivered_at`.
     /// The relay then pushes them to the new recipient (CLOACINA-T-0634
@@ -367,6 +376,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
 
     // ── queries ────────────────────────────────────────────────────
 
+    #[cfg(feature = "server-internal")]
     /// One row by id, in any state. `None` when no row has the id.
     pub async fn get(&self, id: i64) -> Result<Option<DeliveryOutbox>, ValidationError> {
         let row: Option<UnifiedDeliveryOutbox> = crate::interact_on_backend!(self.dal, |conn| {
@@ -378,6 +388,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(row.map(to_domain))
     }
 
+    #[cfg(feature = "server-internal")]
     /// The open (not acked) rows for `recipient`, in id order, so that a replay
     /// is deterministic (relay drain, reconnect resync).
     pub async fn list_open_for_recipient(
@@ -418,6 +429,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
+    #[cfg(feature = "server-internal")]
     /// The stuck rows, oldest first: the scan of the safety-net sweeper
     /// (CLOACINA-T-0628). A `pending` row counts as stuck when its enqueue is before `cutoff`.
     /// A `delivered` row counts as stuck when its last delivery is before `cutoff`
@@ -454,6 +466,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
+    #[cfg(feature = "server-internal")]
     /// Renew the lease of the `delivered` rows in `ids` for `recipient`. The
     /// function stamps `delivered_at = now`, so [`list_stuck`](Self::list_stuck)
     /// leaves them alone for one more threshold (CLOACINA-T-1011, CLOACINA-A-0016).
@@ -489,6 +502,7 @@ impl<'a> DeliveryOutboxDAL<'a> {
         .map_err(ValidationError::from)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Deletes up to `limit` `acked` rows whose ack is older than `cutoff`
     /// (CLOACINA-T-1023). An acked row is terminal: nothing reads it again, so
     /// it only has to outlive the ack long enough to help debugging.

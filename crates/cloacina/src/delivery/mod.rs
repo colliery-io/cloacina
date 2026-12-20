@@ -17,7 +17,7 @@
 //! The delivery relay of the substrate for messages between services
 //! (spec CLOACINA-D-0012, ADR CLOACINA-A-0006, task CLOACINA-T-0626).
 //!
-//! The relay changes the durable [`crate::dal::unified::delivery_outbox`] into a
+//! The relay changes the durable `dal::unified::delivery_outbox` into a
 //! push that events start. When a wake comes, the relay reads the `pending`
 //! rows and gives each row to a [`DeliverySink`]. Then it marks the delivered
 //! rows. Two wake sources feed the relay:

@@ -180,8 +180,8 @@
 //!
 //! Service support, used by `cloacina-server` and `cloacina-agent`:
 //!
-//! - [`fleet`]: the plugin interface version and the release rules of the
-//!   fleet. The poll and reactor packets build only with `server-internal`.
+//! - [`fleet`]: the plugin interface version. The poll and reactor packets
+//!   and the release rules build only with `server-internal`.
 //!   The other wire types are in the `cloacina-fleet-protocol` crate.
 //! - [`delivery`]: the relay that pushes rows of the delivery outbox.
 //! - `run_alerts` (feature `server-internal`): run-finished notices for the
@@ -201,14 +201,20 @@
 //! The `test-support` feature is only for the tests of the Cloacina crates.
 //! It is not part of the public API, and semver does not cover it.
 //!
-//! The `server-internal` feature is only for two binaries of Cloacina:
-//! `cloacina-server` and `cloacina-agent`. It builds the code that only they
-//! use:
+//! The `server-internal` feature is only for three binaries of Cloacina:
+//! `cloacina-server`, `cloacina-agent` and `cloacina-compiler`. It builds the
+//! code that only they use:
 //!
 //! - the DAL of the service tables;
-//! - the poll and reactor packets of the fleet;
+//! - the poll and reactor packets of the fleet, and the release rules and
+//!   resource parsers of the agent;
 //! - the sweeper and the `LISTEN` loop of the delivery outbox;
+//! - the fleet secret transport, the workflow secret files and the API key
+//!   hashes;
 //! - the run alerts.
+//!
+//! It also makes public the parts of the outbox, audit, priority and
+//! owner-address DAL that the core uses too.
 //!
 //! It is not part of the public API, and semver does not cover it. The
 //! `test-support` feature turns it on.

@@ -20,13 +20,15 @@
 //! SQL types that work with both PostgreSQL and SQLite backends.
 
 use crate::database::schema::unified::audit_events;
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
+use crate::database::schema::unified::reactor_owner_addresses;
 use crate::database::schema::unified::{
     accumulator_boundaries, accumulator_checkpoints, contexts, delivery_outbox, execution_events,
-    key_trust_acls, package_artifacts, package_providers, package_signatures,
-    reactor_owner_addresses, reactor_state, recovery_events, schedule_executions, schedules,
-    secrets, signing_keys, state_accumulator_buffers, task_attempt_errors, task_attempt_outputs,
-    task_execution_metadata, task_executions, tenant_data_keys, trusted_keys,
-    workflow_execution_package_pins, workflow_executions, workflow_packages, workflow_registry,
+    key_trust_acls, package_artifacts, package_providers, package_signatures, reactor_state,
+    recovery_events, schedule_executions, schedules, secrets, signing_keys,
+    state_accumulator_buffers, task_attempt_errors, task_attempt_outputs, task_execution_metadata,
+    task_executions, tenant_data_keys, trusted_keys, workflow_execution_package_pins,
+    workflow_executions, workflow_packages, workflow_registry,
 };
 #[cfg(feature = "server-internal")]
 use crate::database::schema::unified::{
@@ -377,7 +379,7 @@ pub(crate) struct UnifiedDeliveryOutbox {
 
 #[derive(Debug, Insertable)]
 #[diesel(table_name = delivery_outbox)]
-pub struct NewUnifiedDeliveryOutbox {
+pub(crate) struct NewUnifiedDeliveryOutbox {
     pub recipient: String,
     pub kind: String,
     pub tenant_id: Option<String>,
@@ -558,6 +560,7 @@ pub struct NewUnifiedAgentPool {
 
 // =====================================================================// Unified Audit Event Models (CLOACINA-T-1024)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// One audit row: who did what, when, in which tenant. `detail` is a JSON
 /// object as text.
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -578,7 +581,7 @@ pub(crate) struct UnifiedAuditEvent {
 
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = audit_events)]
-pub struct NewUnifiedAuditEvent {
+pub(crate) struct NewUnifiedAuditEvent {
     pub created_at: UniversalTimestamp,
     pub tenant_id: Option<String>,
     pub actor_key_id: String,
@@ -1328,6 +1331,7 @@ pub struct NewUnifiedStateAccumulatorBuffer {
 
 // =====================================================================// Reactor Owner Address Models (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Where to reach the replica that owns a reactor. It is ONLY A ROUTING HINT.
 /// The advisory lock in `reactor::lock_key` alone decides
 /// ownership. A stale row here can cost a wasted redirect, never a wrong
@@ -1341,9 +1345,10 @@ pub struct UnifiedReactorOwnerAddress {
     pub claimed_at: UniversalTimestamp,
 }
 
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = reactor_owner_addresses)]
-pub struct NewUnifiedReactorOwnerAddress {
+pub(crate) struct NewUnifiedReactorOwnerAddress {
     pub tenant_id: Option<String>,
     pub reactor_name: String,
     pub address: String,
