@@ -616,6 +616,14 @@ a.app-quietlink:hover { text-decoration: underline; }
 .app-pane__row--current .app-pane__name { color: var(--fg-bright); }
 .app-pane__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .app-pane__name { font-size: var(--fs-sm); font-weight: 500; }
+/* Fixed line heights: the rows keep their height when the web fonts (IBM
+   Plex, `font-display: swap`) replace the fallback font after the first
+   paint. With `line-height: normal` each row grew by 3 px then, and the
+   open row of a direct link slid out of view after the pane scrolled to it.
+   18 px and 14 px are the heights of the Plex lines. */
+.app-pane__name,
+.app-pane__all { line-height: 18px; }
+.app-pane .app-meta { line-height: 14px; }
 .app-pane__time { flex: none; }
 
 /* ---------- Small screens ---------- */

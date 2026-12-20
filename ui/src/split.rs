@@ -369,40 +369,27 @@ fn ListPane(
         store_collapsed(next);
     };
 
-    // Show the open row: on a direct link it can be far down. Until the
-    // operator moves in the list (a wheel, a pointer, a key), the pane keeps
-    // the open row in view while the list changes or ends its layout. After
-    // that the list stays where the operator left it, so a click in the pane
-    // keeps its scroll position.
-    let touched = StoredValue::new(false);
+    // Show the open row once: on a direct link it can be far down. The pane
+    // scrolls when it first draws the row of a newly open item; after that
+    // the list stays where the operator leaves it.
     let placed = StoredValue::new(None::<String>);
-    // It runs from a timer too, so it reads nothing once the pane is gone.
-    let place = move || {
-        if touched.try_get_value() != Some(false) {
-            return;
-        }
-        let Some(list) = list.try_get_untracked().flatten() else {
-            return;
-        };
-        if let Ok(Some(row)) = list.query_selector(".app-pane__row--current") {
-            reveal(&list, &row, true);
-        }
-    };
     Effect::new(move |_| {
         let open = item.get();
         rows.track();
-        if collapsed.get() || open.is_none() {
+        if collapsed.get() || open.is_none() || placed.with_value(|p| *p == open) {
             return;
         }
-        // After the list has drawn the rows.
-        request_animation_frame(place);
-        // A newly open item: again once the layout of the page has ended.
-        if placed.with_value(|p| *p != open) {
-            placed.set_value(open);
-            for ms in [300, 1000, 2500] {
-                set_timeout(place, std::time::Duration::from_millis(ms));
+        // After the list has drawn the rows. It reads nothing once the pane
+        // is gone.
+        request_animation_frame(move || {
+            let Some(list) = list.try_get_untracked().flatten() else {
+                return;
+            };
+            if let Ok(Some(row)) = list.query_selector(".app-pane__row--current") {
+                reveal(&list, &row, true);
+                placed.try_set_value(open);
             }
-        }
+        });
     });
 
     // A move from the pane: the breadcrumb shows the list as the parent.
@@ -427,7 +414,6 @@ fn ListPane(
             return;
         };
         ev.prevent_default();
-        touched.set_value(true);
         let Some(to) = sibling_row(&from, up) else {
             return;
         };
@@ -487,8 +473,6 @@ fn ListPane(
                             class="app-pane__list"
                             node_ref=list
                             on:keydown=on_keydown
-                            on:wheel=move |_| touched.set_value(true)
-                            on:pointerdown=move |_| touched.set_value(true)
                         >
                             <For
                                 each=move || rows.get()
