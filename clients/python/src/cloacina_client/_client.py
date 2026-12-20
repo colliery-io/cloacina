@@ -129,6 +129,7 @@ from ._generated.api.workflows import (
     delete_workflow,
     get_workflow,
     get_workflow_source,
+    get_workflow_version,
     list_packages_needing_new_build,
     list_workflow_versions,
     list_workflows,
@@ -628,6 +629,19 @@ class Client(_Base):
         return _unwrap(
             list_workflow_versions.sync_detailed(
                 self.tenant_segment(tenant), name, client=self._gen
+            )
+        )
+
+    def get_workflow_version(
+        self, name: str, version: str, tenant: str | None = None
+    ):
+        """The workflow detail of one version of a package, in service or not.
+
+        Raises a 404 ``CloacinaApiError`` for an unknown version.
+        """
+        return _unwrap(
+            get_workflow_version.sync_detailed(
+                self.tenant_segment(tenant), name, version, client=self._gen
             )
         )
 

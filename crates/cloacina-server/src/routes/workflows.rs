@@ -674,6 +674,66 @@ async fn workflow_doc_of(
     }
 }
 
+/// The workflow detail of one inspected package row. `with_priority` adds the
+/// priority of the loaded workflow. That priority is of the version in
+/// service, so the detail of another version has none.
+async fn workflow_detail_of(
+    state: &AppState,
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    tenant_id: String,
+    ins: cloacina::registry::workflow_registry::InspectedPackage,
+    with_priority: bool,
+) -> WorkflowDetail {
+    let id = ins.metadata.id;
+    let (plugin_interface_version, needs_new_build) = interface_fields_of(registry, id).await;
+    let (priority, priority_notice) = if with_priority {
+        package_priority(
+            state,
+            &tenant_id,
+            &ins.metadata.package_name,
+            &ins.metadata.workflow_name,
+        )
+        .await
+    } else {
+        (None, None)
+    };
+    WorkflowDetail {
+        plugin_interface_version,
+        needs_new_build,
+        priority,
+        priority_notice,
+        not_loaded_reason: not_loaded_reason(state, registry, id, &ins.build_status).await,
+        uploaded_by: audit_record::package_uploader(state, &tenant_id, id.to_string()).await,
+        tenant_id,
+        id: id.to_string(),
+        package_name: ins.metadata.package_name,
+        workflow_name: ins.metadata.workflow_name,
+        version: ins.metadata.version,
+        description: ins.metadata.description,
+        workflow_doc: workflow_doc_of(registry, id).await,
+        tasks: ins.metadata.tasks,
+        task_graph: ins
+            .metadata
+            .task_graph
+            .into_iter()
+            .map(|n| WorkflowTaskNode {
+                id: n.id,
+                dependencies: n.dependencies,
+                description: n.description,
+                doc_what: n.doc_what,
+                doc_why: n.doc_why,
+            })
+            .collect(),
+        created_at: ins.metadata.created_at.to_rfc3339(),
+        build_status: ins.build_status,
+        build_error: ins.build_error,
+        describe_error: ins.describe_error,
+        source: ins.source,
+        paused: ins.metadata.paused,
+        declared_params: ins.metadata.declared_params,
+    }
+}
+
 /// GET /tenants/:tenant_id/workflows/:name: the details of a workflow.
 #[utoipa::path(
     get,
@@ -721,58 +781,8 @@ pub async fn get_workflow(
     if let Ok(pkg_id) = uuid::Uuid::parse_str(&name) {
         match registry.inspect_package_by_id(pkg_id).await {
             Ok(Some(ins)) => {
-                let not_loaded_reason =
-                    not_loaded_reason(&state, &registry, ins.metadata.id, &ins.build_status).await;
-                let (plugin_interface_version, needs_new_build) =
-                    interface_fields_of(&registry, ins.metadata.id).await;
-                let (priority, priority_notice) = package_priority(
-                    &state,
-                    &tenant_id,
-                    &ins.metadata.package_name,
-                    &ins.metadata.workflow_name,
-                )
-                .await;
-                return Json(WorkflowDetail {
-                    plugin_interface_version,
-                    needs_new_build,
-                    priority,
-                    priority_notice,
-                    not_loaded_reason,
-                    uploaded_by: audit_record::package_uploader(
-                        &state,
-                        &tenant_id,
-                        ins.metadata.id.to_string(),
-                    )
-                    .await,
-                    tenant_id,
-                    id: ins.metadata.id.to_string(),
-                    package_name: ins.metadata.package_name,
-                    workflow_name: ins.metadata.workflow_name,
-                    version: ins.metadata.version,
-                    description: ins.metadata.description,
-                    workflow_doc: workflow_doc_of(&registry, ins.metadata.id).await,
-                    tasks: ins.metadata.tasks,
-                    task_graph: ins
-                        .metadata
-                        .task_graph
-                        .into_iter()
-                        .map(|n| WorkflowTaskNode {
-                            id: n.id,
-                            dependencies: n.dependencies,
-                            description: n.description,
-                            doc_what: n.doc_what,
-                            doc_why: n.doc_why,
-                        })
-                        .collect(),
-                    created_at: ins.metadata.created_at.to_rfc3339(),
-                    build_status: ins.build_status,
-                    build_error: ins.build_error,
-                    describe_error: ins.describe_error,
-                    source: ins.source,
-                    paused: ins.metadata.paused,
-                    declared_params: ins.metadata.declared_params.clone(),
-                })
-                .into_response();
+                return Json(workflow_detail_of(&state, &registry, tenant_id, ins, true).await)
+                    .into_response();
             }
             Ok(None) => {
                 return ApiError::not_found(
@@ -796,64 +806,10 @@ pub async fn get_workflow(
                     // UUID-lookup path uses so the response reflects
                     // real build state (pending/building/failed in
                     // addition to success).
-                    let (plugin_interface_version, needs_new_build) =
-                        interface_fields_of(&registry, w.id).await;
                     match registry.inspect_package_by_id(w.id).await {
                         Ok(Some(ins)) => {
-                            let (priority, priority_notice) = package_priority(
-                                &state,
-                                &tenant_id,
-                                &ins.metadata.package_name,
-                                &ins.metadata.workflow_name,
-                            )
-                            .await;
-                            Json(WorkflowDetail {
-                                plugin_interface_version,
-                                needs_new_build,
-                                priority,
-                                priority_notice,
-                                not_loaded_reason: not_loaded_reason(
-                                    &state,
-                                    &registry,
-                                    ins.metadata.id,
-                                    &ins.build_status,
-                                )
-                                .await,
-                                uploaded_by: audit_record::package_uploader(
-                                    &state,
-                                    &tenant_id,
-                                    ins.metadata.id.to_string(),
-                                )
-                                .await,
-                                tenant_id,
-                                id: ins.metadata.id.to_string(),
-                                package_name: ins.metadata.package_name,
-                                workflow_name: ins.metadata.workflow_name,
-                                version: ins.metadata.version,
-                                description: ins.metadata.description,
-                                workflow_doc: workflow_doc_of(&registry, ins.metadata.id).await,
-                                tasks: ins.metadata.tasks,
-                                task_graph: ins
-                                    .metadata
-                                    .task_graph
-                                    .into_iter()
-                                    .map(|n| WorkflowTaskNode {
-                                        id: n.id,
-                                        dependencies: n.dependencies,
-                                        description: n.description,
-                                        doc_what: n.doc_what,
-                                        doc_why: n.doc_why,
-                                    })
-                                    .collect(),
-                                created_at: ins.metadata.created_at.to_rfc3339(),
-                                build_status: ins.build_status,
-                                build_error: ins.build_error,
-                                describe_error: ins.describe_error,
-                                source: ins.source,
-                                paused: ins.metadata.paused,
-                                declared_params: ins.metadata.declared_params.clone(),
-                            })
-                            .into_response()
+                            Json(workflow_detail_of(&state, &registry, tenant_id, ins, true).await)
+                                .into_response()
                         }
                         Ok(None) => ApiError::not_found(
                             "workflow_not_found",
@@ -1319,6 +1275,67 @@ pub async fn list_workflow_versions(
             );
             ApiError::internal_logged("list workflow versions failed", &e).into_response()
         }
+    }
+}
+
+/// GET /tenants/:tenant_id/workflows/:name/versions/:version: the workflow
+/// detail of one version of a package, in service or not (CLOACINA-T-1576).
+///
+/// An execution runs on the version it started with. A client reads the tasks
+/// and the docs of that version here, also after a newer version replaced it.
+#[utoipa::path(
+    get,
+    path = "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}",
+    summary = "Read a version of a package",
+    description = "The workflow detail of one stored version: its tasks, their dependencies and docs, and its build status. The version can be active, a candidate, failed or superseded. The detail has no `priority`.",
+    tag = "workflows",
+    params(
+        ("tenant_id" = String, Path, description = "Tenant identifier"),
+        ("name" = String, Path, description = "Package name"),
+        ("version" = String, Path, description = "Package version"),
+    ),
+    responses(
+        (status = 200, description = "Workflow detail of the version", body = WorkflowDetail),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "No such version of the package, for example a deleted one. Codes: `workflow_version_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
+pub async fn get_workflow_version(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthenticatedKey>,
+    Path((tenant_id, name, version)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let tenant_db: cloacina::database::Database = match state
+        .tenant_databases
+        .resolve(&tenant_id, &state.database)
+        .await
+    {
+        Ok(db) => db,
+        Err(e) => {
+            return ApiError::internal_logged("tenant database error", &e).into_response();
+        }
+    };
+    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
+        Ok(r) => r,
+        Err(e) => {
+            return ApiError::internal_logged("get workflow version failed", &e).into_response();
+        }
+    };
+
+    match registry.inspect_package_version(&name, &version).await {
+        Ok(Some(ins)) => {
+            Json(workflow_detail_of(&state, &registry, tenant_id, ins, false).await).into_response()
+        }
+        Ok(None) => ApiError::not_found(
+            "workflow_version_not_found",
+            format!("package {name} has no version {version}"),
+        )
+        .into_response(),
+        Err(e) => ApiError::internal_logged("get workflow version failed", &e).into_response(),
     }
 }
 

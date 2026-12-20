@@ -416,6 +416,13 @@ def test_workflow_version_activate_missing_404(client: Client) -> None:
     assert exc.value.code == "workflow_version_not_found"
 
 
+def test_workflow_version_detail_missing_404(client: Client) -> None:
+    with pytest.raises(CloacinaApiError) as exc:
+        client.get_workflow_version("does-not-exist", "0.0.0")
+    assert exc.value.status == 404
+    assert exc.value.code == "workflow_version_not_found"
+
+
 # ---- triggers ----
 
 
