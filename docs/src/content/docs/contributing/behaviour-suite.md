@@ -42,7 +42,19 @@ angreal test bdd standing --down           # remove the cluster and everything i
 
 For each option, run `angreal test bdd standing --help`.
 
-The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach to it. The task installs the server with the fleet executor and two replicas. Then it makes the tenants, publishes the packages, and runs `features/standing/standing_workload.feature`. Each step makes only what is missing. So you can run the task again on a deployment that is up.
+The first call makes the cluster `cloacina-k8s-bdd-standing`. Later calls attach to it.
+
+**The host folder.** The task keeps the state of the deployment on the host in `~/.local/state/cloacina/cloacina-k8s-bdd-standing` (`$XDG_STATE_HOME/cloacina/...` when the environment has `XDG_STATE_HOME`). The folder holds the two kubeconfigs of the cluster, the settings of the checker and of the disturbance schedule, and the Helm values. The OS does not clean this folder.
+
+The first call of the task with this version copies the files of the old folder, `$TMPDIR/cloacina-k8s-bdd-standing`, when the new folder is empty. It does not delete the old files. `--down` deletes the two folders.
+
+**The task does not make the k3s container again.** A new container changes the name of the node and strands the volume of Postgres. Before the bring-up, the task finds the k3s container of the compose project with `docker ps`:
+
+- The container runs: the task copies each kubeconfig that the host folder does not have from the container's volume `/output` (`kubeconfig.host.yaml` and `kubeconfig.docker.yaml`). Then it uses the cluster. If the cluster's API does not answer, the task stops. It does not run `docker compose up`.
+- The container does not run: the task stops, and tells you to start it with `docker start`.
+- There is no container: the task brings the cluster up with `docker compose up`.
+
+The task installs the server with the fleet executor and two replicas. Then it makes the tenants, publishes the packages, and runs `features/standing/standing_workload.feature`. Each step makes only what is missing. So you can run the task again on a deployment that is up.
 
 **Each run deploys the code of the checkout.** The task builds the three images from the checkout and tags them with the commit. It adds `-dirty` when the tree has changes that you did not commit. It reads the digest of each image from the registry and deploys each image by its digest.
 
@@ -332,6 +344,10 @@ angreal test bdd standing --check
 ```
 
 This command forwards the deployment to localhost, and runs the checker until you stop it. The report is at `http://127.0.0.1:8377/`, and the JSON report is at `http://127.0.0.1:8377/report.json`. The report names the commit and the image digests of the last bring-up (`deployed.json`). The checker keeps the newest 200 snapshots in `bdd-standing-report/snapshots` and deletes older ones (`--keep-snapshots`). No rule reads an old snapshot.
+
+On each pass the checker also asks the cluster's API if it answers (`kubectl get --raw /healthz` with the kubeconfig of the host folder). A missing kubeconfig is no answer. When the API does not answer for one pass window (`--interval`) or more, the cluster is unreachable. Then the report shows red, its field `errors` names the error, and its field `cluster` gives the state, the time and the error.
+
+The page shows the error at the top. Each pass writes a line `ERROR: the cluster is unreachable ...` to the checker's output. The rules that read the cluster cannot judge in this time.
 
 Each rule keeps its last 20 changes of state. Each change keeps the details of its verdict: at most 50 lines. For a run-once rule, a line names the task, its start count and its pods. You can read a break after the checker deletes its snapshots.
 

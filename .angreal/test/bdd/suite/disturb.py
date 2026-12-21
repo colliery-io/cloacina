@@ -94,13 +94,12 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import promises, workload
+from . import hoststate, promises, workload
 from .engine import format_time, merge_lines
 from .sources import read_disturbances
 
@@ -129,8 +128,9 @@ PROVIDER_SERVICES = tuple(workload.PROVIDER_SERVICES)
 
 
 def hostdir():
-    """The suite's own folder on the host, as `standing.py` makes it."""
-    return os.path.join(tempfile.gettempdir(), PROJECT)
+    """The suite's own folder on the host, as `standing.py` makes it
+    (`hoststate.state_dir`)."""
+    return str(hoststate.state_dir(PROJECT))
 
 
 def suite_kubeconfig():
