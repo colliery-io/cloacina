@@ -75,10 +75,11 @@ pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, Serv
 pub use error::ErrorBody;
 pub use executions::{
     CancelExecutionResponse, ExecuteRequest, ExecuteResponse, ExecutionContextResponse,
-    ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionPackage, ExecutionSummary,
-    ExecutionTasksResponse, ExecutionTrigger, ListExecutionsQuery, StoredContext,
-    TaskAttemptErrorDetail, TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail,
-    TaskOutputQuery, TaskOutputResponse, TaskWaitReason,
+    ExecutionDetail, ExecutionEvent, ExecutionEventsResponse, ExecutionFailedTask,
+    ExecutionPackage, ExecutionSummary, ExecutionTasksResponse, ExecutionTrigger,
+    ExecutionWaitingTask, ListExecutionsQuery, StoredContext, TaskAttemptErrorDetail,
+    TaskAttemptOutputDetail, TaskContextDetail, TaskExecutionDetail, TaskOutputQuery,
+    TaskOutputResponse, TaskWaitReason,
 };
 pub use fleet::{
     AGENT_POOL_CAPABILITY_PREFIX, AgentEgressPort, AgentEgressPortInfo, AgentEgressRule,

@@ -151,7 +151,7 @@ pub async fn get_or_init_fixture() -> Arc<Mutex<TestFixture>> {
 /// #[tokio::test]
 /// async fn test_something() {
 ///     for (backend, fixture) in get_all_fixtures().await {
-///         let mut guard = fixture.lock().unwrap();
+///         let mut guard = fixture.lock().unwrap_or_else(|e| e.into_inner());
 ///         guard.reset_database().await;
 ///         guard.initialize().await;
 ///         // ... test logic runs on each backend

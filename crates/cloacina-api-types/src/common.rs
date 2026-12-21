@@ -64,4 +64,13 @@ impl<T> TenantListResponse<T> {
             total,
         }
     }
+
+    /// Build the envelope with `total`, the count of all rows of the filter.
+    pub fn with_total(tenant_id: impl Into<String>, items: Vec<T>, total: usize) -> Self {
+        Self {
+            tenant_id: tenant_id.into(),
+            items,
+            total,
+        }
+    }
 }

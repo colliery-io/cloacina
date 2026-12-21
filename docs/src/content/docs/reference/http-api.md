@@ -393,6 +393,14 @@ package has the name, the `404 workflow_not_found` error names the packages
 that hold a workflow of that name. When no workflow has the name either, the
 error says so. The search reads only the tenant of the request.
 
+- **Read a version**: `GET /v1/tenants/{tenant_id}/workflows/{name}/versions/{version}`
+  gives the workflow detail of that version, in any state. The detail has its
+  tasks, their dependencies and docs, the workflow doc and the build status.
+  An execution runs on the version it started with, so its tasks and docs are
+  there also after a newer version replaced it. The detail has no
+  `priority`. For a missing version, or after a delete, the answer is
+  `404 workflow_version_not_found`.
+  `GET .../workflows/{package UUID}` gives an active row or a candidate only.
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
   was active becomes superseded. A candidate that waits for a build becomes
@@ -460,6 +468,36 @@ what started the execution:
 `trigger` is `null` for a manual execution and for an execution that no
 schedule started. It is also `null` after a delete of the schedule.
 
+### The executions list
+
+`GET /v1/tenants/{tenant_id}/executions` gives the executions, newest first.
+Each query parameter narrows the list:
+
+| Parameter | Keeps the executions |
+|---|---|
+| `status` | with this status, for example `Failed` |
+| `workflow` | of this workflow |
+| `id_prefix` | whose id starts with these hex digits: 1 to 32, dashes where the id has them, in either case |
+| `since` | that started at or after this RFC 3339 time |
+| `until` | that started before this RFC 3339 time |
+| `waiting` | with a task that waits, when `true` |
+
+`limit` (1 to 1000, default 100) and `offset` page the list. `total` is the
+count of every execution of the filter, not the size of the page. A bad
+`id_prefix`, `since` or `until` is `400 invalid_request`.
+
+Each row has two fields that say what needs a person:
+
+- `failed_task` is the task that failed first: `id`, `task_name` and
+  `last_error`. It is `null` when no task failed.
+- `waiting_task` is the task that has waited longest. It has `id`,
+  `task_name` and `wait_reason`, as on a task row (see
+  [Task wait reasons](#task-wait-reasons)). `waiting_tasks` is the count of
+  the tasks of the execution that wait. It is `null` when no task waits.
+
+The server reads the page, the count, and the tasks of the page: three
+queries for any page size.
+
 ### Priority
 
 The execute route, an instance and a backfill take `priority`, 0 (the highest)
@@ -486,6 +524,13 @@ The event log of the execution gets `workflow_cancelled`. If run-finished
 notices are on for cancelled executions, the alert webhook gets one. The audit
 record gets `execution.cancel`. The server does not change an execution that
 has ended. The answer is then `200`, with `cancelled: false`.
+
+### Task rows
+
+`GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks` gives one row for
+each task of an execution. The rows are in the byte order of the full task
+name (`tenant::package::workflow::task`), so `Zip` comes before `a`. The order
+is the same on Postgres and SQLite, and on each read.
 
 ### Task wait reasons
 

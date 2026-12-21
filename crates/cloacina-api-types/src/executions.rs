@@ -71,6 +71,20 @@ pub struct ListExecutionsQuery {
     pub limit: Option<i64>,
     /// The number of rows to skip before the first row. The default is 0.
     pub offset: Option<i64>,
+    /// Only executions whose id starts with these hex digits. The prefix
+    /// can have dashes where the id has them; case does not matter. 1 to 32
+    /// digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_prefix: Option<String>,
+    /// Only executions that started at or after this RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Only executions that started before this RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// `true`: only executions with a task that waits (see `waiting_task`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<bool>,
 }
 
 /// One row in the executions list.
@@ -98,6 +112,40 @@ pub struct ExecutionSummary {
     /// `null` for an execution from before priorities.
     #[serde(default)]
     pub priority: Option<crate::priority::PriorityGrant>,
+    /// The task of the execution that failed first, with its error. `null`
+    /// when no task failed, and from an older server.
+    #[serde(default)]
+    pub failed_task: Option<ExecutionFailedTask>,
+    /// The task of the execution that has waited longest, with why it waits.
+    /// `null` when no task waits, and from an older server.
+    #[serde(default)]
+    pub waiting_task: Option<ExecutionWaitingTask>,
+}
+
+/// The failed task of a row of the executions list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionFailedTask {
+    /// Task execution UUID.
+    pub id: String,
+    /// Task identifier within the workflow.
+    pub task_name: String,
+    /// The error message of the task's last failed attempt, when present.
+    pub last_error: Option<String>,
+}
+
+/// The waiting task of a row of the executions list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExecutionWaitingTask {
+    /// Task execution UUID.
+    pub id: String,
+    /// Task identifier within the workflow.
+    pub task_name: String,
+    /// Why the task waits.
+    pub wait_reason: TaskWaitReason,
+    /// How many tasks of the execution wait, this one included.
+    pub waiting_tasks: u64,
 }
 
 /// `GET /tenants/{tenant_id}/executions/{id}` response.
@@ -380,7 +428,7 @@ pub struct ExecutionTasksResponse {
     pub tenant_id: String,
     /// The UUID of the execution.
     pub execution_id: String,
-    /// One row for each task of the execution.
+    /// One row for each task, in the byte order of the full task name.
     pub tasks: Vec<TaskExecutionDetail>,
 }
 

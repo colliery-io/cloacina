@@ -130,6 +130,10 @@ mod backfill_routes;
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).
 mod execution_context;
+/// The executions list filters by id prefix, by start time and by a task
+/// that waits. It counts the filter. Each row has its failed task and the
+/// task that waits (CLOACINA-T-1575).
+mod execution_list;
 /// The execution detail names the schedule that started it (CLOACINA-T-1568).
 mod execution_trigger;
 /// The server replicas share the one-time key pool (CLOACINA-T-1172).
@@ -149,6 +153,8 @@ mod priority_routes;
 /// A run asked for on a replica that has not loaded the package yet
 /// (CLOACINA-T-1312).
 mod replica_package_load;
+/// The tasks route gives the tasks in task name order (CLOACINA-T-1579).
+mod task_order;
 /// The tasks route gives why a task waits (CLOACINA-T-1148).
 mod wait_reason;
 

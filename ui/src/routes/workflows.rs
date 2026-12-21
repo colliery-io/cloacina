@@ -45,6 +45,7 @@ pub fn Workflows() -> impl IntoView {
                 workflow: None,
                 limit: Some(200),
                 offset: Some(0),
+                ..Default::default()
             },
             None,
         )

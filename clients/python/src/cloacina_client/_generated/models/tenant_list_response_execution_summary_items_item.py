@@ -9,6 +9,8 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.execution_failed_task import ExecutionFailedTask
+    from ..models.execution_waiting_task import ExecutionWaitingTask
     from ..models.priority_grant import PriorityGrant
 
 
@@ -26,11 +28,13 @@ class TenantListResponseExecutionSummaryItemsItem:
             `Completed`, `Failed` or `Cancelled`.
         workflow_name (str): The name of the workflow that the execution runs.
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the execution runs.
+        failed_task (ExecutionFailedTask | None | Unset):
         priority (None | PriorityGrant | Unset):
         trigger_origin (None | str | Unset): What started the execution. `"manual"`: an operator started it with
             the REST execute endpoint, or fired a trigger by hand. `null`: a cron
             schedule, a trigger or a reactor started it. The UI marks a manual
             execution with a "manual" pill.
+        waiting_task (ExecutionWaitingTask | None | Unset):
     """
 
     id: str
@@ -38,11 +42,15 @@ class TenantListResponseExecutionSummaryItemsItem:
     status: str
     workflow_name: str
     completed_at: None | str | Unset = UNSET
+    failed_task: ExecutionFailedTask | None | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
     trigger_origin: None | str | Unset = UNSET
+    waiting_task: ExecutionWaitingTask | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.execution_failed_task import ExecutionFailedTask
+        from ..models.execution_waiting_task import ExecutionWaitingTask
         from ..models.priority_grant import PriorityGrant
 
         id = self.id
@@ -59,6 +67,14 @@ class TenantListResponseExecutionSummaryItemsItem:
         else:
             completed_at = self.completed_at
 
+        failed_task: dict[str, Any] | None | Unset
+        if isinstance(self.failed_task, Unset):
+            failed_task = UNSET
+        elif isinstance(self.failed_task, ExecutionFailedTask):
+            failed_task = self.failed_task.to_dict()
+        else:
+            failed_task = self.failed_task
+
         priority: dict[str, Any] | None | Unset
         if isinstance(self.priority, Unset):
             priority = UNSET
@@ -73,6 +89,14 @@ class TenantListResponseExecutionSummaryItemsItem:
         else:
             trigger_origin = self.trigger_origin
 
+        waiting_task: dict[str, Any] | None | Unset
+        if isinstance(self.waiting_task, Unset):
+            waiting_task = UNSET
+        elif isinstance(self.waiting_task, ExecutionWaitingTask):
+            waiting_task = self.waiting_task.to_dict()
+        else:
+            waiting_task = self.waiting_task
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -85,15 +109,21 @@ class TenantListResponseExecutionSummaryItemsItem:
         )
         if completed_at is not UNSET:
             field_dict["completed_at"] = completed_at
+        if failed_task is not UNSET:
+            field_dict["failed_task"] = failed_task
         if priority is not UNSET:
             field_dict["priority"] = priority
         if trigger_origin is not UNSET:
             field_dict["trigger_origin"] = trigger_origin
+        if waiting_task is not UNSET:
+            field_dict["waiting_task"] = waiting_task
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.execution_failed_task import ExecutionFailedTask
+        from ..models.execution_waiting_task import ExecutionWaitingTask
         from ..models.priority_grant import PriorityGrant
 
         d = dict(src_dict)
@@ -113,6 +143,23 @@ class TenantListResponseExecutionSummaryItemsItem:
             return cast(None | str | Unset, data)
 
         completed_at = _parse_completed_at(d.pop("completed_at", UNSET))
+
+        def _parse_failed_task(data: object) -> ExecutionFailedTask | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                failed_task_type_0 = ExecutionFailedTask.from_dict(data)
+
+                return failed_task_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(ExecutionFailedTask | None | Unset, data)
+
+        failed_task = _parse_failed_task(d.pop("failed_task", UNSET))
 
         def _parse_priority(data: object) -> None | PriorityGrant | Unset:
             if data is None:
@@ -140,14 +187,33 @@ class TenantListResponseExecutionSummaryItemsItem:
 
         trigger_origin = _parse_trigger_origin(d.pop("trigger_origin", UNSET))
 
+        def _parse_waiting_task(data: object) -> ExecutionWaitingTask | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                waiting_task_type_0 = ExecutionWaitingTask.from_dict(data)
+
+                return waiting_task_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(ExecutionWaitingTask | None | Unset, data)
+
+        waiting_task = _parse_waiting_task(d.pop("waiting_task", UNSET))
+
         tenant_list_response_execution_summary_items_item = cls(
             id=id,
             started_at=started_at,
             status=status,
             workflow_name=workflow_name,
             completed_at=completed_at,
+            failed_task=failed_task,
             priority=priority,
             trigger_origin=trigger_origin,
+            waiting_task=waiting_task,
         )
 
         tenant_list_response_execution_summary_items_item.additional_properties = d

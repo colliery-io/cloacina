@@ -27,8 +27,9 @@ accumulator opens a panel with its doc.
 
 The execution page opens the same panel for a task: click the task in the
 task graph, or its name in the task table. The panel shows the docs of the
-package version in service. If the execution ran another version, the panel
-says that the docs of that version are not available.
+package version that the execution ran, also after a newer version replaced
+it. If the execution names no version, or the server no longer has that
+version, the panel says that the docs are not available.
 
 A workflow, a graph, a task, a reactor or an accumulator with no doc shows a
 link to this page in place of the doc.

@@ -17,6 +17,10 @@ import { feedOpsSnapshot } from "./ops-snapshot";
  * and has no agents, so no task of it waits and no component of it is in a
  * fault. The cases for those states, and the case for an empty list, give the
  * page other answers of the API: see `feed`.
+ *
+ * CLOACINA-T-1575: the executions list gives each row its failed task and its
+ * waiting task, filters by start time and by a waiting task, and counts the
+ * filter. The page reads those and asks for no task list of an execution.
  */
 
 const auth = { Authorization: `Bearer ${API_KEY}` };
@@ -33,6 +37,13 @@ type Execution = {
   status: string;
   started_at: string;
   completed_at: string | null;
+  failed_task?: { id: string; task_name: string; last_error: string | null } | null;
+  waiting_task?: {
+    id: string;
+    task_name: string;
+    wait_reason: { code: string; message: string };
+    waiting_tasks: number;
+  } | null;
 };
 type Task = { task_name: string; status: string; last_error: string | null };
 type Workflow = { package_name: string; workflow_name: string; paused: boolean };
@@ -54,11 +65,13 @@ async function feed<T>(
   });
 }
 
-/** Give the page `tasks` as the tasks of the execution `id`. */
-async function feedTasks(page: Page, id: string, tasks: object[]): Promise<void> {
-  await page.route(new RegExp(`/executions/${id}/tasks$`), (route) =>
-    route.fulfill({ json: { tenant_id: TENANT, execution_id: id, tasks } }),
-  );
+/** Collect the URL of each request the page makes for the tasks of an execution. */
+function taskRequests(page: Page): string[] {
+  const urls: string[] = [];
+  page.on("request", (r) => {
+    if (/\/executions\/[^/?]+\/tasks$/.test(r.url())) urls.push(r.url());
+  });
+  return urls;
 }
 
 function execution(id: string, status: string, endedMinutesAgo: number): Execution {
@@ -69,27 +82,42 @@ function execution(id: string, status: string, endedMinutesAgo: number): Executi
     status,
     started_at: at,
     completed_at: status === "Running" ? null : at,
+    failed_task: null,
+    waiting_task: null,
   };
 }
 
-function task(name: string, status: string, more: object): object {
-  const at = new Date().toISOString();
+function taskName(name: string): string {
+  return `public::demo-slow-rust::demo_slow_workflow::${name}`;
+}
+
+function failedExecution(id: string, endedMinutesAgo: number, error: string): Execution {
   return {
-    id: `task-${name}`,
-    task_name: `public::demo-slow-rust::demo_slow_workflow::${name}`,
-    status,
-    started_at: null,
-    completed_at: null,
-    attempt: 1,
-    max_attempts: 1,
-    created_at: at,
-    updated_at: at,
-    sub_status: null,
-    last_error: null,
-    error_details: null,
-    log_url: null,
-    ...more,
+    ...execution(id, "Failed", endedMinutesAgo),
+    failed_task: { id: `task-${id}`, task_name: taskName("step_1"), last_error: error },
   };
+}
+
+function waitingExecution(
+  id: string,
+  startedMinutesAgo: number,
+  message: string,
+  waitingTasks = 1,
+): Execution {
+  return {
+    ...execution(id, "Running", startedMinutesAgo),
+    waiting_task: {
+      id: `task-${id}`,
+      task_name: taskName("step_2"),
+      wait_reason: { code: "no_agent", message },
+      waiting_tasks: waitingTasks,
+    },
+  };
+}
+
+/** The request of the page is the list of running executions with a waiting task. */
+function isWaitingList(url: URL): boolean {
+  return url.searchParams.get("status") === "Running" && url.searchParams.get("waiting") === "true";
 }
 
 /** A healthy server that runs tasks in its process. */
@@ -123,7 +151,9 @@ test("Overview opens with the list, and has no count tiles and no search link", 
   await expect(sections.nth(2)).toContainText("Recently finished");
   await expect(sections.nth(3)).toContainText("Platform");
   // The heading says the window of the failed executions.
-  await expect(page.getByTestId("attention")).toContainText("failed executions: last 24 hours");
+  await expect(page.getByTestId("attention")).toContainText(
+    "failed executions: started in the last 24 hours",
+  );
 
   await expect(page.locator(".cl-stat")).toHaveCount(0);
   await expect(page.getByText("Find a workflow")).toHaveCount(0);
@@ -153,6 +183,7 @@ test("a failed execution is in the list with its error, and its link opens it", 
   const workflow = workflows.items.find((w) => w.workflow_name === workflow_name);
   expect(workflow, `the server lists the package of ${workflow_name}`).toBeTruthy();
 
+  const tasksAsked = taskRequests(page);
   await page.goto("/");
   const row = items(page, "failed-execution").filter({ hasText: id.slice(0, 8) });
   await expect(row).toHaveCount(1);
@@ -161,6 +192,8 @@ test("a failed execution is in the list with its error, and its link opens it", 
   // The failed task and its error.
   await expect(row).toContainText(failedTask!.task_name.split("::").pop()!);
   await expect(row).toContainText(error!);
+  // The error comes with the row of the list: no request per execution.
+  expect(tasksAsked).toEqual([]);
 
   // Each name is a link: the workflow, and the execution.
   await expect(row.getByRole("link", { name: workflow_name, exact: true })).toHaveAttribute(
@@ -315,13 +348,10 @@ test("the list has a waiting task, a failed poll, a fault, a stopped graph and a
   await feedOpsSnapshot(page, { ...HEALTHY, tasks_run_in_process: false });
   await feed<List<Execution>>(page, EXECUTIONS, (body, url) =>
     url.searchParams.get("status") === "Running"
-      ? { ...body, items: [execution(waitingId, "Running", 5)], total: 1 }
+      ? { ...body, items: [waitingExecution(waitingId, 5, reason, 2)], total: 1 }
       : body,
   );
-  await feedTasks(page, waitingId, [
-    task("step_1", "Completed", {}),
-    task("step_2", "Ready", { wait_reason: { code: "no_agent", message: reason } }),
-  ]);
+  const tasksAsked = taskRequests(page);
   await feed<List<object>>(page, TRIGGERS, (body) => ({
     ...body,
     items: [
@@ -361,7 +391,9 @@ test("the list has a waiting task, a failed poll, a fault, a stopped graph and a
   const waiting = items(page, "waiting-task");
   await expect(waiting).toHaveCount(1, { timeout: 20_000 });
   await expect(waiting).toHaveAttribute("data-tone", "warn");
-  await expect(waiting).toContainText(`step_2: ${reason}`);
+  await expect(waiting).toContainText(`step_2: ${reason} (and 1 more task)`);
+  // The reason comes with the row of the list: no request per execution.
+  expect(tasksAsked).toEqual([]);
   await expect(waiting.getByRole("link", { name: "demo_slow_workflow" })).toHaveAttribute(
     "href",
     "/workflows/demo-slow-rust",
@@ -411,34 +443,53 @@ test("the list has a waiting task, a failed poll, a fault, a stopped graph and a
   ).toBeVisible();
 });
 
-test("the list shows five failed executions of the last 24 hours, and links the rest", async ({
+test("the list shows five failed and five waiting executions, and counts the rest", async ({
   page,
 }) => {
-  // Eight failed executions in the window and one from before it.
-  const inWindow = Array.from({ length: 8 }, (_, n) =>
-    execution(`aaaaaaa${n}-2222-4333-8444-555555555555`, "Failed", n + 1),
+  // The server counts 8 failed executions that started in the last 24 hours,
+  // and 6 running executions with a waiting task. The page asks for five of
+  // each.
+  const failed = Array.from({ length: 5 }, (_, n) =>
+    failedExecution(`aaaaaaa${n}-2222-4333-8444-555555555555`, n + 1, `boom ${n}`),
   );
-  const old = execution("bbbbbbbb-2222-4333-8444-555555555555", "Failed", 25 * 60);
+  const waiting = Array.from({ length: 5 }, (_, n) =>
+    waitingExecution(`ccccccc${n}-2222-4333-8444-555555555555`, n + 1, `no agent ${n}`),
+  );
+  const asked: URL[] = [];
   await feedOpsSnapshot(page, HEALTHY);
-  await feed<List<Execution>>(page, EXECUTIONS, (body, url) =>
-    url.searchParams.get("status") === "Failed"
-      ? { ...body, items: [...inWindow, old], total: 9 }
-      : body,
-  );
-  for (const [n, e] of inWindow.entries()) {
-    await feedTasks(page, e.id, [task("step_1", "Failed", { last_error: `boom ${n}` })]);
-  }
+  await feed<List<Execution>>(page, EXECUTIONS, (body, url) => {
+    asked.push(url);
+    if (url.searchParams.get("status") === "Failed") return { ...body, items: failed, total: 8 };
+    if (isWaitingList(url)) return { ...body, items: waiting, total: 6 };
+    return body;
+  });
+  const tasksAsked = taskRequests(page);
 
   await page.goto("/");
-  const failed = items(page, "failed-execution");
-  await expect(failed).toHaveCount(5);
+  const failedRows = items(page, "failed-execution");
+  await expect(failedRows).toHaveCount(5);
   for (let n = 0; n < 5; n++) {
-    await expect(failed.nth(n)).toContainText(`aaaaaaa${n}`);
-    await expect(failed.nth(n)).toContainText(`step_1: boom ${n}`);
+    await expect(failedRows.nth(n)).toContainText(`aaaaaaa${n}`);
+    await expect(failedRows.nth(n)).toContainText(`step_1: boom ${n}`);
   }
-  await expect(page.getByTestId("attention")).not.toContainText("bbbbbbbb");
+  const moreFailed = page.getByTestId("attention-more-failed").getByRole("link");
+  await expect(moreFailed).toHaveText("3 more failed executions started in the last 24 hours");
+  await expect(moreFailed).toHaveAttribute("href", "/executions?status=Failed");
 
-  const more = page.getByTestId("attention-more-failed").getByRole("link");
-  await expect(more).toHaveText("3 more failed executions in the last 24 hours");
-  await expect(more).toHaveAttribute("href", "/executions?status=Failed");
+  const waitingRows = items(page, "waiting-task");
+  await expect(waitingRows).toHaveCount(5);
+  await expect(waitingRows.first()).toContainText("step_2: no agent 0");
+  const moreWaiting = page.getByTestId("attention-more-waiting").getByRole("link");
+  await expect(moreWaiting).toHaveText("1 more running execution with a waiting task");
+  await expect(moreWaiting).toHaveAttribute("href", "/executions?status=Running");
+
+  // The failed list asks for the executions that started in the last 24
+  // hours, five of them; the waiting list asks the server for the running
+  // executions with a waiting task, not for the tasks of each.
+  const failedAsk = asked.find((u) => u.searchParams.get("status") === "Failed")!;
+  expect(failedAsk.searchParams.get("limit")).toBe("5");
+  const since = Date.parse(failedAsk.searchParams.get("since") ?? "");
+  expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(10 * 60_000);
+  expect(asked.find(isWaitingList)!.searchParams.get("limit")).toBe("5");
+  expect(tasksAsked).toEqual([]);
 });

@@ -242,6 +242,48 @@ pub(super) fn build_task_graph(
         .collect()
 }
 
+/// The inspection of one stored package row: its metadata, build state and
+/// source.
+fn inspected(
+    record: crate::dal::unified::models::UnifiedWorkflowPackage,
+) -> Result<InspectedPackage, RegistryError> {
+    let package_metadata: crate::registry::loader::package_loader::PackageMetadata =
+        serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
+
+    Ok(InspectedPackage {
+        metadata: WorkflowMetadata {
+            id: record.id.0,
+            registry_id: record.registry_id.0,
+            workflow_name: if package_metadata.workflow_name.is_empty() {
+                record.package_name.clone()
+            } else {
+                package_metadata.workflow_name.clone()
+            },
+            package_name: record.package_name,
+            version: record.version,
+            description: record.description,
+            author: record.author,
+            tasks: package_metadata
+                .tasks
+                .iter()
+                .map(|t| t.local_id.clone())
+                .collect(),
+            task_graph: build_task_graph(&package_metadata),
+            schedules: Vec::new(),
+            created_at: record.created_at.0,
+            updated_at: record.updated_at.0,
+            paused: record.paused.is_true(),
+            declared_params: package_metadata.declared_params.clone(),
+            declared_surfaces: package_metadata.declared_surfaces.clone(),
+            workflow_triggers: package_metadata.workflow_triggers.clone(),
+        },
+        build_status: record.build_status,
+        build_error: record.build_error,
+        describe_error: record.describe_error,
+        source: package_metadata.source.clone(),
+    })
+}
+
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Wraps the `Database` handle of this registry in a lightweight `DAL`.
     /// The `interact_on_backend!` macro (COLLIERY-I-0134) then takes a pooled
@@ -1180,45 +1222,34 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
 
-        let Some(record) = record else {
-            return Ok(None);
-        };
+        record.map(inspected).transpose()
+    }
 
-        let package_metadata: crate::registry::loader::package_loader::PackageMetadata =
-            serde_json::from_str(&record.metadata).map_err(RegistryError::Serialization)?;
+    /// Inspects one version of a package by its name and version, in any
+    /// state: active, candidate, failed or superseded (CLOACINA-T-1576). A
+    /// package keeps each version number once, so the pair names one row.
+    /// `None` when no such row exists, for example after a delete.
+    pub async fn inspect_package_version(
+        &self,
+        package_name: &str,
+        version: &str,
+    ) -> Result<Option<InspectedPackage>, RegistryError> {
+        use crate::dal::unified::models::UnifiedWorkflowPackage;
+        use crate::database::schema::unified::workflow_packages;
 
-        Ok(Some(InspectedPackage {
-            metadata: WorkflowMetadata {
-                id: record.id.0,
-                registry_id: record.registry_id.0,
-                workflow_name: if package_metadata.workflow_name.is_empty() {
-                    record.package_name.clone()
-                } else {
-                    package_metadata.workflow_name.clone()
-                },
-                package_name: record.package_name,
-                version: record.version,
-                description: record.description,
-                author: record.author,
-                tasks: package_metadata
-                    .tasks
-                    .iter()
-                    .map(|t| t.local_id.clone())
-                    .collect(),
-                task_graph: build_task_graph(&package_metadata),
-                schedules: Vec::new(),
-                created_at: record.created_at.0,
-                updated_at: record.updated_at.0,
-                paused: record.paused.is_true(),
-                declared_params: package_metadata.declared_params.clone(),
-                declared_surfaces: package_metadata.declared_surfaces.clone(),
-                workflow_triggers: package_metadata.workflow_triggers.clone(),
-            },
-            build_status: record.build_status,
-            build_error: record.build_error,
-            describe_error: record.describe_error,
-            source: package_metadata.source.clone(),
-        }))
+        let name = package_name.to_string();
+        let version = version.to_string();
+        let dal = self.dal();
+        let record: Option<UnifiedWorkflowPackage> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::package_name.eq(&name))
+                .filter(workflow_packages::version.eq(&version))
+                .first::<UnifiedWorkflowPackage>(conn)
+                .optional()
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        record.map(inspected).transpose()
     }
 
     /// Deletes a package version by the ID of its row, as

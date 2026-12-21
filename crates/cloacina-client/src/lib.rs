@@ -912,6 +912,21 @@ impl Client {
             .await
     }
 
+    /// The workflow detail of one version of a package, in service or not
+    /// (CLOACINA-T-1576). `NotFound` when the package has no such version.
+    pub async fn get_workflow_version(
+        &self,
+        name: &str,
+        version: &str,
+        tenant: Option<&str>,
+    ) -> Result<WorkflowDetail, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!(
+            "/v1/tenants/{t}/workflows/{name}/versions/{version}"
+        ))
+        .await
+    }
+
     /// Makes an earlier built version of a package the active one, with no
     /// new build (CLOACINA-T-1018). `NotFound` for an unknown version,
     /// `Server` with status 409 for a version with no successful build.
@@ -1154,6 +1169,18 @@ impl Client {
         }
         if let Some(o) = query.offset {
             push("offset", o.to_string());
+        }
+        if let Some(p) = &query.id_prefix {
+            push("id_prefix", urlencoding::encode(p).into_owned());
+        }
+        if let Some(s) = &query.since {
+            push("since", urlencoding::encode(s).into_owned());
+        }
+        if let Some(u) = &query.until {
+            push("until", urlencoding::encode(u).into_owned());
+        }
+        if let Some(w) = query.waiting {
+            push("waiting", w.to_string());
         }
         self.get_json(&path).await
     }

@@ -20,6 +20,10 @@ def _get_kwargs(
     workflow: str | Unset = UNSET,
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
+    id_prefix: str | Unset = UNSET,
+    since: str | Unset = UNSET,
+    until: str | Unset = UNSET,
+    waiting: bool | Unset = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -31,6 +35,14 @@ def _get_kwargs(
     params["limit"] = limit
 
     params["offset"] = offset
+
+    params["id_prefix"] = id_prefix
+
+    params["since"] = since
+
+    params["until"] = until
+
+    params["waiting"] = waiting
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -98,10 +110,17 @@ def sync_detailed(
     workflow: str | Unset = UNSET,
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
+    id_prefix: str | Unset = UNSET,
+    since: str | Unset = UNSET,
+    until: str | Unset = UNSET,
+    waiting: bool | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseExecutionSummary]:
     """List executions
 
-     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+     Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id),
+    `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the
+    count of every execution of the filter. Each row has the task that failed first, with its error, and
+    the task that has waited longest, with why it waits.
 
     Args:
         tenant_id (str):
@@ -109,6 +128,10 @@ def sync_detailed(
         workflow (str | Unset):
         limit (int | Unset):
         offset (int | Unset):
+        id_prefix (str | Unset):
+        since (str | Unset):
+        until (str | Unset):
+        waiting (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -124,6 +147,10 @@ def sync_detailed(
         workflow=workflow,
         limit=limit,
         offset=offset,
+        id_prefix=id_prefix,
+        since=since,
+        until=until,
+        waiting=waiting,
     )
 
     response = client.get_httpx_client().request(
@@ -141,10 +168,17 @@ def sync(
     workflow: str | Unset = UNSET,
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
+    id_prefix: str | Unset = UNSET,
+    since: str | Unset = UNSET,
+    until: str | Unset = UNSET,
+    waiting: bool | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseExecutionSummary | None:
     """List executions
 
-     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+     Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id),
+    `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the
+    count of every execution of the filter. Each row has the task that failed first, with its error, and
+    the task that has waited longest, with why it waits.
 
     Args:
         tenant_id (str):
@@ -152,6 +186,10 @@ def sync(
         workflow (str | Unset):
         limit (int | Unset):
         offset (int | Unset):
+        id_prefix (str | Unset):
+        since (str | Unset):
+        until (str | Unset):
+        waiting (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -168,6 +206,10 @@ def sync(
         workflow=workflow,
         limit=limit,
         offset=offset,
+        id_prefix=id_prefix,
+        since=since,
+        until=until,
+        waiting=waiting,
     ).parsed
 
 
@@ -179,10 +221,17 @@ async def asyncio_detailed(
     workflow: str | Unset = UNSET,
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
+    id_prefix: str | Unset = UNSET,
+    since: str | Unset = UNSET,
+    until: str | Unset = UNSET,
+    waiting: bool | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseExecutionSummary]:
     """List executions
 
-     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+     Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id),
+    `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the
+    count of every execution of the filter. Each row has the task that failed first, with its error, and
+    the task that has waited longest, with why it waits.
 
     Args:
         tenant_id (str):
@@ -190,6 +239,10 @@ async def asyncio_detailed(
         workflow (str | Unset):
         limit (int | Unset):
         offset (int | Unset):
+        id_prefix (str | Unset):
+        since (str | Unset):
+        until (str | Unset):
+        waiting (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -205,6 +258,10 @@ async def asyncio_detailed(
         workflow=workflow,
         limit=limit,
         offset=offset,
+        id_prefix=id_prefix,
+        since=since,
+        until=until,
+        waiting=waiting,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -220,10 +277,17 @@ async def asyncio(
     workflow: str | Unset = UNSET,
     limit: int | Unset = UNSET,
     offset: int | Unset = UNSET,
+    id_prefix: str | Unset = UNSET,
+    since: str | Unset = UNSET,
+    until: str | Unset = UNSET,
+    waiting: bool | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseExecutionSummary | None:
     """List executions
 
-     Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+     Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id),
+    `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the
+    count of every execution of the filter. Each row has the task that failed first, with its error, and
+    the task that has waited longest, with why it waits.
 
     Args:
         tenant_id (str):
@@ -231,6 +295,10 @@ async def asyncio(
         workflow (str | Unset):
         limit (int | Unset):
         offset (int | Unset):
+        id_prefix (str | Unset):
+        since (str | Unset):
+        until (str | Unset):
+        waiting (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -248,5 +316,9 @@ async def asyncio(
             workflow=workflow,
             limit=limit,
             offset=offset,
+            id_prefix=id_prefix,
+            since=since,
+            until=until,
+            waiting=waiting,
         )
     ).parsed

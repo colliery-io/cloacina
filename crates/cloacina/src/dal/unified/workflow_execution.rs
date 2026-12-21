@@ -45,11 +45,186 @@ pub struct ExecutionListFilter {
     pub status: Option<String>,
     /// Filter by exact workflow name. `None` means no name filter.
     pub workflow_name: Option<String>,
+    /// Only executions whose id starts with these characters
+    /// (CLOACINA-T-1575).
+    pub id_prefix: Option<IdPrefix>,
+    /// Only executions that started at or after this time (CLOACINA-T-1575).
+    pub started_since: Option<UniversalTimestamp>,
+    /// Only executions that started before this time (CLOACINA-T-1575).
+    pub started_until: Option<UniversalTimestamp>,
+    /// Only executions with a task that waits (CLOACINA-T-1575).
+    pub waiting: bool,
     /// SQL `LIMIT`. The caller must bound it (the route checks
     /// `limit <= 1000`). The DAL trusts the value that it gets.
     pub limit: i64,
     /// SQL `OFFSET`.
     pub offset: i64,
+}
+
+/// The first characters of an execution id, as the range of ids that start
+/// with them (CLOACINA-T-1575). Both backends store an id as 16 bytes and
+/// compare ids byte by byte. So the range holds the ids of the prefix, and a
+/// lookup reads the primary key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdPrefix {
+    first: uuid::Uuid,
+    last: uuid::Uuid,
+}
+
+impl IdPrefix {
+    /// Reads a prefix: 1 to 32 hex digits, with or without the dashes of an
+    /// id, in either case. The error says what is wrong in words.
+    pub fn parse(prefix: &str) -> Result<Self, String> {
+        let digits: String = prefix.chars().filter(|c| *c != '-').collect();
+        if digits.is_empty() {
+            return Err("an id prefix needs at least one hex digit".to_string());
+        }
+        if digits.len() > 32 {
+            return Err("an id prefix has at most 32 hex digits".to_string());
+        }
+        if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("an id prefix holds only hex digits and dashes".to_string());
+        }
+        let pad = |fill: char| {
+            let mut hex = digits.to_ascii_lowercase();
+            hex.extend(std::iter::repeat_n(fill, 32 - digits.len()));
+            uuid::Uuid::parse_str(&hex).map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            first: pad('0')?,
+            last: pad('f')?,
+        })
+    }
+
+    /// The first id of the range.
+    pub fn first(&self) -> UniversalUuid {
+        UniversalUuid(self.first)
+    }
+
+    /// The last id of the range.
+    pub fn last(&self) -> UniversalUuid {
+        UniversalUuid(self.last)
+    }
+}
+
+/// The failed task of an execution in the list (CLOACINA-T-1575).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFailedTask {
+    pub task_id: UniversalUuid,
+    pub task_name: String,
+    /// The task's last error.
+    pub last_error: Option<String>,
+}
+
+/// The waiting task of an execution in the list (CLOACINA-T-1575).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedWaitingTask {
+    pub task_id: UniversalUuid,
+    pub task_name: String,
+    /// The wait reason code.
+    pub wait_reason: String,
+    /// The wait reason in words.
+    pub wait_message: Option<String>,
+    /// How many tasks of the execution wait, this one included.
+    pub waiting_tasks: usize,
+}
+
+/// One execution of the list, with its failed task and its waiting task
+/// (CLOACINA-T-1575).
+#[derive(Debug, Clone)]
+pub struct ListedExecution {
+    pub execution: WorkflowExecutionRecord,
+    /// The task that failed first, when one failed.
+    pub failed_task: Option<ListedFailedTask>,
+    /// The task that has waited longest, when one waits.
+    pub waiting_task: Option<ListedWaitingTask>,
+}
+
+/// A page of the list and the count of all executions of the filter
+/// (CLOACINA-T-1575).
+#[derive(Debug, Clone)]
+pub struct ExecutionListPage {
+    pub executions: Vec<ListedExecution>,
+    pub total: i64,
+}
+
+/// A task row that the list reads. The columns: execution id, task id,
+/// name, status, last error, completed at, wait reason, wait message, and the
+/// time the task waits from.
+type ListedTaskRow = (
+    UniversalUuid,
+    UniversalUuid,
+    String,
+    String,
+    Option<String>,
+    Option<UniversalTimestamp>,
+    Option<String>,
+    Option<String>,
+    Option<UniversalTimestamp>,
+);
+
+/// The failed task and the waiting task of each execution, from its task
+/// rows. The failed task is the one that ended first; the waiting task is the
+/// one that has waited longest. Ties go to the task name.
+fn listed_tasks(
+    rows: Vec<ListedTaskRow>,
+) -> std::collections::HashMap<UniversalUuid, (Option<ListedFailedTask>, Option<ListedWaitingTask>)>
+{
+    type Failed = (Option<UniversalTimestamp>, ListedFailedTask);
+    type Waiting = (Option<UniversalTimestamp>, ListedWaitingTask);
+    let mut failed: std::collections::HashMap<UniversalUuid, Failed> = Default::default();
+    let mut waiting: std::collections::HashMap<UniversalUuid, Waiting> = Default::default();
+    let mut waiting_count: std::collections::HashMap<UniversalUuid, usize> = Default::default();
+    // `None` (a time not set) sorts after every time.
+    let earlier = |a: &Option<UniversalTimestamp>,
+                   a_name: &str,
+                   b: &Option<UniversalTimestamp>,
+                   b_name: &str| {
+        let key = |t: &Option<UniversalTimestamp>| (t.is_none(), t.map(|t| t.0));
+        (key(a), a_name) < (key(b), b_name)
+    };
+    for (execution, task_id, task_name, status, last_error, completed_at, reason, message, since) in
+        rows
+    {
+        if status == "Failed" {
+            let candidate = ListedFailedTask {
+                task_id,
+                task_name: task_name.clone(),
+                last_error,
+            };
+            match failed.get(&execution) {
+                Some((at, held)) if !earlier(&completed_at, &task_name, at, &held.task_name) => {}
+                _ => {
+                    failed.insert(execution, (completed_at, candidate));
+                }
+            }
+        }
+        if let Some(code) = reason {
+            *waiting_count.entry(execution).or_default() += 1;
+            let candidate = ListedWaitingTask {
+                task_id,
+                task_name: task_name.clone(),
+                wait_reason: code,
+                wait_message: message,
+                waiting_tasks: 0,
+            };
+            match waiting.get(&execution) {
+                Some((at, held)) if !earlier(&since, &task_name, at, &held.task_name) => {}
+                _ => {
+                    waiting.insert(execution, (since, candidate));
+                }
+            }
+        }
+    }
+    let mut out: std::collections::HashMap<_, (Option<_>, Option<_>)> = Default::default();
+    for (execution, (_, task)) in failed {
+        out.entry(execution).or_default().0 = Some(task);
+    }
+    for (execution, (_, mut task)) in waiting {
+        task.waiting_tasks = waiting_count.get(&execution).copied().unwrap_or(1);
+        out.entry(execution).or_default().1 = Some(task);
+    }
+    out
 }
 
 /// The run statuses a cancel moves to `Cancelled` (CLOACINA-T-1166).
@@ -771,27 +946,113 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// filters with bounded pagination. It replaces the old route-level
     /// `get_active_executions()` call that silently ignored the query
     /// string.
+    ///
+    /// CLOACINA-T-1575: also filters by id prefix, by start time and by a
+    /// task that waits. It counts the executions of the filter. Each
+    /// execution comes with its failed task and the task that waits. It
+    /// makes three queries for any page size: the page, the count, and the
+    /// tasks of the page.
     pub async fn list_filtered(
         &self,
         filter: ExecutionListFilter,
-    ) -> Result<Vec<WorkflowExecutionRecord>, ValidationError> {
-        let executions: Vec<UnifiedWorkflowExecution> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                let mut query = workflow_executions::table.into_boxed();
+    ) -> Result<ExecutionListPage, ValidationError> {
+        use crate::database::schema::unified::task_executions;
+
+        // The filter on one boxed query; the page and the count each take it.
+        macro_rules! filtered {
+            ($query:expr) => {{
+                let mut query = $query;
                 if let Some(ref status) = filter.status {
                     query = query.filter(workflow_executions::status.eq(status.clone()));
                 }
                 if let Some(ref name) = filter.workflow_name {
                     query = query.filter(workflow_executions::workflow_name.eq(name.clone()));
                 }
+                if let Some(prefix) = filter.id_prefix {
+                    query = query.filter(
+                        workflow_executions::id
+                            .ge(prefix.first())
+                            .and(workflow_executions::id.le(prefix.last())),
+                    );
+                }
+                if let Some(since) = filter.started_since {
+                    query = query.filter(workflow_executions::started_at.ge(since));
+                }
+                if let Some(until) = filter.started_until {
+                    query = query.filter(workflow_executions::started_at.lt(until));
+                }
+                if filter.waiting {
+                    query = query.filter(diesel::dsl::exists(
+                        task_executions::table
+                            .filter(
+                                task_executions::workflow_execution_id.eq(workflow_executions::id),
+                            )
+                            .filter(task_executions::wait_reason.is_not_null()),
+                    ));
+                }
                 query
-                    .order(workflow_executions::started_at.desc())
+            }};
+        }
+
+        let (executions, total, task_rows): (
+            Vec<UnifiedWorkflowExecution>,
+            i64,
+            Vec<ListedTaskRow>,
+        ) = crate::interact_on_backend!(self.dal, |conn| {
+            let executions: Vec<UnifiedWorkflowExecution> =
+                filtered!(workflow_executions::table.into_boxed())
+                    .order((
+                        workflow_executions::started_at.desc(),
+                        workflow_executions::id.desc(),
+                    ))
                     .limit(filter.limit)
                     .offset(filter.offset)
-                    .load(conn)
-            })?;
+                    .load(conn)?;
+            let total: i64 = filtered!(workflow_executions::table.into_boxed())
+                .count()
+                .get_result(conn)?;
+            let ids: Vec<UniversalUuid> = executions.iter().map(|e| e.id).collect();
+            let task_rows: Vec<ListedTaskRow> = if ids.is_empty() {
+                Vec::new()
+            } else {
+                task_executions::table
+                    .filter(task_executions::workflow_execution_id.eq_any(ids))
+                    .filter(
+                        task_executions::status
+                            .eq("Failed")
+                            .or(task_executions::wait_reason.is_not_null()),
+                    )
+                    .select((
+                        task_executions::workflow_execution_id,
+                        task_executions::id,
+                        task_executions::task_name,
+                        task_executions::status,
+                        task_executions::last_error,
+                        task_executions::completed_at,
+                        task_executions::wait_reason,
+                        task_executions::wait_message,
+                        task_executions::waiting_since,
+                    ))
+                    .load(conn)?
+            };
+            Ok::<_, diesel::result::Error>((executions, total, task_rows))
+        })?;
 
-        Ok(executions.into_iter().map(Into::into).collect())
+        let mut tasks = listed_tasks(task_rows);
+        Ok(ExecutionListPage {
+            executions: executions
+                .into_iter()
+                .map(|e| {
+                    let (failed_task, waiting_task) = tasks.remove(&e.id).unwrap_or_default();
+                    ListedExecution {
+                        execution: e.into(),
+                        failed_task,
+                        waiting_task,
+                    }
+                })
+                .collect(),
+            total,
+        })
     }
 }
 
@@ -1201,5 +1462,236 @@ mod run_cancel_tests {
             assert_eq!(row.claimed_by, None);
         }
         assert_eq!(status_of_run(&dal, run).await, "Cancelled");
+    }
+}
+
+#[cfg(test)]
+mod id_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_is_the_range_of_the_ids_that_start_with_it() {
+        let p = IdPrefix::parse("0A1b-2").unwrap();
+        assert_eq!(
+            p.first().0.to_string(),
+            "0a1b2000-0000-0000-0000-000000000000"
+        );
+        assert_eq!(
+            p.last().0.to_string(),
+            "0a1b2fff-ffff-ffff-ffff-ffffffffffff"
+        );
+        let id = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
+        let whole = IdPrefix::parse(id).unwrap();
+        assert_eq!(whole.first().0.to_string(), id);
+        assert_eq!(whole.last().0.to_string(), id);
+    }
+
+    #[test]
+    fn a_prefix_that_is_not_hex_or_too_long_is_refused() {
+        for bad in ["", "-", "xyz", "0a1b 2", &"a".repeat(33)] {
+            assert!(IdPrefix::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    fn row(
+        execution: u128,
+        name: &str,
+        status: &str,
+        at_hour: Option<u32>,
+        reason: Option<&str>,
+    ) -> ListedTaskRow {
+        let at = at_hour.map(|h| {
+            UniversalTimestamp(
+                chrono::DateTime::parse_from_rfc3339(&format!("2026-01-01T{h:02}:00:00Z"))
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            )
+        });
+        (
+            UniversalUuid(uuid::Uuid::from_u128(execution)),
+            UniversalUuid::new_v4(),
+            name.to_string(),
+            status.to_string(),
+            (status == "Failed").then(|| format!("{name} broke")),
+            if status == "Failed" { at } else { None },
+            reason.map(str::to_string),
+            reason.map(|r| format!("{name}: {r}")),
+            if reason.is_some() { at } else { None },
+        )
+    }
+
+    #[test]
+    fn the_failed_task_ended_first_and_the_waiting_task_waited_longest() {
+        let tasks = listed_tasks(vec![
+            row(1, "load", "Failed", Some(5), None),
+            row(1, "extract", "Failed", Some(3), None),
+            row(1, "report", "Ready", Some(4), Some("no_agent")),
+            row(1, "notify", "Ready", Some(2), Some("no_capacity")),
+            row(2, "b", "Failed", Some(1), None),
+            row(2, "a", "Failed", Some(1), None),
+        ]);
+        let (failed, waiting) = &tasks[&UniversalUuid(uuid::Uuid::from_u128(1))];
+        let failed = failed.as_ref().unwrap();
+        assert_eq!(failed.task_name, "extract");
+        assert_eq!(failed.last_error.as_deref(), Some("extract broke"));
+        let waiting = waiting.as_ref().unwrap();
+        assert_eq!(waiting.task_name, "notify");
+        assert_eq!(waiting.wait_reason, "no_capacity");
+        assert_eq!(waiting.wait_message.as_deref(), Some("notify: no_capacity"));
+        assert_eq!(waiting.waiting_tasks, 2);
+        // A tie goes to the task name.
+        let (failed, waiting) = &tasks[&UniversalUuid(uuid::Uuid::from_u128(2))];
+        assert_eq!(failed.as_ref().unwrap().task_name, "a");
+        assert!(waiting.is_none());
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod list_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::models::task_execution::NewTaskExecution;
+    use cloacina_api_types::TaskWaitReason;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The database whose queries the instrumentation counts.
+    static COUNTED_URL: Mutex<Option<String>> = Mutex::new(None);
+    static QUERIES: AtomicUsize = AtomicUsize::new(0);
+
+    /// Counts each query of a connection to [`COUNTED_URL`].
+    fn counting() -> Option<Box<dyn diesel::connection::Instrumentation>> {
+        let mut counted = false;
+        Some(Box::new(
+            move |event: diesel::connection::InstrumentationEvent<'_>| match event {
+                diesel::connection::InstrumentationEvent::StartEstablishConnection {
+                    url, ..
+                } => {
+                    counted = COUNTED_URL.lock().unwrap().as_deref() == Some(url);
+                }
+                diesel::connection::InstrumentationEvent::StartQuery { .. } if counted => {
+                    QUERIES.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            },
+        ))
+    }
+
+    fn unique_url() -> String {
+        format!(
+            "file:execution_list_test_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        )
+    }
+
+    async fn dal_at(url: &str) -> DAL {
+        let db = Database::new(url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        DAL::new(db)
+    }
+
+    /// A failed execution with a failed task and a waiting one.
+    async fn failed_with_tasks(dal: &DAL, workflow: &str) -> UniversalUuid {
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: workflow.into(),
+                workflow_version: "1.0".into(),
+                status: "Failed".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        for name in ["load", "report"] {
+            let task = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run,
+                    task_name: name.into(),
+                    status: "Ready".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap()
+                .id;
+            if name == "load" {
+                dal.task_execution()
+                    .mark_failed(task, "connection refused", None)
+                    .await
+                    .unwrap();
+            } else {
+                let later = UniversalTimestamp(chrono::Utc::now() + chrono::Duration::hours(1));
+                let reason = TaskWaitReason::new(TaskWaitReason::NO_AGENT, "no live agent");
+                dal.task_execution()
+                    .defer_dispatch_because(task, later, Some(&reason))
+                    .await
+                    .unwrap();
+            }
+        }
+        run
+    }
+
+    fn page(limit: i64) -> ExecutionListFilter {
+        ExecutionListFilter {
+            limit,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_makes_the_same_queries_for_a_page_of_2_and_of_20() {
+        let url = unique_url();
+        diesel::connection::set_default_instrumentation(counting).unwrap();
+        *COUNTED_URL.lock().unwrap() = Some(url.clone());
+        let dal = dal_at(&url).await;
+        for _ in 0..20 {
+            failed_with_tasks(&dal, "counted").await;
+        }
+
+        let count = |limit| {
+            let dal = dal.clone();
+            async move {
+                let before = QUERIES.load(Ordering::SeqCst);
+                let listed = dal.workflow_execution().list_filtered(page(limit)).await;
+                let listed = listed.unwrap();
+                assert_eq!(listed.executions.len(), limit as usize);
+                assert!(listed.executions.iter().all(|e| e.failed_task.is_some()));
+                QUERIES.load(Ordering::SeqCst) - before
+            }
+        };
+        count(1).await;
+        let small = count(2).await;
+        let large = count(20).await;
+        *COUNTED_URL.lock().unwrap() = None;
+        assert!(small > 0, "the instrumentation counted no query");
+        assert_eq!(small, large, "a larger page made more queries");
+    }
+
+    #[tokio::test]
+    async fn a_row_has_its_failed_task_and_its_waiting_task() {
+        let dal = dal_at(&unique_url()).await;
+        let run = failed_with_tasks(&dal, "fields").await;
+        let listed = dal
+            .workflow_execution()
+            .list_filtered(page(10))
+            .await
+            .unwrap();
+        assert_eq!(listed.total, 1);
+        let row = &listed.executions[0];
+        assert_eq!(row.execution.id, run);
+        let failed = row.failed_task.as_ref().unwrap();
+        assert_eq!(failed.task_name, "load");
+        assert_eq!(failed.last_error.as_deref(), Some("connection refused"));
+        let waiting = row.waiting_task.as_ref().unwrap();
+        assert_eq!(waiting.task_name, "report");
+        assert_eq!(waiting.wait_reason, "no_agent");
+        assert_eq!(waiting.wait_message.as_deref(), Some("no live agent"));
+        assert_eq!(waiting.waiting_tasks, 1);
     }
 }

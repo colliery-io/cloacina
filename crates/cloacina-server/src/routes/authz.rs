@@ -1017,6 +1017,8 @@ pub fn build_authz_table() -> AuthzTable {
         "/v1/tenants/{tenant_id}/workflows/{name}",
         "/v1/tenants/{tenant_id}/workflows/{name}/source",
         "/v1/tenants/{tenant_id}/workflows/{name}/versions",
+        // CLOACINA-T-1576: the detail of one version, in service or not.
+        "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}",
         "/v1/tenants/{tenant_id}/workflows/{name}/instances",
         "/v1/tenants/{tenant_id}/workflows/{name}/instances/{instance}",
         // Backfills (CLOACINA-T-1020): list and read one.

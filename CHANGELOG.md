@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Read one version of a package** (CLOACINA-T-1576).
+  `GET /v1/tenants/{tenant_id}/workflows/{name}/versions/{version}` gives the
+  workflow detail of that version, in service or not: its tasks, their docs
+  and the workflow doc. It has no `priority`. A missing or deleted version is
+  `404 workflow_version_not_found`. The Rust, TypeScript and Python clients
+  have `get_workflow_version` (`getWorkflowVersion`). The execution page of
+  the web UI shows the task docs of the version the execution ran, also after
+  a newer version replaced it. An execution that names no version, or a
+  version the server no longer has, shows a line that the docs are not
+  available.
 - **Split view in the web UI** (CLOACINA-T-1543). The page of an execution,
   a workflow, a trigger or a graph shows the list of its section in a pane
   on the left, with the open item marked. A click on another row opens that
@@ -24,8 +34,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters of the id, or by workflow name), triggers (by name, workflow or
   cron expression) and graphs (by name, node, or a word of a doc). Type
   `run` to list the workflows: Enter opens the run dialog of the one you
-  pick. It searches the newest 200 executions; the API has no filter by id
-  prefix.
+  pick. It asks the server for executions when the typing stops, so it
+  finds any execution of the tenant by the first characters of its id.
+- **The executions list filters by id prefix, start time and a waiting
+  task, and counts the filter** (CLOACINA-T-1575).
+  `GET /v1/tenants/{tenant_id}/executions` takes `id_prefix` (the first hex
+  digits of the id), `since` and `until` (the start time, RFC 3339) and
+  `waiting=true` (only executions with a task that waits). `total` is now the
+  count of every execution of the filter; it was the size of the page. Each
+  row has `failed_task` (the task that failed first, with `last_error`) and
+  `waiting_task` (the task that has waited longest, with `wait_reason` and
+  the count of the tasks that wait); each is `null` when no task failed or
+  waits. The server reads them in the list query: three queries for any page
+  size. The additions are optional: an older client needs no change.
+  `ListExecutionsQuery` and `ExecutionSummary` of `cloacina-api-types` have
+  the new fields; the Rust, Python and TypeScript clients send the new
+  parameters. The web UI's search and Overview use them and make no request
+  per execution.
 - **Each trigger has its own URL** (CLOACINA-T-1570). The read, pause and
   resume routes of a trigger (`GET /v1/tenants/{tenant_id}/triggers/{name}`,
   `POST .../pause`, `POST .../resume`) also take the schedule `id` of a row
@@ -60,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The tasks of an execution come back in one fixed order**
+  (CLOACINA-T-1579). `GET /v1/tenants/{tenant_id}/executions/{exec_id}/tasks`
+  gives the rows in the byte order of the full task name, the same on
+  Postgres and SQLite; before, the order was that of the database and could
+  change between reads. The task table of the web UI lists the tasks in the
+  order of the task graph (a task after the tasks it depends on, then by
+  name).
 - **A new shell for the web UI** (CLOACINA-T-1542). The top bar has the
   tenant switcher, a breadcrumb of the page and a health control. An
   execution opened from a workflow page or a trigger page shows that path in
@@ -94,9 +126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduled one.
 - **Overview of the web UI opens with what needs attention**
   (CLOACINA-T-1545). The page starts with a "Needs attention" list: the
-  executions that failed in the last 24 hours with the failed task and its
-  error (the five newest, and a link to all failed executions), the running
-  executions with a task that waits and the reason, the triggers whose last
+  failed executions that started in the last 24 hours with the failed task
+  and its error (the five newest, a count of the others, and a link to all
+  failed executions), the running executions with a task that waits and the
+  reason (the five newest and a count of the others), the triggers whose last
   poll failed, the components and graphs that are not healthy, and the paused
   workflows. Each name is a link. With no item, one line says so. "Running
   now" and "Recently finished" follow, each with a link to Executions with a

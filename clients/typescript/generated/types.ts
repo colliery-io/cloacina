@@ -905,7 +905,7 @@ export interface paths {
         };
         /**
          * List executions
-         * @description Filter with `status` and `workflow_name`; page with `limit` and `offset`.
+         * @description Newest first. Filter with `status`, `workflow`, `id_prefix` (the first characters of the id), `since` and `until` (the start time) and `waiting`; page with `limit` and `offset`. `total` is the count of every execution of the filter. Each row has the task that failed first, with its error, and the task that has waited longest, with why it waits.
          */
         get: operations["list_executions"];
         put?: never;
@@ -1005,7 +1005,7 @@ export interface paths {
         };
         /**
          * Read the tasks of an execution
-         * @description One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+         * @description One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows are in the byte order of the task name, on Postgres and SQLite.
          */
         get: operations["get_execution_tasks"];
         put?: never;
@@ -1772,6 +1772,26 @@ export interface paths {
          * @description Every stored version, with its build status and its source. One of them is active.
          */
         get: operations["list_workflow_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a version of a package
+         * @description The workflow detail of one stored version: its tasks, their dependencies and docs, and its build status. The version can be active, a candidate, failed or superseded. The detail has no `priority`.
+         */
+        get: operations["get_workflow_version"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2874,6 +2894,15 @@ export interface components {
             /** @description The tenant of the execution. */
             tenant_id: string;
         };
+        /** @description The failed task of a row of the executions list. */
+        ExecutionFailedTask: {
+            /** @description Task execution UUID. */
+            id: string;
+            /** @description The error message of the task's last failed attempt, when present. */
+            last_error?: string | null;
+            /** @description Task identifier within the workflow. */
+            task_name: string;
+        };
         /** @description One package version an execution runs on (CLOACINA-T-1372). */
         ExecutionPackage: {
             /** @description Package UUID of the version. */
@@ -2888,6 +2917,7 @@ export interface components {
         ExecutionSummary: {
             /** @description RFC 3339 timestamp; `null` while the execution runs. */
             completed_at?: string | null;
+            failed_task?: components["schemas"]["ExecutionFailedTask"] | null;
             /** @description Execution UUID. */
             id: string;
             priority?: components["schemas"]["PriorityGrant"] | null;
@@ -2905,6 +2935,7 @@ export interface components {
              *     execution with a "manual" pill.
              */
             trigger_origin?: string | null;
+            waiting_task?: components["schemas"]["ExecutionWaitingTask"] | null;
             /** @description The name of the workflow that the execution runs. */
             workflow_name: string;
         };
@@ -2912,7 +2943,7 @@ export interface components {
         ExecutionTasksResponse: {
             /** @description The UUID of the execution. */
             execution_id: string;
-            /** @description One row for each task of the execution. */
+            /** @description One row for each task, in the byte order of the full task name. */
             tasks: components["schemas"]["TaskExecutionDetail"][];
             /** @description The tenant of the execution. */
             tenant_id: string;
@@ -2935,6 +2966,20 @@ export interface components {
             trigger_name?: string | null;
             /** @description The workflow that the schedule starts. */
             workflow_name: string;
+        };
+        /** @description The waiting task of a row of the executions list. */
+        ExecutionWaitingTask: {
+            /** @description Task execution UUID. */
+            id: string;
+            /** @description Task identifier within the workflow. */
+            task_name: string;
+            /** @description Why the task waits. */
+            wait_reason: components["schemas"]["TaskWaitReason"];
+            /**
+             * Format: int64
+             * @description How many tasks of the execution wait, this one included.
+             */
+            waiting_tasks: number;
         };
         /**
          * @description How a manual REST fire fills the input cache of the reactor.
@@ -4582,6 +4627,7 @@ export interface components {
             items: {
                 /** @description RFC 3339 timestamp; `null` while the execution runs. */
                 completed_at?: string | null;
+                failed_task?: components["schemas"]["ExecutionFailedTask"] | null;
                 /** @description Execution UUID. */
                 id: string;
                 priority?: components["schemas"]["PriorityGrant"] | null;
@@ -4599,6 +4645,7 @@ export interface components {
                  *     execution with a "manual" pill.
                  */
                 trigger_origin?: string | null;
+                waiting_task?: components["schemas"]["ExecutionWaitingTask"] | null;
                 /** @description The name of the workflow that the execution runs. */
                 workflow_name: string;
             }[];
@@ -5160,8 +5207,9 @@ export interface components {
             version: string;
         };
         /**
-         * @description `GET /tenants/{tenant_id}/workflows/{name}` response: the summary fields
-         *     and the real build state (pending/building/failed/success).
+         * @description `GET /tenants/{tenant_id}/workflows/{name}` and
+         *     `GET /tenants/{tenant_id}/workflows/{name}/versions/{version}` response: the
+         *     summary fields and the real build state (pending/building/failed/success).
          */
         WorkflowDetail: {
             /**
@@ -8308,6 +8356,18 @@ export interface operations {
                 limit?: number;
                 /** @description The number of rows to skip before the first row. The default is 0. */
                 offset?: number;
+                /**
+                 * @description Only executions whose id starts with these hex digits. The prefix
+                 *     can have dashes where the id has them; case does not matter. 1 to 32
+                 *     digits.
+                 */
+                id_prefix?: string;
+                /** @description Only executions that started at or after this RFC 3339 time. */
+                since?: string;
+                /** @description Only executions that started before this RFC 3339 time. */
+                until?: string;
+                /** @description `true`: only executions with a task that waits (see `waiting_task`). */
+                waiting?: boolean;
             };
             header?: never;
             path: {
@@ -8327,7 +8387,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantListResponse_ExecutionSummary"];
                 };
             };
-            /** @description Invalid pagination. Codes: `invalid_pagination`. */
+            /** @description Invalid pagination, id prefix or time. Codes: `invalid_pagination`, `invalid_request`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12119,6 +12179,69 @@ export interface operations {
                 };
             };
             /** @description No package of this name exists. When a workflow has the name, the error names the packages that hold it. Codes: `workflow_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_workflow_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant identifier */
+                tenant_id: string;
+                /** @description Package name */
+                name: string;
+                /** @description Package version */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workflow detail of the version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDetail"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not of this tenant, or its role lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such version of the package, for example a deleted one. Codes: `workflow_version_not_found`. */
             404: {
                 headers: {
                     [name: string]: unknown;

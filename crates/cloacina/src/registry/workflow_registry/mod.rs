@@ -24,8 +24,8 @@ pub mod filesystem;
 mod package;
 
 pub use database::{
-    BuildQueueStats, ClaimedBuild, InterfaceCheck, InterfaceRebuild, InterfaceStatus,
-    PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
+    BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
+    InterfaceStatus, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
     StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
     fail_building_build, maintenance_build_limits, oldest_pending_build_at, reconciler_stats,
     release_build,

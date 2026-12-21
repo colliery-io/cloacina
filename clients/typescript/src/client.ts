@@ -594,6 +594,27 @@ export class CloacinaClient {
   }
 
   /**
+   * The workflow detail of one version of a package, in service or not
+   * (CLOACINA-T-1576). Rejects with a 404 for an unknown version.
+   */
+  async getWorkflowVersion(
+    name: string,
+    version: string,
+    tenant?: string,
+  ): Promise<schemas["WorkflowDetail"]> {
+    return unwrap(
+      await this.api.GET(
+        "/v1/tenants/{tenant_id}/workflows/{name}/versions/{version}",
+        {
+          params: {
+            path: { tenant_id: this.#tenant(tenant), name, version },
+          },
+        },
+      ),
+    );
+  }
+
+  /**
    * Make an earlier built version of a package the active one, with no
    * rebuild (CLOACINA-T-1018). Rejects with a 404 for an unknown version and
    * a 409 for a version with no successful build.

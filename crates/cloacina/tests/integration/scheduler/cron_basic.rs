@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-use crate::fixtures::get_or_init_fixture;
+use crate::fixtures::{TestFixture, get_or_init_fixture};
 use chrono::Utc;
 use cloacina::cron_evaluator::CronEvaluator;
 use cloacina::database::universal_types::UniversalTimestamp;
@@ -23,6 +23,21 @@ use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use serial_test::serial;
 use std::time::Duration;
 use tokio::time::sleep;
+
+/// A pool of the runner's own on the fixture's schema, so the runner sees
+/// only the rows of this test. Sharing `fixture.get_database()` would let
+/// `runner.shutdown()` close the fixture's pool and poison every later test
+/// in this binary ("Pool has been closed"). A runner made from the URL works
+/// in `public`, where an earlier run or the UI e2e lane leaves schedules and
+/// schedule executions (CLOACINA-T-1577).
+fn fixture_schema_database(fixture: &TestFixture) -> cloacina::database::Database {
+    cloacina::database::Database::new_with_schema(
+        &fixture.get_database_url(),
+        "cloacina",
+        4,
+        Some(&fixture.get_schema()),
+    )
+}
 
 #[tokio::test]
 #[serial]
@@ -73,15 +88,12 @@ async fn test_default_runner_cron_integration() {
     fixture.reset_database().await;
     fixture.initialize().await;
 
-    // Use the same database URL as the fixture
-    let database_url = fixture.get_database_url();
-
     // Create a runner with cron enabled
     let config = DefaultRunnerConfig::builder()
         .enable_cron_scheduling(true)
         .build()
         .unwrap();
-    let runner = DefaultRunner::with_config(&database_url, config)
+    let runner = DefaultRunner::with_database(fixture_schema_database(&fixture), config, None)
         .await
         .unwrap();
 
@@ -112,10 +124,10 @@ async fn test_default_runner_cron_integration() {
 #[tokio::test]
 #[serial]
 async fn test_cron_scheduler_startup_shutdown() {
-    // Get test fixture to determine database URL
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
-    let database_url = fixture.get_database_url();
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    let database = fixture_schema_database(&fixture);
     drop(fixture);
 
     // Create and start a runner with cron enabled
@@ -123,7 +135,7 @@ async fn test_cron_scheduler_startup_shutdown() {
         .enable_cron_scheduling(true)
         .build()
         .unwrap();
-    let runner = DefaultRunner::with_config(&database_url, config)
+    let runner = DefaultRunner::with_database(database, config, None)
         .await
         .unwrap();
 
@@ -174,8 +186,6 @@ async fn test_cron_schedule_with_recovery_config() {
     fixture.reset_database().await;
     fixture.initialize().await;
 
-    let database_url = fixture.get_database_url();
-
     // Create runner with cron + recovery enabled
     let config = DefaultRunnerConfig::builder()
         .enable_cron_scheduling(true)
@@ -184,7 +194,7 @@ async fn test_cron_schedule_with_recovery_config() {
         .build()
         .unwrap();
 
-    let runner = DefaultRunner::with_config(&database_url, config)
+    let runner = DefaultRunner::with_database(fixture_schema_database(&fixture), config, None)
         .await
         .unwrap();
 
@@ -309,14 +319,14 @@ async fn test_workflow_instance_register_roundtrip() {
     let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
     fixture.reset_database().await;
     fixture.initialize().await;
-    let database_url = fixture.get_database_url();
+    let database = fixture_schema_database(&fixture);
     drop(fixture);
 
     let config = DefaultRunnerConfig::builder()
         .enable_cron_scheduling(true)
         .build()
         .unwrap();
-    let runner = DefaultRunner::with_config(&database_url, config)
+    let runner = DefaultRunner::with_database(database, config, None)
         .await
         .unwrap();
 
@@ -427,17 +437,9 @@ async fn test_cron_backstop_fires_unnotified_schedule() {
         .cron_poll_interval(Duration::from_secs(2))
         .build()
         .unwrap();
-    // The runner needs its OWN pool aimed at the fixture's schema. Sharing
-    // `fixture.get_database()` would let `runner.shutdown()` close the
-    // fixture's pool and poison every later test in this binary ("Pool has
-    // been closed"); a plain URL-constructed runner would watch `public` on
-    // postgres and never see the fixture-schema row.
-    let runner_db = cloacina::database::Database::new_with_schema(
-        &fixture.get_database_url(),
-        "cloacina",
-        4,
-        Some(&fixture.get_schema()),
-    );
+    // A URL-constructed runner would watch `public` and never see the
+    // fixture-schema row.
+    let runner_db = fixture_schema_database(&fixture);
     // The scheduler takes a fire only for a workflow that the runner knows
     // (CLOACINA-T-1041), so the workflow of the row is in the runtime.
     let runtime = std::sync::Arc::new(cloacina::Runtime::empty());
@@ -536,14 +538,7 @@ async fn runner_with_long_backstop() -> (DefaultRunner, cloacina::dal::DAL) {
         .cron_poll_interval(Duration::from_secs(3600))
         .build()
         .unwrap();
-    // Its own pool on the fixture's schema: see
-    // `test_cron_backstop_fires_unnotified_schedule`.
-    let runner_db = cloacina::database::Database::new_with_schema(
-        &fixture.get_database_url(),
-        "cloacina",
-        4,
-        Some(&fixture.get_schema()),
-    );
+    let runner_db = fixture_schema_database(&fixture);
     let runtime = std::sync::Arc::new(cloacina::Runtime::empty());
     let task: std::sync::Arc<dyn cloacina::Task> = std::sync::Arc::new(WakeTask);
     let workflow = cloacina::Workflow::builder("wake-wf")

@@ -51,7 +51,7 @@ let client = cloacina_client::ClientBuilder::from_cloacinactl_profile(None, Some
     .build()?;
 ```
 
-**List executions.** The Rust SDK has no iterator for all pages. Set `limit` and `offset` in the `ListExecutionsQuery` of `list_executions`.
+**List executions.** The Rust SDK has no iterator for all pages. Set `limit` and `offset` in the `ListExecutionsQuery` of `list_executions`. The query also takes the filters `status`, `workflow`, `id_prefix`, `since`, `until` and `waiting`; `total` of the answer counts every execution of the filter. Refer to [The executions list](../../http-api/#the-executions-list).
 
 **Read the audit record.** Use `list_tenant_audit` with a tenant admin key (one tenant), or `list_audit` with a platform admin key (all tenants). Both take a `ListAuditQuery`, with the filters `action`, `actor`, `since`, `until`, `limit` and `cursor`. The `next_cursor` of a page is the `cursor` of the next (older) page. Refer to [Read the Audit Record](../../../how-to/service/security/audit-record/).
 

@@ -81,9 +81,8 @@ angreal test ui-e2e --visual --update-baselines   # write the baselines again
 
 The lane seeds three executions and waits until each has ended before it
 takes the shots, so each run shows the same pages. The spec masks only the
-text that changes between two runs: relative times, execution ids, durations,
-the name, status, duration and error cells of the task table on the workflow
-page (their order changes between runs) and the build times on
+text that changes between two runs: relative times, execution ids, durations
+(the task table of the workflow page included) and the build times on
 Overview. `e2e/visual.css` gives each masked
 inline text a fixed width, so a mask has the same size on each run. A shot
 fails when one pixel differs.
@@ -117,11 +116,13 @@ task in the task graph (Operational history) opens a panel with the task's
 `what` and `why`.
 
 The execution page opens the same panel: a click on a task in its task
-graph, or on the task name in its task table. The API gives the docs of the
-package version in service only. So the panel shows the docs when the
-execution ran that version (the `package_id` in `packages` of the execution
-is the `id` of the workflow). For another version, the panel says that the
-docs of that version are not available.
+graph, or on the task name in its task table. The panel shows the docs of
+the version the execution ran: the page reads
+`GET .../workflows/{name}/versions/{version}` for the entry of `packages` of
+the execution. When the execution names no version, the server has no such
+version (404), or the version has another `id` than the `package_id` of the
+execution (deleted and uploaded again), the panel says that the docs are not
+available.
 
 The graph page shows the graph doc in its Docs tab. A click on a reactor
 or accumulator node in the topology (Live) opens the panel with the node's
@@ -192,8 +193,10 @@ while the item changes, so it keeps its scroll position.
 - The section keeps the query of its list while the operator stays in the
   section, and the pane lists with it. A section opened at an item (a link,
   a reload, another page) has a pane with no filter.
-- The open row has `aria-current="page"`. When it is out of view, the pane
-  scrolls to it.
+- The open row has `aria-current="page"`. When the pane first draws the row
+  of a newly open item and the row is out of view, the pane scrolls it to the
+  middle, once. The rows have fixed line heights (`style/app.css`), so the
+  swap of the web fonts after the first paint does not move the row.
 - Up and Down on a row open the row before or after it
   (`breadcrumb::mark_list_move` first, so the breadcrumb of an execution
   opened from the pane is Executions / execution).
@@ -216,8 +219,12 @@ The palette reads its data each time it opens: the lists of workflows,
 triggers and graphs, and the newest 200 executions. The API has no filter by
 id prefix, so an execution is found by its id only when it is one of those.
 The docs come from the workflow page and the graph page (`get_workflow`,
-`get_graph`), at most four requests at a time, kept for each package version
-and each graph until a reload or a change of tenant. Typing sends no request.
+`get_graph`), at most four requests at a time, until a reload or a change of
+tenant. The docs of a workflow are kept for its package id, version and tasks.
+The graph list has no version, so the docs of a graph are kept for its nodes
+and for the id and version of the package that holds its source (the
+`source_package` of the graph page). A change of either reads the page again.
+Typing sends no request.
 
 A result is a link, so a Cmd-click opens it in a new tab; Cmd-Enter does the
 same from the field. A run action opens `RunWorkflowModal`.

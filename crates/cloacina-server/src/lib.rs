@@ -1155,6 +1155,11 @@ fn registered_routes(
             "/tenants/{tenant_id}/workflows/{name}/versions",
             crate::routes::workflows::list_workflow_versions,
         )
+        // The detail of one version, in service or not (CLOACINA-T-1576).
+        .get(
+            "/tenants/{tenant_id}/workflows/{name}/versions/{version}",
+            crate::routes::workflows::get_workflow_version,
+        )
         .post(
             "/tenants/{tenant_id}/workflows/{name}/versions/{version}/activate",
             crate::routes::workflows::activate_workflow_version,

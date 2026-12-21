@@ -19,7 +19,7 @@ class ExecutionTasksResponse:
 
     Attributes:
         execution_id (str): The UUID of the execution.
-        tasks (list[TaskExecutionDetail]): One row for each task of the execution.
+        tasks (list[TaskExecutionDetail]): One row for each task, in the byte order of the full task name.
         tenant_id (str): The tenant of the execution.
     """
 

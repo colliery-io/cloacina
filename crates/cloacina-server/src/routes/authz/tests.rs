@@ -641,8 +641,8 @@ fn the_table_is_sound_and_every_permission_has_a_route() {
     // three package source routes of CLOACINA-T-1483; the run context
     // route of CLOACINA-T-1507; `GET /v1/tenants-file` of
     // CLOACINA-T-1515; the public sign-in methods route of
-    // CLOACINA-T-1522.
-    assert_eq!(table.len(), 109);
+    // CLOACINA-T-1522; the version detail of CLOACINA-T-1576.
+    assert_eq!(table.len(), 110);
     for permission in Permission::ALL {
         let by_row = table
             .rows()
