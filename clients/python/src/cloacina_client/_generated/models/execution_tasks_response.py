@@ -19,7 +19,7 @@ class ExecutionTasksResponse:
 
     Attributes:
         execution_id (str):
-        tasks (list[TaskExecutionDetail]):
+        tasks (list[TaskExecutionDetail]): One row for each task, in the byte order of the full task name.
         tenant_id (str):
     """
 

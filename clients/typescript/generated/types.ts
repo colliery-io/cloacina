@@ -1005,7 +1005,7 @@ export interface paths {
         };
         /**
          * Read the tasks of an execution
-         * @description One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+         * @description One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows are in the byte order of the task name, on Postgres and SQLite.
          */
         get: operations["get_execution_tasks"];
         put?: never;
@@ -2880,6 +2880,7 @@ export interface components {
         /** @description `GET /tenants/{tenant_id}/executions/{id}/tasks` response. */
         ExecutionTasksResponse: {
             execution_id: string;
+            /** @description One row for each task, in the byte order of the full task name. */
             tasks: components["schemas"]["TaskExecutionDetail"][];
             tenant_id: string;
         };

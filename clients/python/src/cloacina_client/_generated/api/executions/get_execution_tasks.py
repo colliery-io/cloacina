@@ -80,7 +80,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | ExecutionTasksResponse]:
     """Read the tasks of an execution
 
-     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows
+    are in the byte order of the task name, on Postgres and SQLite.
 
     Args:
         tenant_id (str):
@@ -114,7 +115,8 @@ def sync(
 ) -> ErrorBody | ExecutionTasksResponse | None:
     """Read the tasks of an execution
 
-     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows
+    are in the byte order of the task name, on Postgres and SQLite.
 
     Args:
         tenant_id (str):
@@ -143,7 +145,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | ExecutionTasksResponse]:
     """Read the tasks of an execution
 
-     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows
+    are in the byte order of the task name, on Postgres and SQLite.
 
     Args:
         tenant_id (str):
@@ -175,7 +178,8 @@ async def asyncio(
 ) -> ErrorBody | ExecutionTasksResponse | None:
     """Read the tasks of an execution
 
-     One row for each task: its status, attempts, times, errors, and why a waiting task waits.
+     One row for each task: its status, attempts, times, errors, and why a waiting task waits. The rows
+    are in the byte order of the task name, on Postgres and SQLite.
 
     Args:
         tenant_id (str):
