@@ -66,7 +66,8 @@ tag_of() {
     duckdb)
       parts="$("$PYTHON" "$here/skeleton.py" . --hash \
         --extra providers/cloacina-provider-duckdb \
-        --extra providers/cloacina-provider-duckdb/certify)"
+        --extra providers/cloacina-provider-duckdb/certify \
+        --extra providers/cloacina-provider-sql-common)"
       parts+=" $(hash_files "${shared[@]}" "$here"/duckdb/*)"
       ;;
     aws-emulator)
