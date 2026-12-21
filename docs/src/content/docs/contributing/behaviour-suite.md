@@ -359,6 +359,18 @@ python3 -I .angreal/test/bdd/suite/check.py --config suite.json
 
 The docstring of `check.py` gives the config file, the keys and the database user that the checker needs. For each option, run `check.py --help`. With admin and agent keys, the checker also tries the keys of each tenant on the other tenants (`tenant_wall.py`).
 
+### How the checker reads the logs
+
+Some rules read lines from the output of the pods. They read the marks of the tasks (`STANDING_MARK`) and of the reactors (`STANDING_REACTOR_MARK`) from the agent pods, and lines of the server pods. On each pass, the checker reads each of these sources (`sources.Logs`) in three steps:
+
+1. It reads the current log of each pod with `kubectl logs --since`, from a time 120 seconds before its last pass (minimum 5 minutes).
+2. The kubelet rotates the log file of a container at its size limit. The lines printed before a rotation are in the rotated file only, and `kubectl logs` does not give them. Thus the checker also reads each rotated file that is newer than the start of the read. It lists the log folder of the container through the node proxy, `kubectl get --raw /api/v1/nodes/<node>/proxy/logs/pods/<namespace>_<pod>_<uid>/<container>/`, and reads the files `0.log.<time>` and `0.log.<time>.gz` from that folder. It joins the parts of a long line (`P`) into one line.
+3. It keeps each line one time, also when a rotated file and the current log both have it. It keeps the lines of the marks for 6 hours and the other lines for 3 hours, also after the pod stops.
+
+When the checker cannot read the log of a pod for a time, it records a gap for that time. This occurs when the log folder or a rotated file does not answer. It also occurs when the folder no longer has the file before the oldest rotated file. The next pass reads the time of a gap again, unless the kubelet deleted the file.
+
+The run-once rules, the reactor rules and `tenants.ack_refused` do not judge a task, an event or an ack that has no line in a gap. Their verdict line says "cannot judge" and names the gap. The failure rules show the start count of a run in a gap as not known.
+
 ## Read the report
 
 The report has one block for each promise, in the order of the rows. The first row, **Workload**, tells you if the agents, the schedules and the driver workflow are alive. When that row does not hold, the other rows have little work to judge.

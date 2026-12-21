@@ -14,6 +14,8 @@ and the rules that need it answer "cannot judge".
 
 from __future__ import annotations
 
+import calendar
+import gzip
 import json
 import os
 import re
@@ -108,8 +110,7 @@ class Psql:
 
 
 class Logs:
-    """Lines of pod output, read with `kubectl logs` from outside the cluster
-    (CLOACINA-T-1110).
+    """Lines of pod output, read from outside the cluster (CLOACINA-T-1110).
 
     A pod that a disturbance deletes takes its output with it. So each source
     keeps the lines it has seen in a file of its own under `store`, for the
@@ -120,6 +121,16 @@ class Logs:
     epoch): a line older than that is gone, so a rule cannot count it
     (CLOACINA-T-1352). `keep` sets the keep of named sources in place of
     `LOG_KEEP_BY_SOURCE`.
+
+    `kubectl logs` gives only the current log file of a container. The
+    kubelet rotates a log file at its size limit, so the lines printed after
+    the last pass and before a rotation are in the rotated file only. Thus
+    the reader also reads each rotated file that is newer than the start of
+    the read, through the node proxy of the pod's node (CLOACINA-T-1588). A
+    line that is in a rotated file and in the current output is kept once.
+    When the reader cannot read the log of a container for a time, the
+    entry has a gap for that time (`gaps`), and the rules do not judge a
+    task that started in it.
     """
 
     def __init__(self, kubeconfig, namespace, store, kubectl="kubectl", keep=None,
@@ -137,15 +148,87 @@ class Logs:
         """The keep of the source `name`, in seconds."""
         return self.keep.get(name, log_keep_seconds(name))
 
-    def _run(self, args):
+    def _run(self, args, raw=False):
+        """(output, None) or (None, error). With `raw`, the output is bytes."""
         try:
             proc = subprocess.run([self.kubectl, *args], env=self.env, capture_output=True,
-                                  text=True, timeout=self.timeout_s, check=False)
+                                  text=not raw, timeout=self.timeout_s, check=False)
         except Exception as exc:
             return None, f"{exc.__class__.__name__}: {exc}"
         if proc.returncode != 0:
-            return None, (proc.stderr or proc.stdout).strip()[:500] or f"kubectl exited {proc.returncode}"
+            error = proc.stderr or proc.stdout or ""
+            if raw:
+                error = error.decode("utf-8", "replace")
+            return None, error.strip()[:500] or f"kubectl exited {proc.returncode}"
         return proc.stdout, None
+
+    def _rotated_file(self, path):
+        """(the text of one rotated log file, None) or (None, error). The
+        kubelet compresses the older rotated files (`.gz`)."""
+        data, error = self._run(["get", "--raw", path], raw=True)
+        if error:
+            return None, error
+        if path.endswith(".gz"):
+            try:
+                data = gzip.decompress(data)
+            except Exception as exc:  # noqa: BLE001 - a file that fails is a gap
+                return None, f"{path} is not gzip: {exc}"
+        return data.decode("utf-8", "replace"), None
+
+    def _container(self, folder, marker, start, started, pod):
+        """Read the rotated log files of one container that are newer than
+        `start`. Returns (the lines with `marker`, a gap or None). A gap is
+        `{"kind", "why"}`, with `until` when it ends before the current
+        output."""
+        listing, error = self._run(["get", "--raw", folder])
+        if error:
+            return [], {"kind": "unread", "why": f"the log folder cannot be read: {error}"}
+        files = rotated_files(listing)
+        newer = [(stamp, name) for stamp, name in files if stamp >= start]
+        rows, first = [], None
+        for stamp, name in newer:
+            text, error = self._rotated_file(folder + name)
+            if error:
+                return rows, {"kind": "unread", "why": f"the log file {name} cannot be read: {error}"}
+            found, begins = parse_cri_lines(text, marker, pod)
+            rows.extend(found)
+            if first is None:
+                first = begins if begins is not None else stamp
+        # The file before the oldest file read held the lines up to the start
+        # of that file. When the folder no longer has it, those lines are lost.
+        if newer and len(newer) == len(files) and started is not None and started < start < first:
+            return rows, {"kind": "removed", "until": first,
+                          "why": f"the log file before {newer[0][1]} is removed"}
+        return rows, None
+
+    def _rotated(self, namespace, pod, marker, start, old_gaps, firsts, now):
+        """The lines with `marker` of the rotated log files of one pod that
+        are newer than `start`. `pod` is an item of `kubectl get pods -o
+        json`; `firsts` gives the time of the first line of each container
+        in the current output. An earlier gap of a container that was not
+        read is read again from its start. Returns (lines, new gaps, the
+        containers read with no gap)."""
+        meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
+        name, uid, node = meta.get("name"), meta.get("uid"), spec.get("nodeName")
+        if not (name and uid and node):
+            return [], [], []
+        started = parse_time((pod.get("status") or {}).get("startTime"))
+        rows, gaps, whole = [], [], []
+        for container in (c.get("name") for c in spec.get("containers") or []):
+            folder = f"/api/v1/nodes/{node}/proxy/logs/pods/{namespace}_{name}_{uid}/{container}/"
+            begin = min([start] + [parse_time(gap.get("from")) for gap in old_gaps
+                                   if gap.get("kind") == "unread"
+                                   and (gap.get("pod"), gap.get("container")) == (name, container)
+                                   and parse_time(gap.get("from")) is not None])
+            found, gap = self._container(folder, marker, begin, started, name)
+            rows.extend(found)
+            if gap is None:
+                whole.append((name, container))
+                continue
+            gaps.append({"pod": name, "container": container, "kind": gap["kind"], "from": begin,
+                         "until": gap.get("until") or firsts.get((name, container)) or now,
+                         "why": gap["why"]})
+        return rows, gaps, whole
 
     def where(self, place, tenant):
         """(namespace, label selector) of a place."""
@@ -165,8 +248,8 @@ class Logs:
         return kept if isinstance(kept, dict) else {"read_at": None, "rows": []}
 
     def read(self, place, tenant, name, marker, now=None):
-        """One snapshot entry: the kept lines that hold `marker`, and the
-        ready pods of the place."""
+        """One snapshot entry: the kept lines that hold `marker`, the ready
+        pods of the place, and the kept gaps."""
         now = time.time() if now is None else now
         keep_s = self.keep_s(name)
         namespace, selector = self.where(place, tenant)
@@ -174,31 +257,126 @@ class Logs:
         kept = self._load(path)
         last = kept.get("read_at")
         since = keep_s if not last else int(min(keep_s, max(300, now - last + 120)))
-        listed, error = self._run(["get", "pods", "-n", namespace, "-l", selector, "-o",
-                                   "jsonpath={range .items[*]}{.metadata.name} "
-                                   "{.status.containerStatuses[0].ready}{\"\\n\"}{end}"])
+        listed, error = self._run(["get", "pods", "-n", namespace, "-l", selector, "-o", "json"])
         if error:
             return {"error": f"kubectl get pods in {namespace}: {error}"}
-        pods = sorted(line.split()[0] for line in listed.splitlines()
-                      if len(line.split()) == 2 and line.split()[1] == "true")
+        try:
+            items = json.loads(listed).get("items") or []
+        except (ValueError, AttributeError):
+            return {"error": f"kubectl get pods in {namespace} gave no JSON"}
+        pods = sorted(item["metadata"]["name"] for item in items if _ready(item))
         text, error = self._run(["logs", "-n", namespace, "-l", selector, "--all-containers=true",
                                  "--prefix", "--timestamps", "--tail=-1", f"--since={since}s",
                                  "--max-log-requests=20"])
         if error:
             return {"error": f"kubectl logs in {namespace}: {error}"}
+        old_gaps = [gap for gap in kept.get("gaps") or [] if isinstance(gap, dict)]
+        found, gaps, whole = parse_log_lines(text, marker), [], []
+        firsts = first_times(text)
+        for item in items:
+            more, missed, read = self._rotated(namespace, item, marker, now - since, old_gaps,
+                                               firsts, now)
+            found.extend(more)
+            gaps.extend(missed)
+            whole.extend(read)
         rows = {(row.get("pod"), row.get("at"), row.get("text")): row
                 for row in kept.get("rows") or [] if isinstance(row, dict)}
-        for row in parse_log_lines(text, marker):
+        for row in found:
             rows.setdefault((row["pod"], row["at"], row["text"]), row)
         fresh = sorted((row for row in rows.values()
                         if (parse_time(row.get("at")) or now) >= now - keep_s),
                        key=lambda row: (str(row.get("at")), str(row.get("pod"))))
+        gaps = kept_gaps(old_gaps, gaps, whole, now - keep_s)
         os.makedirs(self.store, exist_ok=True)
         temporary = path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump({"read_at": now, "rows": fresh}, handle)
+            json.dump({"read_at": now, "rows": fresh, "gaps": gaps}, handle)
         os.replace(temporary, path)
-        return {"rows": fresh, "pods": pods, "kept_from": now - keep_s}
+        return {"rows": fresh, "pods": pods, "kept_from": now - keep_s, "gaps": gaps}
+
+
+def _ready(pod):
+    """True when the first container of a pod of `kubectl get pods -o json`
+    is ready."""
+    statuses = (pod.get("status") or {}).get("containerStatuses") or []
+    return bool((pod.get("metadata") or {}).get("name") and statuses
+                and statuses[0].get("ready") is True)
+
+
+ROTATED_FILE = re.compile(r"^\d+\.log\.(\d{8}-\d{6})(\.gz)?$")
+LISTED_FILE = re.compile(r'href="([^"]+)"')
+
+
+def rotated_files(listing):
+    """(rotation time as an epoch, file name) of each rotated log file in a
+    folder listing of the node proxy, oldest first. The kubelet names a
+    rotated file by the time of its rotation, in UTC."""
+    found = []
+    for name in LISTED_FILE.findall(listing or ""):
+        match = ROTATED_FILE.match(name)
+        if match:
+            stamp = calendar.timegm(time.strptime(match.group(1), "%Y%m%d-%H%M%S"))
+            found.append((float(stamp), name))
+    return sorted(found)
+
+
+CRI_LINE = re.compile(r"^(\S+) (stdout|stderr) ([FP]) ?(.*)$")
+
+
+def parse_cri_lines(text, marker, pod):
+    """The lines of a CRI log file that hold `marker`, as `parse_log_lines`
+    gives them, and the time of the first line of the file (or None). A
+    line is `<RFC 3339 time> stdout|stderr F|P <text>`. The runtime splits a
+    long line into `P` parts and ends it with an `F` part. The parts are
+    joined, with the time of the first part."""
+    found, parts, first = [], {}, None
+    for line in (text or "").splitlines():
+        match = CRI_LINE.match(line)
+        if not match:
+            continue
+        stamp, stream, tag, body = match.groups()
+        if first is None:
+            first = parse_time(stamp)
+        began, pieces = parts.setdefault(stream, (stamp, []))
+        pieces.append(body)
+        if tag == "P":
+            continue
+        del parts[stream]
+        whole = "".join(pieces)
+        if marker in whole:
+            found.append({"pod": pod, "at": began, "text": whole.strip()})
+    return found, first
+
+
+def first_times(text):
+    """(pod, container) -> the time of its first line in `kubectl logs
+    --prefix --timestamps` output."""
+    firsts = {}
+    for line in (text or "").splitlines():
+        match = LOG_PREFIX.match(line)
+        if not match:
+            continue
+        stamp = parse_time(line[match.end():].partition(" ")[0])
+        if stamp is not None:
+            firsts.setdefault((match.group(1), match.group(2)), stamp)
+    return firsts
+
+
+def kept_gaps(old, new, whole, kept_from):
+    """The gaps to keep: the new ones, and the earlier ones that end inside
+    the keep. A container read with no gap in this pass closes its earlier
+    gaps of kind `unread`: the pass read their time again."""
+    whole = set(whole)
+    found = {}
+    for gap in list(new) + [gap for gap in old
+                            if gap.get("kind") != "unread"
+                            or (gap.get("pod"), gap.get("container")) not in whole]:
+        if (parse_time(gap.get("until")) or 0) < kept_from:
+            continue
+        found.setdefault((gap.get("pod"), gap.get("container"), gap.get("from"),
+                          gap.get("until")), gap)
+    return sorted(found.values(), key=lambda gap: (parse_time(gap.get("from")) or 0,
+                                                   str(gap.get("pod"))))
 
 
 FORWARDING = re.compile(r"Forwarding from 127\.0\.0\.1:(\d+)")
@@ -398,7 +576,7 @@ class ClusterProbe:
         return {"reachable": True}
 
 
-LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/[^\]]*\]\s+")
+LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/([^\]]*)\]\s+")
 
 
 def parse_log_lines(text, marker):

@@ -22,7 +22,7 @@ import json
 import re
 
 from .. import tenant_wall, workload
-from ..engine import broken, format_time, holds, parse_time, unknown
+from ..engine import broken, format_time, holds, log_gap, parse_time, unknown
 from . import _shared
 
 CHAPTER = "tenants"
@@ -192,10 +192,11 @@ def judge_role_calls(calls, alive):
     return through, unjudged, refused
 
 
-def judge_acks(wall, lines, now):
+def judge_acks(wall, lines, now, gaps=()):
     """(not refused, unjudged, refused) acks: each ack the checker sent long
     enough ago must have the server's refusal line with its row id, from that
-    time on."""
+    time on. An ack with no refusal line in a gap of the server's log
+    (`gaps`) cannot be judged (CLOACINA-T-1588)."""
     refusals = {}
     for line in lines:
         row = refusal_row_id(line.get("text"))
@@ -211,6 +212,8 @@ def judge_acks(wall, lines, now):
                 f"at {format_time(at)}")
         if any(stamp >= at - 5 for stamp in refusals.get(sent.get("row"), [])):
             refused.append(name)
+        elif (why := log_gap(gaps, at, now)):
+            unjudged.append(f"{name}: cannot judge, {why}")
         else:
             missing.append(f"{name}: no refusal line of the server")
     return missing, unjudged, refused
@@ -361,16 +364,20 @@ def register(registry):
         closed = [f"{s.get('key_tenant')}'s own stream answered {_answer(s)}"
                   for s in streams if s.get("status") != 101]
         lines = snapshot.logs(None, "tenant_wall_acks")
-        missing, _unjudged, refused = judge_acks(wall, lines, _shared.clock(snapshot))
+        missing, unjudged, refused = judge_acks(wall, lines, _shared.clock(snapshot),
+                                                snapshot.log_gaps(None, "tenant_wall_acks"))
         if missing:
             return broken(f"{len(missing)} acks of another tenant's row have no refusal of the "
-                          "server", missing)
+                          "server", missing + unjudged)
         if closed:
             return unknown("the control did not open: " + "; ".join(closed), closed)
+        note = (f"; {len(unjudged)} acks in a time of unread server log not judged"
+                if unjudged else "")
         if not refused:
-            return unknown("no ack is old enough to judge yet, or no tenant has an acked row")
+            return unknown("no ack is old enough to judge yet, or no tenant has an acked row"
+                           + note, unjudged)
         return holds(f"{len(refused)} acks of another tenant's row refused by the server; "
-                     f"{len(streams)} own streams opened")
+                     f"{len(streams)} own streams opened{note}", unjudged)
 
     @registry.rule("tenants.probe_reach", "tenants.task", CHAPTER,
                    tolerates=("postgres_away", "restart_server", "kill_agent"),

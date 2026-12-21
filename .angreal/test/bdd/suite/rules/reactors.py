@@ -35,7 +35,7 @@ import json
 import re
 
 from .. import workload
-from ..engine import Missing, broken, format_time, holds, parse_time, unknown
+from ..engine import Missing, broken, format_time, holds, log_gap, parse_time, unknown
 from . import _shared
 
 CHAPTER = "reactors"
@@ -201,12 +201,19 @@ class Fired:
         self.stored = stored_ids(snapshot.db(tenant, "reactor_firings"))
         try:
             self.marked, self.pods = marked_ids(snapshot.logs(tenant, "reactor_marks"))
+            self.gaps = snapshot.log_gaps(tenant, "reactor_marks")
             self.marks_away = None
         except Missing as exc:
-            self.marked, self.pods, self.marks_away = {}, set(), str(exc)
+            self.marked, self.pods, self.gaps, self.marks_away = {}, set(), [], str(exc)
 
     def seen(self, ident):
         return ident in self.marked or ident in self.stored
+
+    def unread(self, event, now):
+        """Why an event that is in no firing cannot be judged: a gap of the
+        marks after it was sent (CLOACINA-T-1588). None when the marks of
+        that time were read."""
+        return log_gap(self.gaps, event["at"], now)
 
     def polled(self):
         return len({i for i in list(self.marked) + list(self.stored) if ".p." in i})
@@ -222,6 +229,11 @@ def _event_text(tenant, event):
     return f"{tenant} {event['kind']} {event['id']} at {format_time(event['at'])}{where}"
 
 
+def _gaps_note(unjudged):
+    return (f"; {len(unjudged)} events in a time of unread agent log not judged"
+            if unjudged else "")
+
+
 def _marks_note(fired_by_tenant):
     away = sorted({f.marks_away for f in fired_by_tenant.values() if f.marks_away})
     return f"; the marks are not read ({away[0]}), the stored firings are" if away else ""
@@ -233,24 +245,32 @@ def _marks_note(fired_by_tenant):
 def judge_every_event(snapshot):
     now = _shared.clock(snapshot)
     due_count, faults, kinds, polled = 0, [], {"produced": 0, "injected": 0}, 0
-    fired_by_tenant = {}
+    fired_by_tenant, unjudged = {}, []
     for tenant in _shared.workload_tenants(snapshot):
         fired = Fired(snapshot, tenant)
         fired_by_tenant[tenant] = fired
         polled += fired.polled()
         for event in _due(sent_events(snapshot, tenant), now):
             due_count += 1
-            kinds[event["kind"]] += 1
             if not fired.seen(event["id"]):
+                why = fired.unread(event, now)
+                if why:
+                    unjudged.append(f"{_event_text(tenant, event)}: cannot judge, {why}")
+                    continue
                 faults.append(f"{_event_text(tenant, event)}: in no firing")
-    note = _marks_note(fired_by_tenant)
+            kinds[event["kind"]] += 1
+    note = _marks_note(fired_by_tenant) + _gaps_note(unjudged)
     if not due_count:
         return unknown(f"no event sent by a self-driving workflow is {EVENT_SETTLE_SECONDS} s old "
                        f"yet{note}")
     if faults:
-        return broken(f"{len(faults)} of {due_count} events reached no firing{note}", faults)
-    return holds(f"{due_count} events ({kinds['produced']} produced, {kinds['injected']} injected) "
-                 f"each reached a firing; {polled} polled ticks fired{note}")
+        return broken(f"{len(faults)} of {due_count} events reached no firing{note}",
+                      faults + unjudged)
+    if len(unjudged) == due_count:
+        return unknown(f"no event can be judged{note}", unjudged)
+    return holds(f"{due_count - len(unjudged)} events ({kinds['produced']} produced, "
+                 f"{kinds['injected']} injected) each reached a firing; {polled} polled ticks "
+                 f"fired{note}", unjudged)
 
 
 def judged_windows(snapshot, now):
@@ -276,7 +296,7 @@ def judge_no_lost_firing(snapshot):
                        f"{WINDOW_LOOKBACK_SECONDS // 60} min{pending}")
     sent = {tenant: sent_events(snapshot, tenant) for tenant in tenants}
     fired = {tenant: Fired(snapshot, tenant) for tenant in tenants}
-    judged, faults, details, owners = 0, [], [], 0
+    judged, faults, details, owners, unjudged = 0, [], [], 0, []
     for window in closed:
         if window.kind == "kill_agent":
             hit = [window.extra.get("tenant")] if window.extra.get("tenant") in tenants else []
@@ -290,12 +310,20 @@ def judge_no_lost_firing(snapshot):
             for event in _due(sent[tenant], now):
                 if not begin <= event["at"] <= end:
                     continue
+                if fired[tenant].seen(event["id"]):
+                    count += 1
+                    continue
+                why = fired[tenant].unread(event, now)
+                if why:
+                    unjudged.append(f"{window.label()}: {_event_text(tenant, event)}: "
+                                    f"cannot judge, {why}")
+                    continue
                 count += 1
-                if not fired[tenant].seen(event["id"]):
-                    faults.append(f"{window.label()}: {_event_text(tenant, event)}: in no firing")
+                faults.append(f"{window.label()}: {_event_text(tenant, event)}: in no firing")
         judged += count
         details.append(f"{window.label()}: {count} events sent around it")
-    note = _marks_note(fired)
+    details = unjudged + details
+    note = _marks_note(fired) + _gaps_note(unjudged)
     if faults:
         return broken(f"{len(faults)} of {judged} events sent around {len(closed)} window(s) "
                       f"reached no firing{pending}{note}", faults + details)
