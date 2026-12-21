@@ -92,7 +92,7 @@ pub fn empty_poll_dispatcher_slot() -> PollDispatcherSlot {
 }
 
 /// The reason a poll gets when the slot has no dispatcher.
-pub fn no_dispatcher_reason(request: &PollRequest) -> String {
+pub(crate) fn no_dispatcher_reason(request: &PollRequest) -> String {
     format!(
         "poll trigger '{}' of package '{}' runs only on the tenant's agents: this server loads \
          packages from their metadata and runs no tenant code, and it has no agent fleet to \

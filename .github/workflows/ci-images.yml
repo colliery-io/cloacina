@@ -104,7 +104,8 @@ jobs:
           extras=()
           if [ "$IMAGE" = duckdb ]; then
             extras=(--extra providers/cloacina-provider-duckdb
-              --extra providers/cloacina-provider-duckdb/certify)
+              --extra providers/cloacina-provider-duckdb/certify
+              --extra providers/cloacina-provider-sql-common)
           fi
           python3 "$source_dir/ci/images/skeleton.py" "$source_dir" . "${extras[@]}"
           find . -path ./.git -prune -o -type f -print | sort

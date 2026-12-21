@@ -66,6 +66,19 @@ constructors-wasm = [
 # The flag reference of a clap command, as JSON (`flag_reference`): the hidden
 # `emit-flags` command of the four binaries. Off by default.
 flag-reference = ["dep:clap"]
+# Not part of the public API, and not covered by semver. It is for the
+# tests of this workspace only: the self dev-dependency below turns it on for
+# the tests of this crate, and cloacina-compiler and cloacina-python turn it
+# on in their dev-dependencies. It makes public the items that only tests
+# call (CLOACINA-T-1435).
+test-support = ["dep:visibility", "server-internal"]
+# Not part of the public API, and not covered by semver. It is for the
+# binaries of this workspace only: cloacina-server, cloacina-agent and
+# cloacina-compiler turn it on. It compiles the code that only they use (the
+# service DAL, the fleet packets, the server parts of delivery, security and
+# the run alerts) and makes it public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
+# because the tests of the workspace test that code too.
+server-internal = ["dep:visibility"]
 
 [dependencies]
 # Workspace dependencies
@@ -79,6 +92,8 @@ cloacina-api-types = { workspace = true }
 cloacina-macros = { workspace = true, optional = true }
 cloacina-workflow = { workspace = true }
 cloacina-computation-graph = { workspace = true }
+# The wire types of the fleet protocol (CLOACINA-T-1448).
+cloacina-fleet-protocol = { workspace = true }
 # `host`: the engine is the HOST side of the CloacinaHost callback interface, so
 # it needs `CloacinaHostBinding::bind` (CLOACINA-T-0897). Packaged cdylibs leave
 # this off and get only the client.
@@ -157,6 +172,9 @@ cel-parser = "0.10"
 # CLOACINA-T-1370: read the plugin interface version from the descriptor of
 # a library that fidius refuses for its ABI. Already in the lock graph.
 libloading = "0.9"
+# Only with `test-support` or `server-internal`: makes an item `pub` that is
+# `pub(crate)` in a normal build (CLOACINA-T-1435, CLOACINA-T-1449).
+visibility = { version = "0.1", optional = true }
 
 # CLOACINA-T-1054: `packaging::build_child` kills a timed-out build child's
 # process group and, on Linux, sets its rlimits before exec.
@@ -164,6 +182,9 @@ libloading = "0.9"
 libc = "0.2"
 
 [dev-dependencies]
+# The tests of this crate use the items of `test-support` (CLOACINA-T-1435).
+# No version: `cargo publish` drops this entry.
+cloacina = { path = ".", default-features = false, features = ["test-support"] }
 tempfile = "3.2"
 # CLOACINA-T-0827: signed-provider e2e test signs/verifies with the same Ed25519
 # scheme fidius uses, and repacks a tampered dir to prove the loader fails closed.
@@ -177,8 +198,11 @@ metrics-util = { version = "0.20", features = ["debugging"] }
 serial_test = "4"
 # CLOACINA-T-1334: the local HTTP test server (`http_server`) for the tests of
 # the shared HTTP base.
-cloacina-testing = { workspace = true }
+cloacina-testing = { workspace = true, features = ["test-support"] }
 # CLOACINA-T-1398: a local HTTPS server with a test CA, for the extra CA
 # bundle test. Already in the lock graph (fidius-host, the agent).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true

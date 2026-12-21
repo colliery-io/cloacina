@@ -19,8 +19,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentResultRequest, ArtifactRef, WorkPacket};
 use cloacina::security::AgentKeyPool;
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentResultRequest, ArtifactRef, WorkPacket,
+};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::session::Session;
@@ -96,7 +98,7 @@ pub(crate) fn a_report() -> AgentResultRequest {
         attempt: 1,
         dispatch_id: Some("d1".into()),
         duration_ms: 1,
-        outcome: cloacina::fleet::AgentOutcome::Success {
+        outcome: cloacina_fleet_protocol::AgentOutcome::Success {
             context: serde_json::json!({}),
         },
         output: None,

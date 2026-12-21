@@ -45,6 +45,8 @@
 //! and the writer cuts a finer part. In CSV, the fraction of a time keeps
 //! 3, 6 or 9 digits, as the value needs.
 
+#![warn(missing_docs)]
+
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -71,15 +73,25 @@ pub const ROW_GROUP_ROWS: usize = 65_536;
 /// The type of a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnType {
+    /// `true` or `false`.
     Bool,
+    /// A signed 64-bit integer.
     Int64,
+    /// An unsigned 64-bit integer.
     UInt64,
+    /// A 64-bit float.
     Float64,
+    /// UTF-8 text. A decimal or a JSON value goes in a `Text` column.
     Text,
+    /// Raw bytes.
     Bytes,
+    /// A date with no time.
     Date,
+    /// A time of day with no date.
     Time,
+    /// A date and time with no timezone.
     Timestamp,
+    /// A date and time in UTC.
     TimestampTz,
 }
 
@@ -105,11 +117,16 @@ impl ColumnType {
 /// One column: its name and its type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
+    /// The name of the column. The writer writes it as the header of a CSV file
+    /// and as the field name of a Parquet file.
     pub name: String,
+    /// The type of the column. Each cell of the column must fit it, or be
+    /// `Null`.
     pub ty: ColumnType,
 }
 
 impl Column {
+    /// A column with this name and this type.
     pub fn new(name: impl Into<String>, ty: ColumnType) -> Self {
         Column {
             name: name.into(),
@@ -121,16 +138,27 @@ impl Column {
 /// One value of a row.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
+    /// No value. It fits every column. In CSV it is an empty field.
     Null,
+    /// A value of a `Bool` column.
     Bool(bool),
+    /// A value of an `Int64` column.
     Int64(i64),
+    /// A value of a `UInt64` column.
     UInt64(u64),
+    /// A value of a `Float64` column.
     Float64(f64),
+    /// A value of a `Text` column.
     Text(String),
+    /// A value of a `Bytes` column.
     Bytes(Vec<u8>),
+    /// A value of a `Date` column.
     Date(NaiveDate),
+    /// A value of a `Time` column.
     Time(NaiveTime),
+    /// A value of a `Timestamp` column.
     Timestamp(NaiveDateTime),
+    /// A value of a `TimestampTz` column.
     TimestampTz(DateTime<Utc>),
 }
 
@@ -198,7 +226,9 @@ fn hex(bytes: &[u8]) -> String {
 /// The file format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+    /// An Apache Parquet file, with Snappy compression.
     Parquet,
+    /// A CSV file with a header row.
     Csv,
 }
 
@@ -247,6 +277,11 @@ pub struct FileWriter {
 
 impl FileWriter {
     /// Starts a file at `path`. The directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TabularError`] when `columns` is empty, when `path` has no
+    /// file name, or when the writer cannot start the temporary file.
     pub fn create(path: &Path, format: Format, columns: Vec<Column>) -> Result<Self, TabularError> {
         let err = |e: &dyn fmt::Display| TabularError(format!("write {}: {e}", path.display()));
         if columns.is_empty() {
@@ -301,6 +336,11 @@ impl FileWriter {
     }
 
     /// Writes one row. Each cell must fit its column's type, or be `Null`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TabularError`] when the row has the wrong number of cells,
+    /// when a cell does not fit its column, or when the write fails.
     pub fn write_row(&mut self, row: Vec<Cell>) -> Result<(), TabularError> {
         if row.len() != self.columns.len() {
             return Err(TabularError(format!(
@@ -372,6 +412,11 @@ impl FileWriter {
 
     /// Writes the last rows, closes the file and renames it to the path.
     /// Gives the count of rows written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TabularError`] when the writer cannot write the last rows,
+    /// close the file or rename it.
     pub fn finish(mut self) -> Result<u64, TabularError> {
         self.flush_batch()?;
         let path = self.path.display().to_string();

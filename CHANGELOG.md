@@ -168,6 +168,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Items that only tests call are no longer public** (CLOACINA-T-1435). A
+  normal build does not compile them, or makes them `pub(crate)`. The
+  `test-support` feature makes them public for the tests of the Cloacina
+  crates. The feature is not part of the public API, and semver does not
+  cover it.
+- **Items that only the Cloacina binaries use are no longer public**
+  (CLOACINA-T-1449). A normal build does not compile them, or makes them
+  `pub(crate)`: the DAL of the service tables (`dal::unified::{api_keys,
+  oidc_sessions, oidc_login_flows, local_accounts, login_throttle, ws_tickets,
+  fleet_agents, fleet_agent_keys, fleet_result_inbox, agent_pools,
+  agent_limits, agent_desired, agent_pool_scale, reactor_assignments,
+  reactor_checkpoints, tenant_settings, tenant_package_sources,
+  tenant_declarations, workflow_secret_refs, retention}` and their `DAL`
+  accessors), `fleet::{poll, reactor}` and their re-exports,
+  `delivery::{sweeper, DeliverySweeper, SweeperConfig, CompositeDeliverySink,
+  run_pg_listener}`, `delivery::envelope::push_from_row`, `run_alerts`, the
+  row structs of five of those tables in `dal::unified::models`, and
+  `database::schema::postgres`. Also: `dal::unified::{delivery_outbox,
+  audit_events, priority_grants, reactor_owner_addresses}`, their `DAL`
+  accessors and `dal::unified::PrioritySetter`; `models::delivery_outbox`;
+  `models::backfill::BackfillStatus`; `security::{api_keys, audit,
+  fleet_secret, workflow_secret}` and their re-exports; the refusal and
+  undeclared-binding items of `security` (`SecretRefusal`,
+  `SecretRefusalRecorder`, `record_secret_refusal`,
+  `register_secret_refusal_recorder`, `secret_bindings`, `UndeclaredBinding`,
+  `undeclared_binding`, `undeclared_run_binding`); and the `fleet`
+  re-exports `version`, `TaskPlacement`, `parse_cpu_millis`,
+  `parse_memory_bytes`, `DEFAULT_AGENT_RESERVED_MEMORY` and
+  `DEFAULT_AGENT_RESERVED_MEMORY_BYTES` (use `cloacina-api-types`). The
+  `server-internal` feature builds them for `cloacina-server`,
+  `cloacina-agent` and `cloacina-compiler`. The feature is not part of the
+  public API, and semver does not cover it.
+- **Reactor and accumulator code moved out of `cloacina::computation_graph`**
+  (CLOACINA-T-1571). Embedded Rust code that names an old path does not
+  compile; use the new path. The old paths have no re-export. Macro output,
+  Python names, metrics, HTTP routes, the wire format and built packages do
+  not change.
+
+  | Old path | New path |
+  |---|---|
+  | `cloacina::computation_graph::accumulator::*` | `cloacina::accumulator::*` |
+  | `cloacina::computation_graph::{Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BatchAccumulator, BatchAccumulatorConfig, BoundarySender, EventSource, PollingAccumulator, accumulator_runtime, accumulator_runtime_with_source, batch_accumulator_runtime, flush_signal, polling_accumulator_runtime, shutdown_signal}` | `cloacina::accumulator::{…}` |
+  | `cloacina::computation_graph::stream_backend::*` | `cloacina::accumulator::stream_backend::*` |
+  | `cloacina::computation_graph::reactor::*` | `cloacina::reactor::runtime::*`; the main types also at `cloacina::reactor::*` |
+  | `cloacina::computation_graph::reactor::Reactor` (struct) | `cloacina::reactor::ReactorRuntime` |
+  | `cloacina::computation_graph::reactor::ReactionCriteria` | `cloacina::reactor::ReactionMode` |
+  | `cloacina::ComputationReactionMode` | `cloacina::ReactionMode` |
+  | `cloacina::computation_graph::reactor_host::*` | `cloacina::reactor::host::*` |
+  | `cloacina::computation_graph::reactor_ownership::*` | `cloacina::reactor::ownership::*` |
+  | `cloacina::computation_graph::reactor_routing::*` | `cloacina::reactor::routing::*` |
+  | `cloacina::computation_graph::reactor_lock_key::*` | `cloacina::reactor::lock_key::*` |
+  | `cloacina::computation_graph::registry::*` | `cloacina::reactor::endpoints::*` |
+  | `cloacina::computation_graph::registry::RegistryError` | `cloacina::reactor::endpoints::EndpointRegistryError` |
+  | `cloacina::computation_graph::state_store::*` | `cloacina::reactor::state_store::*` |
+  | `cloacina::computation_graph::limits::*` | `cloacina::reactor::limits::*` |
+  | `cloacina::computation_graph::metrics_relay::*` | `cloacina::reactor::metrics_relay::*` |
+  | `cloacina::computation_graph::report::*` | `cloacina::reactor::report::*` |
+
+  The trait `cloacina::Reactor` keeps its name. `ReactorRuntime` has the
+  same methods as the struct `Reactor` had. `ReactionMode` is the one name of
+  the enum that `#[reactor]` and the `Reactor` trait use; its variants
+  `WhenAny` and `WhenAll` do not change. `EndpointRegistryError` has the same
+  variants and error texts. `cloacina::computation_graph` keeps `scheduler`,
+  `types`, `triggerless`, `global_registry`, `embedded` and
+  `packaging_bridge`.
 - **Package description format 3** (CLOACINA-T-1531).
   `PACKAGE_DESCRIPTION_VERSION` is 3, not 2. The metadata document of a
   package holds the doc of the workflow, the doc of each graph, and the doc
@@ -175,6 +240,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package of an older format.
 
 ### Upgrade notes
+
+- Six `RUST_LOG` targets change with the module move (CLOACINA-T-1571):
+
+  | Old target | New target |
+  |---|---|
+  | `cloacina::computation_graph::accumulator` | `cloacina::accumulator` |
+  | `cloacina::computation_graph::reactor` | `cloacina::reactor::runtime` |
+  | `cloacina::computation_graph::registry` | `cloacina::reactor::endpoints` |
+  | `cloacina::computation_graph::limits` | `cloacina::reactor::limits` |
+  | `cloacina::computation_graph::reactor_ownership` | `cloacina::reactor::ownership` |
+  | `cloacina::computation_graph::reactor_routing` | `cloacina::reactor::routing` |
+
+  A filter on the prefix `cloacina::computation_graph` no longer gets the
+  reactor and accumulator logs: add `cloacina::reactor` and
+  `cloacina::accumulator`. The documented target
+  `cloacina::computation_graph::scheduler` does not change.
 
 ## [0.14.0] - 2026-12-13
 

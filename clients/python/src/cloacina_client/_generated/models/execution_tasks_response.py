@@ -18,9 +18,9 @@ class ExecutionTasksResponse:
     """`GET /tenants/{tenant_id}/executions/{id}/tasks` response.
 
     Attributes:
-        execution_id (str):
+        execution_id (str): The UUID of the execution.
         tasks (list[TaskExecutionDetail]): One row for each task, in the byte order of the full task name.
-        tenant_id (str):
+        tenant_id (str): The tenant of the execution.
     """
 
     execution_id: str

@@ -55,6 +55,7 @@ pub struct FleetPlacement {
 
 /// The waiting tasks of one pool (CLOACINA-T-1027).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct PoolWaitingTasks {
     /// The pool. A task with no pool is in `default`.
     pub pool: String,
@@ -89,7 +90,7 @@ pub struct WaitingDemand {
 impl<'a> TaskExecutionDAL<'a> {
     /// The waiting work of each pool, in groups by requests (CLOACINA-T-1029).
     /// It counts the tasks that are `Ready`, wait (the rows of
-    /// [`waiting_task_stats_by_pool`](Self::waiting_task_stats_by_pool)) and
+    /// `waiting_task_stats_by_pool`) and
     /// have no agent. A task in the middle of a dispatch (claimed, not placed)
     /// still waits. A placed task is in flight.
     ///
@@ -362,36 +363,9 @@ impl<'a> TaskExecutionDAL<'a> {
             .collect())
     }
 
-    /// The waiting tasks of each pool that has any (CLOACINA-T-1027): the
-    /// figures of [`waiting_task_stats`](Self::waiting_task_stats), grouped by
-    /// the pool of the task. The `default` pool counts a task with no pool. A
-    /// pool with no waiting task is not in the result. Sorted by pool name.
-    ///
-    /// Reads no task rows: one grouped count, and for each pool in it a
-    /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
-    pub async fn waiting_task_stats_by_pool(
-        &self,
-    ) -> Result<Vec<PoolWaitingTasks>, ValidationError> {
-        let mut by_pool: std::collections::BTreeMap<String, WaitingTasks> =
-            std::collections::BTreeMap::new();
-        for group in self.waiting_task_stats_by_pool_and_priority().await? {
-            merge_waiting(
-                by_pool.entry(group.pool).or_insert(WaitingTasks {
-                    count: 0,
-                    oldest_waiting_since: None,
-                }),
-                &group.waiting,
-            );
-        }
-        Ok(by_pool
-            .into_iter()
-            .map(|(pool, waiting)| PoolWaitingTasks { pool, waiting })
-            .collect())
-    }
-
     /// The waiting tasks of each pool and workflow priority that has any
     /// (CLOACINA-T-1123). These are the figures of
-    /// [`waiting_task_stats_by_pool`](Self::waiting_task_stats_by_pool), in
+    /// `waiting_task_stats_by_pool`, in
     /// groups also by the workflow priority on the task row. The priority is
     /// 0 to 10, so a pool has at most 11 groups. Sorted by pool, then
     /// priority.
@@ -471,6 +445,36 @@ impl<'a> TaskExecutionDAL<'a> {
                 priority,
                 waiting,
             })
+            .collect())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> TaskExecutionDAL<'a> {
+    /// The waiting tasks of each pool that has any (CLOACINA-T-1027): the
+    /// figures of [`waiting_task_stats`](Self::waiting_task_stats), grouped by
+    /// the pool of the task. The `default` pool counts a task with no pool. A
+    /// pool with no waiting task is not in the result. Sorted by pool name.
+    ///
+    /// Reads no task rows: one grouped count, and for each pool in it a
+    /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
+    pub async fn waiting_task_stats_by_pool(
+        &self,
+    ) -> Result<Vec<PoolWaitingTasks>, ValidationError> {
+        let mut by_pool: std::collections::BTreeMap<String, WaitingTasks> =
+            std::collections::BTreeMap::new();
+        for group in self.waiting_task_stats_by_pool_and_priority().await? {
+            merge_waiting(
+                by_pool.entry(group.pool).or_insert(WaitingTasks {
+                    count: 0,
+                    oldest_waiting_since: None,
+                }),
+                &group.waiting,
+            );
+        }
+        Ok(by_pool
+            .into_iter()
+            .map(|(pool, waiting)| PoolWaitingTasks { pool, waiting })
             .collect())
     }
 }

@@ -26,7 +26,7 @@ use tracing::{info, warn};
 
 use super::Core;
 use super::database::ExecutorPlan;
-use super::reactive::{Reactive, Substrate};
+use super::graphs::{GraphLayer, Substrate};
 use crate::{AppState, ServerRunConfig, ServerTenantDals};
 
 /// The roster of agents and the rendezvous of their results. The fleet
@@ -45,12 +45,12 @@ pub(crate) fn start_roster(
     config: &ServerRunConfig,
     plan: &ExecutorPlan,
     admin_database: &Database,
-    reactive: &Reactive,
+    graphs: &GraphLayer,
     substrate: &Substrate,
 ) -> FleetRoster {
     let agent_heartbeat_interval_s = config.agent_heartbeat_interval_s;
     let agent_liveness_misses = config.agent_liveness_misses;
-    let unified_dal = &reactive.unified_dal;
+    let unified_dal = &graphs.unified_dal;
     let substrate_shutdown_rx = &substrate.shutdown_rx;
     // Fleet (COLLIERY-I-0113 / CLOACINA-T-0633): shared roster + result-rendezvous so the
     // FleetExecutor (registered on the runner's dispatcher below) and the agent
@@ -111,9 +111,9 @@ pub(crate) fn build_tenant_runners(
     Arc<dyn crate::fleet_executor::FleetSecretResolverFactory>,
 ) {
     let admin_database = &core.admin_database;
-    let tenant_database_cache = &core.reactive.tenant_database_cache;
-    let graph_scheduler = &core.reactive.graph_scheduler;
-    let unified_dal = &core.reactive.unified_dal;
+    let tenant_database_cache = &core.graphs.tenant_database_cache;
+    let graph_scheduler = &core.graphs.graph_scheduler;
+    let unified_dal = &core.graphs.unified_dal;
     let agent_registry = &core.roster.agent_registry;
     let fleet_coordinator = &core.roster.fleet_coordinator;
     let delivery_wake = &core.substrate.delivery_wake;
@@ -240,7 +240,7 @@ pub(crate) fn register_global_executor(
     state: &AppState,
     secret_resolver_factory: &Arc<dyn crate::fleet_executor::FleetSecretResolverFactory>,
 ) {
-    let unified_dal = &core.reactive.unified_dal;
+    let unified_dal = &core.graphs.unified_dal;
     let agent_registry = &core.roster.agent_registry;
     let fleet_coordinator = &core.roster.fleet_coordinator;
     let delivery_wake = &core.substrate.delivery_wake;
@@ -346,8 +346,8 @@ pub(crate) fn check_default_executor(plan: &ExecutorPlan, state: &AppState) -> R
 /// makes the reactor assigner and gives it to the reactor host.
 pub(crate) fn spawn_heartbeat_sweeper(config: &ServerRunConfig, core: &Core, state: &AppState) {
     let late_reactor_host = &core.plan.late_reactor_host;
-    let unified_dal = &core.reactive.unified_dal;
-    let tenant_database_cache = &core.reactive.tenant_database_cache;
+    let unified_dal = &core.graphs.unified_dal;
+    let tenant_database_cache = &core.graphs.tenant_database_cache;
     let agent_registry = &core.roster.agent_registry;
     let delivery_wake = &core.substrate.delivery_wake;
     let delivery_sink = &core.substrate.delivery_sink;

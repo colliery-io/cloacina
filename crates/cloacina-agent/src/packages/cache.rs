@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use cloacina::fleet::RefusalReason;
+use cloacina_fleet_protocol::RefusalReason;
 
 use super::fetch::{
     fetch_and_cache_artifact, fetch_source_archive, fetch_vendored_set, write_cache_file,
@@ -61,14 +61,14 @@ fn prepared_packages()
 /// time for each digest. That is the library (Rust), or the source archive
 /// and the vendored dependencies (Python), and the providers of the package.
 pub(crate) async fn prepare_package(
-    artifact: &cloacina::fleet::ArtifactRef,
+    artifact: &cloacina_fleet_protocol::ArtifactRef,
     language: Option<&str>,
     http: &reqwest::Client,
     server: &str,
     api_key: &str,
     cache_dir: &std::path::Path,
-) -> std::result::Result<worker::PreparedPackage, cloacina::fleet::AgentOutcome> {
-    use cloacina::fleet::AgentOutcome::Refused;
+) -> std::result::Result<worker::PreparedPackage, cloacina_fleet_protocol::AgentOutcome> {
+    use cloacina_fleet_protocol::AgentOutcome::Refused;
     let digest = artifact.digest.clone();
     let is_python = language == Some("python");
     // The lock is held across the one-time fetch, so two packets of one

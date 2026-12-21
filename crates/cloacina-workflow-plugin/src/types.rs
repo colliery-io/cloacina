@@ -156,6 +156,7 @@ pub struct InputInterfaceEntry {
 /// interfaces of each injectable surface in the package (COLLIERY-I-0127).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputInterfaceDescriptor {
+    /// One entry for each injectable surface of the package.
     pub entries: Vec<InputInterfaceEntry>,
 }
 
@@ -696,16 +697,22 @@ pub enum ProviderDep {
     /// `provider = { version = "0.1" }` / `{ path = "…" }` / `{ git = "…", tag = "…" }`
     /// — the escape hatches, mirroring Cargo dependency tables.
     Detailed {
+        /// A version requirement.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        /// A path to the provider crate.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// The URL of a git repository.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git: Option<String>,
+        /// A git tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<String>,
+        /// A git branch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// A git commit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },

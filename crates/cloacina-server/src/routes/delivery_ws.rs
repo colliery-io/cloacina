@@ -99,14 +99,18 @@ pub async fn delivery_ws(
     // tenant's pool. An agent's connection does not open without that pool:
     // a checkpoint is never written to another schema.
     let tenant_dal = match &tenant {
-        Some(tenant) if recipient.starts_with(cloacina::fleet::AGENT_RECIPIENT_PREFIX) => Some(
-            state
-                .tenant_databases
-                .resolve(tenant, &state.database)
-                .await
-                .map(DAL::new)
-                .map_err(|e| ApiError::internal_logged("the tenant's database did not open", &e))?,
-        ),
+        Some(tenant) if recipient.starts_with(cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX) => {
+            Some(
+                state
+                    .tenant_databases
+                    .resolve(tenant, &state.database)
+                    .await
+                    .map(DAL::new)
+                    .map_err(|e| {
+                        ApiError::internal_logged("the tenant's database did not open", &e)
+                    })?,
+            )
+        }
         _ => None,
     };
     Ok(ws.on_upgrade(move |socket| {
@@ -171,6 +175,8 @@ fn connection_tenant(auth: &AuthenticatedKey) -> Result<Option<String>, ApiError
 }
 
 /// The state machine of one connection.
+// Cognitive complexity 79 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_delivery_socket(
     mut socket: WebSocket,
     recipient: String,
@@ -367,7 +373,7 @@ pub(crate) async fn apply_client_ack(
 fn agent_of(scope: &DeliveryScope) -> Option<(&str, &str)> {
     let agent_id = scope
         .recipient
-        .strip_prefix(cloacina::fleet::AGENT_RECIPIENT_PREFIX)?;
+        .strip_prefix(cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX)?;
     Some((agent_id, scope.tenant_id.as_deref().unwrap_or("")))
 }
 
@@ -514,7 +520,9 @@ async fn owned_reactor_event(
         Ok(Some(row)) if row.agent_id.as_deref() == Some(agent_id) => Some(frame),
         Ok(Some(row)) => {
             let to = match &row.agent_id {
-                Some(owner) => format!("{}{owner}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                Some(owner) => {
+                    format!("{}{owner}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX)
+                }
                 None => cloacina::fleet::reactor_hold_recipient(reactor),
             };
             debug!(id, reactor, agent_id, to = %to, "delivery WS: an event of a reactor this agent does not own is addressed again");
@@ -549,6 +557,8 @@ async fn owned_reactor_event(
 /// firings of a stored checkpoint for the tenant's subscribed workflows, in the
 /// same schema. On an error, the answer says that the server stored nothing
 /// (version 0). The agent then sends the checkpoint again.
+// Cognitive complexity 51 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn reactor_checkpoint_frame(
     text: &str,
     dal: &DAL,
@@ -690,6 +700,8 @@ async fn reactor_metrics_frame(
 }
 
 /// Parses one client frame and acts on it.
+// Cognitive complexity 64 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // Each inbound client frame, truncated, at debug: a reactor sends a
     // metrics frame every second or two.
@@ -1165,7 +1177,7 @@ mod tests {
     /// this thread. Thus the test runs its own current-thread runtime.
     #[test]
     fn metrics_are_recorded_only_from_the_owner_of_the_reactor() {
-        use cloacina::computation_graph::metrics_relay::{MetricsDelta, Series};
+        use cloacina::reactor::metrics_relay::{MetricsDelta, Series};
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         let frame = |epoch: i64, by: u64| {

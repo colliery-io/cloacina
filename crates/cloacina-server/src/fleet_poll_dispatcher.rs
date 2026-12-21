@@ -51,11 +51,11 @@ use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
 use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef, POLL_JOB_CAPABILITY,
-    POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
+    POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
 };
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{PollDispatcher, PollRequest};
+use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef};
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
@@ -304,7 +304,7 @@ impl FleetPollDispatcher {
         &self,
         target: &PollRequest,
         cursor: Option<serde_json::Value>,
-    ) -> Result<cloacina::fleet::AgentResultRequest, String> {
+    ) -> Result<cloacina_fleet_protocol::AgentResultRequest, String> {
         let what = format!("trigger '{}'", target.trigger_name);
         let package_name = target.package_name.as_str().to_string();
         // 1. The active build of the package, in the tenant's schema.
@@ -519,6 +519,8 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// code gets a floor of one agent in its pool `default`. Polls go to that
 /// pool. Thus its polls have an agent to run on. A tenant without such code
 /// keeps the configured floor and can scale to zero.
+// Cognitive complexity 39 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn tenants_with_polls(
     admin: &cloacina::database::Database,
     tenants: &crate::TenantDatabaseCache,
@@ -572,7 +574,7 @@ pub fn tenants_with_reactors(
 ) -> std::collections::HashSet<String> {
     rows.iter()
         .filter(|row| {
-            cloacina::computation_graph::reactor_host::ReactorSpec::from_json(&row.spec)
+            cloacina::reactor::host::ReactorSpec::from_json(&row.spec)
                 .is_ok_and(|spec| spec.runnable())
         })
         .map(|row| row.tenant_id.clone())
@@ -644,7 +646,7 @@ pub fn describe_metrics() {
 mod tests {
     use super::*;
     use crate::agent_registry::test_fleet_agent;
-    use cloacina::fleet::host_target_triple;
+    use cloacina_fleet_protocol::host_target_triple;
 
     fn request() -> PollRequest {
         PollRequest {
@@ -793,8 +795,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_tenant_with_a_reactor_keeps_one_agent() {
-        use cloacina::computation_graph::reactor_host::{HostedReactorPart, ReactorSpec};
         use cloacina::database::Database;
+        use cloacina::reactor::host::{HostedReactorPart, ReactorSpec};
 
         let url = format!(
             "file:poll_floor_test_{}?mode=memory&cache=shared",

@@ -37,7 +37,8 @@ impl<'a> TaskExecutionDAL<'a> {
     /// still `Ready` keeps its value, so its wait does not restart. This is a
     /// task whose runner died between the claim and the start. Any other task
     /// waits from now.
-    pub async fn reset_task_for_recovery(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn reset_task_for_recovery(
         &self,
         task_id: UniversalUuid,
     ) -> Result<(), ValidationError> {

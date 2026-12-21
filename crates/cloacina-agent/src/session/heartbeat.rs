@@ -25,7 +25,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse};
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse,
+};
 use tracing::{debug, warn};
 
 use super::Session;

@@ -1,0 +1,88 @@
+$ --help
+Run the daemon in the foreground
+
+Usage: cloacinactl daemon start [OPTIONS]
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --watch-dir <WATCH_DIRS>
+          Directories to watch for .cloacina packages (repeatable)
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --poll-interval <POLL_INTERVAL>
+          Poll interval in milliseconds: the periodic reconcile and the cron poll interval. Not given: `daemon.poll_interval_ms` of config.toml, 500 by default (CLOACINA-T-1204)
+
+      --log-retention-days <LOG_RETENTION_DAYS>
+          Number of daily-rotated log files to retain on disk. `0` disables pruning entirely (unbounded — explicit opt-out). Default 14 days
+          
+          [default: 14]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Run the daemon in the foreground
+
+Usage: cloacinactl daemon start [OPTIONS]
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+      --watch-dir <WATCH_DIRS>
+          Directories to watch for .cloacina packages (repeatable)
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --poll-interval <POLL_INTERVAL>
+          Poll interval in milliseconds: the periodic reconcile and the cron poll interval. Not given: `daemon.poll_interval_ms` of config.toml, 500 by default (CLOACINA-T-1204)
+      --log-retention-days <LOG_RETENTION_DAYS>
+          Number of daily-rotated log files to retain on disk. `0` disables pruning entirely (unbounded — explicit opt-out). Default 14 days [default: 14]
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>
+          Override the profile's server URL
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json
+          Shortcut for `-o json`
+  -o, --output <OUTPUT>
+          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color
+          Disable ANSI colors
+  -h, --help
+          Print help (see more with '--help')

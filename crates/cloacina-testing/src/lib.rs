@@ -65,11 +65,18 @@
 //! - [`http_server::TestServer`]: a local HTTP server with scripted answers,
 //!   for the tests of the HTTP providers.
 //!
-//! The crate has no cargo features: all these types are always available.
+//! These types are always available. The `test-support` feature adds the
+//! module `aws_emulator`, for the tests of the Cloacina crates. That feature is
+//! not part of the public API, and semver does not cover it.
+
+#![warn(missing_docs)]
+
 pub mod assertions;
 pub mod result;
 pub mod runner;
 
+#[cfg(feature = "test-support")]
+pub mod aws_emulator;
 pub mod boundary;
 pub mod http_server;
 pub mod mock;

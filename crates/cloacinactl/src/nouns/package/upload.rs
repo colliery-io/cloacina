@@ -23,14 +23,14 @@ use reqwest::multipart;
 
 use super::sign::UploadSignature;
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 
 /// Upload the archive. `signature` is the signature of the archive
 /// (CLOACINA-T-1062). The upload sends it as the `signature` field. `None`
 /// sends no signature.
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     file: &Path,
     signature: Option<UploadSignature>,

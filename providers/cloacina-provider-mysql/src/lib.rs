@@ -40,6 +40,7 @@ pub mod file;
 
 use cloacina_constructor_contract::ConstructorError;
 use cloacina_macros::{constructor, constructor_provider};
+use cloacina_provider_sql_common::new_rows;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Params, Statement, Value as MyValue};
 use serde_json::Value;
@@ -369,142 +370,37 @@ pub struct NewRows {
     key: String,
 }
 
-/// The column alias that carries the cursor value of each row.
-const CURSOR_ALIAS: &str = "__cloacina_cursor";
-/// The column alias that carries the key value of each row.
-const KEY_ALIAS: &str = "__cloacina_key";
-
 impl NewRows {
-    fn filter_sql(&self) -> Option<String> {
-        if self.filter.trim().is_empty() {
-            None
-        } else {
-            Some(format!("({})", self.filter))
-        }
-    }
-
     async fn poll(&self) -> Result<bool, ConstructorError> {
-        let key = self.key.trim();
-        let (last, last_key) = match self.cursor() {
-            Some(c) => (
-                c.get("last").cloned().unwrap_or(Value::Null),
-                c.get("key").cloned().unwrap_or(Value::Null),
-            ),
-            None if self.start.trim().is_empty() => {
-                // First poll: remember the largest value now (and its key),
-                // and skip.
-                let filter = self
-                    .filter_sql()
-                    .map(|f| format!(" WHERE {f}"))
-                    .unwrap_or_default();
-                let sql = if key.is_empty() {
-                    format!(
-                        "SELECT max({col}) AS {CURSOR_ALIAS} FROM {table}{filter}",
-                        col = self.column,
-                        table = self.table,
-                    )
-                } else {
-                    format!(
-                        "SELECT {col} AS {CURSOR_ALIAS}, {key} AS {KEY_ALIAS} FROM {table}{filter} \
-                         ORDER BY {col} DESC, {key} DESC LIMIT 1",
-                        col = self.column,
-                        table = self.table,
-                    )
-                };
-                let row = run_query(&self.connection, &sql, &[], 1)
-                    .await?
-                    .into_iter()
-                    .next();
-                let mut cursor = serde_json::Map::new();
-                let (max, max_key) = match row {
-                    Some(mut r) => (
-                        r.remove(CURSOR_ALIAS).unwrap_or(Value::Null),
-                        r.remove(KEY_ALIAS),
-                    ),
-                    None => (Value::Null, None),
-                };
-                cursor.insert("last".into(), max);
-                if let Some(k) = max_key {
-                    cursor.insert("key".into(), k);
-                }
-                self.set_cursor(Value::Object(cursor));
-                return Ok(false);
-            }
-            None => (
-                serde_json::from_str(&self.start)
-                    .unwrap_or_else(|_| Value::String(self.start.clone())),
-                Value::Null,
-            ),
+        let spec = new_rows::Spec {
+            table: &self.table,
+            column: &self.column,
+            select: &self.select,
+            filter: &self.filter,
+            start: &self.start,
+            max_rows: self.max_rows,
+            key: &self.key,
+            placeholders: new_rows::Placeholders::Question,
         };
-
-        // The bound on the cursor: `column > last`, or with a key and a
-        // cursor that has one, `(column, key)` after `(last, last_key)`.
-        // `last` null: the table was empty, so every row is new.
-        let mut conditions = Vec::new();
-        let mut params = Vec::new();
-        if !last.is_null() {
-            if !key.is_empty() && !last_key.is_null() {
-                conditions.push(format!(
-                    "({col} > {p1} OR ({col} = {p2} AND {key} > {p3}))",
-                    col = self.column,
-                    p1 = "?",
-                    p2 = "?",
-                    p3 = "?",
-                ));
-                params.extend([last.clone(), last, last_key]);
-            } else {
-                conditions.push(format!("{} > {}", self.column, "?"));
-                params.push(last);
-            }
+        let connection = &self.connection;
+        let polled = spec
+            .poll(self.cursor(), |sql, params, limit| async move {
+                run_query_values(
+                    connection,
+                    &sql,
+                    params.iter().map(convert::cursor_param).collect(),
+                    limit,
+                )
+                .await
+            })
+            .await?;
+        if let Some(cursor) = polled.cursor {
+            self.set_cursor(cursor);
         }
-        conditions.extend(self.filter_sql());
-        let where_sql = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", conditions.join(" AND "))
-        };
-        let (key_select, key_order) = if key.is_empty() {
-            (String::new(), String::new())
-        } else {
-            (format!(", {key} AS {KEY_ALIAS}"), format!(", {KEY_ALIAS}"))
-        };
-        let sql = format!(
-            "SELECT {select}, {col} AS {CURSOR_ALIAS}{key_select} FROM {table}{where_sql} \
-             ORDER BY {CURSOR_ALIAS}{key_order} LIMIT {limit}",
-            select = self.select,
-            col = self.column,
-            table = self.table,
-            limit = self.max_rows,
-        );
-        let mut rows = run_query_values(
-            &self.connection,
-            &sql,
-            params.iter().map(convert::cursor_param).collect(),
-            self.max_rows,
-        )
-        .await?;
-        let Some(newest) = rows.last().cloned() else {
-            return Ok(false);
-        };
-        let mut cursor = serde_json::Map::new();
-        cursor.insert(
-            "last".into(),
-            newest.get(CURSOR_ALIAS).cloned().unwrap_or(Value::Null),
-        );
-        if let Some(k) = newest.get(KEY_ALIAS) {
-            cursor.insert("key".into(), k.clone());
+        for (key, value) in polled.context {
+            self.set(key, value);
         }
-        for r in &mut rows {
-            r.remove(CURSOR_ALIAS);
-            r.remove(KEY_ALIAS);
-        }
-        self.set_cursor(Value::Object(cursor));
-        self.set("row_count", rows.len() as u64);
-        self.set(
-            "rows",
-            Value::Array(rows.into_iter().map(Value::Object).collect()),
-        );
-        Ok(true)
+        Ok(polled.fire)
     }
 }
 

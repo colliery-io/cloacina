@@ -16,10 +16,10 @@ class WorkflowVersionActivatedResponse:
 
         Attributes:
             id (str): Package UUID of the version that is now active.
-            package_name (str):
+            package_name (str): The name of the package.
             status (str): Always `"active"`.
-            tenant_id (str):
-            version (str):
+            tenant_id (str): The tenant of the package.
+            version (str): The version that is now active.
     """
 
     id: str

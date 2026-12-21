@@ -31,7 +31,7 @@ use tempfile::TempDir;
 use super::manifest::{self, PackageLanguage};
 use crate::shared::error::CliError;
 
-pub fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliError> {
+pub(crate) fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliError> {
     if !path.exists() {
         return Err(CliError::UserError(format!(
             "{} does not exist",

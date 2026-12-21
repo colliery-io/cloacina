@@ -70,6 +70,8 @@ use crate::routes::json_body::ApiJson;
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 91 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn execute_workflow(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,

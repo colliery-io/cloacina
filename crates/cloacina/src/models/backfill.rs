@@ -45,7 +45,7 @@ use crate::cron_evaluator::CronEvaluator;
 use crate::database::universal_types::UniversalUuid;
 
 /// The value of `schedules.schedule_type` on a backfill row.
-pub const BACKFILL_SCHEDULE_TYPE: &str = "backfill";
+pub(crate) const BACKFILL_SCHEDULE_TYPE: &str = "backfill";
 
 /// The most intervals that one backfill may hold. A larger range is an
 /// error: split it.
@@ -318,6 +318,7 @@ pub struct BackfillFailedInterval {
     pub status: String,
 }
 
+#[cfg(feature = "server-internal")]
 /// Where a backfill stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackfillStatus {
@@ -332,6 +333,7 @@ pub enum BackfillStatus {
     Cancelled,
 }
 
+#[cfg(feature = "server-internal")]
 impl BackfillStatus {
     /// The name on the API.
     pub fn as_str(&self) -> &'static str {

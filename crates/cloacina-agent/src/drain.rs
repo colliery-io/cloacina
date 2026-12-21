@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use cloacina::fleet::{AgentOutcome, RefusalReason};
+use cloacina_fleet_protocol::{AgentOutcome, RefusalReason};
 use tracing::{info, warn};
 
 use crate::worker::PacketEnd;

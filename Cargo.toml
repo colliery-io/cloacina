@@ -1,7 +1,13 @@
 [workspace]
-members = ["crates/cloacina", "crates/cloacina-api-types", "crates/cloacina-client", "crates/cloacina-build", "crates/cloacinactl", "crates/cloacina-server", "crates/cloacina-agent", "crates/cloacina-compiler", "crates/cloacina-macros", "crates/cloacina-workflow-plugin", "crates/cloacina-testing", "crates/cloacina-workflow", "crates/cloacina-computation-graph", "crates/cloacina-constructor-contract", "crates/cloacina-python", "crates/cloacina-tabular"]
+members = ["crates/cloacina", "crates/cloacina-api-types", "crates/cloacina-client", "crates/cloacina-build", "crates/cloacinactl", "crates/cloacina-server", "crates/cloacina-agent", "crates/cloacina-compiler", "crates/cloacina-macros", "crates/cloacina-workflow-plugin", "crates/cloacina-testing", "crates/cloacina-workflow", "crates/cloacina-computation-graph", "crates/cloacina-constructor-contract", "crates/cloacina-python", "crates/cloacina-tabular", "crates/cloacina-fleet-protocol"]
 exclude = ["examples/*", "providers/*"]
 resolver = "2"
+
+# CLOACINA-T-1459: a function above cognitive complexity 25 (clippy.toml)
+# gets a warning. CI runs clippy with -D warnings, so there it is an error.
+# Each member crate takes this table with `[lints] workspace = true`.
+[workspace.lints.clippy]
+cognitive_complexity = "warn"
 
 [workspace.package]
 version = "0.14.0"
@@ -36,6 +42,7 @@ cloacina-workflow = { version = "0.14.0", path = "crates/cloacina-workflow" }
 cloacina-testing = { version = "0.14.0", path = "crates/cloacina-testing" }
 cloacina-workflow-plugin = { version = "0.14.0", path = "crates/cloacina-workflow-plugin" }
 cloacina-constructor-contract = { version = "0.14.0", path = "crates/cloacina-constructor-contract" }
+cloacina-fleet-protocol = { version = "0.14.0", path = "crates/cloacina-fleet-protocol" }
 clap = { version = "4.0", features = ["derive", "env"] }
 anyhow = { version = "1.0" }
 toml = { version = "1" }

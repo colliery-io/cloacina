@@ -24,8 +24,9 @@ class TenantListResponseExecutionSummaryItemsItem:
     Attributes:
         id (str): Execution UUID.
         started_at (str): RFC 3339 timestamp.
-        status (str):
-        workflow_name (str):
+        status (str): The status of the execution, for example `Pending`, `Running`,
+            `Completed`, `Failed` or `Cancelled`.
+        workflow_name (str): The name of the workflow that the execution runs.
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the execution runs.
         failed_task (ExecutionFailedTask | None | Unset):
         priority (None | PriorityGrant | Unset):

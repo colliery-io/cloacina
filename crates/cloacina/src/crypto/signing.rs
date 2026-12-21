@@ -187,7 +187,11 @@ pub fn compute_key_fingerprint(public_key: &[u8]) -> String {
 /// # Errors
 ///
 /// Returns `SigningError` if the private key is not 32 bytes.
-pub fn sign_package(package_hash: &[u8], private_key: &[u8]) -> Result<Vec<u8>, SigningError> {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn sign_package(
+    package_hash: &[u8],
+    private_key: &[u8],
+) -> Result<Vec<u8>, SigningError> {
     if private_key.len() != 32 {
         return Err(SigningError::InvalidPrivateKeyLength(private_key.len()));
     }
@@ -257,7 +261,7 @@ pub fn verify_signature(
 /// # Returns
 ///
 /// The SHA-256 hash, as a hex string of 64 characters.
-pub fn compute_package_hash(data: &[u8]) -> String {
+pub(crate) fn compute_package_hash(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     let hash = hasher.finalize();

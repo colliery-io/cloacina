@@ -278,6 +278,8 @@ impl Redactor {
     /// no KEK to read them. The route then gives nothing that it did not
     /// check. The redactor leaves out a secret that does not decrypt, with a
     /// warning: no task can read it either.
+    // Cognitive complexity 29 (limit 25): CLOACINA-T-1561 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn for_run(
         tenant: &str,
         tenant_db: &cloacina::Database,

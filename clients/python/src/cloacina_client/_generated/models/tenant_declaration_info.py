@@ -18,7 +18,7 @@ class TenantDeclarationInfo:
     Attributes:
         status (str): `declared`: the last applied file lists it. `undeclared`: the file
             does not list it. The server removes no undeclared tenant or pool.
-        tenant_id (str):
+        tenant_id (str): The tenant.
         declared_at (None | str | Unset): When a file first declared it (RFC 3339).
         file_digest (None | str | Unset): The digest of the file that last declared it. Absent for a pool that
             no file declared: a pool of a declared tenant that the file does not

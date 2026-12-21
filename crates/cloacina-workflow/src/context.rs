@@ -150,6 +150,11 @@ where
     /// * `Ok(())` - If the insertion succeeds
     /// * `Err(ContextError::KeyExists)` - If the key already exists
     ///
+    /// # Errors
+    ///
+    /// Returns [`ContextError::KeyExists`] when the context already holds
+    /// `key`.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -185,6 +190,11 @@ where
     ///
     /// * `Ok(())` - If the update succeeds
     /// * `Err(ContextError::KeyNotFound)` - If the key doesn't exist
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContextError::KeyNotFound`] when the context does not hold
+    /// `key`.
     ///
     /// # Examples
     ///
@@ -324,6 +334,10 @@ where
     ///
     /// * `Ok(String)` - The JSON representation of the context
     /// * `Err(ContextError)` - If serialization fails
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ContextError`] when a value does not serialize to JSON.
     pub fn to_json(&self) -> Result<String, ContextError> {
         debug!("Serializing context to JSON");
         let json = serde_json::to_string(&self.data)?;
@@ -341,6 +355,11 @@ where
     ///
     /// * `Ok(Context<T>)` - The deserialized context
     /// * `Err(ContextError)` - If deserialization fails
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ContextError`] when `json` is not a JSON object of values of
+    /// type `T`.
     pub fn from_json(json: String) -> Result<Self, ContextError> {
         debug!("Deserializing context from JSON");
         let data = serde_json::from_str(&json)?;
@@ -390,6 +409,14 @@ where
     /// serialized `data` of the context. It returns an error when the scope has
     /// no resolver ([`SecretAccessError::NotConfigured`]) or the name is absent
     /// ([`SecretAccessError::NotFound`]).
+    ///
+    /// # Errors
+    ///
+    /// - [`SecretAccessError::NotConfigured`]: the context has no secret resolver.
+    /// - [`SecretAccessError::NotFound`]: the secret does not exist.
+    /// - [`SecretAccessError::NotGranted`]: the grant of the scope does not name
+    ///   the secret.
+    /// - [`SecretAccessError::Backend`]: the secret backend failed.
     pub async fn secret(&self, name: &str) -> Result<BTreeMap<String, String>, SecretAccessError> {
         let resolver = self
             .secrets
@@ -428,6 +455,12 @@ where
     /// A short form of [`Context::secret`]. It returns
     /// [`SecretAccessError::FieldNotFound`] when the secret exists but does not
     /// have the field.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Context::secret`], and
+    /// [`SecretAccessError::FieldNotFound`] when the secret has no field
+    /// `field`.
     pub async fn secret_field(&self, name: &str, field: &str) -> Result<String, SecretAccessError> {
         let fields = self.secret(name).await?;
         fields
@@ -482,6 +515,12 @@ impl Context<serde_json::Value> {
     /// `Err(TaskError::ValidationFailed)` when the stored JSON does not match `V`.
     /// The message names the key and the target type.
     ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`TaskError::ValidationFailed`](crate::TaskError::ValidationFailed) when
+    /// the stored value does not deserialize into `V`.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -517,6 +556,13 @@ impl Context<serde_json::Value> {
     ///
     /// Returns `Err(TaskError::ValidationFailed)` when the key is absent or the
     /// stored JSON does not match `V`.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`TaskError::ValidationFailed`](crate::TaskError::ValidationFailed) when
+    /// the key is absent, or when the stored value does not deserialize into
+    /// `V`.
     ///
     /// # Examples
     ///
@@ -554,6 +600,12 @@ impl Context<serde_json::Value> {
     /// lower-level [`Context::insert`] returns an error on an existing key. This
     /// method returns `TaskError::ValidationFailed` only if the value does not
     /// serialize.
+    ///
+    /// # Errors
+    ///
+    /// Returns
+    /// [`TaskError::ValidationFailed`](crate::TaskError::ValidationFailed) when
+    /// `value` does not serialize to JSON.
     ///
     /// # Examples
     ///

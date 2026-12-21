@@ -31,14 +31,15 @@
 //! own, and drops their schemas and roles at the end. No test prints a
 //! password.
 
+use super::support::{admin_database, all_migrations, make_tenant};
 use super::*;
 
 use cloacina::dal::UnifiedRegistryStorage;
-use cloacina::database::{DatabaseAdmin, POSTGRES_MIGRATIONS, TenantConfig, build_role_name};
+use cloacina::database::{DatabaseAdmin, build_role_name};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use diesel::connection::SimpleConnection;
-use diesel::migration::{Migration, MigrationSource};
-use diesel::pg::{Pg, PgConnection};
+use diesel::migration::Migration;
+use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel_migrations::MigrationHarness;
 
@@ -52,30 +53,11 @@ fn admin_connection() -> PgConnection {
     PgConnection::establish(TEST_DB_URL).expect("connect")
 }
 
-fn admin_database() -> cloacina::Database {
-    cloacina::Database::new(TEST_DB_URL, "cloacina", 2)
-}
-
 fn unique(label: &str) -> String {
     format!(
         "t1063_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     )
-}
-
-/// Makes a tenant as the server does (`create_tenant`). `cleanup` drops it at
-/// the end of the test (CLOACINA-T-1193).
-async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
-    let name = cleanup.tenant(&unique(label));
-    admin
-        .create_tenant(TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: String::new(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 /// The URL of the build role of a tenant, with a password that the server just
@@ -146,7 +128,7 @@ async fn the_build_role_runs_every_query_of_a_compiler() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "build").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("build")).await;
 
     // The upload, as the server does it (admin role, tenant schema).
     let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
@@ -319,7 +301,7 @@ async fn the_build_role_reads_the_schema_check_of_a_compiler() {
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "status").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("status")).await;
     let url = build_url(&admin, &tenant).await;
 
     let compiler_db = cloacina::Database::try_new_with_schema(&url, "", 1, Some(&tenant))
@@ -345,8 +327,8 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "mine").await;
-    let other = make_tenant(&cleanup, &admin, "other").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("mine")).await;
+    let other = make_tenant(&cleanup, &admin, &unique("other")).await;
 
     let url = build_url(&admin, &tenant).await;
     let mut conn = build_connection(&url, &tenant);
@@ -405,7 +387,7 @@ async fn the_start_makes_the_build_role_of_public() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "named").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("named")).await;
 
     crate::startup_migrations::migrate_at_start(
         &admin_db,
@@ -452,14 +434,6 @@ async fn the_start_makes_the_build_role_of_public() {
     drop_tenants(&admin, &[&tenant]).await;
     admin_db.close();
     outcome.expect("public$build");
-}
-
-/// Each migration of this version, oldest first.
-fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
-    let mut migrations =
-        MigrationSource::<Pg>::migrations(&POSTGRES_MIGRATIONS).expect("migrations");
-    migrations.sort_by(|a, b| a.name().version().cmp(&b.name().version()));
-    migrations
 }
 
 /// A tenant that a version before `package_providers` (migration 039) made
@@ -531,7 +505,7 @@ async fn tenant_create_makes_the_build_role_and_tenant_delete_drops_it() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "gone").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("gone")).await;
     let role = build_role_name(&tenant);
     let made = role_count(&role);
 

@@ -28,7 +28,6 @@
 //! - [`recovery_event`]: Models for recording system recovery events and state transitions
 //! - [`task_execution`]: Models for managing individual task execution records
 //! - [`task_execution_metadata`]: Models for storing task execution metadata and context references
-//! - [`workflow_registry`]: Models for binary workflow package storage
 //!
 //! ## Usage
 //!
@@ -69,7 +68,8 @@
 // pub mod auth_tokens;
 pub mod backfill;
 pub mod context;
-pub mod delivery_outbox;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod delivery_outbox;
 pub mod execution_event;
 pub mod recovery_event;
 pub mod schedule;
@@ -77,10 +77,3 @@ pub mod task_execution;
 pub mod task_execution_metadata;
 pub mod workflow_execution;
 pub mod workflow_packages;
-pub mod workflow_registry;
-
-// Package signing models
-pub mod key_trust_acl;
-pub mod package_signature;
-pub mod signing_key;
-pub mod trusted_key;

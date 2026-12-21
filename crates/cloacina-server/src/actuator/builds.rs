@@ -499,6 +499,8 @@ impl BuildPass {
 
     /// One tick. It runs inside the fleet leader lock. Returns how many builds it
     /// started.
+    // Cognitive complexity 96 (limit 25): CLOACINA-T-1563 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run(&self, actuator: &dyn FleetActuator) -> u32 {
         let Some(max_builds) = actuator.max_builds() else {
             return 0;
@@ -650,6 +652,8 @@ impl BuildPass {
     }
 
     /// Writes the end of a build on its row, then deletes the build.
+    // Cognitive complexity 36 (limit 25): CLOACINA-T-1563 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn end_build(&self, actuator: &dyn FleetActuator, build: &LiveBuild) {
         let tenant = &build.tenant_id;
         if let Some(id) = build.package_id {

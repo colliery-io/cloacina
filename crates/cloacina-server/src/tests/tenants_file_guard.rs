@@ -27,6 +27,7 @@
 //! - The tenant and pool answers give `managed_by`.
 //! - The reconciler still applies the file to a declared tenant.
 
+use super::support::{file, send};
 use super::*;
 
 use crate::tenants_file::reconcile::{Outcome, pass};
@@ -40,38 +41,12 @@ fn tenant(cleanup: &Cleanup, label: &str) -> String {
     ))
 }
 
-/// A tenants file with `tenants` (YAML, indented by two spaces).
-fn file(tenants: &str) -> String {
-    format!("apiVersion: cloacina.io/v1\nkind: Tenants\nallow_empty: true\ntenants:\n{tenants}")
-}
-
 async fn apply(state: &AppState, text: &str) {
     let outcome = pass(state, text.as_bytes(), &digest(text.as_bytes())).await;
     let Outcome::Applied(report) = &outcome else {
         panic!("{outcome:?}");
     };
     assert!(report.failed.is_empty(), "{report:?}");
-}
-
-async fn send(
-    state: &AppState,
-    token: &str,
-    method: &str,
-    uri: &str,
-    body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    let mut request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("Authorization", format!("Bearer {token}"));
-    let body = match body {
-        Some(b) => {
-            request = request.header("content-type", "application/json");
-            Body::from(b.to_string())
-        }
-        None => Body::empty(),
-    };
-    send_request(build_router(state.clone()), request.body(body).unwrap()).await
 }
 
 /// The writes of the guarded routes on `t`, with the pool `pool` of `t`.

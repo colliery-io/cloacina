@@ -23,13 +23,13 @@ use std::net::SocketAddr;
 
 use crate::GlobalOpts;
 
-pub mod health;
-pub mod start;
-pub mod status;
-pub mod stop;
+pub(crate) mod health;
+pub(crate) mod start;
+pub(crate) mod status;
+pub(crate) mod stop;
 
 #[derive(Args)]
-pub struct CompilerCmd {
+pub(crate) struct CompilerCmd {
     #[command(subcommand)]
     verb: CompilerVerb,
 }
@@ -81,7 +81,7 @@ enum CompilerVerb {
 }
 
 impl CompilerCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<()> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<()> {
         match self.verb {
             CompilerVerb::Start {
                 bind,

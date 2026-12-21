@@ -41,6 +41,8 @@ cloacina-macros = { path = "../../crates/cloacina-macros" }
 cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
 # CSV output in the forms of the other database providers (CLOACINA-T-1358).
 cloacina-tabular = { path = "../../crates/cloacina-tabular" }
+# The code that the SQL providers share (CLOACINA-T-1452).
+cloacina-provider-sql-common = { path = "../cloacina-provider-sql-common", version = "0.1" }
 fidius-core = { version = "=0.6.1", features = ["async"] }
 fidius-macro = "=0.6.1"
 serde = { version = "1", features = ["derive"] }
@@ -63,3 +65,8 @@ tempfile = "3"
 [profile.release]
 opt-level = "s"
 strip = true
+
+# CLOACINA-T-1459: a function above cognitive complexity 25 (clippy.toml
+# of the repository root) gets a warning. CI runs clippy with -D warnings.
+[lints.clippy]
+cognitive_complexity = "warn"

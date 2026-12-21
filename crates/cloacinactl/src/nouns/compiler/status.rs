@@ -20,12 +20,12 @@
 use anyhow::Result;
 use std::time::Duration;
 
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::{GlobalOpts, OutputFormat};
 
 /// `cloacinactl compiler status`: run the probe. Then exit with code 2 when
 /// the compiler is not healthy.
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     if !probe(globals).await? {
         std::process::exit(2);
     }
@@ -35,7 +35,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
 /// Print the state of the compiler. `Ok(true)`: `/v1/status` answered with a
 /// success status. `Ok(false)`: it did not answer, or it answered with an
 /// error status. It does not exit (CLOACINA-T-1203).
-pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
+pub(crate) async fn probe(globals: &GlobalOpts) -> Result<bool> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let base = compiler_base_url(&config.compiler.local_addr);
     let url = format!("{}/v1/status", base);

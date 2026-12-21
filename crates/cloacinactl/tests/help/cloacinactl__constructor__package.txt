@@ -1,0 +1,90 @@
+$ --help
+Build + assemble + (optionally sign) + pack a `#[constructor]` crate into a distributable `.cloacina` provider package
+
+Usage: cloacinactl constructor package [OPTIONS] <CRATE_DIR>
+
+Arguments:
+  <CRATE_DIR>
+          The constructor crate directory (contains Cargo.toml + the `#[constructor]` lib + a manifest-emitter bin)
+
+Options:
+      --out <OUT>
+          Output archive path (default: `<name>-<version>.cloacina` in the CWD)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --sign-key <SIGN_KEY>
+          Sign the package with this Ed25519 secret-key file (32 raw bytes)
+
+      --manifest-bin <MANIFEST_BIN>
+          Host binary in the crate that prints the provider manifest JSON (the `__provider_manifest()` emitter)
+          
+          [default: emit_manifest]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --debug
+          Build the component in debug profile (default is release)
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --native
+          Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed WASM component (`wasm32-wasip2`, or `wasm32-wasip3` when the crate's `[package.metadata.cloacina]` has `wasm-target = "wasm32-wasip3"`). The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Build + assemble + (optionally sign) + pack a `#[constructor]` crate into a distributable `.cloacina` provider package
+
+Usage: cloacinactl constructor package [OPTIONS] <CRATE_DIR>
+
+Arguments:
+  <CRATE_DIR>  The constructor crate directory (contains Cargo.toml + the `#[constructor]` lib + a manifest-emitter bin)
+
+Options:
+      --out <OUT>                    Output archive path (default: `<name>-<version>.cloacina` in the CWD)
+  -v, --verbose                      Enable verbose logging
+      --home <HOME>                  Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --sign-key <SIGN_KEY>          Sign the package with this Ed25519 secret-key file (32 raw bytes)
+      --manifest-bin <MANIFEST_BIN>  Host binary in the crate that prints the provider manifest JSON (the `__provider_manifest()` emitter) [default: emit_manifest]
+      --profile <PROFILE>            Named profile from `~/.cloacina/config.toml`
+      --debug                        Build the component in debug profile (default is release)
+      --server <SERVER>              Override the profile's server URL
+      --api-key <API_KEY>            Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --native                       Package a NATIVE host cdylib provider (loaded in-process, trusted) instead of a sandboxed WASM component (`wasm32-wasip2`, or `wasm32-wasip3` when the crate's `[package.metadata.cloacina]` has `wasm-target = "wasm32-wasip3"`). The crate must declare a `native` cargo feature + `fidius-core`/`fidius-macro` host deps
+      --tenant <TENANT>              Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                         Shortcut for `-o json`
+  -o, --output <OUTPUT>              Output format (default table) [possible values: table, json, yaml, id]
+      --no-color                     Disable ANSI colors
+  -h, --help                         Print help (see more with '--help')

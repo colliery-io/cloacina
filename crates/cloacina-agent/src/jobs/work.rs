@@ -33,8 +33,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentResultRequest, RefusalReason, WorkPacket};
 use cloacina::security::InMemorySecretResolver;
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentResultRequest, RefusalReason, WorkPacket,
+};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
@@ -137,7 +139,7 @@ pub(crate) fn spawn_refusal(
             attempt: packet.attempt,
             dispatch_id: packet.dispatch_id.clone(),
             duration_ms: 0,
-            outcome: cloacina::fleet::AgentOutcome::Refused { reason, message },
+            outcome: cloacina_fleet_protocol::AgentOutcome::Refused { reason, message },
             output: None,
         };
         let server_gives_up_at = server_wait_end(Instant::now(), packet.timeout_seconds);
@@ -188,7 +190,7 @@ pub(crate) async fn process_work_packet(
     // OQ-6 fail-closed for Rust cdylibs (built for a specific target). Python is
     // interpreted, so the artifact triple is irrelevant — skip the gate.
     if !is_python && packet.artifact.build_target_triple != agent_triple {
-        return Report(cloacina::fleet::AgentOutcome::Refused {
+        return Report(cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::TargetTripleMismatch,
             message: format!(
                 "agent target triple `{}` does not match artifact build target `{}`",
@@ -225,9 +227,9 @@ pub(crate) async fn process_work_packet(
         let Some(key_id) = packet.secret_key_id.as_deref() else {
             // Secrets present but no key id — a malformed dispatch. Fail closed
             // rather than run with missing secrets.
-            return Report(cloacina::fleet::AgentOutcome::Failure {
+            return Report(cloacina_fleet_protocol::AgentOutcome::Failure {
                 message: "work packet carries wrapped_secrets but no secret_key_id".to_string(),
-                classification: cloacina::fleet::FailureClassification::Validation,
+                classification: cloacina_fleet_protocol::FailureClassification::Validation,
                 retry_hint: None,
             });
         };
@@ -236,13 +238,13 @@ pub(crate) async fn process_work_packet(
         // failure — never an execution with missing secrets.
         let private_key = { session.key_pool.lock().await.take(key_id) };
         let Some(private_key) = private_key else {
-            return Report(cloacina::fleet::AgentOutcome::Failure {
+            return Report(cloacina_fleet_protocol::AgentOutcome::Failure {
                 message: format!(
                     "unknown or already-used one-time secret key '{}' — cannot unwrap secrets \
                      (agent may have restarted since the key was advertised)",
                     key_id
                 ),
-                classification: cloacina::fleet::FailureClassification::Validation,
+                classification: cloacina_fleet_protocol::FailureClassification::Validation,
                 retry_hint: None,
             });
         };
@@ -254,9 +256,9 @@ pub(crate) async fn process_work_packet(
             Ok(resolver) => secrets = resolver.into_secrets(),
             Err(e) => {
                 // Names only — `FleetSecretError` never renders a secret value.
-                return Report(cloacina::fleet::AgentOutcome::Failure {
+                return Report(cloacina_fleet_protocol::AgentOutcome::Failure {
                     message: format!("unwrap secrets: {}", e),
-                    classification: cloacina::fleet::FailureClassification::Validation,
+                    classification: cloacina_fleet_protocol::FailureClassification::Validation,
                     retry_hint: None,
                 });
             }
@@ -273,9 +275,9 @@ pub(crate) async fn process_work_packet(
         &packet.task_name,
         &mut secrets,
     ) {
-        return Report(cloacina::fleet::AgentOutcome::Failure {
+        return Report(cloacina_fleet_protocol::AgentOutcome::Failure {
             message,
-            classification: cloacina::fleet::FailureClassification::Validation,
+            classification: cloacina_fleet_protocol::FailureClassification::Validation,
             retry_hint: None,
         });
     }
@@ -331,8 +333,8 @@ pub(crate) fn add_workflow_secrets(
 
 /// The outcome of a load-only job (CLOACINA-T-1159): the worker loaded the
 /// package and ran nothing. The agent does not report it.
-fn warmed_up() -> cloacina::fleet::AgentOutcome {
-    cloacina::fleet::AgentOutcome::Success {
+fn warmed_up() -> cloacina_fleet_protocol::AgentOutcome {
+    cloacina_fleet_protocol::AgentOutcome::Success {
         context: serde_json::Value::Null,
     }
 }
@@ -349,7 +351,7 @@ pub(crate) async fn run_job(
     job: worker::WorkerJob,
     time_limit: Option<Duration>,
     started: impl FnOnce(),
-) -> cloacina::fleet::AgentOutcome {
+) -> cloacina_fleet_protocol::AgentOutcome {
     let worker::WorkerJob {
         packet,
         secrets,
@@ -418,15 +420,15 @@ pub(crate) async fn run_job(
     let namespace = match cloacina::parse_namespace(&packet.task_name) {
         Ok(ns) => ns,
         Err(e) => {
-            return cloacina::fleet::AgentOutcome::Failure {
+            return cloacina_fleet_protocol::AgentOutcome::Failure {
                 message: format!("parse_namespace({}): {}", packet.task_name, e),
-                classification: cloacina::fleet::FailureClassification::Validation,
+                classification: cloacina_fleet_protocol::FailureClassification::Validation,
                 retry_hint: None,
             };
         }
     };
     let Some(task) = runtime.get_task(&namespace) else {
-        return cloacina::fleet::AgentOutcome::Failure {
+        return cloacina_fleet_protocol::AgentOutcome::Failure {
             message: format!(
                 "task `{}` not registered after loading package (registered: {:?})",
                 packet.task_name,
@@ -436,7 +438,7 @@ pub(crate) async fn run_job(
                     .map(|n| n.to_string())
                     .collect::<Vec<_>>()
             ),
-            classification: cloacina::fleet::FailureClassification::Validation,
+            classification: cloacina_fleet_protocol::FailureClassification::Validation,
             retry_hint: None,
         };
     };
@@ -445,9 +447,9 @@ pub(crate) async fn run_job(
     let mut context = match build_context(&packet.context) {
         Ok(c) => c,
         Err(e) => {
-            return cloacina::fleet::AgentOutcome::Failure {
+            return cloacina_fleet_protocol::AgentOutcome::Failure {
                 message: format!("build context: {}", e),
-                classification: cloacina::fleet::FailureClassification::Validation,
+                classification: cloacina_fleet_protocol::FailureClassification::Validation,
                 retry_hint: None,
             };
         }
@@ -482,20 +484,20 @@ pub(crate) async fn run_job(
     match run.instrument(task_span).await {
         Ok(Ok(output)) => {
             let output_value = context_to_value(&output);
-            cloacina::fleet::AgentOutcome::Success {
+            cloacina_fleet_protocol::AgentOutcome::Success {
                 context: output_value,
             }
         }
         // CLOACINA-T-1261: a context error from `?` names the task.
         // CLOACINA-T-1354: the task's retry hint goes to the server.
-        Ok(Err(e)) => cloacina::fleet::AgentOutcome::Failure {
+        Ok(Err(e)) => cloacina_fleet_protocol::AgentOutcome::Failure {
             retry_hint: e.retry_hint(),
             message: e.with_task_id(task.id()).to_string(),
-            classification: cloacina::fleet::FailureClassification::TaskError,
+            classification: cloacina_fleet_protocol::FailureClassification::TaskError,
         },
-        Err(_) => cloacina::fleet::AgentOutcome::Failure {
+        Err(_) => cloacina_fleet_protocol::AgentOutcome::Failure {
             message: format!("task exceeded timeout of {}s", packet.timeout_seconds),
-            classification: cloacina::fleet::FailureClassification::Timeout,
+            classification: cloacina_fleet_protocol::FailureClassification::Timeout,
             retry_hint: None,
         },
     }
@@ -551,7 +553,7 @@ fn context_to_value(ctx: &cloacina::Context<serde_json::Value>) -> serde_json::V
 mod tests {
     use super::*;
     use crate::test_support::{pkt, result_server, session};
-    use cloacina::fleet::{AgentOutcome, host_target_triple};
+    use cloacina_fleet_protocol::{AgentOutcome, host_target_triple};
 
     #[tokio::test]
     async fn the_ack_of_a_packet_waits_for_its_report() {

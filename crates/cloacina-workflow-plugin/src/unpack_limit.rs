@@ -45,6 +45,10 @@ static MAX_UNPACKED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Set the limit for this process. Call it at start. The function refuses
 /// `0`, because with it no package can unpack.
+///
+/// # Errors
+///
+/// Returns a message when `bytes` is 0.
 pub fn set_max_unpacked_bytes(bytes: u64) -> Result<(), String> {
     if bytes == 0 {
         return Err(format!(
@@ -102,6 +106,11 @@ pub fn unpack_options() -> UnpackOptions {
 
 /// Unpack a package archive into `dest` with the limits of this process.
 /// Every unpack of a package archive goes through this function.
+///
+/// # Errors
+///
+/// Returns a `PackageError` when the archive is not valid, or when it unpacks
+/// to more than the limits allow.
 pub fn unpack_package(archive: &Path, dest: &Path) -> Result<PathBuf, PackageError> {
     fidius_core::package::unpack_package_with_options(archive, dest, &unpack_options())
 }

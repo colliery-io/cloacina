@@ -200,6 +200,8 @@ pub struct MaintenanceFetchEnd {
 /// cannot use the sources, it fetches for no package. The hand-off says why,
 /// and the pass puts off each package and marks none. An `Err` holds the
 /// reason when the fetch cannot write the hand-off.
+// Cognitive complexity 32 (limit 25): CLOACINA-T-1555 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn fetch_maintenance(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     packages: &[cloacina::registry::workflow_registry::InterfaceCheck],

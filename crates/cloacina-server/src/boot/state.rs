@@ -43,8 +43,8 @@ pub(crate) fn build_state(
         initial_agents: limits.initial_agents,
         runner: Arc::new(public.runner),
         key_cache: actuator.key_cache,
-        endpoint_registry: core.reactive.endpoint_registry.clone(),
-        graph_scheduler: core.reactive.graph_scheduler.clone(),
+        endpoint_registry: core.graphs.endpoint_registry.clone(),
+        graph_scheduler: core.graphs.graph_scheduler.clone(),
         delivery_sink: core.substrate.delivery_sink.clone(),
         delivery_wake: core.substrate.delivery_wake.clone(),
         agent_registry: core.roster.agent_registry.clone(),
@@ -63,7 +63,7 @@ pub(crate) fn build_state(
             std::time::Duration::from_secs(60),
         )),
         metrics_handle: core.metrics_handle.clone(),
-        tenant_databases: core.reactive.tenant_database_cache.clone(),
+        tenant_databases: core.graphs.tenant_database_cache.clone(),
         // CLOACINA-T-0580: the per-tenant runners. The size is a warning limit
         // (CLOACINA-T-1031), 256 by default; zero is read as 1.
         tenant_runners: Arc::new(tenant_runners),

@@ -37,7 +37,7 @@
 use uuid::Uuid;
 
 /// The recipient of the work packets of one agent: `agent:<agent id>`. The
-/// same value as [`crate::fleet::AGENT_RECIPIENT_PREFIX`].
+/// same value as [`cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX`].
 const AGENT_PREFIX: &str = "agent:";
 /// The recipient of the events of one workflow execution.
 const EXEC_EVENTS_PREFIX: &str = "exec_events:";
@@ -573,7 +573,7 @@ mod tests {
         assert!(RecipientKind::of("ops_metrics:global").is_shared());
         assert!(!RecipientKind::of("alert_webhook").is_shared());
         assert_eq!(
-            format!("{}a1", crate::fleet::AGENT_RECIPIENT_PREFIX),
+            format!("{}a1", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX),
             DeliveryScope::of_agent("a1", None).recipient
         );
     }

@@ -20,10 +20,10 @@ class TaskOutputResponse:
     order. Empty for a task whose output the server did not keep.
 
         Attributes:
-            attempts (list[TaskAttemptOutputDetail]):
-            execution_id (str):
-            task_id (str):
-            tenant_id (str):
+            attempts (list[TaskAttemptOutputDetail]): The stored output of each attempt, in attempt order.
+            execution_id (str): The UUID of the execution.
+            task_id (str): The UUID of the task execution.
+            tenant_id (str): The tenant of the execution.
     """
 
     attempts: list[TaskAttemptOutputDetail]

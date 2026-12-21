@@ -168,6 +168,8 @@ impl CronRecoveryService {
     ///
     /// This method starts an infinite loop. On each interval the loop checks for
     /// lost executions and recovers them, until a shutdown signal arrives.
+    // Cognitive complexity 36 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run_recovery_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(
             "Starting cron recovery service (interval: {:?}, threshold: {} minutes)",
@@ -198,16 +200,9 @@ impl CronRecoveryService {
         Ok(())
     }
 
-    /// Runs one recovery pass over the current lost executions.
-    ///
-    /// Integration tests (and ad-hoc operator scripts) use it to drive the
-    /// recovery logic deterministically, without a wait for the background
-    /// `check_interval` tick (CLOACINA-T-0914).
-    pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
-        self.check_and_recover_lost_executions().await
-    }
-
     /// Checks for lost executions and attempts to recover them.
+    // Cognitive complexity 33 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn check_and_recover_lost_executions(&self) -> Result<(), WorkflowExecutionError> {
         debug!("Checking for lost cron executions");
 
@@ -243,6 +238,8 @@ impl CronRecoveryService {
     }
 
     /// Attempts to recover a single lost execution.
+    // Cognitive complexity 64 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn recover_execution(
         &self,
         execution: &ScheduleExecution,
@@ -423,6 +420,8 @@ impl CronRecoveryService {
     /// Recovery body that runs while this service holds the recovery claim of
     /// the row. It is a separate function, so `recover_execution` can release
     /// the claim on every exit path (CLOACINA-T-0926).
+    // Cognitive complexity 104 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn recover_claimed_execution(
         &self,
         execution: &ScheduleExecution,
@@ -689,6 +688,18 @@ impl CronRecoveryService {
             .await?;
         info!("Cleared recovery attempts for execution {}", execution_id);
         Ok(())
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl CronRecoveryService {
+    /// Runs one recovery pass over the current lost executions.
+    ///
+    /// Integration tests (and ad-hoc operator scripts) use it to drive the
+    /// recovery logic deterministically, without a wait for the background
+    /// `check_interval` tick (CLOACINA-T-0914).
+    pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
+        self.check_and_recover_lost_executions().await
     }
 
     /// Gets the durable recovery attempt count for an execution.

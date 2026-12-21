@@ -19,6 +19,7 @@
 //! crate. The router tests have no compiler. Thus the tests set the package row
 //! to `success` and give it a metadata document with SQL.
 
+use super::support::sql;
 use super::*;
 use diesel::RunQueryDsl;
 
@@ -61,20 +62,6 @@ async fn admin_key(state: &AppState) -> String {
 struct Count {
     #[diesel(sql_type = diesel::sql_types::BigInt)]
     n: i64,
-}
-
-/// Runs one SQL statement. The text holds only values that this file made:
-/// UUIDs, package names of the form `t1134-pkg-<hex>` and fixed JSON.
-async fn sql(state: &AppState, statement: String) {
-    let conn = state
-        .database
-        .get_postgres_connection()
-        .await
-        .expect("connection");
-    conn.interact(move |conn| diesel::sql_query(statement).execute(conn))
-        .await
-        .expect("interact")
-        .expect("statement");
 }
 
 async fn count(state: &AppState, query: String) -> i64 {

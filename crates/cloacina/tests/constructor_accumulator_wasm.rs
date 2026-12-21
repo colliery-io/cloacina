@@ -16,7 +16,7 @@
 
 //! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = accumulator)]`-AUTHORED WASM
 //! accumulator constructor runs as a cloacina
-//! [`Accumulator`](cloacina::computation_graph::accumulator::Accumulator), driven
+//! [`Accumulator`](cloacina::accumulator::Accumulator), driven
 //! by `accumulator_runtime`.
 //!
 //! Proves the WHOLE generated + bridged surface:
@@ -39,13 +39,18 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use cloacina::computation_graph::accumulator::{
+mod common {
+    pub mod macro_manifest;
+}
+
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };
 use cloacina::computation_graph::types::{SourceName, deserialize};
 use cloacina::registry::loader::constructor_loader::load_accumulator_constructor;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
+use common::macro_manifest::macro_manifest_json;
 use serde::Serialize;
 
 /// Per-instance config the loader binds once at load (mirrors the fixture's
@@ -84,25 +89,6 @@ fn component() -> &'static [u8] {
     })
 }
 
-/// Materialize the manifest from the macro-generated `__constructor_manifest()`.
-fn macro_manifest_json() -> &'static str {
-    static JSON: OnceLock<String> = OnceLock::new();
-    JSON.get_or_init(|| {
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", "emit_manifest"])
-            .current_dir(fixture_dir())
-            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
-            .output()
-            .expect("spawn cargo run --bin emit_manifest");
-        assert!(
-            out.status.success(),
-            "emit_manifest failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).expect("emit_manifest stdout is UTF-8")
-    })
-}
-
 /// Stage the component + package.toml + the macro-generated constructor manifest.
 fn stage(root: &Path) {
     let dir = root.join("accumulator-constructor-pkg");
@@ -120,12 +106,16 @@ fn stage(root: &Path) {
          [wasm]\ncomponent = \"accumulator_constructor_fixture.wasm\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("provider.json"), macro_manifest_json()).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        macro_manifest_json(&fixture_dir()),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
 async fn macro_authored_manifest_is_an_accumulator() {
-    let provider = ProviderManifest::from_json(macro_manifest_json())
+    let provider = ProviderManifest::from_json(macro_manifest_json(&fixture_dir()))
         .expect("macro provider manifest parses against the real contract crate");
     let manifest = provider
         .constructor("threshold")

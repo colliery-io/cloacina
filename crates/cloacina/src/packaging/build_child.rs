@@ -34,7 +34,7 @@
 //!   So a time-out kills the group.
 //!   A [`ChildStep::Resolve`] child (one that downloads and runs no package
 //!   code) also gets the names of [`RESOLVE_ENV_ALLOWLIST`].
-//! - [`ChildPolicy::inherit`] — the author's own machine (`cloacinactl`,
+//! - `ChildPolicy::inherit` — the author's own machine (`cloacinactl`,
 //!   tests). The child gets the caller's environment and no limit.
 //! - [`ChildPolicy::worker`] — a task worker of a fleet agent
 //!   (CLOACINA-T-1028). The child gets the caller's environment, resource
@@ -47,7 +47,6 @@
 //! [`build_child_command`]: <crate::packaging::build_child::build_child_command>
 //! [`ChildPolicy`]: <crate::packaging::build_child::ChildPolicy>
 //! [`ChildPolicy::confined`]: <crate::packaging::build_child::ChildPolicy::confined>
-//! [`ChildPolicy::inherit`]: <crate::packaging::build_child::ChildPolicy::inherit>
 //! [`ChildPolicy::worker`]: <crate::packaging::build_child::ChildPolicy::worker>
 //! [`CHILD_ENV_ALLOWLIST`]: <crate::packaging::build_child::CHILD_ENV_ALLOWLIST>
 //! [`ChildStep::Resolve`]: <crate::packaging::build_child::ChildStep::Resolve>
@@ -181,7 +180,9 @@ pub struct ChildPolicy {
 impl ChildPolicy {
     /// The caller's own code on the caller's own machine: the child gets the
     /// whole environment, no time limit and no resource limit.
-    pub fn inherit() -> Self {
+    #[cfg(any(test, feature = "constructor-packaging"))]
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn inherit() -> Self {
         Self {
             confined: false,
             own_group: false,
@@ -242,7 +243,8 @@ impl ChildPolicy {
     }
 
     /// The checkout of [`dev_workspace`](Self::dev_workspace), if any.
-    pub fn dev_workspace_path(&self) -> Option<&std::path::Path> {
+    #[cfg(feature = "constructor-packaging")]
+    pub(crate) fn dev_workspace_path(&self) -> Option<&std::path::Path> {
         self.dev_workspace.as_deref()
     }
 
@@ -259,7 +261,8 @@ impl ChildPolicy {
     /// The value a [`ChildStep::Build`] child sees for `key`: the value the
     /// policy sets, else the parent's value when the child inherits that name.
     /// Used to find where a child wrote (`CARGO_TARGET_DIR`).
-    pub fn env_value(&self, key: &str) -> Option<OsString> {
+    #[cfg(any(test, feature = "constructor-packaging"))]
+    pub(crate) fn env_value(&self, key: &str) -> Option<OsString> {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| k == key) {
             return Some(v.clone());
         }
@@ -425,7 +428,7 @@ fn apply_rlimits(_cmd: &mut Command, _rlimits: &ChildRlimits) {}
 /// SIGKILL the process group of a child. `pid` is the child's pid, which is
 /// also its group id ([`build_child_command`] makes it a group leader). Call
 /// it only for a child of a confined or a worker policy: a child of
-/// [`ChildPolicy::inherit`] is in the caller's own group.
+/// `ChildPolicy::inherit` is in the caller's own group.
 #[cfg(unix)]
 pub fn kill_child_group(pid: u32) {
     if pid == 0 {

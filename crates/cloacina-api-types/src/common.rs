@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ListResponse<T> {
+    /// The rows of this page.
     pub items: Vec<T>,
+    /// The number of rows. When the server does not count the rows, it is the
+    /// number of rows in this page.
     pub total: usize,
 }
 
@@ -42,8 +45,12 @@ impl<T> ListResponse<T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantListResponse<T> {
+    /// The tenant of the list.
     pub tenant_id: String,
+    /// The rows of this page.
     pub items: Vec<T>,
+    /// The number of rows. When the server does not count the rows, it is the
+    /// number of rows in this page.
     pub total: usize,
 }
 

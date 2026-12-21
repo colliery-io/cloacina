@@ -227,6 +227,11 @@ impl Response {
     }
 
     /// Fail for a status from 400 to 599 (see [`status_error`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`HttpError`] of [`status_error`] when the status is from
+    /// 400 to 599.
     pub fn error_for_status(&self) -> Result<(), HttpError> {
         let excerpt = self.body.as_bytes().unwrap_or(&[]);
         match status_error(
@@ -473,6 +478,12 @@ impl BodySink {
     }
 
     /// Add the next bytes of the body.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`HttpError`] of kind `TooLarge` when the body passes the
+    /// inline limit and the sink has no directory. Returns an [`HttpError`] too
+    /// when a write to the file fails.
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), HttpError> {
         self.len += chunk.len() as u64;
         if let Some((file, part)) = self.file.as_mut() {
@@ -516,6 +527,11 @@ impl BodySink {
 
     /// End the body: [`Body::Inline`], or [`Body::File`] after the rename of
     /// the `.part` file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`HttpError`] when the flush or the rename of the `.part`
+    /// file fails. The sink then deletes the `.part` file.
     pub fn finish(mut self) -> Result<Body, HttpError> {
         let Some((mut file, part)) = self.file.take() else {
             return Ok(Body::Inline(std::mem::take(&mut self.memory)));

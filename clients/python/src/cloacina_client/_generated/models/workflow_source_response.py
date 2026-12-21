@@ -24,9 +24,9 @@ class WorkflowSourceResponse:
             files (list[WorkflowSourceFile]): Source files in the package, sorted by path. The list does not contain
                 binary files or files that are too large.
             id (str): Package UUID.
-            package_name (str):
-            tenant_id (str):
-            version (str):
+            package_name (str): The name of the package.
+            tenant_id (str): The tenant of the package.
+            version (str): The version of the package.
             workflow_name (str): Executable workflow name (see `WorkflowSummary::workflow_name`).
     """
 

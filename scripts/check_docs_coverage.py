@@ -53,6 +53,7 @@ ENV_ALLOWLIST = {
     "NO_COLOR": "common convention (no-color.org), not a Cloacina setting",
     "CLOACINA_EMBEDDED_UI_SKIP_NPM": "build script of cloacina-server, for contributors",
     "CLOACINA_AGENT_WORKER_RESULT_FD": "set by the agent for its own worker child",
+    "AWS_ENDPOINT_URL": "cloacina-testing test-support helper: the AWS emulator address for tests",
 }
 
 # Rust code that reads a variable. Group 1 is a string literal or a constant.

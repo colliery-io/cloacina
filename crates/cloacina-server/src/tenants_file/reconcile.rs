@@ -139,6 +139,8 @@ pub fn namespace_errors(file: &TenantsFile, existing: &[String]) -> Vec<FileErro
 
 /// Check the file of `digest` and apply it, unless the database has it
 /// applied already. Run it under the advisory lock of the file.
+// Cognitive complexity 64 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
     let dal = DAL::new(state.database.clone());
     match dal.tenant_declarations().file_state().await {
@@ -273,6 +275,8 @@ enum Change {
 }
 
 /// Apply a valid file of `digest`: each tenant, then the undeclared ones.
+// Cognitive complexity 30 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyReport {
     let dal = DAL::new(state.database.clone());
     let mut report = ApplyReport::default();
@@ -412,6 +416,8 @@ fn changed_fields(prefix: &str, old: &AgentPoolSettings, new: &AgentPoolSettings
 
 /// Apply one tenant of the file. Returns how, and the names of the fields
 /// that changed.
+// Cognitive complexity 35 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn apply_tenant(
     state: &AppState,
     entry: &TenantEntry,

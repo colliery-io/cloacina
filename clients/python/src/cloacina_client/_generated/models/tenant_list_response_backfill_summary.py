@@ -22,9 +22,10 @@ class TenantListResponseBackfillSummary:
     dashboards that key off it.
 
         Attributes:
-            items (list[TenantListResponseBackfillSummaryItemsItem]):
-            tenant_id (str):
-            total (int):
+            items (list[TenantListResponseBackfillSummaryItemsItem]): The rows of this page.
+            tenant_id (str): The tenant of the list.
+            total (int): The number of rows. When the server does not count the rows, it is the
+                number of rows in this page.
     """
 
     items: list[TenantListResponseBackfillSummaryItemsItem]

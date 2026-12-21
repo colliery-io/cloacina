@@ -18,9 +18,9 @@ class ExecutionEventsResponse:
     """`GET /tenants/{tenant_id}/executions/{id}/events` response.
 
     Attributes:
-        events (list[ExecutionEvent]):
-        execution_id (str):
-        tenant_id (str):
+        events (list[ExecutionEvent]): The events of the execution, in `sequence_num` order.
+        execution_id (str): The UUID of the execution.
+        tenant_id (str): The tenant of the execution.
     """
 
     events: list[ExecutionEvent]

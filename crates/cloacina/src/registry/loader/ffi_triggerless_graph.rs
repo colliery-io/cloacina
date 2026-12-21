@@ -44,7 +44,7 @@ use std::sync::Arc;
 ///    is a boxed `serde_json::Value`. So the code that `cloacina-macros`
 ///    generates after the call can `downcast_ref::<serde_json::Value>` them,
 ///    as on the in-process path.
-pub fn build_ffi_triggerless_graph_fn(
+pub(crate) fn build_ffi_triggerless_graph_fn(
     handle: Arc<fidius_host::PluginHandle>,
     graph_name: String,
     terminal_count: usize,

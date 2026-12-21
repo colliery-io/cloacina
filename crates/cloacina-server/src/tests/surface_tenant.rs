@@ -25,8 +25,8 @@
 //! tests make the tenants and remove them at the end. A [`Cleanup`] drops them
 //! also when a test fails.
 
+use super::support::{make_state_tenant, sql};
 use super::*;
-use diesel::RunQueryDsl;
 
 const REACTOR: &str = "t1247_rx";
 const ACCUMULATOR: &str = "t1247_acc";
@@ -59,25 +59,6 @@ fn fixture_of_this_run() -> (Vec<u8>, String) {
     (std::fs::read(&archive).expect("read the archive"), name)
 }
 
-/// Makes a tenant schema. `cleanup` drops it at the end of the test, also when
-/// the test fails (CLOACINA-T-1300).
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1247_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .create_tenant(cloacina::database::TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
-}
-
 /// The database of the schema of a tenant. For `public`, it is the database of
 /// the server.
 fn database_of(state: &AppState, tenant: &str) -> cloacina::Database {
@@ -86,20 +67,6 @@ fn database_of(state: &AppState, tenant: &str) -> cloacina::Database {
     }
     cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
         .expect("tenant database")
-}
-
-/// Runs one SQL statement. The text holds only values that this file made:
-/// schema names `t1247_<label>_<hex>`, UUIDs and fixed JSON.
-async fn sql(state: &AppState, statement: String) {
-    let conn = state
-        .database
-        .get_postgres_connection()
-        .await
-        .expect("connection");
-    conn.interact(move |conn| diesel::sql_query(statement).execute(conn))
-        .await
-        .expect("interact")
-        .expect("statement");
 }
 
 /// The surfaces that the package of a tenant declares: the reactor `REACTOR`,
@@ -183,11 +150,11 @@ fn graph(
     reactor: &str,
     accumulator: &str,
 ) -> cloacina::computation_graph::scheduler::ComputationGraphDeclaration {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
     let graph_fn: CompiledGraphFn = Arc::new(|_cache: cloacina::computation_graph::InputCache| {
         Box::pin(async { GraphResult::completed(vec![]) })
@@ -199,7 +166,7 @@ fn graph(
             factory: Arc::new(DrainFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,
@@ -248,8 +215,8 @@ async fn t1247_slot_lookups_read_the_tenant_of_the_caller() {
     state.endpoint_registry = registry.clone();
     state.graph_scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
 
-    let first = make_tenant(&cleanup, &state, "a").await;
-    let second = make_tenant(&cleanup, &state, "b").await;
+    let first = make_state_tenant(&cleanup, &state, "t1247", "a").await;
+    let second = make_state_tenant(&cleanup, &state, "t1247", "b").await;
     let (bytes, package_name) = fixture_of_this_run();
 
     // (tenant, slot type, a value of that type, a value of another type)

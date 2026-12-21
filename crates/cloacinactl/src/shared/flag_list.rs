@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 /// a letter. Its flag is the `long = "…"` of its attribute, when there is
 /// one. Else it is the field name in kebab case. A field with no `long` in
 /// its attribute has no flag, for example a subcommand or a positional.
-pub fn long_flags(source: &str, struct_name: &str) -> BTreeSet<String> {
+pub(crate) fn long_flags(source: &str, struct_name: &str) -> BTreeSet<String> {
     let header = format!("struct {struct_name} {{");
     let start = source
         .find(&header)

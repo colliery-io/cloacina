@@ -176,6 +176,8 @@ impl Scheduler {
 
     /// Processes one due backfill: takes its next intervals and hands each
     /// run off. It does not wait for a run to end.
+    // Cognitive complexity 58 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn process_backfill(
         &self,
         schedule: &Schedule,
@@ -692,6 +694,8 @@ mod tests {
             run_backfill_and_retry(5_520).await;
         }
 
+        // Cognitive complexity 40 (limit 25): CLOACINA-T-1550 splits this function.
+        #[allow(clippy::cognitive_complexity)]
         async fn run_backfill_and_retry(total: i64) {
             const LIMIT: u32 = 25;
             let failures = (total as usize - 8) / 50 + 1;

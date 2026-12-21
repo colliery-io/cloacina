@@ -59,11 +59,10 @@ async fn schedule_of(dal: &cloacina::dal::DAL, mut new: NewSchedule) -> Schedule
 
 /// The rows of one fire of `schedule` that started `execution`.
 async fn fire(dal: &cloacina::dal::DAL, schedule: &Schedule, execution: UniversalUuid) {
-    let row = dal
-        .schedule_execution()
+    dal.schedule_execution()
         .create(NewScheduleExecution {
             schedule_id: schedule.id,
-            workflow_execution_id: None,
+            workflow_execution_id: Some(execution),
             scheduled_time: schedule
                 .cron_expression
                 .is_some()
@@ -73,10 +72,6 @@ async fn fire(dal: &cloacina::dal::DAL, schedule: &Schedule, execution: Universa
         })
         .await
         .expect("schedule execution");
-    dal.schedule_execution()
-        .update_workflow_execution_id(row.id, execution)
-        .await
-        .expect("link");
 }
 
 /// A workflow has a cron schedule and a trigger. Each execution names the one

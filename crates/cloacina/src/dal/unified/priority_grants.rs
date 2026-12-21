@@ -67,6 +67,7 @@ impl PriorityGrantRow {
         self.asked.map(cloacina_api_types::clamp_priority)
     }
 
+    #[cfg(feature = "server-internal")]
     /// The last given priority, on the scale.
     pub fn last_given(&self) -> Option<u8> {
         self.last_given.map(cloacina_api_types::clamp_priority)
@@ -95,6 +96,7 @@ impl<'a> PriorityGrantDAL<'a> {
         Self { dal }
     }
 
+    #[cfg(feature = "server-internal")]
     /// Record who set the priority of `kind`/`target`, and what it asks for.
     /// The call replaces a row that exists, and clears its last given value.
     /// Thus the next run starts a new history.
@@ -148,6 +150,7 @@ impl<'a> PriorityGrantDAL<'a> {
         Ok(row)
     }
 
+    #[cfg(feature = "server-internal")]
     /// The rows of one kind.
     pub async fn list(&self, kind: &str) -> Result<Vec<PriorityGrantRow>, ValidationError> {
         let kind = kind.to_string();
@@ -188,6 +191,7 @@ impl<'a> PriorityGrantDAL<'a> {
         Ok(rows > 0)
     }
 
+    #[cfg(feature = "server-internal")]
     /// Remove the row of `kind`/`target`.
     pub async fn delete(&self, kind: &str, target: &str) -> Result<(), ValidationError> {
         let (kind, target) = (kind.to_string(), target.to_string());

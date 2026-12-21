@@ -107,6 +107,9 @@ fn test_a_new_route_with_no_row_stops_the_start() {
 mod role_cleanup;
 use role_cleanup::Cleanup;
 
+/// The helpers that more than one test module uses (CLOACINA-T-1453).
+mod support;
+
 /// The ownership checks on the agent routes and the delivery socket
 /// (CLOACINA-T-1050, CLOACINA-T-1051, CLOACINA-T-1052).
 mod agent_ownership;
@@ -230,6 +233,14 @@ mod key_revocation_notice;
 
 /// A disabled local account's keys fail on each server (CLOACINA-T-1423).
 mod local_account_disable;
+
+/// The local account DAL sets the status and the password of one account
+/// of one tenant (CLOACINA-T-1456).
+mod local_account_updates;
+
+/// A replica publishes and removes its reactor owner address
+/// (CLOACINA-T-1456).
+mod owner_address_publication;
 
 /// Platform admin keys: make, refuse, rotate (CLOACINA-T-1065).
 mod platform_admin_keys;
@@ -366,7 +377,8 @@ async fn test_state() -> AppState {
             ),
         )),
         tenant_deletion_drain_timeout: std::time::Duration::from_secs(5),
-        agent_heartbeat_interval_seconds: cloacina::fleet::DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        agent_heartbeat_interval_seconds:
+            cloacina_fleet_protocol::DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         default_max_agents: 4,
         initial_agents: 1,
         authz_table: Arc::new(crate::routes::authz::build_authz_table()),
@@ -865,7 +877,7 @@ fn second_replica_db() -> cloacina::database::Database {
 #[serial]
 async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatcher() {
     use crate::fleet_coordinator::{RESULT_INBOX_CHANNEL, run_result_inbox, sweep_result_inbox};
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest};
 
     let replica_a = test_state().await;
     let mut replica_b = test_state().await;
@@ -1217,17 +1229,17 @@ async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
 #[tokio::test]
 #[serial]
 async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
-    use cloacina::computation_graph::accumulator::{
+    use cloacina::accumulator::{
         Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender,
         CheckpointHandle, accumulator_runtime,
     };
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// A passthrough accumulator. It is a copy of the test factory of the scheduler.
@@ -1300,7 +1312,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
             factory: Arc::new(PassthroughFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,
@@ -1319,7 +1331,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
     registry
         .send_to_accumulator(
             "t0916_alpha",
-            cloacina::computation_graph::registry::EndpointScope::untenanted(),
+            cloacina::reactor::endpoints::EndpointScope::untenanted(),
             b"{\"v\":1}".to_vec(),
         )
         .await
@@ -1387,13 +1399,13 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
 #[tokio::test]
 #[serial]
 async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// An accumulator that reads its socket and emits nothing.
@@ -1437,7 +1449,7 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
                 factory: Arc::new(DrainFactory),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,
@@ -1589,13 +1601,13 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_no_tenant_keys() {
 #[tokio::test]
 #[serial]
 async fn t1195_interface_routes_refuse_another_tenant() {
-    use cloacina::computation_graph::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
     use cloacina::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
         ComputationGraphDeclaration, ReactorDeclaration,
     };
     use cloacina::computation_graph::types::GraphResult;
     use cloacina::computation_graph::{InputCache, SourceName};
+    use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
     use tokio::sync::{mpsc, watch};
 
     /// An accumulator that reads its socket and emits nothing.
@@ -1638,7 +1650,7 @@ async fn t1195_interface_routes_refuse_another_tenant() {
             factory: Arc::new(DrainFactory),
         }],
         reactor: ReactorDeclaration {
-            criteria: ReactionCriteria::WhenAny,
+            criteria: ReactionMode::WhenAny,
             strategy: InputStrategy::Latest,
             graph_fn,
             constructor: None,
@@ -4284,7 +4296,7 @@ async fn artifact_target_header(
 #[serial]
 async fn agent_artifact_header_names_the_builds_target() {
     let t = setup_fetch_tenants().await;
-    let host = cloacina::fleet::host_target_triple();
+    let host = cloacina_fleet_protocol::host_target_triple();
     let (primary_target, other_target) = if host == "riscv64-linux" {
         ("s390x-linux", "powerpc64-linux")
     } else {

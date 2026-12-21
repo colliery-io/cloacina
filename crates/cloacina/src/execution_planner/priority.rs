@@ -60,7 +60,8 @@ impl RunPriority {
     }
 
     /// An execution that the schedule `schedule` fires (CLOACINA-T-1123).
-    pub fn fired_by(schedule: uuid::Uuid) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn fired_by(schedule: uuid::Uuid) -> Self {
         Self {
             asked: None,
             limit: None,
@@ -205,7 +206,7 @@ fn stored_class(task: &TaskExecution) -> (u8, u8) {
 ///
 /// Tasks with the same pair never hold each other back, however long one of
 /// them waited. Thus work that sets no priority packs as before priorities.
-pub fn dispatch_order(
+pub(crate) fn dispatch_order(
     waiting: Vec<TaskExecution>,
     now: DateTime<Utc>,
     aging_interval: Duration,

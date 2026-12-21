@@ -1,0 +1,101 @@
+$ --help
+fidius-pack the source directory into a .cloacina archive
+
+Usage: cloacinactl package pack [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>
+          
+
+Options:
+      --out <OUT>
+          Output path (default: <dir>/<name>.cloacina)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --sign <KEY_FILE>
+          Sign the archive with this key file and write the signature beside it, as <archive>.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
+
+      --no-source
+          Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB)
+          
+          [env: CLOACINA_MAX_UNPACKED_BYTES=]
+          [default: 524288000]
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+fidius-pack the source directory into a .cloacina archive
+
+Usage: cloacinactl package pack [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>  
+
+Options:
+      --out <OUT>
+          Output path (default: <dir>/<name>.cloacina)
+  -v, --verbose
+          Enable verbose logging
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --sign <KEY_FILE>
+          Sign the archive with this key file and write the signature beside it, as <archive>.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine
+      --no-source
+          Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+      --max-unpacked-bytes <MAX_UNPACKED_BYTES>
+          The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB) [env: CLOACINA_MAX_UNPACKED_BYTES=] [default: 524288000]
+      --server <SERVER>
+          Override the profile's server URL
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json
+          Shortcut for `-o json`
+  -o, --output <OUTPUT>
+          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color
+          Disable ANSI colors
+  -h, --help
+          Print help (see more with '--help')

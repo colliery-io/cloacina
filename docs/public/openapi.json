@@ -3597,6 +3597,7 @@
           {
             "name": "status",
             "in": "query",
+            "description": "Only executions with this status, for example `Failed`. The match is\nexact.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3605,6 +3606,7 @@
           {
             "name": "workflow",
             "in": "query",
+            "description": "Only executions of the workflow with this name.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3613,6 +3615,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "The largest number of rows to give, from 1 to 1000. The default is 100.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -3622,6 +3625,7 @@
           {
             "name": "offset",
             "in": "query",
+            "description": "The number of rows to skip before the first row. The default is 0.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -6499,6 +6503,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "The largest number of rows to give, from 1 to 1000. The default is 100.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -6508,6 +6513,7 @@
           {
             "name": "offset",
             "in": "query",
+            "description": "The number of rows to skip before the first row. The default is 0.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -7582,6 +7588,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "The largest number of rows to give, from 1 to 1000. The default is 100.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -7591,6 +7598,7 @@
           {
             "name": "offset",
             "in": "query",
+            "description": "The number of rows to skip before the first row. The default is 0.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -8267,6 +8275,7 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "The largest number of rows to give, from 1 to 1000. The default is 100.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -8276,6 +8285,7 @@
           {
             "name": "offset",
             "in": "query",
+            "description": "The number of rows to skip before the first row. The default is 0.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -9625,7 +9635,8 @@
             "description": "RFC 3339 time of the last operator inject, or `None` if never."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the accumulator."
           },
           "operator_injects": {
             "type": "integer",
@@ -9786,27 +9797,32 @@
         ],
         "properties": {
           "agent_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of the agent. The agent gives it at registration."
           },
           "available_capacity": {
             "type": "integer",
             "format": "int32",
+            "description": "The free capacity of the agent at its last heartbeat: `max_concurrency -\nin_flight`.",
             "minimum": 0
           },
           "capabilities": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The capability tags that the agent gives at registration\n(`--capabilities`)."
           },
           "in_flight": {
             "type": "integer",
             "format": "int32",
+            "description": "The number of tasks that the agent runs now.",
             "minimum": 0
           },
           "max_concurrency": {
             "type": "integer",
             "format": "int32",
+            "description": "The largest number of tasks that the agent runs at one time.",
             "minimum": 0
           },
           "seconds_since_heartbeat": {
@@ -9816,7 +9832,8 @@
             "minimum": 0
           },
           "target_triple": {
-            "type": "string"
+            "type": "string",
+            "description": "The target triple of the agent, for example `x86_64-unknown-linux-gnu`.\nThe fleet sends an agent only the packages that have a build for its\nplatform."
           },
           "tenant_id": {
             "type": [
@@ -9870,7 +9887,8 @@
             "description": "The settings of the pool, as the server stores them. A field that is\nabsent means the server-wide default."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the pool."
           }
         }
       },
@@ -10329,7 +10347,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AuditEventInfo"
-            }
+            },
+            "description": "The audit rows of this page, newest first."
           },
           "next_cursor": {
             "type": [
@@ -10383,7 +10402,8 @@
         ],
         "properties": {
           "backfill": {
-            "$ref": "#/components/schemas/BackfillSummary"
+            "$ref": "#/components/schemas/BackfillSummary",
+            "description": "The backfill."
           },
           "failed_intervals": {
             "type": "array",
@@ -10506,7 +10526,8 @@
             "description": "RFC 3339 timestamp."
           },
           "cron_expression": {
-            "type": "string"
+            "type": "string",
+            "description": "The cron expression that gives the intervals of the backfill."
           },
           "end": {
             "type": "string",
@@ -10544,7 +10565,8 @@
             "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
           },
           "progress": {
-            "$ref": "#/components/schemas/BackfillProgress"
+            "$ref": "#/components/schemas/BackfillProgress",
+            "description": "How many intervals the backfill has, and how far it got."
           },
           "retry_of": {
             "type": [
@@ -10562,10 +10584,12 @@
             "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\nthat each interval got an execution and each execution ended. See\n`progress.failed` for the executions that failed."
           },
           "timezone": {
-            "type": "string"
+            "type": "string",
+            "description": "The IANA timezone of `cron_expression`."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the backfill runs."
           }
         }
       },
@@ -10592,7 +10616,8 @@
             "description": "`true` when this call cancelled the execution. `false` when the\nexecution had ended (`Completed`, `Failed` or `Cancelled`) and nothing\nchanged."
           },
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "status": {
             "type": "string",
@@ -10605,7 +10630,8 @@
             "minimum": 0
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           }
         }
       },
@@ -10821,7 +10847,8 @@
             "minimum": 0
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the key. It helps a person to find the key in the key list\nand in the audit record."
           },
           "platform_admin": {
             "type": "boolean",
@@ -10921,16 +10948,20 @@
         ],
         "properties": {
           "deleted": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` when the server deleted the instance."
           },
           "instance_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the instance that the call deleted."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the instance."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow of the instance."
           }
         }
       },
@@ -11007,10 +11038,12 @@
             "description": "Always `\"scheduled\"` at accept time."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the execution runs."
           }
         }
       },
@@ -11037,7 +11070,8 @@
             ]
           },
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "max_context_bytes": {
             "type": "integer",
@@ -11057,7 +11091,8 @@
             "description": "The context that each task returned, in task name order. A task\nthat has not ended has no row."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           }
         }
       },
@@ -11071,7 +11106,8 @@
         ],
         "properties": {
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "packages": {
             "type": "array",
@@ -11092,10 +11128,12 @@
             ]
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "The status of the execution, for example `Running` or `Completed`."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           },
           "trigger": {
             "oneOf": [
@@ -11139,7 +11177,8 @@
             "description": "JSON-encoded additional data for the event; `null` when absent."
           },
           "event_type": {
-            "type": "string"
+            "type": "string",
+            "description": "The type of the event, for example `task_started` or\n`workflow_completed`."
           },
           "id": {
             "type": "string",
@@ -11147,7 +11186,8 @@
           },
           "sequence_num": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The order of the event in the execution. The number only goes up."
           },
           "task_name": {
             "type": [
@@ -11171,13 +11211,16 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ExecutionEvent"
-            }
+            },
+            "description": "The events of the execution, in `sequence_num` order."
           },
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           }
         }
       },
@@ -11220,7 +11263,8 @@
             "description": "Package UUID of the version."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "source": {
             "oneOf": [
@@ -11234,7 +11278,8 @@
             ]
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of the package."
           }
         }
       },
@@ -11286,7 +11331,8 @@
             "description": "RFC 3339 timestamp."
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "The status of the execution, for example `Pending`, `Running`,\n`Completed`, `Failed` or `Cancelled`."
           },
           "trigger_origin": {
             "type": [
@@ -11307,7 +11353,8 @@
             ]
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the execution runs."
           }
         }
       },
@@ -11321,7 +11368,8 @@
         ],
         "properties": {
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "tasks": {
             "type": "array",
@@ -11331,7 +11379,8 @@
             "description": "One row for each task, in the byte order of the full task name."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           }
         }
       },
@@ -11488,7 +11537,8 @@
             "minimum": 0
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the trigger."
           },
           "trigger": {
             "type": "string",
@@ -11505,10 +11555,12 @@
         ],
         "properties": {
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution that the fire started."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the fire started."
           }
         }
       },
@@ -11548,7 +11600,8 @@
             "minimum": 0
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant."
           }
         }
       },
@@ -11575,7 +11628,8 @@
             "description": "The \"why\": the reason for the node. `None` when the doc has none."
           },
           "kind": {
-            "$ref": "#/components/schemas/GraphNodeKind"
+            "$ref": "#/components/schemas/GraphNodeKind",
+            "description": "The kind of the node: reactor or accumulator."
           },
           "name": {
             "type": "string",
@@ -11639,7 +11693,8 @@
             "description": "RFC 3339 timestamp of the last graph fire; `null` if it has not fired\nyet."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the computation graph."
           },
           "node_docs": {
             "type": "array",
@@ -11698,13 +11753,15 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GraphTopologyEdge"
-            }
+            },
+            "description": "The edges between the nodes."
           },
           "nodes": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/GraphTopologyNode"
-            }
+            },
+            "description": "The compute nodes of the graph."
           }
         }
       },
@@ -11717,7 +11774,8 @@
         ],
         "properties": {
           "from": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of the node at the start of the edge."
           },
           "label": {
             "type": [
@@ -11727,7 +11785,8 @@
             "description": "Label of the routing variant of a conditional edge; `None` for a\nlinear edge."
           },
           "to": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of the node at the end of the edge."
           }
         }
       },
@@ -11861,7 +11920,8 @@
             "minimum": 0
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the key."
           },
           "permissions": {
             "type": "string",
@@ -11904,7 +11964,8 @@
             "description": "Key UUID."
           },
           "is_admin": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` for a platform admin key."
           },
           "max_priority": {
             "type": [
@@ -11916,14 +11977,16 @@
             "minimum": 0
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the key."
           },
           "permissions": {
             "type": "string",
             "description": "Role string: `read` | `write` | `admin` | `agent`."
           },
           "revoked": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` after a revoke of the key. The server refuses a revoked key."
           },
           "tenant_id": {
             "type": [
@@ -11995,10 +12058,12 @@
                   "type": "string"
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12070,7 +12135,8 @@
                   "description": "RFC 3339 time of the last operator inject, or `None` if never."
                 },
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the accumulator."
                 },
                 "operator_injects": {
                   "type": "integer",
@@ -12103,10 +12169,12 @@
                   "description": "The tenant of the accumulator, or `None` for an untagged single-tenant\ngraph."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12135,27 +12203,32 @@
               ],
               "properties": {
                 "agent_id": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The id of the agent. The agent gives it at registration."
                 },
                 "available_capacity": {
                   "type": "integer",
                   "format": "int32",
+                  "description": "The free capacity of the agent at its last heartbeat: `max_concurrency -\nin_flight`.",
                   "minimum": 0
                 },
                 "capabilities": {
                   "type": "array",
                   "items": {
                     "type": "string"
-                  }
+                  },
+                  "description": "The capability tags that the agent gives at registration\n(`--capabilities`)."
                 },
                 "in_flight": {
                   "type": "integer",
                   "format": "int32",
+                  "description": "The number of tasks that the agent runs now.",
                   "minimum": 0
                 },
                 "max_concurrency": {
                   "type": "integer",
                   "format": "int32",
+                  "description": "The largest number of tasks that the agent runs at one time.",
                   "minimum": 0
                 },
                 "seconds_since_heartbeat": {
@@ -12165,7 +12238,8 @@
                   "minimum": 0
                 },
                 "target_triple": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The target triple of the agent, for example `x86_64-unknown-linux-gnu`.\nThe fleet sends an agent only the packages that have a build for its\nplatform."
                 },
                 "tenant_id": {
                   "type": [
@@ -12175,10 +12249,12 @@
                   "description": "The tenant that the agent registered for, if any."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12236,13 +12312,16 @@
                   "description": "The settings of the pool, as the server stores them. A field that is\nabsent means the server-wide default."
                 },
                 "tenant_id": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The tenant of the pool."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12305,7 +12384,8 @@
                   "description": "RFC 3339 timestamp of the last graph fire; `null` if it has not fired\nyet."
                 },
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the computation graph."
                 },
                 "node_docs": {
                   "type": "array",
@@ -12351,10 +12431,12 @@
                   ]
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12397,7 +12479,8 @@
                   "description": "Key UUID."
                 },
                 "is_admin": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "`true` for a platform admin key."
                 },
                 "max_priority": {
                   "type": [
@@ -12409,14 +12492,16 @@
                   "minimum": 0
                 },
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the key."
                 },
                 "permissions": {
                   "type": "string",
                   "description": "Role string: `read` | `write` | `admin` | `agent`."
                 },
                 "revoked": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "`true` after a revoke of the key. The server refuses a revoked key."
                 },
                 "tenant_id": {
                   "type": [
@@ -12426,10 +12511,12 @@
                   "description": "Tenant scope; `null` for global keys."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12476,23 +12563,28 @@
                   "description": "Package UUID."
                 },
                 "package_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the package."
                 },
                 "reason": {
                   "type": "string",
                   "description": "The reason and the action to take."
                 },
                 "tenant_id": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The tenant of the package."
                 },
                 "version": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The version of the package."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12530,10 +12622,12 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The host name of a `git_https` or `git_ssh` source."
                 },
                 "kind": {
-                  "$ref": "#/components/schemas/PackageSourceKind"
+                  "$ref": "#/components/schemas/PackageSourceKind",
+                  "description": "The kind of the source."
                 },
                 "name": {
                   "type": "string",
@@ -12547,19 +12641,23 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The index URL of a `cargo_registry` or `python_index` source."
                 },
                 "username": {
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The user name of a `git_https` or `python_index` source."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12622,10 +12720,12 @@
                   "description": "Terminal outputs that the graph produced for this fire, as JSON.\nEmpty when the executor cannot serialize them (e.g. the Python reactor\npath), or for a failed fire."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12696,7 +12796,8 @@
                   "description": "RFC 3339 timestamp of the last fire; `null` if it has not fired yet."
                 },
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the reactor."
                 },
                 "owner_agent_id": {
                   "type": [
@@ -12724,10 +12825,12 @@
                   "description": "RFC 3339 time at which the server stored the last report of the\nowner. `null` when the owner has sent none, and when the reactor runs\nin the server process. A report older than 90 seconds is stale: the\nhealth is then `{\"state\": \"stale\", \"reported_at\", \"last\"}`, where\n`last` is the health of that report."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12798,10 +12901,12 @@
                   "description": "RFC 3339 timestamp."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12828,7 +12933,8 @@
                   "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
                 },
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the tenant."
                 },
                 "undeclared_at": {
                   "type": [
@@ -12838,10 +12944,12 @@
                   "description": "When the tenants file stopped listing the tenant (RFC 3339). Absent\nwhen a file declares it now, or when no file ever declared it."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -12897,10 +13005,12 @@
                   "description": "RFC 3339 timestamp."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -13067,17 +13177,20 @@
             "description": "Package UUID."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "reason": {
             "type": "string",
             "description": "The reason and the action to take."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the package."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of the package."
           }
         }
       },
@@ -13156,10 +13269,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The host name of a `git_https` or `git_ssh` source."
           },
           "kind": {
-            "$ref": "#/components/schemas/PackageSourceKind"
+            "$ref": "#/components/schemas/PackageSourceKind",
+            "description": "The kind of the source."
           },
           "name": {
             "type": "string",
@@ -13173,13 +13288,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The index URL of a `cargo_registry` or `python_index` source."
           },
           "username": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The user name of a `git_https` or `python_index` source."
           }
         }
       },
@@ -13357,7 +13474,8 @@
             "description": "RFC 3339 timestamp of the last fire; `null` if it has not fired yet."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the reactor."
           },
           "owner_agent_id": {
             "type": [
@@ -13517,6 +13635,7 @@
           "max_agents": {
             "type": "integer",
             "format": "int32",
+            "description": "The largest number of agents that the tenant may have.",
             "minimum": 0
           }
         }
@@ -13536,7 +13655,8 @@
             "description": "The host name, with a port for `git_https` only\n(`git.example.com`, `git.example.com:8443`)."
           },
           "kind": {
-            "$ref": "#/components/schemas/PackageSourceKind"
+            "$ref": "#/components/schemas/PackageSourceKind",
+            "description": "The kind of the source. It sets which other fields the request must\ngive."
           },
           "known_hosts": {
             "type": [
@@ -13703,7 +13823,8 @@
             "description": "The task execution id: the `id` of the task in the task list of the\nexecution."
           },
           "task_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the task in the workflow."
           }
         }
       },
@@ -13722,7 +13843,8 @@
         "properties": {
           "attempt": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "description": "The number of the attempt that the row holds now, from 1."
           },
           "attempt_errors": {
             "type": "array",
@@ -13777,7 +13899,8 @@
           },
           "max_attempts": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "description": "The largest number of attempts that the task gets."
           },
           "started_at": {
             "type": [
@@ -13832,16 +13955,20 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TaskAttemptOutputDetail"
-            }
+            },
+            "description": "The stored output of each attempt, in attempt order."
           },
           "execution_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the execution."
           },
           "task_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The UUID of the task execution."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the execution."
           }
         }
       },
@@ -13885,7 +14012,8 @@
             "minimum": 0
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant."
           },
           "tenant_override": {
             "type": [
@@ -13910,13 +14038,16 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The description from the request."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the tenant. It is also the schema name."
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "description": "The database user of the tenant."
           }
         }
       },
@@ -13954,7 +14085,8 @@
             "description": "`declared`: the last applied file lists it. `undeclared`: the file\ndoes not list it. The server removes no undeclared tenant or pool."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant."
           },
           "updated_at": {
             "type": [
@@ -13997,7 +14129,8 @@
                   "description": "RFC 3339 timestamp."
                 },
                 "cron_expression": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The cron expression that gives the intervals of the backfill."
                 },
                 "end": {
                   "type": "string",
@@ -14035,7 +14168,8 @@
                   "description": "Present when `given` is lower than `asked`. It says what the caller\nasked for, what the server gives, and why."
                 },
                 "progress": {
-                  "$ref": "#/components/schemas/BackfillProgress"
+                  "$ref": "#/components/schemas/BackfillProgress",
+                  "description": "How many intervals the backfill has, and how far it got."
                 },
                 "retry_of": {
                   "type": [
@@ -14053,19 +14187,24 @@
                   "description": "`running`, `paused`, `completed` or `cancelled`. `completed` means\nthat each interval got an execution and each execution ended. See\n`progress.failed` for the executions that failed."
                 },
                 "timezone": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The IANA timezone of `cron_expression`."
                 },
                 "workflow_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the workflow that the backfill runs."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14129,7 +14268,8 @@
                   "description": "RFC 3339 timestamp."
                 },
                 "status": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The status of the execution, for example `Pending`, `Running`,\n`Completed`, `Failed` or `Cancelled`."
                 },
                 "trigger_origin": {
                   "type": [
@@ -14150,16 +14290,20 @@
                   ]
                 },
                 "workflow_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the workflow that the execution runs."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14194,10 +14338,12 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The cron expression of a `cron` schedule. `None` for a `trigger`\nschedule."
                 },
                 "enabled": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "`false` when the schedule is off. The scheduler does not fire a schedule\nthat is off."
                 },
                 "id": {
                   "type": "string",
@@ -14247,7 +14393,8 @@
                     "integer",
                     "null"
                   ],
-                  "format": "int64"
+                  "format": "int64",
+                  "description": "The poll interval in milliseconds of a `trigger` schedule. `None` for a\n`cron` schedule."
                 },
                 "schedule_type": {
                   "type": "string",
@@ -14257,19 +14404,24 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
                 },
                 "workflow_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the workflow that the schedule starts."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14311,17 +14463,20 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The cron expression of the instance. `null` for an instance with no\nschedule."
                 },
                 "enabled": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "`false` when the schedule is off. The scheduler does not fire a schedule\nthat is off."
                 },
                 "id": {
                   "type": "string",
                   "description": "Underlying schedule UUID."
                 },
                 "instance_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the instance, unique for each workflow in the tenant."
                 },
                 "last_run_at": {
                   "type": [
@@ -14375,19 +14530,24 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The IANA timezone of `cron_expression`. `null` for an instance with no\nschedule."
                 },
                 "workflow_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the workflow that the instance runs."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14423,7 +14583,8 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The description of the package, from its metadata. `null` when the\npackage has none."
                 },
                 "id": {
                   "type": "string",
@@ -14441,7 +14602,8 @@
                   ]
                 },
                 "package_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the package."
                 },
                 "paused": {
                   "type": "boolean",
@@ -14471,20 +14633,24 @@
                   "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
                 },
                 "version": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The version of the package."
                 },
                 "workflow_name": {
                   "type": "string",
                   "description": "Executable workflow name (the identifier for an execute). Under the\nstandard convention it is not the same as `package_name` (package\n`demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`\nfor a package that is older than the stored workflow name."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14522,7 +14688,8 @@
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "description": "The error of the build, or the reason for `skipped`. Absent when the\nbuild had no error."
                 },
                 "build_status": {
                   "type": "string",
@@ -14555,7 +14722,8 @@
                   "description": "Package UUID of this version."
                 },
                 "package_name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The name of the package."
                 },
                 "source": {
                   "oneOf": [
@@ -14573,16 +14741,20 @@
                   "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before its build."
                 },
                 "version": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The version of this row."
                 }
               }
-            }
+            },
+            "description": "The rows of this page."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the list."
           },
           "total": {
             "type": "integer",
+            "description": "The number of rows. When the server does not count the rows, it is the\nnumber of rows in this page.",
             "minimum": 0
           }
         }
@@ -14599,7 +14771,8 @@
         ],
         "properties": {
           "db_cache_evicted": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` when the server had a database connection of the tenant in its\ncache and removed it."
           },
           "revoked_keys": {
             "type": "integer",
@@ -14607,10 +14780,12 @@
             "minimum": 0
           },
           "runner_evicted": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`true` when the server had a runner for the tenant and stopped it."
           },
           "schema_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the tenant that the call removed."
           },
           "status": {
             "type": "string",
@@ -14631,7 +14806,8 @@
             "description": "Refuse at upload a package whose `[metadata] source` has\n`dirty = true` (`400 dirty_package`). Default false."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the settings."
           }
         }
       },
@@ -14647,7 +14823,8 @@
             "description": "`file`: the tenants file declares the tenant. `api`: the API manages\nit. An answer of an older server has no such field: it decodes as\n`api`."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the tenant."
           },
           "undeclared_at": {
             "type": [
@@ -14747,13 +14924,16 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TriggerExecution"
-            }
+            },
+            "description": "The last 10 executions of the schedule, at most."
           },
           "schedule": {
-            "$ref": "#/components/schemas/TriggerScheduleInfo"
+            "$ref": "#/components/schemas/TriggerScheduleInfo",
+            "description": "The schedule."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the schedule."
           }
         }
       },
@@ -14817,7 +14997,8 @@
             "description": "`\"paused\"` or `\"resumed\"`."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the schedule."
           }
         }
       },
@@ -14835,10 +15016,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The cron expression of a `cron` schedule. `None` for a `trigger`\nschedule."
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`false` when the schedule is off. The scheduler does not fire a schedule\nthat is off."
           },
           "id": {
             "type": "string",
@@ -14878,10 +15061,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the schedule starts."
           }
         }
       },
@@ -14904,10 +15089,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The cron expression of a `cron` schedule. `None` for a `trigger`\nschedule."
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`false` when the schedule is off. The scheduler does not fire a schedule\nthat is off."
           },
           "id": {
             "type": "string",
@@ -14957,7 +15144,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "The poll interval in milliseconds of a `trigger` schedule. `None` for a\n`cron` schedule."
           },
           "schedule_type": {
             "type": "string",
@@ -14967,10 +15155,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the schedule starts."
           }
         }
       },
@@ -15103,14 +15293,16 @@
         ],
         "properties": {
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package that the call deleted."
           },
           "status": {
             "type": "string",
             "description": "Always `\"deleted\"`."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version that the call deleted."
           }
         }
       },
@@ -15132,10 +15324,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The error of the last build, when the build failed or the server refused\nthe package."
           },
           "build_status": {
-            "type": "string"
+            "type": "string",
+            "description": "The build state of the package: `pending`, `building`, `success`,\n`failed` or `skipped`."
           },
           "created_at": {
             "type": "string",
@@ -15159,7 +15353,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The description of the package, from its metadata. `null` when the\npackage has none."
           },
           "id": {
             "type": "string",
@@ -15184,7 +15379,8 @@
             "description": "Why the server does not load this built package. A server that loads\npackages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the\npackage has a document, has no build, or the server runs with single\ntrust. A package that the server refuses has `build_status` `failed`\nand the reason in `build_error`."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "paused": {
             "type": "boolean",
@@ -15243,7 +15439,8 @@
             "description": "IDs of the tasks in this package."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the package."
           },
           "uploaded_by": {
             "type": [
@@ -15253,7 +15450,8 @@
             "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of the package."
           },
           "workflow_doc": {
             "type": [
@@ -15294,17 +15492,20 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The cron expression of the instance. `null` for an instance with no\nschedule."
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "`false` when the schedule is off. The scheduler does not fire a schedule\nthat is off."
           },
           "id": {
             "type": "string",
             "description": "Underlying schedule UUID."
           },
           "instance_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the instance, unique for each workflow in the tenant."
           },
           "last_run_at": {
             "type": [
@@ -15358,10 +15559,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The IANA timezone of `cron_expression`. `null` for an instance with no\nschedule."
           },
           "workflow_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the workflow that the instance runs."
           }
         }
       },
@@ -15393,7 +15596,8 @@
             "description": "`\"paused\"` or `\"resumed\"`."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the workflow."
           }
         }
       },
@@ -15446,13 +15650,16 @@
             "description": "Package UUID."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the package."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of the package."
           },
           "workflow_name": {
             "type": "string",
@@ -15480,7 +15687,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The description of the package, from its metadata. `null` when the\npackage has none."
           },
           "id": {
             "type": "string",
@@ -15498,7 +15706,8 @@
             ]
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "paused": {
             "type": "boolean",
@@ -15528,7 +15737,8 @@
             "description": "Who uploaded the package: the login identity, or the name of the API\nkey. The server reads it from the audit record. `null` for a package\nthat is older than the audit record."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of the package."
           },
           "workflow_name": {
             "type": "string",
@@ -15607,7 +15817,8 @@
             "description": "Present when the limit is below the highest priority. It is one\nsentence that gives the limit and the reason. `cloacinactl` prints it\nas a warning."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the package."
           }
         }
       },
@@ -15627,17 +15838,20 @@
             "description": "Package UUID of the version that is now active."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "status": {
             "type": "string",
             "description": "Always `\"active\"`."
           },
           "tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant of the package."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version that is now active."
           }
         }
       },
@@ -15663,7 +15877,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The error of the build, or the reason for `skipped`. Absent when the\nbuild had no error."
           },
           "build_status": {
             "type": "string",
@@ -15696,7 +15911,8 @@
             "description": "Package UUID of this version."
           },
           "package_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The name of the package."
           },
           "source": {
             "oneOf": [
@@ -15714,7 +15930,8 @@
             "description": "`true` once another version replaced this one, or a newer upload\nreplaced it before its build."
           },
           "version": {
-            "type": "string"
+            "type": "string",
+            "description": "The version of this row."
           }
         }
       },
@@ -15729,10 +15946,12 @@
           "expires_in_seconds": {
             "type": "integer",
             "format": "int64",
+            "description": "How many seconds the ticket stays valid. The server gives 60.",
             "minimum": 0
           },
           "ticket": {
-            "type": "string"
+            "type": "string",
+            "description": "The single-use ticket. Give it as the `token` query parameter of the\nWebSocket upgrade."
           }
         }
       }

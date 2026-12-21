@@ -31,11 +31,12 @@ class TenantListResponseWorkflowVersionSummaryItemsItem:
             content_hash (str): SHA-256 of the uploaded archive.
             created_at (str): Upload time (RFC 3339).
             id (str): Package UUID of this version.
-            package_name (str):
+            package_name (str): The name of the package.
             superseded (bool): `true` once another version replaced this one, or a newer upload
                 replaced it before its build.
-            version (str):
-            build_error (None | str | Unset):
+            version (str): The version of this row.
+            build_error (None | str | Unset): The error of the build, or the reason for `skipped`. Absent when the
+                build had no error.
             compiled_at (None | str | Unset): Time the build succeeded (RFC 3339).
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
                 version. Absent when the compiler described the version, or has not

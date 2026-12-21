@@ -72,7 +72,7 @@ pub(crate) async fn fetch_agent_providers(
         "{}/v1/agent/providers/{}?target_triple={}",
         server,
         digest,
-        cloacina::fleet::protocol::host_target_triple()
+        cloacina_fleet_protocol::host_target_triple()
     );
     let resp = http
         .get(&url)

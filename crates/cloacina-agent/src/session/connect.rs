@@ -29,11 +29,12 @@ use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentRegisterRequest, AgentRegisterResponse,
-    EphemeralKeyEntry, POLL_JOB_CAPABILITY, host_target_triple,
-};
+use cloacina::fleet::POLL_JOB_CAPABILITY;
 use cloacina::security::AgentKeyPool;
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, AgentRegisterRequest, AgentRegisterResponse,
+    EphemeralKeyEntry, host_target_triple,
+};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info, warn};
 
@@ -124,6 +125,8 @@ fn is_version_refusal(err: &anyhow::Error) -> bool {
 /// gives). Each later session registers with it again. The server takes a
 /// result only from a registered agent. So a task that still runs when the
 /// socket drops must report under an id that stays registered.
+// Cognitive complexity 31 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(config: Config) -> Result<()> {
     let agent = start_agent(config)?;
     let mut session_agent_id: Option<String> = agent.config.agent_id.clone();

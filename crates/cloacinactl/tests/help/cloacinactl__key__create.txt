@@ -1,0 +1,90 @@
+$ --help
+Create an API key. With `--tenant <name>`, a key of that tenant (`POST /v1/tenants/{name}/keys`); without it, a key of `public` (`POST /v1/auth/keys`)
+
+Usage: cloacinactl key create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          Human-readable name/label for the key
+
+Options:
+      --role <ROLE>
+          Possible values:
+          - admin
+          - write
+          - read
+          - agent: Act as an execution agent, and nothing else
+          
+          [default: read]
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --platform-admin
+          Make a platform admin key: no tenant, role `admin` and the platform admin flag. Needs a platform admin key
+
+      --expires-at <EXPIRES_AT>
+          When the key expires: an RFC 3339 timestamp in the future, for example `2027-01-31T00:00:00Z`. Not set: the key does not expire
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --max-priority <MAX_PRIORITY>
+          The highest priority the key may set, 0 (the highest) to 10. Not set: the default of its role. Not on a `read` or `agent` key
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Create an API key. With `--tenant <name>`, a key of that tenant (`POST /v1/tenants/{name}/keys`); without it, a key of `public` (`POST /v1/auth/keys`)
+
+Usage: cloacinactl key create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Human-readable name/label for the key
+
+Options:
+      --role <ROLE>                  [default: read] [possible values: admin, write, read, agent]
+  -v, --verbose                      Enable verbose logging
+      --home <HOME>                  Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --platform-admin               Make a platform admin key: no tenant, role `admin` and the platform admin flag. Needs a platform admin key
+      --expires-at <EXPIRES_AT>      When the key expires: an RFC 3339 timestamp in the future, for example `2027-01-31T00:00:00Z`. Not set: the key does not expire
+      --profile <PROFILE>            Named profile from `~/.cloacina/config.toml`
+      --max-priority <MAX_PRIORITY>  The highest priority the key may set, 0 (the highest) to 10. Not set: the default of its role. Not on a `read` or `agent` key
+      --server <SERVER>              Override the profile's server URL
+      --api-key <API_KEY>            Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>              Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                         Shortcut for `-o json`
+  -o, --output <OUTPUT>              Output format (default table) [possible values: table, json, yaml, id]
+      --no-color                     Disable ANSI colors
+  -h, --help                         Print help (see more with '--help')

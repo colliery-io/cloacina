@@ -62,7 +62,7 @@ use super::constructor_provider::{
 
 /// The subdirectory of a package that holds the unpacked provider packages,
 /// one in each `providers/<crate>-<version>/`.
-pub const PROVIDERS_DIR: &str = "providers";
+pub(crate) const PROVIDERS_DIR: &str = "providers";
 
 /// A provider reference on a `constructor!`, `#[reactor]` or `#[trigger]`
 /// declaration of a consumer: the `from = "<name>[@version]"` string, split
@@ -143,7 +143,7 @@ pub enum ProviderBundleError {
 /// With no marker, or a manifest that the function cannot read, the result is
 /// WASM. So the sandboxed tier stays the default. Native is a choice of the
 /// author; this module reads it and does not guess it.
-pub fn provider_runtime_for_crate(
+pub(crate) fn provider_runtime_for_crate(
     crate_dir: &Path,
 ) -> cloacina_constructor_contract::ProviderRuntime {
     use cloacina_constructor_contract::ProviderRuntime;
@@ -174,7 +174,8 @@ pub fn provider_runtime_for_crate(
 /// function returns the source directory of the crate (the parent of its
 /// `Cargo.toml`). Path, git and crates.io dependencies resolve the same way,
 /// because `cargo metadata` gives a `manifest_path` for each.
-pub fn resolve_provider_crate(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn resolve_provider_crate(
     consumer_dir: &Path,
     provider: &ProviderRef,
 ) -> Result<PathBuf, ProviderBundleError> {
@@ -185,7 +186,7 @@ pub fn resolve_provider_crate(
 /// `cargo metadata` child (CLOACINA-T-1054). `cargo metadata` runs no package
 /// code, but it downloads what the consumer names. So it is a
 /// [`ChildStep::Resolve`] child.
-pub fn resolve_provider_crate_with(
+pub(crate) fn resolve_provider_crate_with(
     consumer_dir: &Path,
     provider: &ProviderRef,
     policy: &ChildPolicy,
@@ -465,6 +466,7 @@ pub fn pack_providers_with(
 /// The cargo children get the environment of the caller and no limit. A
 /// service that packs the providers of another party uses
 /// [`pack_providers_from_specs_with`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn pack_providers_from_specs(
     specs: &[(String, String)],
     release: bool,

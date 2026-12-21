@@ -37,7 +37,7 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 /// Hash a password with argon2id (random salt; returns a PHC string).
-pub fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
+pub(crate) fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
     // argon2 0.6 draws the random salt itself.
     Argon2::default()
         .hash_password(plaintext.as_bytes())
@@ -47,7 +47,7 @@ pub fn hash_password(plaintext: &str) -> Result<String, ValidationError> {
 
 /// Verify a password against a stored argon2id PHC string. Returns `false` on
 /// any parse/verify failure (never leaks the reason).
-pub fn verify_password(plaintext: &str, phc: &str) -> bool {
+pub(crate) fn verify_password(plaintext: &str, phc: &str) -> bool {
     match PasswordHash::new(phc) {
         Ok(parsed) => Argon2::default()
             .verify_password(plaintext.as_bytes(), &parsed)
@@ -131,6 +131,16 @@ pub enum LoginOutcome {
     /// Unknown user, wrong password, or disabled account. Callers MUST return
     /// the same opaque error for all three (no user enumeration).
     Denied,
+}
+
+/// The column that [`LocalAccountDAL::set_status`] or
+/// [`LocalAccountDAL::set_password`] writes.
+#[cfg(feature = "postgres")]
+enum AccountChange {
+    /// The new status.
+    Status(String),
+    /// The argon2id PHC string of the new password.
+    PasswordHash(String),
 }
 
 /// DAL for local accounts. Postgres only.
@@ -287,30 +297,8 @@ impl<'a> LocalAccountDAL<'a> {
         tenant: &str,
         status: &str,
     ) -> Result<bool, ValidationError> {
-        use crate::database::schema::postgres::local_accounts;
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
+        self.update_account(id, tenant, AccountChange::Status(status.to_string()))
             .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-        let status = status.to_string();
-        let tenant = tenant.to_string();
-        // Scoped to (id AND tenant) so a tenant-admin can only touch its own
-        // tenant's accounts; a cross-tenant id matches no row (-> false / 404).
-        let n: usize = conn
-            .interact(move |conn| {
-                diesel::update(
-                    local_accounts::table
-                        .filter(local_accounts::id.eq(id))
-                        .filter(local_accounts::tenant_id.eq(Some(tenant))),
-                )
-                .set(local_accounts::status.eq(status))
-                .execute(conn)
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-        Ok(n > 0)
     }
 
     /// Disable an account and revoke the keys that its logins minted, in one
@@ -373,8 +361,23 @@ impl<'a> LocalAccountDAL<'a> {
         tenant: &str,
         new_password: &str,
     ) -> Result<bool, ValidationError> {
-        use crate::database::schema::postgres::local_accounts;
         let hash = hash_password(new_password)?;
+        self.update_account(id, tenant, AccountChange::PasswordHash(hash))
+            .await
+    }
+
+    /// Writes `change` on the account `id` of `tenant`. Returns true if a row
+    /// changed. The update filters on the id AND the tenant. Thus a tenant
+    /// admin can only change the accounts of its own tenant. An id of another
+    /// tenant matches no row: false, and the route answers 404.
+    #[cfg(feature = "postgres")]
+    async fn update_account(
+        &self,
+        id: Uuid,
+        tenant: &str,
+        change: AccountChange,
+    ) -> Result<bool, ValidationError> {
+        use crate::database::schema::postgres::local_accounts;
         let conn = self
             .dal
             .database
@@ -384,13 +387,17 @@ impl<'a> LocalAccountDAL<'a> {
         let tenant = tenant.to_string();
         let n: usize = conn
             .interact(move |conn| {
-                diesel::update(
-                    local_accounts::table
-                        .filter(local_accounts::id.eq(id))
-                        .filter(local_accounts::tenant_id.eq(Some(tenant))),
-                )
-                .set(local_accounts::password_hash.eq(hash))
-                .execute(conn)
+                let account = local_accounts::table
+                    .filter(local_accounts::id.eq(id))
+                    .filter(local_accounts::tenant_id.eq(Some(tenant)));
+                match change {
+                    AccountChange::Status(status) => diesel::update(account)
+                        .set(local_accounts::status.eq(status))
+                        .execute(conn),
+                    AccountChange::PasswordHash(hash) => diesel::update(account)
+                        .set(local_accounts::password_hash.eq(hash))
+                        .execute(conn),
+                }
             })
             .await
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;

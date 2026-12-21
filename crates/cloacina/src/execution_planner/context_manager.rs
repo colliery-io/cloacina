@@ -33,19 +33,21 @@ use crate::models::task_execution::TaskExecution;
 use super::trigger_rules::ValueOperator;
 
 /// Context management operations for the scheduler.
-pub struct ContextManager<'a> {
+pub(super) struct ContextManager<'a> {
     dal: &'a DAL,
     runtime: Arc<Runtime>,
 }
 
 impl<'a> ContextManager<'a> {
     /// Creates a new `ContextManager`.
-    pub fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
+    pub(super) fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
         Self { dal, runtime }
     }
 
     /// Loads the context for a specific task based on its dependencies.
-    pub async fn load_context_for_task(
+    // Cognitive complexity 27 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
+    pub(super) async fn load_context_for_task(
         &self,
         task_execution: &TaskExecution,
     ) -> Result<Context<serde_json::Value>, ValidationError> {
@@ -112,7 +114,7 @@ impl<'a> ContextManager<'a> {
     }
 
     /// Evaluates a context-based condition using the provided operator.
-    pub fn evaluate_context_condition(
+    pub(super) fn evaluate_context_condition(
         context: &Context<serde_json::Value>,
         key: &str,
         operator: &ValueOperator,

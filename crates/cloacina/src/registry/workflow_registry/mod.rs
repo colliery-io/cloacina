@@ -989,7 +989,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
             .workflow_packages()
             .get_providers_for_package(package_name, version, None)
             .await?;
-        let triple = crate::fleet::protocol::host_target_triple();
+        let triple = cloacina_fleet_protocol::host_target_triple();
         let selected =
             crate::dal::unified::workflow_packages::select_provider_rows_for_target(rows, &triple);
         Ok(selected

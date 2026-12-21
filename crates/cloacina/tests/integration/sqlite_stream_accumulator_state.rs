@@ -17,7 +17,7 @@
 //! CLOACINA-T-1228: the state of `#[stream_accumulator(state = T)]` is saved
 //! after each event and loaded when the accumulator starts again.
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, CheckpointHandle,
     accumulator_runtime, shutdown_signal,
 };

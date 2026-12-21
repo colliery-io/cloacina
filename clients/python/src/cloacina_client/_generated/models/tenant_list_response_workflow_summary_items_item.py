@@ -22,14 +22,15 @@ class TenantListResponseWorkflowSummaryItemsItem:
     Attributes:
         created_at (str): RFC 3339 timestamp.
         id (str): Package UUID.
-        package_name (str):
+        package_name (str): The name of the package.
         tasks (list[str]): IDs of the tasks in this package.
-        version (str):
+        version (str): The version of the package.
         workflow_name (str): Executable workflow name (the identifier for an execute). Under the
             standard convention it is not the same as `package_name` (package
             `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
             for a package that is older than the stored workflow name.
-        description (None | str | Unset):
+        description (None | str | Unset): The description of the package, from its metadata. `null` when the
+            package has none.
         needs_new_build (NeedsNewBuild | None | Unset):
         paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
             new executions until an operator resumes it.

@@ -230,7 +230,8 @@ pub struct TaskDescription {
 
 impl TaskDescription {
     /// Returns the placement of the task as one value.
-    pub fn placement(&self) -> cloacina_workflow::TaskPlacement {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn placement(&self) -> cloacina_workflow::TaskPlacement {
         cloacina_workflow::TaskPlacement {
             pool: self.pool.clone(),
             cpu: self.cpu.clone(),
@@ -244,6 +245,7 @@ impl TaskDescription {
 
 /// What only a Python package has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[doc(hidden)] // Not API. Stays `pub`: it is the type of the public field `PackageDescription::python`.
 pub struct PythonDescription {
     /// The module that the describe step imported.
     #[serde(default)]
@@ -268,7 +270,7 @@ fn host_architecture() -> String {
 }
 
 /// The workflow DAG as nodes and edges, from the task list.
-pub fn graph_data_from_tasks(tasks: &[TaskDescription]) -> serde_json::Value {
+pub(crate) fn graph_data_from_tasks(tasks: &[TaskDescription]) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> = tasks
         .iter()
         .map(|task| {
@@ -321,7 +323,8 @@ fn parse_retry_policy(json: &str) -> RetryPolicy {
 
 /// What the FFI calls of a Rust library returned, as the describe step
 /// collected them.
-pub struct RustLibraryMetadata {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct RustLibraryMetadata {
     /// `get_task_metadata`.
     pub tasks: PackageTasksMetadata,
     /// The workflow slots of `get_input_interface`.
@@ -342,7 +345,8 @@ pub struct RustLibraryMetadata {
 
 impl PackageDescription {
     /// The document of a Rust package, from the answers of its library.
-    pub fn from_rust_library(meta: RustLibraryMetadata) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn from_rust_library(meta: RustLibraryMetadata) -> Self {
         let tasks: Vec<TaskDescription> = meta
             .tasks
             .tasks
@@ -394,7 +398,7 @@ impl PackageDescription {
             author: meta.tasks.package_author,
             fingerprint: meta.tasks.workflow_fingerprint,
             architecture: host_architecture(),
-            target_triple: Some(crate::fleet::protocol::host_target_triple()),
+            target_triple: Some(cloacina_fleet_protocol::host_target_triple()),
             tasks,
             graph_data,
             workflow_triggers: meta.tasks.triggers,
@@ -422,6 +426,7 @@ impl PackageDescription {
     /// `runtime` must hold nothing but this package: the caller imports into
     /// an empty one. `task_namespaces` are the tasks the import registered, in
     /// registration order. `workflow_name` is empty for a graph package.
+    #[doc(hidden)] // Not API. Stays `pub`: cloacina-compiler calls it in a normal build.
     pub fn from_python_runtime(
         runtime: &Runtime,
         package_name: &str,
@@ -583,7 +588,7 @@ impl PackageDescription {
 
     /// Whether the package declares the computation graph `graph_name`: the
     /// reactor-bound graph or a trigger-less one.
-    pub fn declares_graph(&self, graph_name: &str) -> bool {
+    pub(crate) fn declares_graph(&self, graph_name: &str) -> bool {
         self.graph
             .as_ref()
             .is_some_and(|g| g.graph_name == graph_name)
@@ -635,7 +640,8 @@ impl PackageDescription {
 
 /// The triggers, reactors and graph a Python import registered, in the wire
 /// types a Rust library reports them in.
-pub struct PythonLoadView {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) struct PythonLoadView {
     /// Every trigger the import registered.
     pub triggers: Vec<TriggerPackageMetadata>,
     /// Every reactor the import registered.
@@ -654,7 +660,8 @@ pub struct PythonLoadView {
 /// The reconciler calls this after it imports a package into the runtime of
 /// the server. The describe child of the compiler calls it after it imports
 /// the package into an empty runtime. Both use one function, so both read the same.
-pub fn python_load_view(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn python_load_view(
     runtime: &Runtime,
     package_name: &str,
     pre_reactor_names: &std::collections::HashSet<String>,

@@ -47,7 +47,7 @@ use ed25519_dalek::SigningKey;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BoundarySender,
     accumulator_runtime_with_source, shutdown_signal,
 };
@@ -273,7 +273,7 @@ async fn kafka_provider_streams_real_messages_from_signed_native_package() {
 /// drives — minus the demo stack (CLOACINA-T-0907 slice 2).
 #[tokio::test]
 async fn provider_stream_factory_drives_kafka_from_declaration_config() {
-    use cloacina::computation_graph::accumulator::FreshnessHandle;
+    use cloacina::accumulator::FreshnessHandle;
     use cloacina::computation_graph::packaging_bridge::ProviderStreamAccumulatorFactory;
     use cloacina::computation_graph::scheduler::{AccumulatorFactory, AccumulatorSpawnConfig};
     use cloacina::registry::loader::set_provider_search_path;
@@ -420,7 +420,7 @@ async fn committed_within(group: &str, topic: &str, offset: i64, wait: Duration)
 /// the Kafka lane sets it.
 #[tokio::test]
 async fn each_commit_mode_commits_as_it_says() {
-    use cloacina::computation_graph::accumulator::EventSource;
+    use cloacina::accumulator::EventSource;
     use cloacina::registry::loader::constructor_loader::load_stream_accumulator_source_from_config_in;
 
     let broker = broker();

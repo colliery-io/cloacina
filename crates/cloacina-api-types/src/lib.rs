@@ -31,6 +31,8 @@
 //!   byte-compatible with the ad-hoc `serde_json::json!` responses that they
 //!   replace. A change here is an API change, and it must go in a release.
 
+#![warn(missing_docs)]
+
 pub mod audit;
 pub mod auth;
 pub mod backfills;

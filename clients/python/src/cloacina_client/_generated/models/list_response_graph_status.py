@@ -22,8 +22,9 @@ class ListResponseGraphStatus:
     returned page size when the server doesn't run a separate COUNT.
 
         Attributes:
-            items (list[ListResponseGraphStatusItemsItem]):
-            total (int):
+            items (list[ListResponseGraphStatusItemsItem]): The rows of this page.
+            total (int): The number of rows. When the server does not count the rows, it is the
+                number of rows in this page.
     """
 
     items: list[ListResponseGraphStatusItemsItem]

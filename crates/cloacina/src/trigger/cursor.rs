@@ -19,6 +19,7 @@ pub const TRIGGER_CURSOR_MAX_BYTES: usize = 64 * 1024;
 ///
 /// `cursor: None` clears the column: the trigger returned JSON `null`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)] // Not API. Stays `pub`: the public trait method `WorkflowExecutor::execute_async_saving_cursor` takes it.
 pub struct CursorSave {
     /// The trigger's schedule row.
     pub schedule_id: UniversalUuid,
@@ -29,7 +30,7 @@ pub struct CursorSave {
 /// Encodes a cursor for the column. JSON `null` is no cursor (`None`). For a
 /// value larger than [`TRIGGER_CURSOR_MAX_BYTES`], the function returns
 /// [`TriggerError::CursorTooLarge`].
-pub fn encode_cursor(value: &serde_json::Value) -> Result<Option<String>, TriggerError> {
+pub(crate) fn encode_cursor(value: &serde_json::Value) -> Result<Option<String>, TriggerError> {
     if value.is_null() {
         return Ok(None);
     }
@@ -46,7 +47,7 @@ pub fn encode_cursor(value: &serde_json::Value) -> Result<Option<String>, Trigge
 }
 
 /// Decodes the column. `None` (no cursor) reads as `None`.
-pub fn decode_cursor(text: Option<&str>) -> Result<Option<serde_json::Value>, TriggerError> {
+pub(crate) fn decode_cursor(text: Option<&str>) -> Result<Option<serde_json::Value>, TriggerError> {
     match text {
         None => Ok(None),
         Some(text) => serde_json::from_str(text)

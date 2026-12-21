@@ -25,6 +25,7 @@
 //! - A person in two tenants gets two memberships.
 //! - The next refresh refuses a person taken out of the file.
 
+use super::support::file;
 use super::*;
 
 use crate::identity::{ResolvedPrincipal, mint_for_principal};
@@ -39,11 +40,6 @@ fn tenant(cleanup: &Cleanup, label: &str) -> String {
         "t1521_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     ))
-}
-
-/// A tenants file with `tenants` (YAML, indented by two spaces).
-fn file(tenants: &str) -> String {
-    format!("apiVersion: cloacina.io/v1\nkind: Tenants\nallow_empty: true\ntenants:\n{tenants}")
 }
 
 /// A state whose allowlist has the map `map` and no file rules: the state

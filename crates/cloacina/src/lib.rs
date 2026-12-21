@@ -155,8 +155,12 @@
 //!
 //! Computation graphs:
 //!
-//! - [`mod@computation_graph`]: the graph runtime: accumulators, reactors,
-//!   the graph scheduler, stream backends and graph state.
+//! - [`mod@computation_graph`]: the graph scheduler, the graph types and
+//!   trigger-less graphs.
+//! - [`mod@reactor`]: the reactor runtime, its endpoints, its state and its
+//!   owner.
+//! - [`accumulator`]: the accumulator traits, their runtimes and the stream
+//!   backends.
 //!
 //! Storage:
 //!
@@ -176,9 +180,12 @@
 //!
 //! Service support, used by `cloacina-server` and `cloacina-agent`:
 //!
-//! - [`fleet`]: the protocol between the server and its agents.
+//! - [`fleet`]: the plugin interface version. The poll and reactor packets
+//!   and the release rules build only with `server-internal`.
+//!   The other wire types are in the `cloacina-fleet-protocol` crate.
 //! - [`delivery`]: the relay that pushes rows of the delivery outbox.
-//! - [`run_alerts`]: run-finished notices for the alert webhook.
+//! - `run_alerts` (feature `server-internal`): run-finished notices for the
+//!   alert webhook.
 //! - [`task_logs`]: the log span of a task attempt, and error details.
 //! - [`metric_labels`]: bounded label values for workflow metrics.
 //! - [`logging`]: `tracing` setup.
@@ -190,6 +197,27 @@
 //! `#[workflow]`, `#[trigger]`, `#[computation_graph]`, `#[reactor]` and the
 //! accumulator macros. Their attributes are in the
 //! [Macros reference](https://colliery-io.github.io/cloacina/reference/macros/).
+//!
+//! The `test-support` feature is only for the tests of the Cloacina crates.
+//! It is not part of the public API, and semver does not cover it.
+//!
+//! The `server-internal` feature is only for three binaries of Cloacina:
+//! `cloacina-server`, `cloacina-agent` and `cloacina-compiler`. It builds the
+//! code that only they use:
+//!
+//! - the DAL of the service tables;
+//! - the poll and reactor packets of the fleet, and the release rules and
+//!   resource parsers of the agent;
+//! - the sweeper and the `LISTEN` loop of the delivery outbox;
+//! - the fleet secret transport, the workflow secret files and the API key
+//!   hashes;
+//! - the run alerts.
+//!
+//! It also makes public the parts of the outbox, audit, priority and
+//! owner-address DAL that the core uses too.
+//!
+//! It is not part of the public API, and semver does not cover it. The
+//! `test-support` feature turns it on.
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;
@@ -258,6 +286,7 @@ pub mod prelude {
     pub use cloacina_macros::{task, workflow};
 }
 
+pub mod accumulator;
 pub mod computation_graph;
 pub mod context;
 pub mod cron_evaluator;
@@ -286,9 +315,11 @@ pub mod metric_labels;
 pub mod models;
 pub mod packaging;
 pub mod python_runtime;
+pub mod reactor;
 pub mod registry;
 pub mod retry;
-pub mod run_alerts;
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
+pub(crate) mod run_alerts;
 pub mod runner;
 pub mod runtime;
 pub mod workflow_instance;
@@ -328,8 +359,7 @@ pub use database::connection::Database;
 
 // Re-export key types for convenience
 pub use cloacina_computation_graph::{
-    Graph, ReactionMode as ComputationReactionMode, Reactor, ReactorConstructor,
-    ReactorConstructorRef, ReactorRegistration,
+    Graph, ReactionMode, Reactor, ReactorConstructor, ReactorConstructorRef, ReactorRegistration,
 };
 pub use computation_graph::ComputationGraphRegistration;
 pub use computation_graph::{TriggerlessGraph, TriggerlessGraphFn, TriggerlessGraphRegistration};
@@ -391,11 +421,11 @@ pub use cloacina_macros::{
 /// public API: its content follows the macros of the same release.
 #[doc(hidden)]
 pub mod __macro_support {
-    pub use crate::computation_graph::accumulator::{StateAccumulator, record_dropped_event};
-    pub use crate::computation_graph::{
+    pub use crate::accumulator::{
         Accumulator, AccumulatorContext, AccumulatorError, BatchAccumulator,
-        BatchAccumulatorConfig, GraphResult, PollingAccumulator,
+        BatchAccumulatorConfig, PollingAccumulator, StateAccumulator, record_dropped_event,
     };
+    pub use crate::computation_graph::GraphResult;
     pub use crate::input_interface::{
         InputSlot, ProbeFallback, ProbeTyped, SchemaProbe, default_json, schema_for, slots_to_json,
     };

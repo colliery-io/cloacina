@@ -30,12 +30,13 @@
 
 use crate::fleet::PLUGIN_INTERFACE_VERSION;
 
-/// The start of the error of [`check_plugin_interface`].
-pub const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
+/// The start of the error of `check_plugin_interface`.
+pub(crate) const INTERFACE_MISMATCH: &str = "plugin interface mismatch";
 
 /// The error for a library of interface `built_for`, when a build that loads
 /// interface `loads` opens it.
-pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn interface_mismatch(built_for: u32, loads: u32) -> String {
     format!(
         "{INTERFACE_MISMATCH}: the library was built for plugin interface {built_for}, \
          this build loads plugin interface {loads}"
@@ -44,13 +45,16 @@ pub fn interface_mismatch(built_for: u32, loads: u32) -> String {
 
 /// Refuse a library whose descriptor names another plugin interface version
 /// than the [`PLUGIN_INTERFACE_VERSION`] of this build.
-pub fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
+pub(crate) fn check_plugin_interface(library_interface: u32) -> Result<(), String> {
     check_plugin_interface_against(library_interface, PLUGIN_INTERFACE_VERSION)
 }
 
 /// Refuse a library whose descriptor names another plugin interface version
 /// than `loads`.
-pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Result<(), String> {
+pub(crate) fn check_plugin_interface_against(
+    library_interface: u32,
+    loads: u32,
+) -> Result<(), String> {
     if library_interface == loads {
         Ok(())
     } else {
@@ -59,7 +63,7 @@ pub fn check_plugin_interface_against(library_interface: u32, loads: u32) -> Res
 }
 
 /// The interface version of the library, as a load error gives it. Two errors
-/// give it: the error of [`check_plugin_interface`], and the error of a
+/// give it: the error of `check_plugin_interface`, and the error of a
 /// workflow library of an older fidius whose descriptor names it
 /// ([`crate::registry::loader::NativeLoadError`]). `None` for any other
 /// error.
@@ -73,7 +77,7 @@ pub fn built_for_of_error(message: &str) -> Option<u32> {
 /// or another fidius ABI. A build from source against the crates of this
 /// release fixes such a failure. The fidius texts are the ABI check
 /// ("incompatible ABI version") and the hash check ("interface hash
-/// mismatch"). The cloacina text is [`INTERFACE_MISMATCH`].
+/// mismatch"). The cloacina text is `INTERFACE_MISMATCH`.
 pub fn is_stale_artifact_error(message: &str) -> bool {
     message.contains("incompatible ABI version")
         || message.contains("interface hash mismatch")
@@ -81,7 +85,7 @@ pub fn is_stale_artifact_error(message: &str) -> bool {
 }
 
 /// The minor of this release (`0.13`), for the step a team takes.
-pub fn release_minor() -> String {
+pub(crate) fn release_minor() -> String {
     let release = cloacina_api_types::version::RELEASE;
     cloacina_api_types::version::Release::parse(release)
         .map(|r| r.minor_label())

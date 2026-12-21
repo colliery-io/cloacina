@@ -74,12 +74,11 @@ use crate::error::ValidationError;
 use diesel::prelude::*;
 use std::collections::HashSet;
 
-/// Statuses after which a workflow execution never changes again.
-pub const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
+use super::workflow_execution::TERMINAL_EXECUTION_STATUSES;
 
 /// Upper bound on executions per batch. Ids travel as bind parameters, so this
 /// also keeps every statement well under SQLite's parameter limit.
-pub const MAX_RUN_HISTORY_BATCH: i64 = 500;
+pub(crate) const MAX_RUN_HISTORY_BATCH: i64 = 500;
 
 /// How many context ids go into one statement.
 const CONTEXT_CHUNK: usize = 500;
@@ -182,7 +181,8 @@ impl<'a> RetentionDAL<'a> {
     /// The call clamps `batch` to `1..=MAX_RUN_HISTORY_BATCH`. Returns the
     /// rows removed per table. `workflow_executions == 0` means that no rows
     /// remain to remove for this cutoff.
-    pub async fn delete_finished_executions_batch(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn delete_finished_executions_batch(
         &self,
         cutoff: UniversalTimestamp,
         batch: i64,
@@ -341,7 +341,7 @@ impl<'a> RetentionDAL<'a> {
         Ok(deleted)
     }
 
-    /// Runs [`delete_finished_executions_batch`](Self::delete_finished_executions_batch)
+    /// Runs `delete_finished_executions_batch`
     /// until no rows remain or `max_batches` batches ran. Returns the summed
     /// counts and whether more work remains (the last batch was full).
     pub async fn delete_finished_executions(
@@ -632,7 +632,7 @@ mod tests {
                     task,
                     wf,
                     1,
-                    crate::fleet::AttemptOutput {
+                    cloacina_fleet_protocol::AttemptOutput {
                         text: "line".into(),
                         total_bytes: 4,
                         cut: false,

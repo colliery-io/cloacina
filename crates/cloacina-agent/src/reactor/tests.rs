@@ -24,7 +24,8 @@ use std::time::Duration;
 use cloacina::cloacina_workflow_plugin::GraphPackageMetadata;
 use cloacina::cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 use cloacina::computation_graph::scheduler::ComputationGraphDeclaration;
-use cloacina::fleet::{AGENT_PROTOCOL_VERSION, ArtifactRef, ReactorPackagePart};
+use cloacina::fleet::ReactorPackagePart;
+use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, ArtifactRef};
 
 use super::*;
 use crate::memory::{AgentMemory, Watchdog};
@@ -74,7 +75,7 @@ fn start_packet(graph: &str, epoch: i64) -> ReactorStartPacket {
             artifact: ArtifactRef {
                 digest: format!("digest-{graph}"),
                 fetch_url: format!("/v1/agent/artifact/digest-{graph}"),
-                build_target_triple: cloacina::fleet::protocol::host_target_triple(),
+                build_target_triple: cloacina_fleet_protocol::host_target_triple(),
             },
             language: None,
             reactor: None,
@@ -302,7 +303,7 @@ fn reported_health(state: &RunnerState) -> serde_json::Value {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_applies_the_limits_of_its_start() {
-    use cloacina::computation_graph::limits::ReactorLimits;
+    use cloacina::reactor::limits::ReactorLimits;
     let graph = "limits_graph";
     let reactor = format!("__Reactor_{graph}");
     let settings = worker::tests::test_settings(
@@ -507,7 +508,7 @@ async fn the_metrics_of_a_reactor_come_from_its_worker_to_the_agent() {
 /// frame.
 #[test]
 fn metrics_are_sent_one_time_and_kept_while_there_is_no_socket() {
-    use cloacina::computation_graph::metrics_relay::Series;
+    use cloacina::reactor::metrics_relay::Series;
     use tokio_tungstenite::tungstenite::Message;
     let packet = start_packet("send_graph", 4);
     let state = RunnerState::default();
@@ -653,7 +654,7 @@ async fn a_reactor_starts_from_the_checkpoint_in_its_start_and_sends_its_own() {
     // What an owner before this one stored: alpha is in the reactor's cache.
     let before = MemoryStateStore::new();
     {
-        use cloacina::computation_graph::state_store::StateStore as _;
+        use cloacina::reactor::state_store::StateStore as _;
         before
             .save_reactor_state(
                 &reactor,
@@ -990,7 +991,7 @@ fn covered_events_are_those_their_accumulator_has_taken() {
 #[derive(Default)]
 struct ToldSource(std::sync::Mutex<Vec<u64>>);
 
-impl cloacina::computation_graph::accumulator::SourceAck for ToldSource {
+impl cloacina::accumulator::SourceAck for ToldSource {
     fn durable(&self, count: u64) {
         self.0.lock().unwrap().push(count);
     }
@@ -1045,7 +1046,7 @@ fn reported_pause_and_fires(state: &RunnerState) -> Option<(bool, u64)> {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pause_and_a_resume_reach_the_reactor_in_its_worker() {
-    use cloacina::computation_graph::reactor::ReactorCommand;
+    use cloacina::reactor::runtime::ReactorCommand;
     let graph = "pause_graph";
     let settings = worker::tests::test_settings(
         "reactor-pause",

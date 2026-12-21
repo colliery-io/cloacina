@@ -239,7 +239,10 @@ impl<'a> AgentPoolScaleDAL<'a> {
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
         Ok(())
     }
+}
 
+#[cfg(feature = "test-support")]
+impl<'a> AgentPoolScaleDAL<'a> {
     /// Remove the state of every pool of a tenant, after the removal of the
     /// tenant. Idempotent.
     #[cfg(feature = "postgres")]

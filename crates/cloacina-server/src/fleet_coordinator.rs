@@ -59,12 +59,12 @@ use cloacina::dal::DAL;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::delivery::WakeHandle;
 use cloacina::error::ValidationError;
-use cloacina::fleet::{
-    AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
-    FailureClassification, WORK_PACKET_KIND,
-};
 use cloacina::security::ownership::{
     AgentOwner, DeliveryScope, DispatchTarget, Refusal, ReportCheck, ReportOrigin,
+};
+use cloacina_fleet_protocol::{
+    AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
+    FailureClassification, WORK_PACKET_KIND,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
@@ -382,6 +382,8 @@ impl FleetCoordinator {
     /// - a row for another dispatch of a task that waits here;
     /// - a row from another tenant or from the wrong agent;
     /// - a row whose payload is not a [`CheckedReport`].
+    // Cognitive complexity 38 (limit 25): CLOACINA-T-1562 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn collect_stored(&self, inbox: &DAL) -> Result<usize, ValidationError> {
         let ids = self.waiting_ids();
         let mut resolved = 0usize;
@@ -673,6 +675,8 @@ pub async fn sweep_result_inbox(
 /// [`sweep_result_inbox`] each minute. A read with no waits on this replica
 /// does not use the database. The loop runs until `shutdown` becomes `true`
 /// or its sender drops.
+// Cognitive complexity 33 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn run_result_inbox(
     coordinator: Arc<FleetCoordinator>,
     inbox: DAL,
@@ -710,7 +714,7 @@ pub async fn run_result_inbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, AgentOutcome};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AgentOutcome};
 
     const TENANT: &str = "tenant-a";
     const AGENT: &str = "agent-a";
@@ -879,7 +883,7 @@ mod tests {
     async fn enqueue_packet(db: &DAL, tenant: &str, agent: &str) -> i64 {
         db.delivery_outbox()
             .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
-                recipient: format!("{}{agent}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                recipient: format!("{}{agent}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX),
                 kind: "work_packet".to_string(),
                 tenant_id: Some(tenant.to_string()),
                 payload: b"{}".to_vec(),
@@ -1469,7 +1473,7 @@ mod tests {
     async fn enqueue_row(db: &DAL, kind: &str, payload: serde_json::Value) -> i64 {
         db.delivery_outbox()
             .enqueue(cloacina::models::delivery_outbox::NewDeliveryOutbox {
-                recipient: format!("{}{AGENT}", cloacina::fleet::AGENT_RECIPIENT_PREFIX),
+                recipient: format!("{}{AGENT}", cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX),
                 kind: kind.to_string(),
                 tenant_id: Some(TENANT.to_string()),
                 payload: serde_json::to_vec(&payload).unwrap(),

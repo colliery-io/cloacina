@@ -51,7 +51,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use cloacina::Context;
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BoundarySender,
     accumulator_runtime, accumulator_runtime_with_source, shutdown_signal,
 };
@@ -677,7 +677,7 @@ async fn start_acked_counter(
     work: &Path,
     ack_file: &Path,
     count: u64,
-    checkpoint: Option<cloacina::computation_graph::accumulator::CheckpointHandle>,
+    checkpoint: Option<cloacina::accumulator::CheckpointHandle>,
 ) -> (
     mpsc::Receiver<(SourceName, Vec<u8>)>,
     tokio::sync::watch::Sender<bool>,
@@ -747,8 +747,8 @@ async fn a_stream_source_with_no_store_is_told_at_once() {
 /// nothing until the runner says the checkpoint is stored.
 #[tokio::test]
 async fn a_stream_source_in_a_graph_runner_is_told_after_the_checkpoint_is_stored() {
-    use cloacina::computation_graph::accumulator::CheckpointHandle;
-    use cloacina::computation_graph::state_store::MemoryStateStore;
+    use cloacina::accumulator::CheckpointHandle;
+    use cloacina::reactor::state_store::MemoryStateStore;
 
     let work = tempfile::TempDir::new().unwrap();
     let ack_file = work.path().join("acks.txt");

@@ -425,7 +425,7 @@ fn add_python_graph_declaration(
     package_name: &str,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
 ) {
-    use cloacina::computation_graph::reactor::{InputStrategy, ReactionCriteria};
+    use cloacina::reactor::runtime::{InputStrategy, ReactionMode};
     use cloacina_workflow_plugin::types::AccumulatorDeclarationEntry;
 
     // CLOACINA-T-1078: the authored kinds, as the graph's reactor entry has
@@ -466,7 +466,7 @@ fn add_python_graph_declaration(
             graph_name: declaration.name.clone(),
             package_name: package_name.to_string(),
             reaction_mode: match declaration.reactor.criteria {
-                ReactionCriteria::WhenAll => "when_all".to_string(),
+                ReactionMode::WhenAll => "when_all".to_string(),
                 _ => "when_any".to_string(),
             },
             input_strategy: "latest".to_string(),

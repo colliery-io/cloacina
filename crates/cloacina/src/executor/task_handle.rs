@@ -220,6 +220,8 @@ impl TaskHandle {
     ///
     /// Returns an error if the semaphore has closed (the executor shuts down),
     /// because then the task cannot acquire a slot again.
+    // Cognitive complexity 39 (limit 25): CLOACINA-T-1553 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn defer_until<F, Fut>(
         &mut self,
         condition: F,

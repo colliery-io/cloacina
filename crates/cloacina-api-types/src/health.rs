@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AccumulatorStatus {
+    /// The name of the accumulator.
     pub name: String,
     /// Accumulator health, as the endpoint registry reports it. Free-form
     /// JSON for now; a later contract revision gives it a structure.
@@ -82,6 +83,7 @@ pub struct AccumulatorStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ReactorStatus {
+    /// The name of the reactor.
     pub name: String,
     /// Reactor health snapshot; `{"state": "running" | "stopped"}` when no
     /// detailed health is available. Free-form JSON, like `GraphStatus`.
@@ -174,6 +176,7 @@ pub struct ReactorFireTimeseries {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphStatus {
+    /// The name of the computation graph.
     pub name: String,
     /// Graph health snapshot; `{"state": "running" | "stopped"}` when no
     /// detailed health is available. Free-form JSON for now.
@@ -230,7 +233,9 @@ pub struct GraphStatus {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum GraphNodeKind {
+    /// The reactor of the graph.
     Reactor,
+    /// An accumulator of the graph.
     Accumulator,
 }
 
@@ -239,6 +244,7 @@ pub enum GraphNodeKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphNodeDoc {
+    /// The kind of the node: reactor or accumulator.
     pub kind: GraphNodeKind,
     /// The name of the reactor or accumulator.
     pub name: String,
@@ -254,7 +260,9 @@ pub struct GraphNodeDoc {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphTopology {
+    /// The compute nodes of the graph.
     pub nodes: Vec<GraphTopologyNode>,
+    /// The edges between the nodes.
     pub edges: Vec<GraphTopologyEdge>,
 }
 
@@ -274,7 +282,9 @@ pub struct GraphTopologyNode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphTopologyEdge {
+    /// The id of the node at the start of the edge.
     pub from: String,
+    /// The id of the node at the end of the edge.
     pub to: String,
     /// Label of the routing variant of a conditional edge; `None` for a
     /// linear edge.

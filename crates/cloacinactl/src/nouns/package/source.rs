@@ -41,7 +41,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// The source of the package in `dir`, or `None` when `dir` is not in a git
 /// checkout.
-pub fn read_git_source(dir: &Path) -> Option<PackageSource> {
+pub(crate) fn read_git_source(dir: &Path) -> Option<PackageSource> {
     let top = git(dir, &["rev-parse", "--show-toplevel"])?;
     let top = std::fs::canonicalize(&top).ok()?;
     let here = std::fs::canonicalize(dir).ok()?;
@@ -80,7 +80,7 @@ fn remote_url(dir: &Path) -> Option<String> {
 /// The URL with no credentials. The function removes the `user:password@`
 /// or `token@` part of a `scheme://` URL. It keeps a scp-like address
 /// (`git@host:org/repo.git`), which names a user and no secret.
-pub fn strip_credentials(url: &str) -> String {
+pub(crate) fn strip_credentials(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();
     };

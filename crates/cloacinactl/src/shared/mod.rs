@@ -17,10 +17,10 @@
 //! The helpers that the nouns share: the HTTP client and its context, the
 //! errors, the PID files, the renderers and a test helper for flags.
 
-pub mod client;
-pub mod client_ctx;
-pub mod error;
+pub(crate) mod client;
+pub(crate) mod client_ctx;
+pub(crate) mod error;
 #[cfg(test)]
-pub mod flag_list;
-pub mod pid;
-pub mod render;
+pub(crate) mod flag_list;
+pub(crate) mod pid;
+pub(crate) mod render;

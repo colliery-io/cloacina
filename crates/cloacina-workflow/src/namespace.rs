@@ -112,6 +112,11 @@ impl TaskNamespace {
     ///
     /// * `Result<TaskNamespace, String>` - Successfully parsed namespace or error message
     ///
+    /// # Errors
+    ///
+    /// Returns a message when the text does not have four parts that `::`
+    /// separates.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -185,6 +190,11 @@ impl Display for TaskNamespace {
 ///
 /// * `Ok(TaskNamespace)` - Successfully parsed namespace
 /// * `Err(String)` - Parse error message
+///
+/// # Errors
+///
+/// Returns a message when the text does not have four parts that `::`
+/// separates.
 ///
 /// # Examples
 ///

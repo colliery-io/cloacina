@@ -15,7 +15,7 @@
  */
 
 //! CLOACINA-T-0828 — end-to-end: a `#[constructor(kind = reactor)]`-AUTHORED WASM
-//! reactor constructor drives a [`Reactor`]'s firing decision.
+//! reactor constructor drives a [`ReactorRuntime`]'s firing decision.
 //!
 //! Proves:
 //!   1. build the macro fixture to a wasm32-wasip2 component + materialize its
@@ -23,7 +23,7 @@
 //!   2. load through the cloacina `constructors-wasm` loader → `WasmReactorConstructor`;
 //!   3. the bridge: `WasmReactorConstructor::evaluate(boundaries_json)` returns
 //!      the config-bound fire/hold decision across the sandbox;
-//!   4. the scheduler seam: a live `Reactor::with_evaluator(<loaded>)` consults the
+//!   4. the scheduler seam: a live `ReactorRuntime::with_evaluator(<loaded>)` consults the
 //!      WASM guest for its firing decision and fires the graph only when the guest
 //!      says so.
 //!
@@ -39,12 +39,17 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ManualCommand, ReactionCriteria, Reactor, ReactorFireDecider,
-};
+mod common {
+    pub mod macro_manifest;
+}
+
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::runtime::{
+    CompiledGraphFn, InputStrategy, ManualCommand, ReactionMode, ReactorFireDecider, ReactorRuntime,
+};
 use cloacina::registry::loader::constructor_loader::load_reactor_constructor;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
+use common::macro_manifest::macro_manifest_json;
 use serde::Serialize;
 
 /// Per-instance config the loader binds once at load (mirrors the fixture's
@@ -80,24 +85,6 @@ fn component() -> &'static [u8] {
     })
 }
 
-fn macro_manifest_json() -> &'static str {
-    static JSON: OnceLock<String> = OnceLock::new();
-    JSON.get_or_init(|| {
-        let out = Command::new("cargo")
-            .args(["run", "--quiet", "--bin", "emit_manifest"])
-            .current_dir(fixture_dir())
-            .env("CARGO_TARGET_DIR", fixture_dir().join("target"))
-            .output()
-            .expect("spawn cargo run --bin emit_manifest");
-        assert!(
-            out.status.success(),
-            "emit_manifest failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).expect("emit_manifest stdout is UTF-8")
-    })
-}
-
 fn stage(root: &Path) {
     let dir = root.join("reactor-constructor-pkg");
     std::fs::create_dir_all(&dir).unwrap();
@@ -110,12 +97,16 @@ fn stage(root: &Path) {
          [wasm]\ncomponent = \"reactor_constructor_fixture.wasm\"\n",
     )
     .unwrap();
-    std::fs::write(dir.join("provider.json"), macro_manifest_json()).unwrap();
+    std::fs::write(
+        dir.join("provider.json"),
+        macro_manifest_json(&fixture_dir()),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
 async fn macro_authored_manifest_is_a_reactor() {
-    let provider = ProviderManifest::from_json(macro_manifest_json())
+    let provider = ProviderManifest::from_json(macro_manifest_json(&fixture_dir()))
         .expect("macro provider manifest parses against the real contract crate");
     let manifest = provider
         .constructor("gate")
@@ -204,9 +195,9 @@ async fn reactor_with_wasm_evaluator_fires_when_guest_says_so() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph,
-        ReactionCriteria::WhenAny, // ignored — the evaluator replaces the criteria.
+        ReactionMode::WhenAny, // ignored — the evaluator replaces the criteria.
         InputStrategy::Latest,
         acc_rx,
         manual_rx,
@@ -271,7 +262,7 @@ fn sequential_wasm_reactor(
     acc_rx: mpsc::Receiver<(SourceName, Vec<u8>)>,
     manual_rx: mpsc::Receiver<ManualCommand>,
     shutdown_rx: watch::Receiver<bool>,
-) -> (Reactor, Arc<AtomicU32>) {
+) -> (ReactorRuntime, Arc<AtomicU32>) {
     let evaluator = load_reactor_constructor(
         root,
         "reactor-constructor-pkg",
@@ -289,9 +280,9 @@ fn sequential_wasm_reactor(
             GraphResult::completed(vec![])
         })
     });
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph,
-        ReactionCriteria::WhenAny, // not read: the evaluator decides.
+        ReactionMode::WhenAny, // not read: the evaluator decides.
         InputStrategy::Sequential,
         acc_rx,
         manual_rx,

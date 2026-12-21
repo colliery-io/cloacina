@@ -14,6 +14,7 @@ template = "starlight"
 crates = [
     "crates/cloacina",
     "crates/cloacina-computation-graph",
+    "crates/cloacina-fleet-protocol",
     "crates/cloacina-workflow",
     "crates/cloacina-python",
     "crates/cloacina-testing",

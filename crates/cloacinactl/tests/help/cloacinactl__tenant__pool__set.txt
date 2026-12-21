@@ -1,0 +1,174 @@
+$ --help
+Create a pool, or replace its settings with exactly what is given. A setting that is not given goes back to the server-wide default
+
+Usage: cloacinactl tenant pool set [OPTIONS] <TENANT> <POOL>
+
+Arguments:
+  <TENANT>
+          
+
+  <POOL>
+          
+
+Options:
+      --file <FILE>
+          Read the settings from a JSON file (`-` for stdin) instead of the other flags. The object is the body of `PUT .../pools/<pool>`
+
+  -v, --verbose
+          Enable verbose logging
+
+      --cpu-request <CPU_REQUEST>
+          CPU request of each agent, a Kubernetes quantity (`500m`)
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --memory-request <MEMORY_REQUEST>
+          Memory request of each agent, a Kubernetes quantity (`8Gi`)
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --cpu-limit <CPU_LIMIT>
+          CPU limit of each agent, a Kubernetes quantity (`4`)
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --memory-limit <MEMORY_LIMIT>
+          Memory limit of each agent, a Kubernetes quantity (`32Gi`)
+
+      --max-concurrency <MAX_CONCURRENCY>
+          How many tasks one agent runs at the same time
+
+      --json
+          Shortcut for `-o json`
+
+      --warm-worker-idle-seconds <WARM_WORKER_IDLE_SECONDS>
+          Seconds an idle warm worker stays alive on each agent, 1 to 86400. Not given: the agent's default, 60
+
+      --image <IMAGE>
+          Agent image
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+      --service-account <SERVICE_ACCOUNT>
+          Kubernetes ServiceAccount the agents run as
+
+      --service-account-annotation <KEY=VALUE>
+          Annotation for that ServiceAccount, `KEY=VALUE`. Repeat for more
+
+      --pod-label <KEY=VALUE>
+          Label for the pool's pods, `KEY=VALUE`. Repeat for more
+
+      --pod-annotation <KEY=VALUE>
+          Annotation for the pool's pods, `KEY=VALUE`. Repeat for more
+
+      --automount-service-account-token <BOOL>
+          The pods' `automountServiceAccountToken` (`true` or `false`). Not given: `false`, so the pods get no ServiceAccount token
+          
+          [possible values: true, false]
+
+      --egress <CIDR[=PORTS]>
+          Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]` (`198.51.100.0/24=443,53/UDP`). Repeat for more
+
+      --agents <AGENTS>
+          The most agents the pool runs (`max_agents`). Needed for a pool other than `default`; not for `default`
+
+      --min-agents <MIN_AGENTS>
+          The fewest agents the pool runs (`min_agents`), at most `--agents`. The pool scales between the two on its waiting work; `0` lets it scale to zero. Not given: the pool keeps `--agents` agents. Not for `default`
+
+      --no-tenant-env
+          Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it
+
+      --secret-env <NAME>
+          A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins
+
+      --secret-file <NAME[=PATH]>
+          A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Create a pool, or replace its settings with exactly what is given. A setting that is not given goes back to the server-wide default
+
+Usage: cloacinactl tenant pool set [OPTIONS] <TENANT> <POOL>
+
+Arguments:
+  <TENANT>  
+  <POOL>    
+
+Options:
+      --file <FILE>
+          Read the settings from a JSON file (`-` for stdin) instead of the other flags. The object is the body of `PUT .../pools/<pool>`
+  -v, --verbose
+          Enable verbose logging
+      --cpu-request <CPU_REQUEST>
+          CPU request of each agent, a Kubernetes quantity (`500m`)
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --memory-request <MEMORY_REQUEST>
+          Memory request of each agent, a Kubernetes quantity (`8Gi`)
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+      --cpu-limit <CPU_LIMIT>
+          CPU limit of each agent, a Kubernetes quantity (`4`)
+      --server <SERVER>
+          Override the profile's server URL
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --memory-limit <MEMORY_LIMIT>
+          Memory limit of each agent, a Kubernetes quantity (`32Gi`)
+      --max-concurrency <MAX_CONCURRENCY>
+          How many tasks one agent runs at the same time
+      --json
+          Shortcut for `-o json`
+      --warm-worker-idle-seconds <WARM_WORKER_IDLE_SECONDS>
+          Seconds an idle warm worker stays alive on each agent, 1 to 86400. Not given: the agent's default, 60
+      --image <IMAGE>
+          Agent image
+  -o, --output <OUTPUT>
+          Output format (default table) [possible values: table, json, yaml, id]
+      --no-color
+          Disable ANSI colors
+      --service-account <SERVICE_ACCOUNT>
+          Kubernetes ServiceAccount the agents run as
+      --service-account-annotation <KEY=VALUE>
+          Annotation for that ServiceAccount, `KEY=VALUE`. Repeat for more
+      --pod-label <KEY=VALUE>
+          Label for the pool's pods, `KEY=VALUE`. Repeat for more
+      --pod-annotation <KEY=VALUE>
+          Annotation for the pool's pods, `KEY=VALUE`. Repeat for more
+      --automount-service-account-token <BOOL>
+          The pods' `automountServiceAccountToken` (`true` or `false`). Not given: `false`, so the pods get no ServiceAccount token [possible values: true, false]
+      --egress <CIDR[=PORTS]>
+          Extra egress rule, `CIDR` or `CIDR=PORT[/PROTOCOL][,PORT...]` (`198.51.100.0/24=443,53/UDP`). Repeat for more
+      --agents <AGENTS>
+          The most agents the pool runs (`max_agents`). Needed for a pool other than `default`; not for `default`
+      --min-agents <MIN_AGENTS>
+          The fewest agents the pool runs (`min_agents`), at most `--agents`. The pool scales between the two on its waiting work; `0` lets it scale to zero. Not given: the pool keeps `--agents` agents. Not for `default`
+      --no-tenant-env
+          Leave the tenant's Secret `cloacina-tenant-env` out of the pool's pods (`tenant_env: false`). Not given: the pods get it
+      --secret-env <NAME>
+          A Kubernetes Secret of the tenant namespace whose keys the pods get as environment variables. Repeat for more: in this order, after `cloacina-tenant-env`; on a key in two Secrets the later one wins
+      --secret-file <NAME[=PATH]>
+          A Kubernetes Secret of the tenant namespace that the pods mount as files, read-only, mode 0440, at `PATH` below `/var/run/cloacina/secrets/`. Not given: `/var/run/cloacina/secrets/NAME`. Repeat for more
+  -h, --help
+          Print help (see more with '--help')

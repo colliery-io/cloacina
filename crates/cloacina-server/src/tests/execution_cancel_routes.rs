@@ -111,7 +111,10 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
     // A task in a fleet dispatch, as the fleet executor leaves it.
     let on_agent = new_task(&dal, run, "on_agent", "Ready").await;
     let agent_id = format!("t1166-agent-{}", uuid::Uuid::new_v4().simple());
-    let recipient = format!("{}{agent_id}", cloacina::fleet::AGENT_RECIPIENT_PREFIX);
+    let recipient = format!(
+        "{}{agent_id}",
+        cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX
+    );
     let runner = UniversalUuid::new_v4();
     dal.task_execution()
         .claim_for_runner(on_agent, runner)
@@ -127,7 +130,7 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
         .delivery_outbox()
         .enqueue(NewDeliveryOutbox {
             recipient: recipient.clone(),
-            kind: cloacina::fleet::WORK_PACKET_KIND.to_string(),
+            kind: cloacina_fleet_protocol::WORK_PACKET_KIND.to_string(),
             tenant_id: Some("public".into()),
             payload: b"{}".to_vec(),
         })
@@ -174,9 +177,10 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
         .unwrap();
     let cancel = open
         .iter()
-        .find(|row| row.kind == cloacina::fleet::CANCEL_PACKET_KIND)
+        .find(|row| row.kind == cloacina_fleet_protocol::CANCEL_PACKET_KIND)
         .expect("a cancel packet");
-    let packet: cloacina::fleet::CancelPacket = serde_json::from_slice(&cancel.payload).unwrap();
+    let packet: cloacina_fleet_protocol::CancelPacket =
+        serde_json::from_slice(&cancel.payload).unwrap();
     assert_eq!(packet.dispatch_id, "t1166-dispatch");
     assert_eq!(packet.task_execution_id, on_agent.0.to_string());
 

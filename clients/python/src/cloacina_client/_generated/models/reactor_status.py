@@ -24,7 +24,7 @@ class ReactorStatus:
                 For a reactor on an agent, the server also gives three more states.
                 They are `unassigned` (no owner), `starting` (the owner has not
                 reported yet) and `stale` (the last report is older than 90 seconds).
-            name (str):
+            name (str): The name of the reactor.
             paused (bool): Pause state of the reactor.
             bound_graphs (list[str] | Unset): Graphs bound to this reactor; empty when the reactor has no graph yet.
             epoch (int | None | Unset): The epoch of the reactor: it rises by one each time the server gives

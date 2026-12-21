@@ -98,7 +98,11 @@ async fn close_unregistered_sockets(
         if registry.agent_owner(&agent_id).await?.is_some() {
             continue;
         }
-        let recipient = format!("{}{}", cloacina::fleet::AGENT_RECIPIENT_PREFIX, agent_id);
+        let recipient = format!(
+            "{}{}",
+            cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX,
+            agent_id
+        );
         let n = sink.close(&recipient, tenant.as_deref());
         if n > 0 {
             closed += n;
@@ -115,6 +119,8 @@ async fn close_unregistered_sockets(
 
 /// Moves the open work of the agents that the sweep just evicted to a live
 /// agent of the same tenant (CLOACINA-T-0634).
+// Cognitive complexity 44 (limit 25): CLOACINA-T-1562 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn reclaim(
     registry: &AgentRegistry,
     outbox: &cloacina::dal::DAL,
