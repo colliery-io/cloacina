@@ -43,7 +43,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -57,7 +56,7 @@ from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
 from . import publish as publish_chapter
 from .standing_world import StandingWorld
-from .suite import alerts, builds, disk, disturb, receiver, rollout, workload
+from .suite import alerts, builds, disk, disturb, hoststate, receiver, rollout, workload
 from .suite.check import DEFAULT_KEEP_SNAPSHOTS
 
 test = angreal.command_group(
@@ -101,7 +100,22 @@ METRICS_PORT = 9090
 
 
 def _hostdir():
-    return Path(tempfile.gettempdir()) / PROJECT
+    """The host folder of the deployment, outside `$TMPDIR` (CLOACINA-T-1580).
+    The first call after the change copies the files of the old folder."""
+    hostdir = hoststate.state_dir(PROJECT)
+    copied = hoststate.migrate_once(hoststate.legacy_dir(PROJECT), hostdir)
+    if copied:
+        print(f"copied {', '.join(copied)} from {hoststate.legacy_dir(PROJECT)} to {hostdir}")
+    return hostdir
+
+
+def _reachable(kubeconfig):
+    """True when the cluster's API answers with `kubeconfig`."""
+    if not kubeconfig.exists():
+        return False
+    probe = subprocess.run(["kubectl", "get", "nodes"], env=k8s._kube_env(kubeconfig),
+                           capture_output=True, text=True, timeout=60, check=False)
+    return probe.returncode == 0
 
 
 def _settings_path():
@@ -251,6 +265,8 @@ def _down():
     k8s._check_tool("docker", "install Docker Desktop or colima")
     k8s._compose(["down", "-v"], PROJECT, env=compose_env)
     shutil.rmtree(hostdir, ignore_errors=True)
+    # The folder before CLOACINA-T-1580: else the next call copies it back.
+    shutil.rmtree(hoststate.legacy_dir(PROJECT), ignore_errors=True)
     print(f"removed. The checker's report and state are kept in {REPORT_DIR}.")
     return 0
 
@@ -445,7 +461,6 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     k8s._check_tool("helm", k8s.HELM_HINT)
 
     hostdir = _hostdir()
-    hostdir.mkdir(exist_ok=True)
     kubeconfig = hostdir / "kubeconfig.host.yaml"
     print_section_header(f"cloacina behaviour suite — standing workload (project: {PROJECT})")
     print(f"host kubeconfig dir: {hostdir}")
@@ -474,7 +489,10 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     deployed = None
     try:
         print("\n--- bring up k3s + registry (or attach to them) ---\n")
-        k8s.bring_up_cluster(PROJECT, hostdir, compose_env, kubeconfig, reuse=True)
+        # CLOACINA-T-1580: a k3s container that is there is never made again.
+        hoststate.attach(PROJECT, hostdir, kubeconfig, reachable=_reachable,
+                         bring_up=lambda: k8s.bring_up_cluster(PROJECT, hostdir, compose_env,
+                                                               kubeconfig, reuse=True))
 
         print("\n--- build/push server + agent images ---\n")
         if not skip_build:

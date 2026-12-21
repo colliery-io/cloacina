@@ -65,6 +65,13 @@ digests it deployed), and the report names them.
 A source that is not available does not stop the checker: the rules that
 need it answer "cannot judge" on that pass, and the next pass tries again.
 
+With a kubeconfig, each pass also asks the cluster's API if it answers
+(`sources.ClusterProbe`; a missing kubeconfig is no answer). When it does
+not answer for one pass window (`--interval`) or more, the cluster is
+unreachable: the report is red, it names the error in `errors` and `cluster`,
+and each pass writes a line `ERROR: the cluster is unreachable` to stderr
+(CLOACINA-T-1580).
+
 Standard library only. The database is read with the `psql` program; without
 `--psql`, it looks for `psql`, `psql17`, `psql16` and `psql15` on the path.
 """
@@ -217,11 +224,39 @@ def list_rules(registry):
     return "\n".join(lines)
 
 
-def one_pass(registry, ledger, snapshot_data, out, interval):
+class ClusterWatch:
+    """How long the cluster's API has not answered (CLOACINA-T-1580). No
+    answer for `window_s` or more is "unreachable"; less is "not
+    answering"."""
+
+    def __init__(self, window_s):
+        self.window_s = window_s
+        self.since = None
+
+    def observe(self, entry, at):
+        """The state of the cluster at `at`, from the snapshot entry of
+        `sources.ClusterProbe`. None when the snapshot has no entry."""
+        if not entry:
+            return None
+        if entry.get("reachable"):
+            self.since = None
+            return {"state": report.CLUSTER_REACHABLE}
+        if self.since is None or at < self.since:
+            self.since = at
+        down = at - self.since
+        state = report.CLUSTER_UNREACHABLE if down >= self.window_s else report.CLUSTER_NOT_ANSWERING
+        return {"state": state, "since": engine.format_time(self.since),
+                "for_seconds": int(down), "error": entry.get("error") or ""}
+
+
+def one_pass(registry, ledger, snapshot_data, out, interval, watch=None):
     snapshot = engine.Snapshot(snapshot_data)
     results = engine.judge_all(registry, ledger, snapshot)
     ledger.save()
-    made = report.build(registry, ledger, results, snapshot, interval_s=interval)
+    if watch is None:
+        watch = ClusterWatch(interval)
+    cluster = watch.observe(snapshot_data.get("cluster"), snapshot.now)
+    made = report.build(registry, ledger, results, snapshot, interval_s=interval, cluster=cluster)
     report.write(os.path.join(out, "report"), made)
     return made
 
@@ -229,7 +264,16 @@ def one_pass(registry, ledger, snapshot_data, out, interval):
 def summary_line(made):
     counts = made["summary"]
     parts = [f"{report.LABEL[status]} {count}" for status, count in counts.items() if count]
+    cluster = made.get("cluster")
+    if cluster and cluster["state"] != report.CLUSTER_REACHABLE:
+        parts.append(f"cluster {cluster['state']}")
     return f"{made['generated_at']}  " + ", ".join(parts)
+
+
+def print_errors(made):
+    """Write each error of the report to stderr, as a line of its own."""
+    for error in made.get("errors") or []:
+        print(f"ERROR: {error}", file=sys.stderr, flush=True)
 
 
 def main(argv=None):
@@ -251,11 +295,14 @@ def main(argv=None):
     out = args.out
     ledger = engine.Ledger(os.path.join(out, "state.json"), max_gap_s=max(900, 5 * args.interval))
 
+    watch = ClusterWatch(args.interval)
     if args.replay:
         made = None
         for path in args.replay:
-            made = one_pass(registry, ledger, sources.read_snapshot(path), out, args.interval)
+            made = one_pass(registry, ledger, sources.read_snapshot(path), out, args.interval,
+                            watch)
             print(summary_line(made))
+            print_errors(made)
         return 1 if made and made["red"] else 0
 
     server, keys, database_url = settings(args)
@@ -274,7 +321,10 @@ def main(argv=None):
     replica_metrics = None
     kafka = None
     builds_reader = None
+    cluster_probe = None
     if kubeconfig:
+        # CLOACINA-T-1580: an unreachable cluster is an error of the report.
+        cluster_probe = sources.ClusterProbe(kubeconfig)
         logs = sources.Logs(kubeconfig, args.namespace or config.get("namespace") or "default",
                             os.path.join(out, "logs"))
         # CLOACINA-T-1165: each server replica's counters, not one replica's.
@@ -309,7 +359,7 @@ def main(argv=None):
                                    logs=logs, alerts_url=alerts_url, metrics_url=metrics_url,
                                    wall=wall, replica_metrics=replica_metrics, kafka=kafka,
                                    builds_reader=builds_reader,
-                                   receiver_url=receiver_url)
+                                   receiver_url=receiver_url, cluster_probe=cluster_probe)
             # CLOACINA-T-1293: the commit and images the last bring-up
             # deployed, so the report names what it judges.
             data["deployed"] = rollout.read_deployed(os.path.join(out, "deployed.json"))
@@ -317,8 +367,9 @@ def main(argv=None):
                 folder = os.path.join(out, "snapshots")
                 sources.write_snapshot(folder, data)
                 sources.prune_snapshots(folder, args.keep_snapshots)
-            made = one_pass(registry, ledger, data, out, args.interval)
+            made = one_pass(registry, ledger, data, out, args.interval, watch)
             print(summary_line(made), flush=True)
+            print_errors(made)
             if args.once:
                 break
             time.sleep(max(1.0, args.interval - (time.time() - started)))

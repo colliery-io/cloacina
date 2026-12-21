@@ -23,6 +23,13 @@ from . import engine, promises, rollout, workload
 
 NO_RULE = "no rule yet"
 
+# The state of the cluster's API (CLOACINA-T-1580). "not answering" is less
+# than one pass window; "unreachable" is one pass window or more, and an
+# error of the report.
+CLUSTER_REACHABLE = "reachable"
+CLUSTER_NOT_ANSWERING = "not answering"
+CLUSTER_UNREACHABLE = "unreachable"
+
 # The worst state of a promise's rules is the state of the promise.
 SEVERITY = {
     engine.SHOW_BROKEN: 6,
@@ -104,8 +111,20 @@ def _disturbance_view(window, at, states):
     return view
 
 
-def build(registry, ledger, results, snapshot, interval_s=60):
-    """The report of one pass, as a dictionary."""
+def cluster_errors(cluster):
+    """The errors of the report for the state of the cluster: one line when
+    the cluster is unreachable, else none."""
+    if not cluster or cluster.get("state") != CLUSTER_UNREACHABLE:
+        return []
+    return [f"the cluster is unreachable for {duration(cluster.get('for_seconds'))} "
+            f"(since {cluster.get('since')}): {cluster.get('error') or 'no answer'}. "
+            "The rules that read it cannot judge."]
+
+
+def build(registry, ledger, results, snapshot, interval_s=60, cluster=None):
+    """The report of one pass, as a dictionary. `cluster` is the state of
+    the cluster's API (`check.ClusterWatch`), or None when the checker does
+    not probe it. An unreachable cluster makes the report red."""
     at = snapshot.now
     by_promise = {}
     for rule, entry in results:
@@ -145,13 +164,17 @@ def build(registry, ledger, results, snapshot, interval_s=60):
     windows = snapshot.windows()
     recent = [w for w in windows if w.overlaps(at - 86400, at)]
     states = {item["id"]: item["label"] for row in rows for item in row["promises"]}
+    errors = cluster_errors(cluster)
     return {
         "title": "Cloacina behaviour suite",
         "generated_at": engine.format_time(at),
         "generated_at_epoch": at,
         "interval_seconds": interval_s,
         "tenants": snapshot.tenants,
-        "red": engine.is_red(results),
+        "red": engine.is_red(results) or bool(errors),
+        # CLOACINA-T-1580: the state of the cluster's API, and the errors.
+        "cluster": cluster,
+        "errors": errors,
         # CLOACINA-T-1293: the commit and images the deployment runs.
         "deployed": snapshot.data.get("deployed"),
         "summary": counts,
@@ -177,6 +200,8 @@ h2 small, .muted { color:var(--muted); font-weight:400; font-size:13px; }
 .bar { display:flex; flex-wrap:wrap; gap:8px 18px; margin:12px 0 0; padding:12px 14px;
   background:var(--card); border:1px solid var(--line); border-radius:8px; }
 .bar b { font-variant-numeric:tabular-nums; }
+.errors { margin-top:12px; padding:10px 14px; border:1px solid var(--bad);
+  border-radius:8px; color:var(--bad); font-weight:600; }
 #stale { display:none; margin-top:12px; padding:10px 14px; border:1px solid var(--bad);
   border-radius:8px; color:var(--bad); }
 .promise { background:var(--card); border:1px solid var(--line); border-radius:8px;
@@ -300,6 +325,8 @@ def render(report):
                 f'{report["interval_seconds"]} s. Tenants: {_esc(", ".join(report["tenants"]) or "none")}.</div>')
     body.append(f'<div class="muted">{_esc(rollout.describe(report.get("deployed")))}</div>')
     body.append(f'<div class="bar">{bar}</div>')
+    for error in report.get("errors") or []:
+        body.append(f'<div class="errors" role="alert">ERROR: {_esc(error)}</div>')
     body.append('<div id="stale" role="alert"></div>')
     if report["disturbances"]:
         lines = "".join(

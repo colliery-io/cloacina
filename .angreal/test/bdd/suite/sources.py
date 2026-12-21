@@ -368,6 +368,36 @@ class Builds:
         return entry
 
 
+class ClusterProbe:
+    """Whether the cluster's API answers (CLOACINA-T-1580): `kubectl get
+    --raw /healthz` with the kubeconfig. A kubeconfig that is missing is a
+    cluster that does not answer."""
+
+    def __init__(self, kubeconfig, kubectl="kubectl", timeout_s=20, run=subprocess.run):
+        self.kubeconfig = str(kubeconfig)
+        self.env = dict(os.environ)
+        self.env["KUBECONFIG"] = self.kubeconfig
+        self.kubectl = kubectl
+        self.timeout_s = timeout_s
+        self.run = run
+
+    def read(self):
+        """A snapshot entry: `{"reachable": True}`, or `{"reachable": False,
+        "error"}`."""
+        if not os.path.exists(self.kubeconfig):
+            return {"reachable": False, "error": f"the kubeconfig {self.kubeconfig} is missing"}
+        try:
+            proc = self.run([self.kubectl, "get", "--raw", "/healthz"], env=self.env,
+                            capture_output=True, text=True, timeout=self.timeout_s, check=False)
+        except Exception as exc:  # noqa: BLE001 - a source that fails is a record
+            return {"reachable": False, "error": f"{exc.__class__.__name__}: {exc}"}
+        if proc.returncode != 0:
+            return {"reachable": False,
+                    "error": ((proc.stderr or proc.stdout or "").strip()[:500]
+                              or f"kubectl exited {proc.returncode}")}
+        return {"reachable": True}
+
+
 LOG_PREFIX = re.compile(r"^\[pod/([^/\]]+)/[^\]]*\]\s+")
 
 
@@ -447,7 +477,7 @@ def fetch(url, timeout_s=15, as_json=True):
 
 def collect(registry, api, database, keys, disturbances_path=None, now=None, logs=None,
             alerts_url=None, metrics_url=None, wall=None, replica_metrics=None, kafka=None,
-            receiver_url=None, builds_reader=None):
+            receiver_url=None, builds_reader=None, cluster_probe=None):
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
@@ -461,13 +491,17 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
     the provider receiver kept (CLOACINA-T-1394), read after the database: a
     call of each attempt the database shows is then in the list. With
     `builds_reader` (a `Builds`), also the build Jobs, the compiler pods and
-    the old compiler Deployments (CLOACINA-T-1414)."""
+    the old compiler Deployments (CLOACINA-T-1414). With `cluster_probe` (a
+    `ClusterProbe`), also whether the cluster's API answers
+    (CLOACINA-T-1580)."""
     snapshot = {
         "taken_at": time.time() if now is None else now,
         "tenants": {},
         "admin": {"db": {}, "logs": {}},
         "disturbances": read_disturbances(disturbances_path),
     }
+    if cluster_probe is not None:
+        snapshot["cluster"] = cluster_probe.read()
     if builds_reader is not None:
         snapshot["builds"] = builds_reader.read()
     if kafka is not None:
