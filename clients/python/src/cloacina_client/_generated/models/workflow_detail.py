@@ -25,18 +25,20 @@ class WorkflowDetail:
     and the real build state (pending/building/failed/success).
 
         Attributes:
-            build_status (str):
+            build_status (str): The build state of the package: `pending`, `building`, `success`,
+                `failed` or `skipped`.
             created_at (str): RFC 3339 timestamp.
             id (str): Package UUID.
-            package_name (str):
+            package_name (str): The name of the package.
             tasks (list[str]): IDs of the tasks in this package.
-            tenant_id (str):
-            version (str):
+            tenant_id (str): The tenant of the package.
+            version (str): The version of the package.
             workflow_name (str): Executable workflow name (the identifier for an execute). Under the
                 standard convention it is not the same as `package_name` (package
                 `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
                 for a package that is older than the stored workflow name.
-            build_error (None | str | Unset):
+            build_error (None | str | Unset): The error of the last build, when the build failed or the server refused
+                the package.
             declared_params (list[InputSlot] | Unset): The declared input params (named, JSON-Schema-typed slots) that the
                 workflow accepts at execute time. Empty when the workflow declares
                 none. The UI makes a typed execute form from them, and the server
@@ -47,7 +49,8 @@ class WorkflowDetail:
                 the compiler described the package, or has not tried yet. A package
                 whose describe fails during a build has `build_status` `failed` and
                 the reason in `build_error`.
-            description (None | str | Unset):
+            description (None | str | Unset): The description of the package, from its metadata. `null` when the
+                package has none.
             needs_new_build (NeedsNewBuild | None | Unset):
             not_loaded_reason (None | str | Unset): Why the server does not load this built package. A server that loads
                 packages only from their metadata does not load a package with no

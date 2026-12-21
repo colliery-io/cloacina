@@ -18,7 +18,7 @@ class WorkflowPauseResponse:
         name (str): The name in the request path (workflow or package name).
         paused (bool): Current paused state after the operation.
         status (str): `"paused"` or `"resumed"`.
-        tenant_id (str):
+        tenant_id (str): The tenant of the workflow.
     """
 
     id: str

@@ -63,24 +63,36 @@ pub enum ServerMessage {
     /// server knows at connect time. The recipient uses it to size its dedup
     /// window.
     Welcome {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The highest outbox row id that the server knows. The server of v1
+        /// sends 0.
         max_known_id: i64,
     },
     /// A delivery-outbox row for this recipient. `payload_b64` is the base64
     /// of the raw bytes of `delivery_outbox.payload`.
     Push {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The id of the outbox row. The recipient acks this id.
         id: i64,
+        /// The kind of the row, for example `work` or `reactor_event`.
         kind: String,
+        /// The recipient that the row names, for example `agent:<id>`.
         recipient: String,
+        /// The tenant of the row, or `None` for a row of no tenant.
         tenant_id: Option<String>,
+        /// The base64 of the payload bytes.
         payload_b64: String,
     },
     /// The answer to a [`ClientMessage::ReactorCheckpoint`] that the server
     /// stored (CLOACINA-T-1319).
     ReactorCheckpointStored {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The name of the reactor.
         reactor_name: String,
+        /// The epoch of the checkpoint that the server stored.
         epoch: i64,
         /// The version that the server keeps now.
         version: u64,
@@ -89,8 +101,11 @@ pub enum ServerMessage {
     /// is not the owner of the reactor at that epoch. The server stores
     /// nothing, and the agent stops the reactor.
     ReactorCheckpointRefused {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The name of the reactor.
         reactor_name: String,
+        /// The epoch of the checkpoint that the server refused.
         epoch: i64,
     },
 }
@@ -115,7 +130,12 @@ impl ServerMessage {
     }
 
     /// Decode the `payload_b64` of a [`ServerMessage::Push`].
-    /// Returns `Err` for non-`Push` variants or invalid base64.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvelopeError::WrongVariant`] when the message is not a
+    /// `Push`, and [`EnvelopeError::Base64`] when `payload_b64` is not valid
+    /// base64.
     pub fn decode_push_payload(&self) -> Result<Vec<u8>, EnvelopeError> {
         match self {
             ServerMessage::Push { payload_b64, .. } => BASE64
@@ -135,26 +155,39 @@ pub enum ClientMessage {
     /// The server of v1 ignores it. It sets `delivered` → `pending`, and the
     /// relay sends the rows again.
     Hello {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The last row id that the recipient acked. The server of v1 ignores
+        /// it.
         since_id: Option<i64>,
     },
     /// Recipient confirms it has processed row `id`. Idempotent.
-    Ack { protocol_version: u32, id: i64 },
+    Ack {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
+        protocol_version: u32,
+        /// The id of the outbox row that the recipient processed.
+        id: i64,
+    },
     /// The checkpoint of a reactor that an agent runs (CLOACINA-T-1319,
     /// CLOACINA-A-0024). It holds all the state of the reactor and its
-    /// accumulators, and the firings since the checkpoint before. The server stores it
-    /// only when the agent of the connection is the owner of the reactor at
-    /// `epoch`, and answers with [`ServerMessage::ReactorCheckpointStored`]
-    /// or [`ServerMessage::ReactorCheckpointRefused`]. An agent sends it only
+    /// accumulators, and the firings since the checkpoint before. The server
+    /// stores it only when the agent of the connection is the owner of the
+    /// reactor at `epoch`, and answers with
+    /// [`ServerMessage::ReactorCheckpointStored`] or
+    /// [`ServerMessage::ReactorCheckpointRefused`]. An agent sends it only
     /// after a server sent it a start of a reactor.
     ReactorCheckpoint {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The name of the reactor.
         reactor_name: String,
+        /// The ownership epoch of the reactor that the agent holds.
         epoch: i64,
         /// The agent's count of this checkpoint: it rises with each one.
         version: u64,
         /// Base64 of the state.
         state: String,
+        /// The firings of the reactor since the checkpoint before.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         firings: Vec<ReactorFiring>,
     },
@@ -163,9 +196,13 @@ pub enum ClientMessage {
     /// text. The server keeps the last one of the owner at `epoch`. The
     /// server sends no answer.
     ReactorStatus {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The name of the reactor.
         reactor_name: String,
+        /// The ownership epoch of the reactor that the agent holds.
         epoch: i64,
+        /// The status of the reactor, as JSON text.
         status: String,
     },
     /// The metrics that the worker process of a reactor recorded since the
@@ -175,9 +212,13 @@ pub enum ClientMessage {
     /// is the owner at `epoch`. An agent sends each one time. The server
     /// sends no answer.
     ReactorMetrics {
+        /// The version of the envelope protocol: [`DELIVERY_PROTOCOL_VERSION`].
         protocol_version: u32,
+        /// The name of the reactor.
         reactor_name: String,
+        /// The ownership epoch of the reactor that the agent holds.
         epoch: i64,
+        /// The metrics of the worker process, as JSON text.
         metrics: String,
     },
 }
@@ -185,6 +226,7 @@ pub enum ClientMessage {
 /// One firing of a reactor that runs on an agent, sent with a checkpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReactorFiring {
+    /// The name of the reactor that fired.
     pub reactor: String,
     /// The inputs of the firing, for the workflows subscribed to the reactor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,14 +238,24 @@ pub struct ReactorFiring {
 /// Errors of the decode or encode of a substrate envelope frame.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvelopeError {
+    /// The message is not the variant that the caller expects. The value
+    /// names the expected variant.
     #[error("expected envelope variant {0}")]
     WrongVariant(&'static str),
+    /// The payload is not valid base64.
     #[error("invalid base64 payload: {0}")]
     Base64(String),
+    /// The frame is not a valid JSON envelope.
     #[error("invalid JSON envelope: {0}")]
     Json(#[from] serde_json::Error),
+    /// The frame has a protocol version that this side does not support.
     #[error("unsupported protocol_version: got {got}, supports {supported}")]
-    UnsupportedVersion { got: u32, supported: u32 },
+    UnsupportedVersion {
+        /// The version in the frame.
+        got: u32,
+        /// The version that this side supports.
+        supported: u32,
+    },
 }
 
 #[cfg(test)]

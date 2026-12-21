@@ -48,22 +48,35 @@ pub enum TaskState {
     /// The task is in the registry but has not started
     Pending,
     /// Task is currently executing
-    Running { start_time: DateTime<Utc> },
+    Running {
+        /// When the task started.
+        start_time: DateTime<Utc>,
+    },
     /// Task finished successfully
-    Completed { completion_time: DateTime<Utc> },
+    Completed {
+        /// When the task completed.
+        completion_time: DateTime<Utc>,
+    },
     /// Task encountered an error
     Failed {
+        /// The error message.
         error: String,
+        /// When the task failed.
         failure_time: DateTime<Utc>,
     },
     /// The executor skipped the task (e.g., its trigger rule does not match)
     Skipped {
+        /// Why the executor skipped the task.
         reason: String,
+        /// When the executor skipped the task.
         skip_time: DateTime<Utc>,
     },
     /// A cancel stopped the execution before the task ended. A terminal
     /// state, like `Completed` and `Failed`: nothing moves a cancelled task.
-    Cancelled { cancel_time: DateTime<Utc> },
+    Cancelled {
+        /// When the cancel stopped the task.
+        cancel_time: DateTime<Utc>,
+    },
 }
 
 impl TaskState {
@@ -171,6 +184,11 @@ pub trait Task: Send + Sync {
     ///
     /// * `Ok(())` - If checkpointing succeeds
     /// * `Err(CheckpointError)` - If checkpointing fails
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CheckpointError`] when the task cannot save its checkpoint.
+    /// The default implementation returns no error.
     fn checkpoint(&self, _context: &Context<serde_json::Value>) -> Result<(), CheckpointError> {
         // Default implementation - tasks can override for custom checkpointing
         Ok(())

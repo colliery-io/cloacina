@@ -452,9 +452,9 @@ pub struct RegistryReconciler {
     /// metadata document run, when not in this process. With `None`, a load
     /// from the document refuses a package with a reactor or a graph.
     /// The constructor takes it from the process-wide registration
-    /// ([`crate::computation_graph::reactor_host::reactor_host`]). A server
+    /// ([`crate::reactor::host::reactor_host`]). A server
     /// with the graph runner registers one.
-    pub(super) reactor_host: Option<Arc<dyn crate::computation_graph::reactor_host::ReactorHost>>,
+    pub(super) reactor_host: Option<Arc<dyn crate::reactor::host::ReactorHost>>,
 
     /// CLOACINA-T-1077: the place where a poll trigger of a package from its
     /// metadata document sends its polls. The runner shares this slot, and
@@ -485,7 +485,7 @@ pub struct RegistryReconciler {
 const REVOKE_REFUSAL_CODES: [&str; 2] = ["revoked_signer", "untrusted_signer"];
 
 /// The audit action for a package that the reconciler refuses after a revoke (CLOACINA-T-1119).
-pub const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
+pub(crate) const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
 
 impl RegistryReconciler {
     /// Creates a registry reconciler.
@@ -515,7 +515,7 @@ impl RegistryReconciler {
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
             placement_check: crate::registry::task_placement_check(),
-            reactor_host: crate::computation_graph::reactor_host::reactor_host(),
+            reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             loaded_signatures: tokio::sync::RwLock::new(HashMap::new()),
             revoke_marker: tokio::sync::Mutex::new(None),
@@ -523,25 +523,18 @@ impl RegistryReconciler {
         })
     }
 
-    /// Sets the place where the reactors of packages from their metadata
-    /// document run (CLOACINA-T-1317), in place of the process-wide host.
-    pub fn set_reactor_host(
-        &mut self,
-        host: Option<Arc<dyn crate::computation_graph::reactor_host::ReactorHost>>,
-    ) {
-        self.reactor_host = host;
-    }
-
     /// Shares the poll dispatcher slot of the runner (CLOACINA-T-1077). So a
     /// dispatcher that the runner sets later reaches the poll triggers that
     /// this reconciler registers.
-    pub fn set_poll_dispatcher_slot(&mut self, slot: crate::trigger::PollDispatcherSlot) {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn set_poll_dispatcher_slot(&mut self, slot: crate::trigger::PollDispatcherSlot) {
         self.poll_dispatcher = slot;
     }
 
     /// Sets the check of the task placements of a package at load
     /// (CLOACINA-T-1027), in place of the process-wide registration.
-    pub fn with_placement_check(
+    #[cfg(test)]
+    pub(crate) fn with_placement_check(
         mut self,
         check: Arc<dyn crate::registry::TaskPlacementCheck>,
     ) -> Self {
@@ -565,17 +558,9 @@ impl RegistryReconciler {
     /// Attaches a Runtime to this reconciler. Each package load and unload
     /// sends its registrations through the runtime. So the executors see the
     /// same view as the reconciler.
+    #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_runtime(mut self, runtime: Arc<crate::Runtime>) -> Self {
         self.runtime = Some(runtime);
-        self
-    }
-
-    /// Sets the graph scheduler for computation graph packages.
-    pub fn with_graph_scheduler(self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
-        // Use try_write since this is called during initialization (not async)
-        if let Ok(mut lock) = self.graph_scheduler.try_write() {
-            *lock = Some(scheduler);
-        }
         self
     }
 
@@ -588,15 +573,6 @@ impl RegistryReconciler {
         self.graph_scheduler = slot;
     }
 
-    /// Attaches a cron registrar. The reconciler uses it to make a cron
-    /// schedule for each `#[trigger(cron = ...)]` declaration of a loaded
-    /// package, and to delete it on unload. This is the chained form, for a
-    /// caller that sets up the reconciler in one expression.
-    pub fn with_cron_registrar(mut self, registrar: Arc<dyn CronWorkflowRegistrar>) -> Self {
-        self.cron_registrar = Some(registrar);
-        self
-    }
-
     /// Sets a cron registrar after construction, as `set_graph_scheduler_slot`
     /// does for the scheduler. `DefaultRunner` uses it, because the runner
     /// makes the reconciler before the cron registrar. The registrar holds
@@ -607,6 +583,7 @@ impl RegistryReconciler {
 
     /// Attaches the writer of the reactor subscriptions that workflows declare
     /// (CLOACINA-T-1224). This is the chained form.
+    #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_subscription_registrar(
         mut self,
         registrar: Arc<dyn ReactorSubscriptionRegistrar>,
@@ -624,6 +601,8 @@ impl RegistryReconciler {
     /// Runs the background reconcile loop of a shared reconciler: a pass at
     /// start, then one pass each `reconcile_interval`. A holder of a different
     /// `Arc` can ask for a pass between them with [`Self::reconcile_now`].
+    // Cognitive complexity 99 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn run_reconciliation_loop(self: Arc<Self>) -> Result<(), RegistryError> {
         let mut timer: Interval = interval(self.config.reconcile_interval);
         let mut shutdown_rx = self.shutdown_rx.clone();
@@ -788,6 +767,8 @@ impl RegistryReconciler {
         result
     }
 
+    // Cognitive complexity 109 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn reconcile_inner(&self) -> Result<ReconcileResult, RegistryError> {
         let start_time = std::time::Instant::now();
 
@@ -1052,6 +1033,8 @@ impl RegistryReconciler {
     /// [`Self::refuse_after_revoke`] refuses the package for good. A check
     /// that cannot run refuses nothing. It keeps the marker unread, so the next
     /// pass checks again.
+    // Cognitive complexity 33 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn recheck_after_revoke(&self) -> Vec<WorkflowPackageId> {
         if !self.config.require_signatures {
             return Vec::new();
@@ -1153,6 +1136,8 @@ impl RegistryReconciler {
     /// Only the replica whose update changed the row writes the warn line and
     /// the audit row, so there is one of each. The other replicas only unload
     /// and cancel.
+    // Cognitive complexity 52 (limit 25): CLOACINA-T-1551 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn refuse_after_revoke(
         &self,
         id: WorkflowPackageId,
@@ -1309,6 +1294,33 @@ impl RegistryReconciler {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RegistryReconciler {
+    /// Sets the place where the reactors of packages from their metadata
+    /// document run (CLOACINA-T-1317), in place of the process-wide host.
+    pub fn set_reactor_host(&mut self, host: Option<Arc<dyn crate::reactor::host::ReactorHost>>) {
+        self.reactor_host = host;
+    }
+
+    /// Sets the graph scheduler for computation graph packages.
+    pub fn with_graph_scheduler(self, scheduler: Arc<ComputationGraphScheduler>) -> Self {
+        // Use try_write since this is called during initialization (not async)
+        if let Ok(mut lock) = self.graph_scheduler.try_write() {
+            *lock = Some(scheduler);
+        }
+        self
+    }
+
+    /// Attaches a cron registrar. The reconciler uses it to make a cron
+    /// schedule for each `#[trigger(cron = ...)]` declaration of a loaded
+    /// package, and to delete it on unload. This is the chained form, for a
+    /// caller that sets up the reconciler in one expression.
+    pub fn with_cron_registrar(mut self, registrar: Arc<dyn CronWorkflowRegistrar>) -> Self {
+        self.cron_registrar = Some(registrar);
+        self
     }
 }
 

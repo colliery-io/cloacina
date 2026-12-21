@@ -23,25 +23,25 @@ use std::path::PathBuf;
 use crate::GlobalOpts;
 use crate::shared::error::CliError;
 
-pub mod build;
-pub mod delete;
-pub mod inspect;
-pub mod list;
-pub mod manifest;
-pub mod new;
-pub mod pack;
-pub mod publish;
-pub mod sign;
-pub mod source;
-pub mod upload;
-pub mod validate;
-pub mod vendor;
-pub mod versions;
+pub(crate) mod build;
+pub(crate) mod delete;
+pub(crate) mod inspect;
+pub(crate) mod list;
+pub(crate) mod manifest;
+pub(crate) mod new;
+pub(crate) mod pack;
+pub(crate) mod publish;
+pub(crate) mod sign;
+pub(crate) mod source;
+pub(crate) mod upload;
+pub(crate) mod validate;
+pub(crate) mod vendor;
+pub(crate) mod versions;
 
 /// The unpack limit of `package validate`, `pack` and `publish`
 /// (CLOACINA-T-1048). Give the value the server and the agents run with.
 #[derive(Debug, Clone, Args)]
-pub struct UnpackLimitArgs {
+pub(crate) struct UnpackLimitArgs {
     /// The largest size, in bytes, that a package archive may unpack to. A
     /// larger package is refused. Use the value of the server and the
     /// agents. Default: 524288000 (500 MiB).
@@ -50,7 +50,7 @@ pub struct UnpackLimitArgs {
         env = "CLOACINA_MAX_UNPACKED_BYTES",
         default_value_t = cloacina_workflow_plugin::unpack_limit::DEFAULT_MAX_UNPACKED_BYTES
     )]
-    pub max_unpacked_bytes: u64,
+    pub(crate) max_unpacked_bytes: u64,
 }
 
 impl UnpackLimitArgs {
@@ -62,7 +62,7 @@ impl UnpackLimitArgs {
 }
 
 #[derive(Args)]
-pub struct PackageCmd {
+pub(crate) struct PackageCmd {
     #[command(subcommand)]
     verb: PackageVerb,
 }
@@ -201,7 +201,7 @@ enum PackageVerb {
 }
 
 impl PackageCmd {
-    pub async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
+    pub(crate) async fn run(self, globals: &GlobalOpts) -> Result<(), CliError> {
         match self.verb {
             PackageVerb::New {
                 name,

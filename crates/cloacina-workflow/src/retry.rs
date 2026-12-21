@@ -127,7 +127,10 @@ pub enum RetryCondition {
     TransientOnly,
 
     /// Retry only if the error message contains one of the given patterns
-    ErrorPattern { patterns: Vec<String> },
+    ErrorPattern {
+        /// The texts to look for in the error message. One match is enough.
+        patterns: Vec<String>,
+    },
 }
 
 impl Default for RetryPolicy {

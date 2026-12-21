@@ -306,7 +306,8 @@ impl TaskScheduler {
     /// # Returns
     ///
     /// A new `TaskScheduler` that can schedule and manage workflow executions.
-    pub async fn with_poll_interval(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn with_poll_interval(
         database: Database,
         poll_interval: Duration,
     ) -> Result<Self, ValidationError> {
@@ -372,12 +373,6 @@ impl TaskScheduler {
         &self.runtime
     }
 
-    /// Sets the shutdown receiver for graceful termination of the scheduling loop.
-    pub fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
-        self.shutdown_rx = Some(shutdown_rx);
-        self
-    }
-
     /// Sets the dispatcher that pushes tasks to execution.
     ///
     /// With a dispatcher, the scheduler marks the tasks that become ready as Ready
@@ -390,7 +385,8 @@ impl TaskScheduler {
     /// # Returns
     ///
     /// Self for method chaining
-    pub fn with_dispatcher(mut self, dispatcher: Arc<dyn Dispatcher>) -> Self {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn with_dispatcher(mut self, dispatcher: Arc<dyn Dispatcher>) -> Self {
         self.dispatcher = Some(dispatcher);
         self
     }
@@ -468,7 +464,8 @@ impl TaskScheduler {
     /// Each task row gets the priority of the workflow, and its own priority.
     /// Its own priority is what the task declares, under the same package limit.
     /// A task that declares none takes the priority of the workflow.
-    pub async fn schedule_workflow_execution_with_priority(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn schedule_workflow_execution_with_priority(
         &self,
         workflow_name: &str,
         input_context: Context<serde_json::Value>,
@@ -483,7 +480,10 @@ impl TaskScheduler {
     /// `cursor`, when the caller gives one, on the schedule row of the trigger. It
     /// writes it in the transaction that creates the execution. When the method does
     /// not create the execution, the old cursor stays.
-    pub async fn schedule_workflow_execution_saving_cursor(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    // Cognitive complexity 52 (limit 25): CLOACINA-T-1552 splits this function.
+    #[allow(clippy::cognitive_complexity)]
+    pub(crate) async fn schedule_workflow_execution_saving_cursor(
         &self,
         workflow_name: &str,
         input_context: Context<serde_json::Value>,
@@ -989,7 +989,8 @@ impl TaskScheduler {
     ///
     /// Run the scheduler loop in a separate thread or task.
     /// Do not run more than one instance at the same time.
-    pub async fn run_scheduling_loop(&self) -> Result<(), ValidationError> {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn run_scheduling_loop(&self) -> Result<(), ValidationError> {
         let mut scheduler_loop = SchedulerLoop::with_dispatcher(
             &self.dal,
             self.runtime.clone(),
@@ -1002,19 +1003,6 @@ impl TaskScheduler {
             scheduler_loop = scheduler_loop.with_shutdown(shutdown_rx.clone());
         }
         scheduler_loop.run().await
-    }
-
-    /// Processes all active workflow executions to update task readiness.
-    pub async fn process_active_executions(&self) -> Result<(), ValidationError> {
-        let scheduler_loop = SchedulerLoop::with_dispatcher(
-            &self.dal,
-            self.runtime.clone(),
-            self.instance_id,
-            self.poll_interval,
-            self.dispatcher.clone(),
-        )
-        .with_priority_aging_interval(self.priority_aging_interval);
-        scheduler_loop.process_active_executions().await
     }
 
     /// Gets the trigger rules of one task from the task implementation.
@@ -1037,6 +1025,28 @@ impl TaskScheduler {
     ) -> serde_json::Value {
         // In the future, this could include task-specific configuration
         serde_json::json!({})
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TaskScheduler {
+    /// Sets the shutdown receiver for graceful termination of the scheduling loop.
+    pub fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.shutdown_rx = Some(shutdown_rx);
+        self
+    }
+
+    /// Processes all active workflow executions to update task readiness.
+    pub async fn process_active_executions(&self) -> Result<(), ValidationError> {
+        let scheduler_loop = SchedulerLoop::with_dispatcher(
+            &self.dal,
+            self.runtime.clone(),
+            self.instance_id,
+            self.poll_interval,
+            self.dispatcher.clone(),
+        )
+        .with_priority_aging_interval(self.priority_aging_interval);
+        scheduler_loop.process_active_executions().await
     }
 }
 

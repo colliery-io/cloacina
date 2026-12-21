@@ -21,6 +21,7 @@
 //! All tests share the database. Each test makes tenants with names of its own
 //! and removes them at the end.
 
+use super::support::{admin_database, make_tenant};
 use super::*;
 
 use cloacina::database::{DatabaseAdmin, TenantConfig};
@@ -33,30 +34,11 @@ struct Name {
     name: String,
 }
 
-fn admin_database() -> cloacina::Database {
-    cloacina::Database::new(TEST_DB_URL, "cloacina", 2)
-}
-
 fn unique(label: &str) -> String {
     format!(
         "t1080_{label}_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     )
-}
-
-/// Makes a tenant. `cleanup` drops it at the end of the test
-/// (CLOACINA-T-1193).
-async fn make_tenant(cleanup: &Cleanup, admin: &DatabaseAdmin, label: &str) -> String {
-    let name = cleanup.tenant(&unique(label));
-    admin
-        .create_tenant(TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: String::new(),
-        })
-        .await
-        .expect("create tenant");
-    name
 }
 
 /// `Ok` when Postgres runs `sql` on a connection of `db`, else the error.
@@ -100,8 +82,8 @@ async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "mine").await;
-    let other = make_tenant(&cleanup, &admin, "other").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("mine")).await;
+    let other = make_tenant(&cleanup, &admin, &unique("other")).await;
 
     let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
     let outcome = async {
@@ -157,8 +139,8 @@ async fn pg_stat_activity_shows_the_role_of_each_tenant_connection() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "seen").await;
-    let broken = make_tenant(&cleanup, &admin, "broken").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("seen")).await;
+    let broken = make_tenant(&cleanup, &admin, &unique("broken")).await;
     let role = cloacina::database::server_role_name(&tenant);
     let broken_role = cloacina::database::server_role_name(&broken);
 
@@ -230,7 +212,7 @@ async fn the_tenant_pool_reaches_only_the_tenant_tables_of_its_schema() {
     let admin_db = admin_database();
     admin_db.run_migrations().await.expect("public migrations");
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "reach").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("reach")).await;
     let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
 
     let db = cache.resolve(&tenant, &admin_db).await.expect("resolve");
@@ -302,7 +284,7 @@ async fn each_table_of_a_tenant_schema_is_in_one_list() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "tables").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("tables")).await;
     let mut conn = PgConnection::establish(TEST_DB_URL).expect("connect");
     let tables: Vec<String> = diesel::sql_query(
         "SELECT tablename::text AS name FROM pg_tables WHERE schemaname = $1 ORDER BY 1",
@@ -353,7 +335,7 @@ async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
     let cleanup = Cleanup::new();
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
-    let tenant = make_tenant(&cleanup, &admin, "older").await;
+    let tenant = make_tenant(&cleanup, &admin, &unique("older")).await;
     let role = cloacina::database::server_role_name(&tenant);
     // As an older server left it: no server role.
     PgConnection::establish(TEST_DB_URL)

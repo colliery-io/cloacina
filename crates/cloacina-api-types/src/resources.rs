@@ -43,6 +43,11 @@ impl Quantity {
     /// no suffix, a decimal suffix (`n u m k M G T P E`), a binary suffix
     /// (`Ki Mi Gi Ti Pi Ei`) or a decimal exponent (`e3`, `E-2`). The parse
     /// refuses a negative amount: no resource takes one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when `raw` is empty, negative, not a number, or has a
+    /// suffix that the grammar does not know.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let bad = |why: &str| format!("'{raw}' is not a valid quantity: {why}");
         if raw.is_empty() {
@@ -164,6 +169,11 @@ pub fn is_dns_label(s: &str) -> bool {
 
 /// Check a pool name: a DNS label (lowercase letters, digits and `-`) of
 /// [`MAX_POOL_NAME_LEN`] characters at most. It becomes part of object names.
+///
+/// # Errors
+///
+/// Returns a message when the name is not a DNS label, or is longer than
+/// [`MAX_POOL_NAME_LEN`].
 pub fn validate_pool_name(pool: &str) -> Result<(), String> {
     if is_dns_label(pool) && pool.len() <= MAX_POOL_NAME_LEN {
         Ok(())
@@ -177,6 +187,11 @@ pub fn validate_pool_name(pool: &str) -> Result<(), String> {
 
 /// Parse a CPU amount (`500m`, `4`) to millicores, rounded up. The parse
 /// refuses zero: a request or a total of nothing means nothing.
+///
+/// # Errors
+///
+/// Returns a message when `raw` is not a quantity, is zero, or is too large for
+/// a `u64`.
 pub fn parse_cpu_millis(raw: &str) -> Result<u64, String> {
     let quantity = Quantity::parse(raw)?;
     if quantity.is_zero() {
@@ -189,6 +204,11 @@ pub fn parse_cpu_millis(raw: &str) -> Result<u64, String> {
 
 /// Parse a memory amount (`512Mi`, `32Gi`) to bytes, rounded up. The parse
 /// refuses zero.
+///
+/// # Errors
+///
+/// Returns a message when `raw` is not a quantity, is zero, or is too large for
+/// a `u64`.
 pub fn parse_memory_bytes(raw: &str) -> Result<u64, String> {
     let quantity = Quantity::parse(raw)?;
     if quantity.is_zero() {
@@ -238,6 +258,11 @@ impl TaskPlacement {
     /// Check the declared values: the pool name by the pool name rule, each
     /// request by the quantity grammar and above zero. The error is one plain
     /// sentence that names the attribute.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message that names the attribute when the pool name, the CPU
+    /// request, the memory request or the priority is not valid.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(pool) = &self.pool {
             validate_pool_name(pool).map_err(|e| format!("pool: {e}"))?;

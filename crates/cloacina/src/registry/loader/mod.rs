@@ -39,22 +39,28 @@ pub mod native_library;
 pub mod package_loader;
 pub mod task_registrar;
 
-pub use native_library::{NativeLoadError, load_native_library};
+pub(crate) use native_library::NativeLoadError;
+pub use native_library::load_native_library;
 pub use package_loader::PackageLoader;
 pub use task_registrar::TaskRegistrar;
 
 #[cfg(feature = "constructors-wasm")]
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) use constructor_loader::load_constructor_node_in;
+#[cfg(all(feature = "constructors-wasm", feature = "test-support"))]
 pub use constructor_loader::{
-    ConstructorBinding, ConstructorNode, DEFAULT_PROVIDER_DIR, PROVIDER_PATH_ENV, ProviderScope,
-    ScopedProviderSearch, TriggerBinding, WasmTaskConstructor, WasmTriggerConstructor,
-    clear_provider_search_path, current_provider_scope, load_constructor, load_constructor_node,
-    load_constructor_node_in, load_constructor_node_pinned, load_constructor_node_pinned_in,
-    load_packaged_member_trigger_in, load_reactor_constructor_node,
-    load_reactor_constructor_node_pinned, load_reactor_constructor_node_pinned_in,
-    load_task_constructor, load_task_constructor_from_package, load_trigger_constructor,
-    load_trigger_constructor_node_pinned_in, parse_runtime_pin, provider_search_path,
-    set_provider_search_path, unpack_provider_archive,
+    ConstructorBinding, load_constructor, load_task_constructor,
+    load_task_constructor_from_package, load_trigger_constructor,
 };
+#[cfg(feature = "constructors-wasm")]
+pub use constructor_loader::{
+    ProviderScope, ScopedProviderSearch, TriggerBinding, clear_provider_search_path,
+    current_provider_scope, load_constructor_node, load_constructor_node_pinned,
+    load_trigger_constructor_node_pinned_in, provider_search_path, set_provider_search_path,
+    unpack_provider_archive,
+};
+#[cfg(feature = "constructors-wasm")]
+pub(crate) use constructor_loader::{load_packaged_member_trigger_in, parse_runtime_pin};
 
 /// CLOACINA-T-0920: the trust tier that a consumer can pin with
 /// `constructor!(.., runtime = "wasm"|"native")` or `#[reactor(.., runtime = "..")]`.

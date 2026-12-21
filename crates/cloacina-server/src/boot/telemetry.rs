@@ -132,6 +132,8 @@ pub(crate) fn init_logging(
 
 /// Writes the first lines of a start: the bind address, the database with
 /// no password, the home, and the TLS warning.
+// Cognitive complexity 36 (limit 25): CLOACINA-T-1564 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) fn log_start(config: &ServerRunConfig) {
     info!(target: LOG_TARGET, "Starting API server");
     info!(target: LOG_TARGET, "  Bind:     {}", config.bind);

@@ -1,0 +1,73 @@
+$ --help
+Add an Ed25519 public key to the tenant's trusted keys
+
+Usage: cloacinactl trusted-key add [OPTIONS] <--pem-file <PATH>|--public-key <HEX>>
+
+Options:
+      --pem-file <PATH>
+          A PEM file with the public key (`-----BEGIN PUBLIC KEY-----`)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --public-key <HEX>
+          The raw 32-byte public key as 64 hexadecimal characters
+
+      --name <NAME>
+          A name for the key, to tell the keys of the list apart
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Add an Ed25519 public key to the tenant's trusted keys
+
+Usage: cloacinactl trusted-key add [OPTIONS] <--pem-file <PATH>|--public-key <HEX>>
+
+Options:
+      --pem-file <PATH>    A PEM file with the public key (`-----BEGIN PUBLIC KEY-----`)
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --public-key <HEX>   The raw 32-byte public key as 64 hexadecimal characters
+      --name <NAME>        A name for the key, to tell the keys of the list apart
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

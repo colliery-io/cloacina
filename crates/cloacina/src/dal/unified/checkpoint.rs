@@ -21,10 +21,12 @@
 //! (graph_name, accumulator_name) or on (graph_name).
 
 use super::DAL;
+#[cfg(any(test, feature = "test-support"))]
+use super::models::UnifiedAccumulatorBoundary;
 use super::models::{
     NewUnifiedAccumulatorBoundary, NewUnifiedAccumulatorCheckpoint, NewUnifiedReactorState,
-    NewUnifiedStateAccumulatorBuffer, UnifiedAccumulatorBoundary, UnifiedAccumulatorCheckpoint,
-    UnifiedReactorState, UnifiedStateAccumulatorBuffer,
+    NewUnifiedStateAccumulatorBuffer, UnifiedAccumulatorCheckpoint, UnifiedReactorState,
+    UnifiedStateAccumulatorBuffer,
 };
 use crate::database::schema::unified::{
     accumulator_boundaries, accumulator_checkpoints, reactor_state, state_accumulator_buffers,
@@ -49,7 +51,8 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) an accumulator checkpoint.
-    pub async fn save_checkpoint(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn save_checkpoint(
         &self,
         graph_name: &str,
         accumulator_name: &str,
@@ -87,7 +90,8 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load an accumulator checkpoint.
-    pub async fn load_checkpoint(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn load_checkpoint(
         &self,
         graph_name: &str,
         accumulator_name: &str,
@@ -112,7 +116,8 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a boundary with sequence number.
-    pub async fn save_boundary(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn save_boundary(
         &self,
         graph_name: &str,
         accumulator_name: &str,
@@ -150,27 +155,6 @@ impl<'a> CheckpointDAL<'a> {
         })?;
 
         Ok(())
-    }
-
-    /// Load a boundary and its sequence number.
-    pub async fn load_boundary(
-        &self,
-        graph_name: &str,
-        accumulator_name: &str,
-    ) -> Result<Option<(Vec<u8>, i64)>, ValidationError> {
-        let graph_name = graph_name.to_string();
-        let accumulator_name = accumulator_name.to_string();
-
-        let result: Option<UnifiedAccumulatorBoundary> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                accumulator_boundaries::table
-                    .filter(accumulator_boundaries::graph_name.eq(&graph_name))
-                    .filter(accumulator_boundaries::accumulator_name.eq(&accumulator_name))
-                    .first(conn)
-                    .optional()
-            })?;
-
-        Ok(result.map(|r| (r.boundary_data.into_inner(), r.sequence_number)))
     }
 
     // ========================================================================
@@ -245,7 +229,8 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a state accumulator buffer.
-    pub async fn save_state_buffer(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn save_state_buffer(
         &self,
         graph_name: &str,
         accumulator_name: &str,
@@ -286,7 +271,8 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load a state accumulator buffer.
-    pub async fn load_state_buffer(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn load_state_buffer(
         &self,
         graph_name: &str,
         accumulator_name: &str,
@@ -304,5 +290,29 @@ impl<'a> CheckpointDAL<'a> {
             })?;
 
         Ok(result.map(|r| (r.buffer_data.into_inner(), r.capacity)))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> CheckpointDAL<'a> {
+    /// Load a boundary and its sequence number.
+    pub async fn load_boundary(
+        &self,
+        graph_name: &str,
+        accumulator_name: &str,
+    ) -> Result<Option<(Vec<u8>, i64)>, ValidationError> {
+        let graph_name = graph_name.to_string();
+        let accumulator_name = accumulator_name.to_string();
+
+        let result: Option<UnifiedAccumulatorBoundary> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                accumulator_boundaries::table
+                    .filter(accumulator_boundaries::graph_name.eq(&graph_name))
+                    .filter(accumulator_boundaries::accumulator_name.eq(&accumulator_name))
+                    .first(conn)
+                    .optional()
+            })?;
+
+        Ok(result.map(|r| (r.boundary_data.into_inner(), r.sequence_number)))
     }
 }

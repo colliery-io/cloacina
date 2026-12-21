@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use crate::GlobalOpts;
 use crate::shared::pid;
 
-pub async fn run(
+pub(crate) async fn run(
     globals: &GlobalOpts,
     watch_dirs: Vec<PathBuf>,
     poll_interval: Option<u64>,
@@ -32,7 +32,7 @@ pub async fn run(
     // Write our PID file so `daemon stop` can find us.
     pid::write(&globals.home.join("daemon.pid"))?;
 
-    let result = crate::commands::daemon::run(
+    let result = super::runtime::run(
         globals.home.clone(),
         watch_dirs,
         poll_interval,

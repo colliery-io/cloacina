@@ -51,8 +51,8 @@
 
 use crate::fixtures::get_or_init_fixture;
 use cloacina::Runtime;
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;

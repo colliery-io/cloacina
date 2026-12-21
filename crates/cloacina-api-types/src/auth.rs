@@ -57,6 +57,11 @@ pub const DEFAULT_LOGIN_METHOD: LoginMethod = LoginMethod::Key;
 /// Read a list of sign-in methods, for example `sso,password`. The names
 /// are `sso`, `password` and `key`, separated by commas. An unknown name,
 /// an empty entry or a name listed twice is an error.
+///
+/// # Errors
+///
+/// Returns a message when the list is empty, when an entry is empty or unknown,
+/// or when the list names a method twice.
 pub fn parse_login_methods(text: &str) -> Result<Vec<LoginMethod>, String> {
     if text.trim().is_empty() {
         return Err("the list of sign-in methods is empty; use sso, password, key".into());

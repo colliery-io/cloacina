@@ -27,14 +27,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
-};
 use cloacina::computation_graph::types::{InputCache, SourceName, serialize};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -203,7 +201,7 @@ pub mod market_maker {
 struct OrderBookAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for OrderBookAccumulator {
+impl cloacina::accumulator::Accumulator for OrderBookAccumulator {
     type Output = OrderBookData;
     fn process(&mut self, event: Vec<u8>) -> Option<OrderBookData> {
         cloacina::computation_graph::types::deserialize(&event).ok()
@@ -213,7 +211,7 @@ impl cloacina::computation_graph::Accumulator for OrderBookAccumulator {
 struct PricingAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for PricingAccumulator {
+impl cloacina::accumulator::Accumulator for PricingAccumulator {
     type Output = PricingData;
     fn process(&mut self, event: Vec<u8>) -> Option<PricingData> {
         cloacina::computation_graph::types::deserialize(&event).ok()
@@ -317,9 +315,9 @@ async fn main() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,

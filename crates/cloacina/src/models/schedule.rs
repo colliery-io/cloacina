@@ -135,7 +135,7 @@ impl CronScheduleOptions {
 /// A declared limit wins. With no declared limit, a `run_all` schedule runs
 /// one fire at a time. Its missed fires run in order, and a long backlog
 /// cannot start everything at once. A `skip` schedule has no limit.
-pub fn effective_max_active_runs(
+pub(crate) fn effective_max_active_runs(
     catchup_policy: Option<&str>,
     max_active_runs: Option<i32>,
 ) -> Option<i64> {

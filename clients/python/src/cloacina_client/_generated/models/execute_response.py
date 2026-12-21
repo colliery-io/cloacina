@@ -22,8 +22,8 @@ class ExecuteResponse:
     Attributes:
         execution_id (str): UUID of the scheduled execution.
         status (str): Always `"scheduled"` at accept time.
-        tenant_id (str):
-        workflow_name (str):
+        tenant_id (str): The tenant of the execution.
+        workflow_name (str): The name of the workflow that the execution runs.
         priority (None | PriorityGrant | Unset):
         priority_notice (None | str | Unset): Present when the given priority is lower than the one asked for. It is
             one sentence: what the caller asked for, what the server gives, and

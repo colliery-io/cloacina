@@ -16,8 +16,8 @@ class GraphTopologyEdge:
     """One directed edge in a computation graph.
 
     Attributes:
-        from_ (str):
-        to (str):
+        from_ (str): The id of the node at the start of the edge.
+        to (str): The id of the node at the end of the edge.
         label (None | str | Unset): Label of the routing variant of a conditional edge; `None` for a
             linear edge.
     """

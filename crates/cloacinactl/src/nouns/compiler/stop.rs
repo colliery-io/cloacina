@@ -22,7 +22,7 @@ use anyhow::Result;
 use crate::GlobalOpts;
 use crate::shared::pid;
 
-pub async fn run(globals: &GlobalOpts, force: bool) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts, force: bool) -> Result<()> {
     let pid_path = globals.home.join("compiler.pid");
     let Some(p) = pid::try_read(&pid_path) else {
         println!(

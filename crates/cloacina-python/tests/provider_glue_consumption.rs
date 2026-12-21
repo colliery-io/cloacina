@@ -27,10 +27,8 @@
 //! With no emulator, the test passes with a SKIP line; with
 //! `CLOACINA_AWS_EMULATOR_REQUIRED` set, it fails.
 
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cloacina::packaging::constructor_provider::{
     ProviderPackageOptions, package_constructor_provider,
@@ -38,30 +36,11 @@ use cloacina::packaging::constructor_provider::{
 use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
 use cloacina::trigger::TriggerResult;
 use cloacina_python::loader::import_and_register_python_workflow_named;
+use cloacina_testing::aws_emulator::skip_reason;
 use serde_json::json;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Why the test cannot run, or `None` when the emulator answers.
-fn skip_reason() -> Option<String> {
-    let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL") else {
-        return Some("AWS_ENDPOINT_URL is not set; run `angreal aws-emulator up`".into());
-    };
-    let authority = endpoint
-        .split("://")
-        .nth(1)
-        .and_then(|r| r.split('/').next())
-        .unwrap_or_default()
-        .to_string();
-    let Some(addr) = authority.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-        return Some(format!("cannot read host and port of {endpoint}"));
-    };
-    if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {
-        return Some(format!("no emulator answers at {endpoint}"));
-    }
-    None
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

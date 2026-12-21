@@ -33,11 +33,18 @@ use serde_json::json;
 pub enum ComputationBoundary {
     /// A time-based boundary.
     TimeRange {
+        /// The start of the range.
         start: DateTime<Utc>,
+        /// The end of the range.
         end: DateTime<Utc>,
     },
     /// An offset-based boundary.
-    OffsetRange { start: i64, end: i64 },
+    OffsetRange {
+        /// The first offset of the range.
+        start: i64,
+        /// The end offset of the range.
+        end: i64,
+    },
 }
 
 /// Simulates detector output for testing continuous tasks.

@@ -23,6 +23,8 @@
 //! The `#[computation_graph]` macro expands into code that uses types from this
 //! crate. In embedded mode, `cloacina` re-exports these types.
 
+#![warn(missing_docs)]
+
 // Re-export `serde_json` (CLOACINA-T-0805) so the macro-generated code can route
 // JSON handling through `cloacina_computation_graph::serde_json` — every CG
 // consumer (lean/packaged and umbrella alike) already depends on this crate, so
@@ -47,10 +49,12 @@ use std::sync::Arc;
 pub struct SourceName(pub String);
 
 impl SourceName {
+    /// A source name from a string.
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
     }
 
+    /// The name as a string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -82,11 +86,20 @@ impl From<String> for SourceName {
 ///
 /// All internal wire formats use bincode: the boundary channels, the stored
 /// checkpoints, and the messages from an accumulator to a reactor.
+///
+/// # Errors
+///
+/// Returns [`GraphError::Serialization`] when bincode cannot encode the value.
 pub fn serialize<T: Serialize>(value: &T) -> Result<Vec<u8>, GraphError> {
     bincode::serialize(value).map_err(|e| GraphError::Serialization(e.to_string()))
 }
 
 /// Deserialize bincode bytes to a value.
+///
+/// # Errors
+///
+/// Returns [`GraphError::Deserialization`] when the bytes are not a bincode
+/// encoding of a `T`.
 pub fn deserialize<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, GraphError> {
     bincode::deserialize(bytes).map_err(|e| GraphError::Deserialization(e.to_string()))
 }
@@ -108,6 +121,7 @@ pub struct InputCache {
 }
 
 impl InputCache {
+    /// An empty cache.
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
@@ -204,6 +218,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 pub enum GraphResult {
     /// Graph executed to completion. Contains terminal node outputs.
     Completed {
+        /// The outputs of the terminal nodes, as Rust values.
         outputs: Vec<Box<dyn Any + Send>>,
         /// The terminal outputs as JSON, for observability (CLOACINA-T-0775). The
         /// executor fills it when it can. The FFI bridge always can; the Python
@@ -221,6 +236,7 @@ pub enum GraphResult {
 }
 
 impl GraphResult {
+    /// Completed with these outputs, and no JSON and no terminal names.
     pub fn completed(outputs: Vec<Box<dyn Any + Send>>) -> Self {
         Self::Completed {
             outputs,
@@ -255,14 +271,17 @@ impl GraphResult {
         }
     }
 
+    /// Failed with this error.
     pub fn error(err: GraphError) -> Self {
         Self::Error(err)
     }
 
+    /// `true` when the graph ran to completion.
     pub fn is_completed(&self) -> bool {
         matches!(self, Self::Completed { .. })
     }
 
+    /// `true` when the graph failed.
     pub fn is_error(&self) -> bool {
         matches!(self, Self::Error(_))
     }
@@ -271,18 +290,24 @@ impl GraphResult {
 /// Errors that can occur during graph execution.
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {
+    /// A value did not serialize to bincode.
     #[error("serialization failed: {0}")]
     Serialization(String),
 
+    /// Bytes did not deserialize from bincode.
     #[error("deserialization failed: {0}")]
     Deserialization(String),
 
+    /// A source that the graph reads has no entry in the input cache. The value
+    /// is the source name.
     #[error("missing input: source '{0}' not found in cache")]
     MissingInput(String),
 
+    /// A node returned an error or panicked.
     #[error("node execution failed: {0}")]
     NodeExecution(String),
 
+    /// The graph failed outside a node, for example in the bridge to a package.
     #[error("graph execution failed: {0}")]
     Execution(String),
 }
@@ -325,6 +350,7 @@ pub struct ComputationGraphRegistration {
     pub reaction_mode: String,
 }
 
+/// A function that makes the registration of a computation graph.
 pub type ComputationGraphConstructor = Box<dyn Fn() -> ComputationGraphRegistration + Send + Sync>;
 
 // ---------------------------------------------------------------------------
@@ -350,6 +376,7 @@ pub enum ReactionMode {
 }
 
 impl ReactionMode {
+    /// The mode as text: `when_any` or `when_all`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             ReactionMode::WhenAny => "when_any",
@@ -385,7 +412,7 @@ pub trait Reactor {
 ///
 /// With this reference, the `evaluate` of the named WASM constructor makes the
 /// firing decision of the reactor. `with_evaluator` installs it on the live
-/// `Reactor`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
+/// `ReactorRuntime`. It replaces the built-in `WhenAny`/`WhenAll` dirty-flag criteria.
 /// The fields are the same as the `constructor!(...)` consumer surface of tasks
 /// and triggers (CLOACINA-T-0829). So an author writes and resolves a reactor
 /// constructor the same way:
@@ -434,9 +461,12 @@ pub struct ReactorConstructorRef {
 /// accumulator).
 #[derive(Debug, Clone)]
 pub struct AccumulatorSpec {
+    /// The name of the accumulator.
     pub name: String,
     /// "passthrough" | "stream" | "polling" | "batch" | "state".
     pub accumulator_type: String,
+    /// The declared config, by name. The keys depend on the kind, for example
+    /// `capacity` for a state accumulator.
     pub config: std::collections::HashMap<String, String>,
 }
 
@@ -445,7 +475,9 @@ pub struct AccumulatorSpec {
 /// The inventory entry that the `#[reactor]` macro generates fills it.
 #[derive(Debug, Clone)]
 pub struct ReactorRegistration {
+    /// The name of the reactor.
     pub name: String,
+    /// The names of the accumulators of the reactor, in declared order.
     pub accumulator_names: Vec<String>,
     /// The declared accumulator kinds and configs, for some or all of
     /// `accumulator_names` (CLOACINA-T-0839). It is empty where the kind travels
@@ -454,6 +486,7 @@ pub struct ReactorRegistration {
     /// the module. Without an entry, a consumer uses the manifest overrides, then
     /// passthrough.
     pub accumulator_specs: Vec<AccumulatorSpec>,
+    /// When the reactor fires.
     pub reaction_mode: ReactionMode,
     /// The accumulators that `reaction_mode` reads (CLOACINA-T-1189):
     /// `when_all(a)` on a reactor of `a` and `b` fires when `a` has a new
@@ -465,6 +498,7 @@ pub struct ReactorRegistration {
     pub constructor: Option<ReactorConstructorRef>,
 }
 
+/// A function that makes the registration of a reactor.
 pub type ReactorConstructor = Box<dyn Fn() -> ReactorRegistration + Send + Sync>;
 
 /// Compile-time handle for a computation graph declaration.
@@ -482,6 +516,8 @@ pub trait Graph {
 }
 
 // Re-export types module for backward compat path: `cloacina_computation_graph::types::serialize`
+/// The old path of the types: `cloacina_computation_graph::types`. It
+/// re-exports the types of the crate root.
 pub mod types {
     pub use crate::{GraphError, GraphResult, InputCache, SourceName, deserialize, serialize};
 }

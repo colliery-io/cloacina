@@ -1,0 +1,5 @@
+# Clippy settings for the workspace and for the providers below this folder.
+# CLOACINA-T-1459: a function above cognitive complexity 25 gets a warning.
+# The lint `clippy::cognitive_complexity` is on in [workspace.lints.clippy]
+# of Cargo.toml and in each provider that CI lints.
+cognitive-complexity-threshold = 25

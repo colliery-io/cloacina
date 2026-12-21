@@ -8,7 +8,7 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 In tutorial 10, you called the compiled graph yourself. In this tutorial, you implement an `Accumulator`
-and connect it to a `Reactor` with channels. Then the graph fires each time an event arrives.
+and connect it to a `ReactorRuntime` with channels. Then the graph fires each time an event arrives.
 
 ## The complete example
 
@@ -63,11 +63,10 @@ It can change or filter them. Then it sends outputs that the reactor keeps in it
 <Tabs>
 <TabItem label="Rust">
 ```rust
-use cloacina::computation_graph::accumulator::{
-    accumulator_runtime, shutdown_signal, AccumulatorContext, AccumulatorRuntimeConfig,
-    BoundarySender,
+use cloacina::accumulator::{
+    accumulator_runtime, shutdown_signal, Accumulator, AccumulatorContext,
+    AccumulatorRuntimeConfig, BoundarySender,
 };
-use cloacina::computation_graph::Accumulator;
 
 struct PricingAccumulator;
 
@@ -179,13 +178,11 @@ let _acc_handle = tokio::spawn(accumulator_runtime(
 
 ## Step 5: Make and start the reactor
 
-The `Reactor` receives data on the boundary channel and keeps an `InputCache`.
+The `ReactorRuntime` receives data on the boundary channel and keeps an `InputCache`.
 When the reaction criteria are true, it fires the compiled graph.
 
 ```rust
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
-};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -201,9 +198,9 @@ let graph_fn: CompiledGraphFn = Arc::new(move |cache: InputCache| {
     })
 });
 
-let reactor = Reactor::new(
+let reactor = ReactorRuntime::new(
     graph_fn,
-    ReactionCriteria::WhenAny,    // fire when any source has new data
+    ReactionMode::WhenAny,        // fire when any source has new data
     InputStrategy::Latest,         // overwrite cache with newest value
     boundary_rx,
     manual_rx,
@@ -216,7 +213,7 @@ let _reactor_handle = tokio::spawn(reactor.run());
 `CompiledGraphFn` is `Arc<dyn Fn(InputCache) -> BoxFuture<GraphResult>>`. Put your `_compiled` function in a closure with this signature.
 With the `Arc`, the reactor can call the closure many times.
 
-With `ReactionCriteria::WhenAny`, the graph fires each time a source sends a new value.
+With `ReactionMode::WhenAny`, the graph fires each time a source sends a new value.
 With `InputStrategy::Latest`, each new value of a source replaces the old value in the cache.
 
 ---

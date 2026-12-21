@@ -22,6 +22,7 @@
 //!
 //! Each test makes its own tenant (a schema) and removes it.
 
+use super::support::{make_state_tenant, tenant_database};
 use super::*;
 
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -55,28 +56,6 @@ fn package_with_source(fixture: &str, dirty: bool) -> Vec<u8> {
         cloacina::cloacina_workflow_plugin::fidius_core::package::pack_package(&dir, Some(&out))
             .expect("pack");
     std::fs::read(produced.path).unwrap()
-}
-
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1372_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .create_tenant(cloacina::database::TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
-}
-
-fn tenant_database(tenant: &str) -> cloacina::Database {
-    cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
-        .expect("tenant database")
 }
 
 async fn clean_up(state: &AppState, tenant: &str) {
@@ -132,7 +111,7 @@ async fn the_source_of_a_python_package_shows_in_versions_detail_and_execution()
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "routes").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1372", "routes").await;
 
     let answer = upload(
         &state,
@@ -225,7 +204,7 @@ async fn a_package_with_no_source_shows_none() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "none").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1372", "none").await;
 
     let bytes = std::fs::read(fixture_path("rust-workflow.cloacina")).unwrap();
     let answer = upload(&state, &tenant, &token, &bytes).await;
@@ -298,8 +277,8 @@ async fn patch_settings(
 async fn the_dirty_setting_defaults_false_and_is_per_tenant() {
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "seta").await;
-    let b = make_tenant(&cleanup, &state, "setb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1372", "seta").await;
+    let b = make_state_tenant(&cleanup, &state, "t1372", "setb").await;
     let admin_a = tenant_token(&state, &a, "admin").await;
     let admin_b = tenant_token(&state, &b, "admin").await;
 
@@ -369,8 +348,8 @@ async fn a_key_that_is_not_the_tenant_admin_cannot_set_the_dirty_setting() {
     let state = test_state().await;
     let platform = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "authza").await;
-    let b = make_tenant(&cleanup, &state, "authzb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1372", "authza").await;
+    let b = make_state_tenant(&cleanup, &state, "t1372", "authzb").await;
     let set = serde_json::json!({ "refuse_dirty_packages": true });
 
     for token in [
@@ -405,8 +384,8 @@ async fn a_dirty_package_is_refused_only_in_the_tenant_that_refuses_them() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
-    let tenant = make_tenant(&cleanup, &state, "dirty").await;
-    let other = make_tenant(&cleanup, &state, "dirtyok").await;
+    let tenant = make_state_tenant(&cleanup, &state, "t1372", "dirty").await;
+    let other = make_state_tenant(&cleanup, &state, "t1372", "dirtyok").await;
     let admin = tenant_token(&state, &tenant, "admin").await;
     let (status, body) = patch_settings(
         &state,

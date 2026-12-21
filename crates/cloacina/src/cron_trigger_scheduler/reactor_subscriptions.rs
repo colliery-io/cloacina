@@ -40,7 +40,8 @@ use tracing::{debug, error, info, warn};
 /// behind it. Five poll ticks ride out a transient fault (a payload key that
 /// is briefly absent, a blip in payload decode). They still let the
 /// subscription resume promptly after a structural fault.
-pub const MAX_CONSECUTIVE_PREDICATE_ERRORS: i32 = 5;
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) const MAX_CONSECUTIVE_PREDICATE_ERRORS: i32 = 5;
 
 impl Scheduler {
     /// Polls the `reactor_trigger_subscriptions` table and dispatches one
@@ -58,6 +59,8 @@ impl Scheduler {
         self.check_and_process_reactor_subscriptions().await
     }
 
+    // Cognitive complexity 26 (limit 25): CLOACINA-T-1550 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_process_reactor_subscriptions(
         &self,
     ) -> Result<(), WorkflowExecutionError> {

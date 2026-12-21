@@ -25,26 +25,33 @@
 //! cursor is the `id` of the last row of a page: the next page holds rows
 //! with a smaller `id`.
 
+#[cfg(feature = "server-internal")]
 use std::collections::HashMap;
 
 use super::DAL;
-use super::models::{NewUnifiedAuditEvent, UnifiedAuditEvent};
+use super::models::NewUnifiedAuditEvent;
+#[cfg(feature = "server-internal")]
+use super::models::UnifiedAuditEvent;
 use crate::database::schema::unified::audit_events;
 use crate::database::universal_types::UniversalTimestamp;
 use crate::error::ValidationError;
 use diesel::prelude::*;
 
+#[cfg(feature = "server-internal")]
 /// The action of a package upload; [`AuditEventDAL::package_uploaders`] reads
 /// rows with it.
 pub const ACTION_PACKAGE_UPLOAD: &str = "package.upload";
 
+#[cfg(feature = "server-internal")]
 /// Outcome of an action that ran.
 pub const OUTCOME_OK: &str = "ok";
 /// Outcome of an action that authorization refused.
 pub const OUTCOME_DENIED: &str = "denied";
 
+#[cfg(feature = "server-internal")]
 /// Default page size of [`AuditEventDAL::list`].
 pub const DEFAULT_LIST_LIMIT: i64 = 50;
+#[cfg(feature = "server-internal")]
 /// Largest page size of [`AuditEventDAL::list`].
 pub const MAX_LIST_LIMIT: i64 = 200;
 
@@ -66,6 +73,7 @@ pub struct NewAuditEvent {
     pub detail: serde_json::Value,
 }
 
+#[cfg(feature = "server-internal")]
 /// An audit row as read.
 #[derive(Debug, Clone)]
 pub struct AuditEvent {
@@ -82,6 +90,7 @@ pub struct AuditEvent {
     pub detail: serde_json::Value,
 }
 
+#[cfg(feature = "server-internal")]
 impl AuditEvent {
     /// The best name of the actor: the identity when the key has one, else
     /// the key name.
@@ -92,6 +101,7 @@ impl AuditEvent {
     }
 }
 
+#[cfg(feature = "server-internal")]
 /// Filters of [`AuditEventDAL::list`]. Every field narrows the result.
 #[derive(Debug, Clone, Default)]
 pub struct AuditEventFilter {
@@ -110,7 +120,7 @@ pub struct AuditEventFilter {
     /// Page size; `None` is [`DEFAULT_LIST_LIMIT`]. Capped at
     /// [`MAX_LIST_LIMIT`].
     pub limit: Option<i64>,
-    /// With `tenant_id`: only rows after the newest [`ACTION_TENANT_REMOVED`]
+    /// With `tenant_id`: only rows after the newest `ACTION_TENANT_REMOVED`
     /// row of that tenant. A new tenant can have the name of a removed tenant.
     /// Thus it reads none of the rows of the old tenant (CLOACINA-T-1095).
     pub current_tenant_only: bool,
@@ -119,8 +129,10 @@ pub struct AuditEventFilter {
 /// The action of the row that tenant removal writes in its transaction
 /// (`DatabaseAdmin::remove_tenant`). The rows of the tenant before this row
 /// belong to the removed tenant.
-pub const ACTION_TENANT_REMOVED: &str = "tenant.removed";
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
+pub(crate) const ACTION_TENANT_REMOVED: &str = "tenant.removed";
 
+#[cfg(feature = "server-internal")]
 fn to_domain(r: UnifiedAuditEvent) -> AuditEvent {
     AuditEvent {
         id: r.id,
@@ -172,6 +184,7 @@ impl<'a> AuditEventDAL<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "server-internal")]
     /// Rows that match `filter`, newest first, at most the capped limit.
     pub async fn list(&self, filter: AuditEventFilter) -> Result<Vec<AuditEvent>, ValidationError> {
         let limit = filter
@@ -222,13 +235,14 @@ impl<'a> AuditEventDAL<'a> {
         Ok(rows.into_iter().map(to_domain).collect())
     }
 
+    #[cfg(feature = "server-internal")]
     /// Who uploaded each of `package_ids` in `tenant_id`: the actor of the
     /// first `package.upload` row with outcome `ok` whose target is the
     /// package id. An upload of the same content again returns the same
     /// package id and writes a new row; the first uploader stays the answer.
     /// A package with no such row is absent from the map. The function does
     /// not read the rows of a removed tenant of the same name (the rows before
-    /// its [`ACTION_TENANT_REMOVED`] row).
+    /// its `ACTION_TENANT_REMOVED` row).
     pub async fn package_uploaders(
         &self,
         tenant_id: &str,

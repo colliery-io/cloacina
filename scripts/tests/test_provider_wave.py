@@ -112,6 +112,19 @@ class WaveTest(unittest.TestCase):
         self.assertEqual([d.name for d in wave.providers()],
                          ["cloacina-provider-db", "cloacina-provider-demo"])
 
+    def test_a_support_crate_is_not_a_provider(self):
+        self.write("cloacina-provider-sql-common", """[workspace]
+
+[package]
+name = "cloacina-provider-sql-common"
+version = "0.1.0"
+
+[package.metadata.cloacina]
+provider = false
+""")
+        self.assertEqual([d.name for d in wave.providers()],
+                         ["cloacina-provider-db", "cloacina-provider-demo"])
+
     def test_matrix_rows(self):
         rows = {r["dir"]: r for r in wave.matrix_rows(
             lambda name: "0.2.0" if name.endswith("db") else None, lambda name: ["0.13.0"])}

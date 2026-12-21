@@ -595,6 +595,31 @@ db_test!(new_rows_keeps_a_timestamp_cursor, {
     );
 });
 
+db_test!(new_rows_starts_above_the_start_value, {
+    let t = fresh_table("new_start", "id BIGINT PRIMARY KEY, name TEXT").await;
+    insert(&t, &[1, 2, 3]).await;
+    let trigger = new_rows(&t, "id", "", "1", 100);
+    let out = poll(trigger.as_ref(), None).await;
+    let ctx = fire_context(&out);
+    assert_eq!(ids(&ctx), [2, 3]);
+    assert_eq!(ctx["row_count"], 2);
+    assert!(ctx["rows"][0].get("__cloacina_cursor").is_none());
+    assert_eq!(out.cursor, Some(json!({ "last": 3 })));
+    // Nothing new: skip, and the cursor stays.
+    let out = poll(trigger.as_ref(), out.cursor).await;
+    assert!(!out.fire);
+    assert_eq!(out.cursor, Some(json!({ "last": 3 })));
+});
+
+db_test!(a_failed_poll_keeps_no_new_cursor, {
+    setup();
+    let trigger = new_rows("no_such_table_t1452", "id", "", "0", 10);
+    let out = poll(trigger.as_ref(), Some(json!({ "last": 9 }))).await;
+    assert!(out.error.unwrap().contains("no_such_table_t1452"));
+    assert!(!out.fire);
+    assert_eq!(out.cursor, None);
+});
+
 db_test!(a_member_reads_its_params_key, {
     setup();
     let cfg = __QueryConfig {

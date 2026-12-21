@@ -80,14 +80,12 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use crate::computation_graph::stream_backend::{
-    StreamBackendFactory, StreamBackendFuture, StreamConfig,
-};
+use crate::accumulator::stream_backend::{StreamBackendFactory, StreamBackendFuture, StreamConfig};
 use crate::computation_graph::triggerless::TriggerlessGraphRegistration;
 use crate::task::{Task, TaskNamespace};
 use crate::tenant_scope::{TenantKey, TenantOwner, TenantScope, resolve_tenant_key, visible_keys};
 use crate::trigger::Trigger;
-use crate::workflow::Workflow;
+use crate::workflow::{Workflow, WorkflowConstructor};
 use cloacina_computation_graph::{
     ComputationGraphConstructor, ComputationGraphRegistration, ReactorConstructor,
     ReactorRegistration,
@@ -102,16 +100,13 @@ pub(crate) type TriggerlessGraphConstructor =
 /// in the module docs.
 pub(crate) type TaskConstructorFn = Arc<dyn Fn() -> Arc<dyn Task> + Send + Sync>;
 
-/// Type alias for workflow constructor functions.
-pub(crate) type WorkflowConstructorFn = Box<dyn Fn() -> Workflow + Send + Sync>;
-
 /// Type alias for trigger constructor functions.
 pub(crate) type TriggerConstructorFn = Box<dyn Fn() -> Arc<dyn Trigger> + Send + Sync>;
 
 /// A registration that the runtime refused, because a different package
 /// already claims the name inside the same tenant (CLOACINA-T-0924).
 ///
-/// This mirrors `RegistryError::EndpointOwnershipConflict` from
+/// This mirrors `EndpointRegistryError::EndpointOwnershipConflict` from
 /// CLOACINA-T-0921. A silent replacement of the incumbent would cross-wire the
 /// entities of two packages, so the second package must rename.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -330,7 +325,7 @@ struct RuntimeInner {
     /// reconciler sets it for the tasks of a package that it loads. A task that
     /// registers any other way (macros, embedded use) has none.
     task_versions: RwLock<HashMap<TaskNamespace, LoadedTaskVersion>>,
-    workflows: ScopedRegistry<WorkflowConstructorFn>,
+    workflows: ScopedRegistry<WorkflowConstructor>,
     triggers: ScopedRegistry<TriggerConstructorFn>,
     computation_graphs: ScopedRegistry<ComputationGraphConstructor>,
     triggerless_graphs: ScopedRegistry<TriggerlessGraphConstructor>,

@@ -50,7 +50,7 @@
 /// database must use the same key. It is not one of the other fixed keys:
 /// fleet control `8_110_127` and retention `8_111_023`. It is positive, so
 /// it is not a reactor key: reactor keys have the sign bit set.
-pub const MIGRATION_LOCK_KEY: i64 = 8_111_042;
+pub(crate) const MIGRATION_LOCK_KEY: i64 = 8_111_042;
 
 /// What the locked run needs from a database connection. PostgreSQL
 /// implements it; the tests implement it with no database.
@@ -180,7 +180,8 @@ mod postgres {
     /// connection's `search_path` names, under the migration lock (see the
     /// module docs). Returns how many ran: zero when another process applied
     /// them while this one waited.
-    pub fn run_pending_postgres_migrations_locked(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn run_pending_postgres_migrations_locked(
         conn: &mut PgConnection,
     ) -> Result<usize, String> {
         super::run_pending_locked(conn, super::MIGRATION_LOCK_KEY)
@@ -188,7 +189,8 @@ mod postgres {
 }
 
 #[cfg(feature = "postgres")]
-pub use postgres::run_pending_postgres_migrations_locked;
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) use postgres::run_pending_postgres_migrations_locked;
 
 #[cfg(test)]
 mod tests {

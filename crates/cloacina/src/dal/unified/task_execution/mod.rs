@@ -35,7 +35,7 @@ mod queries;
 mod recovery;
 mod state;
 
-pub use placement::{FleetPlacement, PoolPriorityWaitingTasks, PoolWaitingTasks, WaitingDemand};
+pub use placement::{FleetPlacement, WaitingDemand};
 
 use super::DAL;
 use crate::database::universal_types::UniversalUuid;
@@ -73,6 +73,7 @@ pub enum HeartbeatResult {
 
 /// A task with a stale claim (heartbeat expired).
 #[derive(Debug, Clone)]
+#[doc(hidden)] // Not API. Stays `pub`: the public `find_stale_claims_outside_fleet_dispatches` returns it.
 pub struct StaleClaim {
     /// Task execution ID.
     pub task_id: UniversalUuid,

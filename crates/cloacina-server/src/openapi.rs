@@ -25,7 +25,7 @@
 //!
 //! Scope: each route that the router mounts. The agent protocol routes
 //! (`/v1/agent/*`) are in it with free-form bodies: their types are in
-//! `cloacina::fleet`. The WebSocket routes are in it as upgrade requests (auth
+//! `cloacina-fleet-protocol`. The WebSocket routes are in it as upgrade requests (auth
 //! and the refusals before the upgrade). The frames after the upgrade are in
 //! `docs/src/content/docs/reference/websocket-protocol.md`, because OpenAPI
 //! cannot describe them.

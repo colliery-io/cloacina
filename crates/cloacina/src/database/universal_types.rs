@@ -290,7 +290,8 @@ impl ToSql<DbTimestamp, diesel::sqlite::Sqlite> for UniversalTimestamp {
 }
 
 /// Returns the current time as a UniversalTimestamp.
-pub fn current_timestamp() -> UniversalTimestamp {
+#[cfg(test)]
+pub(crate) fn current_timestamp() -> UniversalTimestamp {
     UniversalTimestamp::now()
 }
 

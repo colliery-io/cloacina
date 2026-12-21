@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::OutputFormat;
 use crate::shared::error::CliError;
 
-pub fn list(body: &Value, format: OutputFormat) -> Result<(), CliError> {
+pub(crate) fn list(body: &Value, format: OutputFormat) -> Result<(), CliError> {
     // CLOACINA-T-0594 / API-03: every server list endpoint emits the
     // unified `{items: [...], total: N}` envelope. The CLI reads
     // `body.items`; a bare array is still accepted for backwards
@@ -71,7 +71,7 @@ pub fn list(body: &Value, format: OutputFormat) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn object(body: &Value, format: OutputFormat) -> Result<(), CliError> {
+pub(crate) fn object(body: &Value, format: OutputFormat) -> Result<(), CliError> {
     match format {
         OutputFormat::Json => {
             println!(

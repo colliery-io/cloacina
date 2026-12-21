@@ -95,7 +95,10 @@ fn safe_name(name: &str) -> bool {
 }
 
 /// The directory of the workflow secret `name` below `root`.
-pub fn workflow_secret_dir(root: &Path, name: &str) -> Result<PathBuf, WorkflowSecretReadError> {
+pub(crate) fn workflow_secret_dir(
+    root: &Path,
+    name: &str,
+) -> Result<PathBuf, WorkflowSecretReadError> {
     if !safe_name(name) {
         return Err(WorkflowSecretReadError::BadName(name.to_string()));
     }

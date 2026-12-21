@@ -1,0 +1,79 @@
+$ --help
+Execution — runtime instances of a workflow
+
+Usage: cloacinactl execution [OPTIONS] <COMMAND>
+
+Commands:
+  list     Recent executions
+  status   Current state of a single execution
+  cancel   Cancel a run. Its waiting tasks never start; its tasks on agents are told to stop. A run that has ended is left as it is, and the answer says so (`cancelled: false`)
+  events   Event trail for an execution
+  output   The end of what each attempt of a task wrote on stdout and stderr. Kept for tasks that ran in an agent's worker process. In the table format the text is printed as it is, under one header line per attempt
+  context  The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Execution — runtime instances of a workflow
+
+Usage: cloacinactl execution [OPTIONS] <COMMAND>
+
+Commands:
+  list     Recent executions
+  status   Current state of a single execution
+  cancel   Cancel a run. Its waiting tasks never start; its tasks on agents are told to stop. A run that has ended is left as it is, and the answer says so (`cancelled: false`)
+  events   Event trail for an execution
+  output   The end of what each attempt of a task wrote on stdout and stderr. Kept for tasks that ran in an agent's worker process. In the table format the text is printed as it is, under one header line per attempt
+  context  The context values of an execution, and the context that each task returned. The server redacts secret values and gives no values for a context over 1 MiB. The table format prints each context as JSON, under one header line
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

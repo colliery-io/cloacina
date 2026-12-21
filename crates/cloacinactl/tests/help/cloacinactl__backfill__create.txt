@@ -1,0 +1,104 @@
+$ --help
+Create a backfill: one run for each fire time from --start to --end
+
+Usage: cloacinactl backfill create [OPTIONS] <WORKFLOW>
+
+Arguments:
+  <WORKFLOW>
+          Workflow name
+
+Options:
+      --start <TIME>
+          Start of the range, an RFC 3339 timestamp (`2026-01-01T00:00:00Z`). The backfill takes each fire time from the start to the end, both included
+
+  -v, --verbose
+          Enable verbose logging
+
+      --end <TIME>
+          End of the range, an RFC 3339 timestamp
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --interval <TIME>
+          One interval only: its fire time (the end of the interval), an RFC 3339 timestamp. The same as --start and --end with this value
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --cron <CRON>
+          Cron expression that gives the intervals. Omit it to use the cron schedule of the workflow, when it has exactly one
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --timezone <TIMEZONE>
+          IANA timezone for the cron expression (default: UTC, or the timezone of the workflow's schedule when --cron is omitted)
+
+      --max-active-runs <N>
+          The most runs of the backfill that may be active at once (default: 1)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+      --param <KEY=VALUE>
+          Set one parameter of each run as `key=value`. Repeatable. The value is parsed as JSON when it parses and taken as a string otherwise
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --params <FILE>
+          Read all parameters from a JSON object file, or `-` for stdin. Merged under `--param`
+
+      --no-color
+          Disable ANSI colors
+
+      --priority <PRIORITY>
+          The workflow priority of each run, 0 (the highest) to 10. Each run is held to your limit when it starts. Not set: the priority the workflow declares
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Create a backfill: one run for each fire time from --start to --end
+
+Usage: cloacinactl backfill create [OPTIONS] <WORKFLOW>
+
+Arguments:
+  <WORKFLOW>  Workflow name
+
+Options:
+      --start <TIME>         Start of the range, an RFC 3339 timestamp (`2026-01-01T00:00:00Z`). The backfill takes each fire time from the start to the end, both included
+  -v, --verbose              Enable verbose logging
+      --end <TIME>           End of the range, an RFC 3339 timestamp
+      --home <HOME>          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --interval <TIME>      One interval only: its fire time (the end of the interval), an RFC 3339 timestamp. The same as --start and --end with this value
+      --profile <PROFILE>    Named profile from `~/.cloacina/config.toml`
+      --cron <CRON>          Cron expression that gives the intervals. Omit it to use the cron schedule of the workflow, when it has exactly one
+      --server <SERVER>      Override the profile's server URL
+      --api-key <API_KEY>    Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --timezone <TIMEZONE>  IANA timezone for the cron expression (default: UTC, or the timezone of the workflow's schedule when --cron is omitted)
+      --max-active-runs <N>  The most runs of the backfill that may be active at once (default: 1)
+      --tenant <TENANT>      Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                 Shortcut for `-o json`
+      --param <KEY=VALUE>    Set one parameter of each run as `key=value`. Repeatable. The value is parsed as JSON when it parses and taken as a string otherwise
+  -o, --output <OUTPUT>      Output format (default table) [possible values: table, json, yaml, id]
+      --params <FILE>        Read all parameters from a JSON object file, or `-` for stdin. Merged under `--param`
+      --no-color             Disable ANSI colors
+      --priority <PRIORITY>  The workflow priority of each run, 0 (the highest) to 10. Each run is held to your limit when it starts. Not set: the priority the workflow declares
+  -h, --help                 Print help (see more with '--help')

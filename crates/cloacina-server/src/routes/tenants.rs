@@ -112,6 +112,8 @@ pub(crate) fn namespace_taken(tenant: &str, other: &str) -> ApiError {
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn create_tenant(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
@@ -241,6 +243,8 @@ pub(crate) const FLEET_LOCK_WAIT: std::time::Duration = std::time::Duration::fro
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 64 (limit 25): CLOACINA-T-1561 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn remove_tenant(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,

@@ -36,7 +36,7 @@ pub(crate) fn spawn_alerts(core: &Core) -> Result<()> {
         crate::alerts::spawn(
             alert_config.clone(),
             core.admin_database.clone(),
-            core.reactive.tenant_database_cache.clone(),
+            core.graphs.tenant_database_cache.clone(),
             core.substrate.shutdown_rx.clone(),
         )
         .map_err(|e| anyhow::anyhow!(e))?;

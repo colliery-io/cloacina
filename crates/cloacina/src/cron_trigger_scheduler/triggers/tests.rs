@@ -878,15 +878,15 @@ mod trigger_handoff {
         cursor: Option<serde_json::Value>,
     ) -> crate::fleet::PollWorkPacket {
         crate::fleet::PollWorkPacket {
-            protocol_version: crate::fleet::AGENT_PROTOCOL_VERSION,
+            protocol_version: cloacina_fleet_protocol::AGENT_PROTOCOL_VERSION,
             poll_id: uuid::Uuid::new_v4().to_string(),
             trigger_name: request.trigger_name.clone(),
             workflow_name: request.workflow_name.clone(),
             package_name: request.package_name.clone(),
-            artifact: crate::fleet::ArtifactRef {
+            artifact: cloacina_fleet_protocol::ArtifactRef {
                 digest: "d".into(),
                 fetch_url: "/v1/agent/artifact/d".into(),
-                build_target_triple: crate::fleet::host_target_triple(),
+                build_target_triple: cloacina_fleet_protocol::host_target_triple(),
             },
             timeout_seconds: 30,
             tenant_id: Some(request.tenant_id.clone()),
@@ -925,7 +925,8 @@ mod trigger_handoff {
             );
             // Agent → server.
             let wire = serde_json::to_vec(&outcome).unwrap();
-            let report: crate::fleet::AgentOutcome = serde_json::from_slice(&wire).unwrap();
+            let report: cloacina_fleet_protocol::AgentOutcome =
+                serde_json::from_slice(&wire).unwrap();
             crate::fleet::poll_answer_from_outcome(report, cursor).map_err(|failure| {
                 cloacina_workflow::TriggerError::PollError {
                     message: failure.to_string(),

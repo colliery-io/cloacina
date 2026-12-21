@@ -35,13 +35,15 @@ rust-embed = { version = "8", optional = true, features = ["compression"] }
 # `constructors-wasm` is explicit (not just transitive via cloacina-python) so the
 # server can always resolve packaged constructor providers (reconciler Step 5b,
 # CLOACINA-T-0836) — packaged workflows are the primary consumer window.
-cloacina = { workspace = true, default-features = false, features = ["constructors-wasm", "flag-reference"] }
+cloacina = { workspace = true, default-features = false, features = ["constructors-wasm", "flag-reference", "server-internal"] }
 # CLOACINA-T-0811: the fleet control loop runs raw SQL (Postgres advisory locks for
 # leader election) over a pooled connection — the same `conn.interact` +
 # `diesel::sql_query` idiom the DAL uses. The Postgres backend is enabled via the
 # `postgres` feature so it tracks `cloacina/postgres`.
 diesel = { version = "2.1.0" }
 cloacina-api-types = { workspace = true, features = ["openapi"] }
+# The wire types of the fleet protocol (CLOACINA-T-1448).
+cloacina-fleet-protocol = { workspace = true }
 utoipa = { version = "6" }
 # Python runtime — server registers the impl at startup so uploaded
 # Python-language packages can be loaded by the reconciler. Compiler
@@ -116,3 +118,6 @@ tempfile = "3"
 
 [build-dependencies]
 cloacina-build = { workspace = true }
+
+[lints]
+workspace = true

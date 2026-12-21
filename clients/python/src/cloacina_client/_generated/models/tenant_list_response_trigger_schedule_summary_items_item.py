@@ -17,12 +17,14 @@ class TenantListResponseTriggerScheduleSummaryItemsItem:
 
     Attributes:
         created_at (str): RFC 3339 timestamp.
-        enabled (bool):
+        enabled (bool): `false` when the schedule is off. The scheduler does not fire a schedule
+            that is off.
         id (str): Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
             `name`.
         schedule_type (str): `cron` or `trigger`.
-        workflow_name (str):
-        cron_expression (None | str | Unset):
+        workflow_name (str): The name of the workflow that the schedule starts.
+        cron_expression (None | str | Unset): The cron expression of a `cron` schedule. `None` for a `trigger`
+            schedule.
         last_poll_at (None | str | Unset): RFC 3339 timestamp of the last poll of this trigger by the scheduler.
             Only for `trigger`-type schedules; `None` for cron, or before the first
             poll. The next poll is due `poll_interval_ms` after this.
@@ -36,8 +38,10 @@ class TenantListResponseTriggerScheduleSummaryItemsItem:
             a paused schedule until an operator resumes it. It is not the same as
             `enabled`.
         paused_at (None | str | Unset): RFC 3339 timestamp of the pause, if an operator paused the schedule.
-        poll_interval_ms (int | None | Unset):
-        trigger_name (None | str | Unset):
+        poll_interval_ms (int | None | Unset): The poll interval in milliseconds of a `trigger` schedule. `None` for a
+            `cron` schedule.
+        trigger_name (None | str | Unset): The name of the trigger of a `trigger` schedule. `None` for a `cron`
+            schedule.
     """
 
     created_at: str

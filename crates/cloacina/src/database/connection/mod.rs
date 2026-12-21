@@ -147,7 +147,7 @@ pub enum DatabaseError {
 /// Checks a session role name (CLOACINA-T-1080): 1 to 63 bytes of lower-case
 /// ASCII letters, digits, `_` and `$`, starting with a letter or `_`. The name
 /// goes into `SET ROLE "<name>"`.
-pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
+pub(crate) fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
     let starts_well = role
         .chars()
         .next()
@@ -167,7 +167,8 @@ pub fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
 /// in `pg_stat_activity` which role each connection of a tenant pool uses.
 /// The pool sets it in the same batch as `SET ROLE`. When `SET ROLE` fails,
 /// the name does not stay. The client sets the name, so it is not proof of the role.
-pub fn session_role_application_name(role: &str) -> String {
+#[cfg(any(test, feature = "postgres"))]
+pub(crate) fn session_role_application_name(role: &str) -> String {
     role.to_string()
 }
 
@@ -224,7 +225,9 @@ pub fn set_strict_search_path(enabled: bool) {
 }
 
 /// Reads the strict search path flag of the process. CLOACINA-T-0582.
-pub fn is_strict_search_path() -> bool {
+#[cfg(any(test, feature = "postgres"))]
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn is_strict_search_path() -> bool {
     STRICT_SEARCH_PATH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -292,6 +295,8 @@ async fn check_head_session_role(
 /// `expected_schema`, and `current_user` must be `expected_role` when the
 /// pool has one. Each failure logs and returns an error.
 #[cfg(feature = "postgres")]
+// Cognitive complexity 35 (limit 25): CLOACINA-T-1553 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn check_tenant_search_path(
     conn: &PgConnectionObject,
     expected_schema: String,

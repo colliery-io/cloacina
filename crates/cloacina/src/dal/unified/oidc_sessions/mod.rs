@@ -33,8 +33,8 @@
 //! CLOACINA-T-1082 stores the IdP refresh token again, for the group check of
 //! a login. The server seals it with [`encrypt_token_bound`] under the server
 //! KEK, bound to the login. `refresh_enc` is NULL when the IdP gives no
-//! refresh token or the server has no KEK. The unbound
-//! [`encrypt_token`]/[`decrypt_token`] helpers stay. Never log the plaintext
+//! refresh token or the server has no KEK. The unbound `encrypt_token` and
+//! `decrypt_token` helpers are for the tests only. Never log the plaintext
 //! or return it to the browser.
 
 use crate::dal::unified::DAL;
@@ -49,27 +49,17 @@ use uuid::Uuid;
 
 /// Encrypt a refresh token with the 32-byte server key (AES-256-GCM, random
 /// nonce; output is `nonce || ciphertext || tag`).
-pub fn encrypt_token(plaintext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, ValidationError> {
+#[cfg(test)]
+fn encrypt_token(plaintext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, ValidationError> {
     crate::crypto::encrypt_private_key(plaintext, enc_key)
         .map_err(|e| ValidationError::ConnectionPool(format!("refresh-token encryption: {e}")))
 }
 
 /// Decrypt a refresh token previously sealed by [`encrypt_token`].
-pub fn decrypt_token(ciphertext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, ValidationError> {
+#[cfg(test)]
+fn decrypt_token(ciphertext: &[u8], enc_key: &[u8]) -> Result<Vec<u8>, ValidationError> {
     crate::crypto::decrypt_private_key(ciphertext, enc_key)
         .map_err(|e| ValidationError::ConnectionPool(format!("refresh-token decryption: {e}")))
-}
-
-/// A decrypted refresh session: the provider that issued it and the plaintext
-/// refresh token. The token is empty when the row holds no token (the CLOACINA-T-0923
-/// session-record design). No code logs it.
-#[derive(Debug, Clone)]
-pub struct RefreshSession {
-    pub provider: String,
-    pub refresh_token: Vec<u8>,
-    /// The absolute deadline of the session. `None` = unbounded
-    /// ([`OidcSessionDAL::create_session`] never gives it).
-    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[cfg(feature = "postgres")]

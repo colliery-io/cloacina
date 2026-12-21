@@ -25,14 +25,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
-};
 use cloacina::computation_graph::types::{InputCache, SourceName, serialize};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -87,7 +85,7 @@ pub mod bench_graph {
 struct BenchAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for BenchAccumulator {
+impl cloacina::accumulator::Accumulator for BenchAccumulator {
     type Output = BenchEvent;
     fn process(&mut self, event: Vec<u8>) -> Option<BenchEvent> {
         cloacina::computation_graph::types::deserialize(&event).ok()
@@ -191,9 +189,9 @@ async fn main() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,

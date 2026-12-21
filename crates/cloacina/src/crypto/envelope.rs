@@ -19,7 +19,7 @@
 //! This module is the wrap step of the fleet secret design (COLLIERY-I-0132 D-2/D-5/D-6,
 //! NFR-003). A remote agent makes ephemeral X25519 key pairs and sends their
 //! public keys to the server. The server uses one key for each dispatch that has
-//! secrets (see [`crate::security::fleet_secret`]). The server resolves the
+//! secrets (see `security::fleet_secret`). The server resolves the
 //! secret at rest and wraps the value to that public key with HPKE (RFC 9180).
 //! The agent unwraps the value with the matching private key into the in-memory
 //! `Secrets` accessor. The agent does not write the plaintext to storage.

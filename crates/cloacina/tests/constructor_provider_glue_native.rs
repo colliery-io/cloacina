@@ -24,9 +24,7 @@
 //! `CLOACINA_AWS_EMULATOR_REQUIRED` set, it fails.
 #![cfg(feature = "constructors-wasm")]
 
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::time::Duration;
 
 use cloacina::Context;
 use cloacina::packaging::constructor_provider::{
@@ -36,6 +34,7 @@ use cloacina::registry::loader::constructor_loader::{TriggerBinding, load_trigge
 use cloacina::registry::loader::grants::ResolvedGrants;
 use cloacina::registry::loader::{load_task_constructor, unpack_provider_archive};
 use cloacina::trigger::TriggerResult;
+use cloacina_testing::aws_emulator::skip_reason;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -117,26 +116,6 @@ fn table_config(db: &str) -> TableConfig {
         database: db.into(),
         table: "orders".into(),
     }
-}
-
-/// Why the test cannot run, or `None` when the emulator answers.
-fn skip_reason() -> Option<String> {
-    let Ok(endpoint) = std::env::var("AWS_ENDPOINT_URL") else {
-        return Some("AWS_ENDPOINT_URL is not set; run `angreal aws-emulator up`".into());
-    };
-    let authority = endpoint
-        .split("://")
-        .nth(1)
-        .and_then(|r| r.split('/').next())
-        .unwrap_or_default()
-        .to_string();
-    let Some(addr) = authority.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-        return Some(format!("cannot read host and port of {endpoint}"));
-    };
-    if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {
-        return Some(format!("no emulator answers at {endpoint}"));
-    }
-    None
 }
 
 async fn run_task<C: Serialize>(

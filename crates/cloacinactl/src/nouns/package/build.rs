@@ -24,7 +24,7 @@ use super::manifest::{self, PackageLanguage};
 use super::vendor::VendorArgs;
 use crate::shared::error::CliError;
 
-pub fn run(dir: &Path, release: bool, vendor: &VendorArgs) -> Result<(), CliError> {
+pub(crate) fn run(dir: &Path, release: bool, vendor: &VendorArgs) -> Result<(), CliError> {
     // A Python package has nothing to compile. Its build step locks the
     // dependencies that pyproject.toml declares into requirements.lock, and
     // with --vendor installs them into vendor/<platform>/ (CLOACINA-T-1048,

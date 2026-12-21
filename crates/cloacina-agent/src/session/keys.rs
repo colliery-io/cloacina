@@ -22,10 +22,10 @@
 //!   secrets. The private halves stay in the pool of the agent process.
 //! - The expiry of the API key of the agent (CLOACINA-T-1083).
 
-use cloacina::fleet::{
+use cloacina::security::AgentKeyPool;
+use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentKeyReplenishRequest, AgentKeyReplenishResponse, EphemeralKeyEntry,
 };
-use cloacina::security::AgentKeyPool;
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, warn};
 
@@ -124,6 +124,8 @@ pub(crate) fn log_key_expiry(raw: Option<&str>) -> Option<tokio::task::JoinHandl
 /// endpoint. Then keeps at most [`KEY_POOL_MAX_HELD`] private keys
 /// (CLOACINA-T-1172). Best-effort: after a failed top-up, the server asks
 /// again on the next heartbeat.
+// Cognitive complexity 36 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn maybe_replenish_keys(session: &Session, requested: usize) {
     let fresh: Vec<EphemeralKeyEntry> = {
         let mut pool = session.key_pool.lock().await;

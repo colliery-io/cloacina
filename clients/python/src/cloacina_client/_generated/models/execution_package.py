@@ -21,8 +21,8 @@ class ExecutionPackage:
 
     Attributes:
         package_id (str): Package UUID of the version.
-        package_name (str):
-        version (str):
+        package_name (str): The name of the package.
+        version (str): The version of the package.
         source (None | PackageSource | Unset):
     """
 

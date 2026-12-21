@@ -14,9 +14,9 @@ class WorkflowDeletedResponse:
     """`DELETE /tenants/{tenant_id}/workflows/{name}/{version}` response.
 
     Attributes:
-        package_name (str):
+        package_name (str): The name of the package that the call deleted.
         status (str): Always `"deleted"`.
-        version (str):
+        version (str): The version that the call deleted.
     """
 
     package_name: str

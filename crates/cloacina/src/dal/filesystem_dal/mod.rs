@@ -19,7 +19,7 @@
 //! This module stores the workflow registry data in files. It follows the DAL
 //! patterns for storage backends that are not databases.
 
-pub mod workflow_registry_storage;
+pub(super) mod workflow_registry_storage;
 
 // Re-export with specific name
 pub use workflow_registry_storage::FilesystemRegistryStorage;

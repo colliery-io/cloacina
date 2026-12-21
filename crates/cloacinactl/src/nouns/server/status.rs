@@ -21,12 +21,12 @@ use anyhow::{Context, Result};
 use std::time::Duration;
 
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
+use crate::nouns::config::CloacinaConfig;
 use crate::shared::client_ctx::ClientContext;
 
 /// `cloacinactl server status`: run the probe. Then exit with code 2 when the
 /// configuration names no server, or the server is not healthy.
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     if !probe(globals).await? {
         std::process::exit(2);
     }
@@ -38,7 +38,7 @@ pub async fn run(globals: &GlobalOpts) -> Result<()> {
 /// server did not answer, or it answered with an error status. It does not
 /// exit, so the top-level `status` runs its other probes after it
 /// (CLOACINA-T-1203).
-pub async fn probe(globals: &GlobalOpts) -> Result<bool> {
+pub(crate) async fn probe(globals: &GlobalOpts) -> Result<bool> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let ctx = match ClientContext::resolve(globals, &config) {
         Ok(c) => c,

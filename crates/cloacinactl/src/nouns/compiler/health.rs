@@ -21,10 +21,10 @@ use anyhow::Result;
 use std::time::Duration;
 
 use crate::GlobalOpts;
-use crate::commands::config::CloacinaConfig;
 use crate::nouns::compiler::status::compiler_base_url;
+use crate::nouns::config::CloacinaConfig;
 
-pub async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
     let url = format!("{}/health", compiler_base_url(&config.compiler.local_addr));
 

@@ -73,7 +73,7 @@ fn to_info(row: ApiKeyRow) -> ApiKeyInfo {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn create_key(
+pub(super) async fn create_key(
     dal: &DAL,
     key_hash: &str,
     name: &str,
@@ -135,7 +135,7 @@ struct MintApiKey {
 /// The minted row is an ordinary `api_keys` row. `validate_hash` and the
 /// bearer path treat it as any other row. They refuse it after `expires_at`.
 #[allow(clippy::too_many_arguments)]
-pub async fn mint_key(
+pub(super) async fn mint_key(
     dal: &DAL,
     key_hash: &str,
     name: &str,
@@ -176,7 +176,7 @@ pub async fn mint_key(
     Ok(to_info(row))
 }
 
-pub async fn validate_hash(
+pub(super) async fn validate_hash(
     dal: &DAL,
     key_hash: &str,
 ) -> Result<Option<ApiKeyInfo>, ValidationError> {
@@ -210,7 +210,7 @@ pub async fn validate_hash(
 
 /// CLOACINA-T-1083: true when the key of this hash has no `revoked_at` and its
 /// expiry has passed.
-pub async fn is_expired_hash(dal: &DAL, key_hash: &str) -> Result<bool, ValidationError> {
+pub(super) async fn is_expired_hash(dal: &DAL, key_hash: &str) -> Result<bool, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -234,7 +234,8 @@ pub async fn is_expired_hash(dal: &DAL, key_hash: &str) -> Result<bool, Validati
     Ok(result.is_some())
 }
 
-pub async fn has_any_keys(dal: &DAL) -> Result<bool, ValidationError> {
+#[cfg(feature = "test-support")]
+pub(super) async fn has_any_keys(dal: &DAL) -> Result<bool, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -254,7 +255,7 @@ pub async fn has_any_keys(dal: &DAL) -> Result<bool, ValidationError> {
     Ok(result.is_some())
 }
 
-pub async fn list_keys(dal: &DAL) -> Result<Vec<ApiKeyInfo>, ValidationError> {
+pub(super) async fn list_keys(dal: &DAL) -> Result<Vec<ApiKeyInfo>, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -276,7 +277,7 @@ pub async fn list_keys(dal: &DAL) -> Result<Vec<ApiKeyInfo>, ValidationError> {
 /// CLOACINA-T-0784: lists the keys of one tenant (tenant-admin view).
 /// It includes revoked rows, as `list_keys` does. The caller shows the
 /// `revoked` flag.
-pub async fn list_keys_for_tenant(
+pub(super) async fn list_keys_for_tenant(
     dal: &DAL,
     tenant_id: &str,
 ) -> Result<Vec<ApiKeyInfo>, ValidationError> {
@@ -303,7 +304,7 @@ pub async fn list_keys_for_tenant(
 /// CLOACINA-T-0784: fetches the info of one key by id. The tenant revoke path
 /// uses it. Before the revoke, that path checks that the key belongs to the
 /// tenant of the caller. Returns `None` if no key has the id.
-pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
+pub(super) async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -321,7 +322,10 @@ pub async fn get_key(dal: &DAL, id: Uuid) -> Result<Option<ApiKeyInfo>, Validati
 /// CLOACINA-T-0581: revokes each key of `tenant_id` that has no `revoked_at` yet.
 /// Returns the number of updated rows. Tenant teardown calls it to close
 /// the auth surface before it drops the schema.
-pub async fn revoke_keys_for_tenant(dal: &DAL, tenant_id: &str) -> Result<usize, ValidationError> {
+pub(super) async fn revoke_keys_for_tenant(
+    dal: &DAL,
+    tenant_id: &str,
+) -> Result<usize, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -348,7 +352,7 @@ pub async fn revoke_keys_for_tenant(dal: &DAL, tenant_id: &str) -> Result<usize,
 
 /// CLOACINA-T-1065: true when a live platform admin key exists (unrevoked,
 /// unexpired, `is_admin`). The bootstrap runs when none does.
-pub async fn has_live_platform_admin_key(dal: &DAL) -> Result<bool, ValidationError> {
+pub(super) async fn has_live_platform_admin_key(dal: &DAL) -> Result<bool, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -379,7 +383,7 @@ pub async fn has_live_platform_admin_key(dal: &DAL) -> Result<bool, ValidationEr
 /// CLOACINA-T-1065: revokes a key, but never the last live platform admin
 /// key. One transaction locks the live platform admin rows, so two revokes
 /// at once cannot remove the last two.
-pub async fn revoke_key_keeping_platform_admin(
+pub(super) async fn revoke_key_keeping_platform_admin(
     dal: &DAL,
     id: Uuid,
 ) -> Result<super::RevokeOutcome, ValidationError> {
@@ -428,7 +432,7 @@ pub async fn revoke_key_keeping_platform_admin(
     Ok(outcome)
 }
 
-pub async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationError> {
+pub(super) async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationError> {
     let conn = dal
         .database
         .get_postgres_connection()
@@ -454,7 +458,7 @@ pub async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationError> {
 
 /// CLOACINA-T-1123: sets or clears the highest priority that a key may set.
 /// Returns false when no key has the id, or when that key has a `revoked_at`.
-pub async fn set_max_priority(
+pub(super) async fn set_max_priority(
     dal: &DAL,
     id: Uuid,
     max_priority: Option<u8>,
@@ -484,7 +488,7 @@ pub async fn set_max_priority(
 
 /// CLOACINA-T-1123: the keys minted for one login identity (`issued_via`,
 /// e.g. `oidc:<issuer>:<sub>`), revoked ones too, newest first.
-pub async fn keys_issued_via(
+pub(super) async fn keys_issued_via(
     dal: &DAL,
     issued_via: &str,
 ) -> Result<Vec<ApiKeyInfo>, ValidationError> {

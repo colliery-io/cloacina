@@ -30,7 +30,7 @@
 //! This file only declares the types. `Runtime` in `runtime.rs` reads the
 //! entries with `inventory::iter`.
 
-use crate::computation_graph::stream_backend::{StreamBackendFuture, StreamConfig};
+use crate::accumulator::stream_backend::{StreamBackendFuture, StreamConfig};
 use crate::workflow::Workflow;
 
 // COLLIERY-I-0101 + CLOACINA-T-0552: inventory entries reachable from packaged cdylibs all

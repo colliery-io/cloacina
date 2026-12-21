@@ -708,7 +708,7 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows > 0)
     }
 
-    /// [`find_stale_claims`](Self::find_stale_claims) without the rows whose
+    /// `find_stale_claims` without the rows whose
     /// claim recorded their fleet dispatch (CLOACINA-T-1084, CLOACINA-T-1136;
     /// see `in_recorded_fleet_dispatch`). A row whose dispatch columns name a
     /// dispatch of another claim is in the result: no takeover waits for it.
@@ -740,7 +740,8 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A terminal row can also keep a claim: a crash after the terminal write,
     /// before the release. Such a row must NOT go back to `Ready`. Thus the
     /// query uses a status list, not only the presence of a claim.
-    pub async fn find_stale_claims(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn find_stale_claims(
         &self,
         threshold: std::time::Duration,
     ) -> Result<Vec<StaleClaim>, ValidationError> {

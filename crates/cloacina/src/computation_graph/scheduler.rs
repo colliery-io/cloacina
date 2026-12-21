@@ -28,13 +28,13 @@ use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use super::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
-use super::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor, ReactorFireDecider, ReactorHandle,
-    reactor_health_channel,
+use crate::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
+use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
+use crate::reactor::endpoints::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
+use crate::reactor::runtime::{
+    CompiledGraphFn, InputStrategy, ReactionMode, ReactorFireDecider, ReactorHandle,
+    ReactorRuntime, reactor_health_channel,
 };
-use super::registry::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
-use super::types::{GraphResult, InputCache, SourceName};
 use crate::tenant_scope::{TenantKey, TenantScope, resolve_tenant_key};
 
 /// The declaration of a computation graph, for the
@@ -77,7 +77,7 @@ pub struct AccumulatorDeclaration {
 pub struct AccumulatorSpawnConfig {
     /// Where the accumulator keeps its checkpoints: the database, or the
     /// memory store of a graph runner. `None` in embedded use and in tests.
-    pub dal: Option<super::state_store::StateHandle>,
+    pub dal: Option<crate::reactor::state_store::StateHandle>,
     /// The sender of the health state. `None` when nothing reads the health.
     pub health_tx: Option<watch::Sender<AccumulatorHealth>>,
     /// The graph name: the key of the checkpoints in the store.
@@ -86,7 +86,7 @@ pub struct AccumulatorSpawnConfig {
     /// The factory builds the sender with `BoundarySender::with_freshness`. So
     /// the registry can report `events_total` and the last event of this
     /// source.
-    pub freshness: super::accumulator::FreshnessHandle,
+    pub freshness: crate::accumulator::FreshnessHandle,
     /// The value limit of the accumulator (CLOACINA-T-1327), for
     /// `BoundarySender::with_value_limit`. 0 means no limit.
     pub value_max_bytes: u64,
@@ -121,11 +121,11 @@ pub trait AccumulatorFactory: Send + Sync {
 
 /// The commit mode of a stream source that commits by itself, with no word
 /// from the host (CLOACINA-T-1381).
-pub const COMMIT_MODE_AUTO: &str = "auto";
+pub(crate) const COMMIT_MODE_AUTO: &str = "auto";
 
 /// Why a graph runner refuses the accumulator `name`, whose stream source
 /// declares `commit = "auto"` (CLOACINA-T-1381).
-pub fn auto_commit_refusal(name: &str) -> String {
+pub(crate) fn auto_commit_refusal(name: &str) -> String {
     format!(
         "accumulator '{name}': `commit = \"auto\"` is refused for a reactor on an agent. \
          With `auto` the source commits an offset before a stored checkpoint covers its \
@@ -143,7 +143,7 @@ pub struct ReactorDeclaration {
     /// The reactor does not read them when `constructor` is `Some(..)`. Then
     /// the WASM `evaluate` of a reactor constructor replaces the criteria over
     /// the dirty flags.
-    pub criteria: ReactionCriteria,
+    pub criteria: ReactionMode,
     /// The input strategy (`latest` or `sequential`).
     pub strategy: InputStrategy,
     /// The compiled graph function.
@@ -154,7 +154,7 @@ pub struct ReactorDeclaration {
     /// each fire of the reactor.
     /// [`load_reactor`](ComputationGraphScheduler::load_reactor) resolves it on
     /// the provider search path, and sets it with
-    /// [`Reactor::with_evaluator`], in place of `criteria`. `None` (the default)
+    /// [`ReactorRuntime::with_evaluator`], in place of `criteria`. `None` (the default)
     /// is the native reactor, with criteria over the dirty flags.
     pub constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
 }
@@ -168,7 +168,7 @@ pub struct GraphStatus {
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
-    pub health: Option<super::reactor::ReactorHealth>,
+    pub health: Option<crate::reactor::runtime::ReactorHealth>,
     /// The tenant scope of the graph at load. `None` for a graph with one
     /// tenant, or of the admin. The health endpoints of each tenant use it to
     /// filter by the authorization of the caller.
@@ -215,7 +215,7 @@ pub struct ReactorStatus {
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
-    pub health: Option<super::reactor::ReactorHealth>,
+    pub health: Option<crate::reactor::runtime::ReactorHealth>,
     /// The tenant scope at load. `None` for a reactor with one tenant, or of
     /// the admin.
     pub tenant_id: Option<String>,
@@ -277,7 +277,7 @@ fn dummy_graph_fn() -> CompiledGraphFn {
 /// through the provider seam. It resolves `from` on the provider search path,
 /// binds `config` BY NAME, and checks the resolved `constructor` name. It
 /// gives the result as an `Arc<dyn ReactorFireDecider>` for
-/// [`Reactor::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
+/// [`ReactorRuntime::with_evaluator`]. The load blocks (it builds a `PluginHost`, and
 /// loads and configures the wasmtime component), so it runs on
 /// `spawn_blocking`.
 ///
@@ -350,7 +350,7 @@ async fn resolve_reactor_evaluator(
 /// that name the same reactor share one instance, also across packages.
 type ReactorSubscribers = Arc<RwLock<HashMap<String, CompiledGraphFn>>>;
 
-/// Builds the dispatcher [`CompiledGraphFn`] that [`Reactor::new`] gets.
+/// Builds the dispatcher [`CompiledGraphFn`] that [`ReactorRuntime::new`] gets.
 ///
 /// On a fire, it reads the current subscriber map and runs all subscribers
 /// at the same time, with `futures::future::join_all`. A slow subscriber does
@@ -417,7 +417,7 @@ fn make_subscriber_dispatcher(
 struct PendingForeignLoad {
     reactor_name: String,
     accumulators: Vec<AccumulatorDeclaration>,
-    criteria: ReactionCriteria,
+    criteria: ReactionMode,
     strategy: InputStrategy,
     tenant_id: Option<String>,
     register_aliases: Vec<String>,
@@ -446,13 +446,13 @@ struct RunningGraph {
     /// The reactor handle, for pause, resume and queries.
     reactor_shared: ReactorHandle,
     /// The health receiver of the reactor, for the status.
-    reactor_health_rx: Option<watch::Receiver<super::reactor::ReactorHealth>>,
+    reactor_health_rx: Option<watch::Receiver<crate::reactor::runtime::ReactorHealth>>,
     /// The declaration, for restarts.
     declaration: ComputationGraphDeclaration,
     /// The owner in the endpoint registry of each accumulator and reactor of
     /// this graph. The running graph keeps it, so a restart or an unload adds
     /// or removes the same `(tenant, name)` keys that the load claimed.
-    owner: super::registry::EndpointOwner,
+    owner: crate::reactor::endpoints::EndpointOwner,
     /// The subscribers of this reactor: one or many graphs.
     subscribers: ReactorSubscribers,
     /// The endpoint registry keys of this reactor. They always include the
@@ -596,7 +596,7 @@ pub struct ComputationGraphScheduler {
     /// With `None`, each code path below behaves as it did before this
     /// feature. CLOACINA-A-0012 requires those deployments to stay the same,
     /// byte for byte. The sure way is that they run none of this code.
-    ownership: Option<Arc<dyn super::reactor_ownership::ReactorOwnership>>,
+    ownership: Option<Arc<dyn crate::reactor::ownership::ReactorOwnership>>,
     /// The reactors that this replica loaded but does NOT own. Another replica
     /// won the claim, so nothing runs here for them.
     ///
@@ -636,16 +636,16 @@ pub struct ComputationGraphScheduler {
     dal: std::sync::OnceLock<crate::dal::unified::DAL>,
     /// A store that replaces the database for the state of reactors and
     /// accumulators (CLOACINA-T-1318). [`Self::with_state_store`] sets it.
-    state_store: Option<super::state_store::StateHandle>,
+    state_store: Option<crate::reactor::state_store::StateHandle>,
     /// The size limits of each reactor and its accumulators
     /// (CLOACINA-T-1327). They are the defaults, unless [`Self::with_limits`]
     /// set them (CLOACINA-T-1380). The same limits apply in a graph runner,
     /// in a server that runs reactors itself, and in embedded use.
-    limits: super::limits::ReactorLimits,
+    limits: crate::reactor::limits::ReactorLimits,
     /// The checkpoint sizes of the reactors whose state is in a database
     /// (CLOACINA-T-1380). The scheduler makes it at the first use, with
     /// `limits`.
-    limit_book: std::sync::OnceLock<Arc<super::state_store::LimitBook>>,
+    limit_book: std::sync::OnceLock<Arc<crate::reactor::state_store::LimitBook>>,
     /// The tenant under which a reactor with no tenant writes its
     /// `reactor_firings` rows (CLOACINA-T-1224). It comes with the DAL of the
     /// runner. So the firings of an embedded reactor reach the subscriptions
@@ -681,7 +681,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::new(),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::DEFAULT,
+            limits: crate::reactor::limits::ReactorLimits::DEFAULT,
             limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
@@ -702,7 +702,7 @@ impl ComputationGraphScheduler {
             dal: std::sync::OnceLock::from(dal),
             firing_tenant: std::sync::OnceLock::new(),
             state_store: None,
-            limits: super::limits::ReactorLimits::DEFAULT,
+            limits: crate::reactor::limits::ReactorLimits::DEFAULT,
             limit_book: std::sync::OnceLock::new(),
             tenant_dals: None,
             ownership: None,
@@ -750,13 +750,13 @@ impl ComputationGraphScheduler {
     pub async fn state_store_for(
         &self,
         tenant: Option<&str>,
-    ) -> Option<super::state_store::StateHandle> {
+    ) -> Option<crate::reactor::state_store::StateHandle> {
         match &self.state_store {
             // A graph runner's store: its worker checks each checkpoint
             // against the limits before it hands it over.
             Some(store) => Some(store.clone()),
             None => {
-                let store: super::state_store::StateHandle =
+                let store: crate::reactor::state_store::StateHandle =
                     self.state_dal_for(tenant).await?.into();
                 Some(self.with_checkpoint_limits(store, tenant))
             }
@@ -767,23 +767,23 @@ impl ComputationGraphScheduler {
     /// (CLOACINA-T-1380). With both sizes off, `store` as it is.
     fn with_checkpoint_limits(
         &self,
-        store: super::state_store::StateHandle,
+        store: crate::reactor::state_store::StateHandle,
         tenant: Option<&str>,
-    ) -> super::state_store::StateHandle {
+    ) -> crate::reactor::state_store::StateHandle {
         if self.limits.checkpoint_warn_bytes == 0 && self.limits.checkpoint_max_bytes == 0 {
             return store;
         }
         let book = self
             .limit_book
-            .get_or_init(|| super::state_store::LimitBook::new(self.limits))
+            .get_or_init(|| crate::reactor::state_store::LimitBook::new(self.limits))
             .clone();
-        super::state_store::StateHandle::new(Arc::new(super::state_store::LimitedStateStore::new(
-            store, book, tenant,
-        )))
+        crate::reactor::state_store::StateHandle::new(Arc::new(
+            crate::reactor::state_store::LimitedStateStore::new(store, book, tenant),
+        ))
     }
 
     /// The size limits of the reactors of this scheduler.
-    pub fn limits(&self) -> super::limits::ReactorLimits {
+    pub fn limits(&self) -> crate::reactor::limits::ReactorLimits {
         self.limits
     }
 
@@ -796,7 +796,7 @@ impl ComputationGraphScheduler {
         &self,
         tenant: Option<&str>,
         reactor: &str,
-    ) -> Option<super::limits::CheckpointOverMax> {
+    ) -> Option<crate::reactor::limits::CheckpointOverMax> {
         self.limit_book.get()?.over_max(tenant, reactor)
     }
 
@@ -806,7 +806,7 @@ impl ComputationGraphScheduler {
     /// firings of a reactor with no tenant.
     pub fn with_state_store(
         mut self,
-        store: super::state_store::StateHandle,
+        store: crate::reactor::state_store::StateHandle,
         firing_tenant: Option<&str>,
     ) -> Self {
         self.state_store = Some(store);
@@ -827,8 +827,8 @@ impl ComputationGraphScheduler {
     /// A field of 0 turns that limit off. Set it before the first reactor
     /// loads.
     ///
-    /// [`ReactorLimits::DEFAULT`]: super::limits::ReactorLimits::DEFAULT
-    pub fn with_limits(mut self, limits: super::limits::ReactorLimits) -> Self {
+    /// [`ReactorLimits::DEFAULT`]: crate::reactor::limits::ReactorLimits::DEFAULT
+    pub fn with_limits(mut self, limits: crate::reactor::limits::ReactorLimits) -> Self {
         self.limits = limits;
         self
     }
@@ -901,13 +901,13 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
         // CLOACINA-T-0830: optional packaged reactor-constructor reference. When
         // `Some(..)`, the named WASM constructor's `evaluate` becomes the
-        // reactor's firing decider (via `Reactor::with_evaluator`), replacing
+        // reactor's firing decider (via `ReactorRuntime::with_evaluator`), replacing
         // the `criteria`. Resolved once here and reused across restarts.
         constructor: Option<cloacina_computation_graph::ReactorConstructorRef>,
     ) -> Result<(), String> {
@@ -933,7 +933,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -963,7 +963,7 @@ impl ComputationGraphScheduler {
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -1035,7 +1035,7 @@ impl ComputationGraphScheduler {
         // correctly-functioning multi-replica deployment look like a failed
         // deployment on every replica but one.
         if let Some(ownership) = self.ownership.as_ref() {
-            let id = super::reactor_ownership::ReactorId::from(&reactor_key);
+            let id = crate::reactor::ownership::ReactorId::from(&reactor_key);
             match ownership.claim(&id).await {
                 Ok(true) => {
                     tracing::info!(reactor = %reactor_key, "reactor ownership claimed");
@@ -1124,11 +1124,13 @@ impl ComputationGraphScheduler {
     /// only takes one off. Then the replica still owns the reactor, but
     /// believes that it released it.
     #[allow(clippy::too_many_arguments)]
+    // Cognitive complexity 37 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn spawn_reactor_claimed(
         &self,
         reactor_name: String,
         accumulators: Vec<AccumulatorDeclaration>,
-        criteria: ReactionCriteria,
+        criteria: ReactionMode,
         strategy: InputStrategy,
         tenant_id: Option<String>,
         register_aliases: Vec<String>,
@@ -1166,7 +1168,7 @@ impl ComputationGraphScheduler {
         // `(tenant, name)` and stamped with this owner, so a same-named
         // endpoint in another tenant is a separate entry and a same-named
         // endpoint owned by another reactor in the SAME tenant is rejected.
-        let owner = super::registry::EndpointOwner::new(
+        let owner = crate::reactor::endpoints::EndpointOwner::new(
             tenant_id.clone(),
             // Package provenance is not threaded into `load_reactor` today; the
             // reactor name is the discriminator. See CLOACINA-T-0921 deferrals.
@@ -1191,13 +1193,13 @@ impl ComputationGraphScheduler {
         let mut accumulator_handles: Vec<(String, JoinHandle<()>)> = Vec::new();
         let mut acc_health_rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
         for acc_decl in &accumulators {
             let (health_tx, health_rx) = health_channel();
             acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
 
-            let freshness = super::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::new();
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -1243,7 +1245,7 @@ impl ComputationGraphScheduler {
                 .register_accumulator_meta(
                     &owner,
                     acc_decl.name.clone(),
-                    super::registry::AccumulatorDescriptor {
+                    crate::reactor::endpoints::AccumulatorDescriptor {
                         reactor: reactor_name.clone(),
                         tenant_id: tenant_id.clone(),
                     },
@@ -1264,7 +1266,7 @@ impl ComputationGraphScheduler {
         let subscribers: ReactorSubscribers = Arc::new(RwLock::new(HashMap::new()));
         let dispatcher = make_subscriber_dispatcher(reactor_name.clone(), subscribers.clone());
 
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             dispatcher,
             criteria,
             strategy.clone(),
@@ -1608,63 +1610,6 @@ impl ComputationGraphScheduler {
             .await
     }
 
-    /// Loads a computation graph that holds a reactor declaration by value
-    /// (the split form, from `#[computation_graph(trigger = reactor(T))]`).
-    ///
-    /// It starts a new reactor instance for this graph, with the criteria and
-    /// the accumulators of `reactor`. It binds `graph_fn` as the fire
-    /// callback.
-    ///
-    /// **Only tests use this API.** The `RegistryReconciler` does NOT call it.
-    /// It calls `load_reactor`, then `bind_graph_to_reactor`, so each step
-    /// names the reactor. This helper is for the integration tests of the
-    /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
-    ///
-    /// The input strategy is [`InputStrategy::Latest`].
-    pub async fn load_graph_split(
-        &self,
-        graph_name: String,
-        graph_fn: CompiledGraphFn,
-        reactor: &cloacina_computation_graph::ReactorRegistration,
-        accumulators: Vec<AccumulatorDeclaration>,
-        tenant_id: Option<String>,
-    ) -> Result<(), String> {
-        // Validate: every accumulator named in the reactor declaration must
-        // have an `AccumulatorDeclaration` supplied.
-        let supplied: std::collections::HashSet<&str> =
-            accumulators.iter().map(|a| a.name.as_str()).collect();
-        for name in &reactor.accumulator_names {
-            if !supplied.contains(name.as_str()) {
-                return Err(format!(
-                    "reactor '{}' declares accumulator '{}' but no AccumulatorDeclaration was \
-                     supplied for it",
-                    reactor.name, name
-                ));
-            }
-        }
-
-        let decl = ComputationGraphDeclaration {
-            name: graph_name,
-            accumulators,
-            reactor: ReactorDeclaration {
-                criteria: reactor.reaction_mode,
-                strategy: InputStrategy::Latest,
-                graph_fn,
-                // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
-                // not author WASM reactor constructors — native firing only.
-                constructor: None,
-            },
-            tenant_id,
-            // Split-form callers carry an explicit reactor identity. Multiple
-            // graphs naming the same reactor here share one reactor instance
-            // (CLOACINA-T-0544 fan-out).
-            reactor_name: Some(reactor.name.clone()),
-            topology: None,
-        };
-
-        self.load_graph(decl).await
-    }
-
     /// Unbinds a graph from its reactor, with no effect on the reactor.
     ///
     /// The graph is no longer a subscriber. The reactor and its accumulators
@@ -1800,7 +1745,7 @@ impl ComputationGraphScheduler {
                     .unwrap_or_else(|e| e.into_inner())
                     .push_back(tx);
                 permit.send((
-                    SourceName::new(super::reactor::PERSIST_BARRIER_SOURCE),
+                    SourceName::new(crate::reactor::runtime::PERSIST_BARRIER_SOURCE),
                     Vec::new(),
                 ));
                 waits.push((key.to_string(), rx));
@@ -1822,7 +1767,7 @@ impl ComputationGraphScheduler {
     /// behaviour stays as it was.
     pub fn set_ownership(
         &mut self,
-        ownership: Arc<dyn super::reactor_ownership::ReactorOwnership>,
+        ownership: Arc<dyn crate::reactor::ownership::ReactorOwnership>,
     ) {
         self.ownership = Some(ownership);
     }
@@ -1882,9 +1827,9 @@ impl ComputationGraphScheduler {
     /// a loss, not as health.
     pub async fn ownership_watchdog_tick(
         &self,
-        watchdog: &mut super::reactor_ownership::OwnershipWatchdog,
-    ) -> Vec<super::reactor_ownership::ReactorId> {
-        use super::reactor_ownership::WatchdogAction;
+        watchdog: &mut crate::reactor::ownership::OwnershipWatchdog,
+    ) -> Vec<crate::reactor::ownership::ReactorId> {
+        use crate::reactor::ownership::WatchdogAction;
 
         let Some(ownership) = self.ownership.as_ref() else {
             return Vec::new();
@@ -1926,6 +1871,8 @@ impl ComputationGraphScheduler {
 
     /// Tries to claim each reactor that this replica recorded as foreign. For
     /// each claim that it wins, it COMPLETES the stored load.
+    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn try_takeover_foreign_reactors(&self) {
         let Some(ownership) = self.ownership.as_ref() else {
             return;
@@ -1934,7 +1881,7 @@ impl ComputationGraphScheduler {
             self.foreign_pending.read().await.keys().cloned().collect();
 
         for key in candidates {
-            let id = super::reactor_ownership::ReactorId::from(&key);
+            let id = crate::reactor::ownership::ReactorId::from(&key);
             match ownership.claim(&id).await {
                 Ok(true) => {}
                 // Still owned elsewhere — the ordinary case; try next tick.
@@ -2081,8 +2028,8 @@ impl ComputationGraphScheduler {
     /// twice with no sign.
     pub async fn halt_unowned_reactors(
         &self,
-        lost: &[super::reactor_ownership::ReactorId],
-    ) -> Vec<super::reactor_ownership::ReactorId> {
+        lost: &[crate::reactor::ownership::ReactorId],
+    ) -> Vec<crate::reactor::ownership::ReactorId> {
         let mut stopped = Vec::new();
         for id in lost {
             let key: crate::TenantKey = id.into();
@@ -2149,7 +2096,8 @@ impl ComputationGraphScheduler {
     /// declaration. `None` when no reactor of the name runs. The reconciler uses
     /// it to check a subscriber of another package against the contract of
     /// the upstream reactor, before it calls [`load_graph`](Self::load_graph).
-    pub async fn reactor_accumulator_names(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn reactor_accumulator_names(
         &self,
         reactor_name: &str,
         scope: TenantScope<'_>,
@@ -2194,8 +2142,8 @@ impl ComputationGraphScheduler {
                     topology: topologies.get(graph_key).cloned(),
                     reactor: running.declaration.reactor_name.clone(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -2232,8 +2180,8 @@ impl ComputationGraphScheduler {
                         .map(|(n, _)| n.clone())
                         .collect(),
                     reaction_mode: match running.declaration.reactor.criteria {
-                        ReactionCriteria::WhenAny => "when_any".to_string(),
-                        ReactionCriteria::WhenAll => "when_all".to_string(),
+                        ReactionMode::WhenAny => "when_any".to_string(),
+                        ReactionMode::WhenAll => "when_all".to_string(),
                     },
                     input_strategy: match running.declaration.reactor.strategy {
                         InputStrategy::Latest => "latest".to_string(),
@@ -2267,7 +2215,10 @@ impl ComputationGraphScheduler {
     /// the readers (`list_graphs`, `/v1/health/graphs`, package loads) still
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
-    pub async fn check_and_restart_failed(&self) -> usize {
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
+    pub(crate) async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
         let now = std::time::Instant::now();
 
@@ -2467,6 +2418,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the reactor. Or it can put a live task in its place (for
     /// example, an unload and a new load). Gives whether a restart occurred.
+    // Cognitive complexity 55 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn restart_reactor_after_backoff(
         &self,
         reactor_key: &TenantKey,
@@ -2515,12 +2468,12 @@ impl ComputationGraphScheduler {
         let mut new_acc_handles = Vec::new();
         let mut restart_acc_health_rxs: Vec<(
             String,
-            watch::Receiver<super::accumulator::AccumulatorHealth>,
+            watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
         for acc_decl in &running.declaration.accumulators {
             let (health_tx, health_rx) = health_channel();
             restart_acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
-            let freshness = super::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::new();
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -2560,7 +2513,7 @@ impl ComputationGraphScheduler {
                 .register_accumulator_meta(
                     &owner,
                     acc_decl.name.clone(),
-                    super::registry::AccumulatorDescriptor {
+                    crate::reactor::endpoints::AccumulatorDescriptor {
                         reactor: reactor_name.to_string(),
                         tenant_id: running.declaration.tenant_id.clone(),
                     },
@@ -2575,7 +2528,7 @@ impl ComputationGraphScheduler {
         // bound mid-life don't get dropped when the reactor restarts.
         let restart_dispatcher =
             make_subscriber_dispatcher(reactor_name.to_string(), running.subscribers.clone());
-        let mut reactor = Reactor::new(
+        let mut reactor = ReactorRuntime::new(
             restart_dispatcher,
             running.declaration.reactor.criteria,
             running.declaration.reactor.strategy.clone(),
@@ -2678,6 +2631,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the graph, or a restart of the full graph can replace the
     /// slot. Gives whether a restart occurred.
+    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn restart_accumulator_after_backoff(
         &self,
         reactor_key: &TenantKey,
@@ -2735,7 +2690,7 @@ impl ComputationGraphScheduler {
         // and reading the live fields keeps the respawn wired to whatever
         // channels the graph has now.
         let (health_tx, health_rx) = health_channel();
-        let freshness = super::accumulator::FreshnessHandle::new();
+        let freshness = crate::accumulator::FreshnessHandle::new();
         let spawn_config = AccumulatorSpawnConfig {
             dal: state_dal,
             health_tx: Some(health_tx),
@@ -2896,7 +2851,9 @@ impl ComputationGraphScheduler {
                     .registry
                     .get_accumulator_health(
                         acc_name,
-                        super::registry::EndpointScope::of(running.owner.tenant_id.as_deref()),
+                        crate::reactor::endpoints::EndpointScope::of(
+                            running.owner.tenant_id.as_deref(),
+                        ),
                     )
                     .await
                     .map(|h| h.as_state_label())
@@ -2968,1087 +2925,65 @@ impl ComputationGraphScheduler {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::computation_graph::accumulator::{
-        Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender,
-        CheckpointHandle, accumulator_runtime,
-    };
-    use crate::computation_graph::types::{GraphResult, InputCache};
-    use serde::{Deserialize, Serialize};
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    struct TestEvent {
-        value: f64,
-    }
-
-    /// A simple passthrough accumulator for tests.
-    struct TestAccumulatorFactory;
-
-    impl AccumulatorFactory for TestAccumulatorFactory {
-        fn spawn(
-            &self,
-            name: String,
-            boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
-            shutdown_rx: watch::Receiver<bool>,
-            config: AccumulatorSpawnConfig,
-        ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
-            let (socket_tx, socket_rx) = mpsc::channel(64);
-
-            struct Passthrough;
-
-            #[async_trait::async_trait]
-            impl Accumulator for Passthrough {
-                type Output = TestEvent;
-                fn process(&mut self, event: Vec<u8>) -> Option<TestEvent> {
-                    serde_json::from_slice(&event).ok()
-                }
-            }
-
-            let checkpoint = config
-                .dal
-                .map(|dal| CheckpointHandle::new(dal, config.graph_name.clone(), name.clone()));
-
-            let sender = BoundarySender::with_freshness(
-                boundary_tx,
-                SourceName::new(&name),
-                config.freshness.clone(),
-            );
-            let ctx = AccumulatorContext {
-                output: sender,
-                name: name.clone(),
-                shutdown: shutdown_rx,
-                checkpoint,
-                health: config.health_tx,
-            };
-
-            let handle = tokio::spawn(accumulator_runtime(
-                Passthrough,
-                ctx,
-                socket_rx,
-                AccumulatorRuntimeConfig::default(),
-            ));
-
-            (socket_tx, handle)
-        }
-    }
-
-    /// CLOACINA-T-1227: one scheduler runs one supervision loop, however many
-    /// runners start it. `shutdown_all` stops it.
-    #[tokio::test]
-    async fn ensure_supervision_starts_one_loop() {
-        let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
-        let interval = std::time::Duration::from_secs(60);
-        assert!(scheduler.ensure_supervision(interval));
-        assert!(!scheduler.ensure_supervision(interval));
-        scheduler.shutdown_all().await;
-        assert!(scheduler.supervision.lock().unwrap().is_none());
-        assert!(scheduler.ensure_supervision(interval));
-        scheduler.shutdown_all().await;
-    }
-
-    #[tokio::test]
-    async fn test_load_graph_push_event_fires() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        let fire_count = Arc::new(AtomicU32::new(0));
-        let fire_count_inner = fire_count.clone();
-
-        let graph_fn: CompiledGraphFn = Arc::new(move |_cache: InputCache| {
-            let fc = fire_count_inner.clone();
-            Box::pin(async move {
-                fc.fetch_add(1, Ordering::SeqCst);
-                GraphResult::completed(vec![])
-            })
-        });
-
-        let decl = ComputationGraphDeclaration {
-            name: "test_graph".to_string(),
-            accumulators: vec![AccumulatorDeclaration {
-                name: "alpha".to_string(),
-                factory: Arc::new(TestAccumulatorFactory),
-            }],
-            reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
-                strategy: InputStrategy::Latest,
-                graph_fn,
-                constructor: None,
-            },
-            tenant_id: None,
-            reactor_name: None,
-            topology: None,
-        };
-
-        scheduler.load_graph(decl).await.unwrap();
-
-        // Push event via registry (simulating WebSocket push)
-        let event = TestEvent { value: 42.0 };
-        let bytes = serde_json::to_vec(&event).unwrap();
-        registry
-            .send_to_accumulator(
-                "alpha",
-                crate::computation_graph::registry::EndpointScope::untenanted(),
-                bytes,
-            )
-            .await
-            .unwrap();
-
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        assert_eq!(fire_count.load(Ordering::SeqCst), 1, "graph should fire");
-
-        // List graphs
-        let graphs = scheduler.list_graphs().await;
-        assert_eq!(graphs.len(), 1);
-        assert_eq!(graphs[0].name, "test_graph");
-        assert!(!graphs[0].paused);
-
-        scheduler.shutdown_all().await;
-    }
-
-    #[tokio::test]
-    async fn test_unload_graph_deregisters() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        let graph_fn: CompiledGraphFn =
-            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
-
-        let decl = ComputationGraphDeclaration {
-            name: "test_graph".to_string(),
-            accumulators: vec![AccumulatorDeclaration {
-                name: "alpha".to_string(),
-                factory: Arc::new(TestAccumulatorFactory),
-            }],
-            reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
-                strategy: InputStrategy::Latest,
-                graph_fn,
-                constructor: None,
-            },
-            tenant_id: None,
-            reactor_name: None,
-            topology: None,
-        };
-
-        scheduler.load_graph(decl).await.unwrap();
-
-        // Verify registered
-        assert_eq!(
-            registry
-                .accumulator_count(
-                    "alpha",
-                    crate::computation_graph::registry::EndpointScope::untenanted()
-                )
-                .await,
-            1
-        );
-        assert!(
-            registry
-                .list_reactors()
-                .await
-                .contains(&"test_graph".to_string())
-        );
-
-        // Unload
-        scheduler
-            .unload_graph("test_graph", TenantScope::untenanted())
-            .await
-            .unwrap();
-
-        // Verify deregistered
-        assert_eq!(
-            registry
-                .accumulator_count(
-                    "alpha",
-                    crate::computation_graph::registry::EndpointScope::untenanted()
-                )
-                .await,
-            0
-        );
-        assert!(registry.list_reactors().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_duplicate_load_rejected() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        let graph_fn: CompiledGraphFn =
-            Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }));
-
-        let decl = ComputationGraphDeclaration {
-            name: "dup".to_string(),
-            accumulators: vec![],
-            reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
-                strategy: InputStrategy::Latest,
-                graph_fn,
-                constructor: None,
-            },
-            tenant_id: None,
-            reactor_name: None,
-            topology: None,
-        };
-
-        scheduler.load_graph(decl.clone()).await.unwrap();
-        let err = scheduler.load_graph(decl).await.unwrap_err();
-        assert!(err.contains("already loaded"));
-
-        scheduler.shutdown_all().await;
-    }
-
-    // -----------------------------------------------------------------------
-    // CLOACINA-T-0924: tenant keying of reactors / graph_to_reactor / topologies
-    // -----------------------------------------------------------------------
-
-    fn nop_graph_fn() -> CompiledGraphFn {
-        Arc::new(|_cache: InputCache| Box::pin(async { GraphResult::completed(vec![]) }))
-    }
-
-    fn tenant_decl(
-        graph: &str,
-        reactor: &str,
-        tenant: Option<&str>,
-    ) -> ComputationGraphDeclaration {
-        ComputationGraphDeclaration {
-            name: graph.to_string(),
-            accumulators: vec![AccumulatorDeclaration {
-                name: format!("{}_acc", graph),
-                factory: Arc::new(TestAccumulatorFactory),
-            }],
-            reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
-                strategy: InputStrategy::Latest,
-                graph_fn: nop_graph_fn(),
-                constructor: None,
-            },
-            tenant_id: tenant.map(|t| t.to_string()),
-            reactor_name: Some(reactor.to_string()),
-            topology: Some(format!("{{\"graph\":\"{}\"}}", graph)),
-        }
-    }
-
-    /// The inject edge redirects by ACCUMULATOR name, but the address is for
-    /// each REACTOR. Only the declaration links them, and the scheduler has it
-    /// only at load. So a lost claim must record the map from accumulator to
-    /// reactor. Else a replica that is not the owner cannot find where to
-    /// redirect, and each inject falls back to the outbox.
-    #[tokio::test]
-    async fn losing_a_claim_records_the_accumulator_to_reactor_mapping() {
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler.set_ownership(Arc::new(FakeOwnership {
-            refuse_claim: std::sync::atomic::AtomicBool::new(true),
-            ..Default::default()
-        }));
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("load succeeds even when the claim is lost");
-
-        let key = scheduler
-            .foreign_reactor_for_accumulator(TenantScope::tenant("acme"), "pipeline_acc")
-            .await
-            .expect("the graph's accumulator must map to its foreign reactor");
-        assert_eq!(key.name, "rx");
-        assert_eq!(key.tenant_id.as_deref(), Some("acme"));
-
-        // Unknown accumulators and other tenants stay unmapped — a typo must
-        // NOT produce a redirect.
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::tenant("acme"), "nope")
-                .await
-                .is_none()
-        );
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::tenant("globex"), "events")
-                .await
-                .is_none()
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// THE TAKEOVER PATH. A live cluster did not have it. After a kill of the
-    /// owner, no other replica claimed. A replica that lost a claim never
-    /// tried again.
+#[cfg(feature = "test-support")]
+impl ComputationGraphScheduler {
+    /// Loads a computation graph that holds a reactor declaration by value
+    /// (the split form, from `#[computation_graph(trigger = reactor(T))]`).
     ///
-    /// A load that loses its claim keeps all its parts.
-    /// When the lock of the owner releases, the watchdog tick claims and
-    /// COMPLETES the stored load. The reactor runs, the skipped graph binds
-    /// run again, and the foreign marks go.
-    #[tokio::test]
-    async fn watchdog_tick_takes_over_a_foreign_reactor_when_the_owner_releases() {
-        use super::super::reactor_ownership::OwnershipWatchdog;
-
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        let fake = Arc::new(FakeOwnership {
-            refuse_claim: std::sync::atomic::AtomicBool::new(true),
-            ..Default::default()
-        });
-        scheduler.set_ownership(fake.clone());
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("claim-lost load still succeeds");
-        assert!(scheduler.reactors.read().await.is_empty(), "not started");
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::tenant("acme"), "pipeline_acc")
-                .await
-                .is_some()
-        );
-
-        // Owner still alive: the tick must NOT take over.
-        let mut wd = OwnershipWatchdog::new(3);
-        scheduler.ownership_watchdog_tick(&mut wd).await;
-        assert!(
-            scheduler.reactors.read().await.is_empty(),
-            "takeover must not happen while the owner holds the lock"
-        );
-
-        // Owner dies: its lock releases (the fake starts admitting claims).
-        fake.refuse_claim
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        scheduler.ownership_watchdog_tick(&mut wd).await;
-
-        assert_eq!(
-            scheduler.reactors.read().await.len(),
-            1,
-            "the survivor must claim and START the reactor"
-        );
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::tenant("acme"), "pipeline_acc")
-                .await
-                .is_none(),
-            "taken-over accumulators must stop redirecting away from this replica"
-        );
-        // The skipped graph bind was replayed: the graph resolves to the
-        // reactor it declared.
-        let graphs = scheduler.list_graphs().await;
-        assert!(
-            graphs.iter().any(|g| g.name == "pipeline"),
-            "the pending graph bind must be replayed on takeover: {graphs:?}"
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// A replica that does not win the claim must NOT start the reactor. The
-    /// design needs one writer for each reactor. But the load itself must
-    /// still succeed, because the package is here.
-    #[tokio::test]
-    async fn load_does_not_start_a_reactor_owned_by_another_replica() {
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler.set_ownership(Arc::new(FakeOwnership {
-            refuse_claim: std::sync::atomic::AtomicBool::new(true),
-            ..Default::default()
-        }));
-
-        let loaded = scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await;
-
-        assert!(
-            loaded.is_ok(),
-            "losing the claim is normal operation, not a load failure: {loaded:?}"
-        );
-        assert!(
-            scheduler.reactors.read().await.is_empty(),
-            "a reactor owned elsewhere must not run here"
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// A won claim behaves as before.
-    #[tokio::test]
-    async fn load_starts_the_reactor_when_the_claim_is_won() {
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler.set_ownership(Arc::new(FakeOwnership::default()));
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("claim won → reactor should start");
-        assert_eq!(scheduler.reactors.read().await.len(), 1);
-        scheduler.shutdown_all().await;
-    }
-
-    /// A [`ReactorOwnership`] that a test controls, to run the paths of a lost
-    /// claim in a known way. A test cannot cause the real failures (a dropped
-    /// connection, a taken lock, a check that cannot run) on a live database
-    /// when it wants. That is why they need a fake.
-    #[derive(Default)]
-    struct FakeOwnership {
-        owned: std::sync::Mutex<Vec<super::super::reactor_ownership::ReactorId>>,
-        next_check: std::sync::Mutex<Option<super::super::reactor_ownership::OwnershipCheck>>,
-        refuse_claim: std::sync::atomic::AtomicBool,
-    }
-
-    #[async_trait::async_trait]
-    impl super::super::reactor_ownership::ReactorOwnership for FakeOwnership {
-        async fn claim(
-            &self,
-            id: &super::super::reactor_ownership::ReactorId,
-        ) -> Result<bool, String> {
-            if self.refuse_claim.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(false);
+    /// It starts a new reactor instance for this graph, with the criteria and
+    /// the accumulators of `reactor`. It binds `graph_fn` as the fire
+    /// callback.
+    ///
+    /// **Only tests use this API.** The `RegistryReconciler` does NOT call it.
+    /// It calls `load_reactor`, then `bind_graph_to_reactor`, so each step
+    /// names the reactor. This helper is for the integration tests of the
+    /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
+    ///
+    /// The input strategy is [`InputStrategy::Latest`].
+    pub async fn load_graph_split(
+        &self,
+        graph_name: String,
+        graph_fn: CompiledGraphFn,
+        reactor: &cloacina_computation_graph::ReactorRegistration,
+        accumulators: Vec<AccumulatorDeclaration>,
+        tenant_id: Option<String>,
+    ) -> Result<(), String> {
+        // Validate: every accumulator named in the reactor declaration must
+        // have an `AccumulatorDeclaration` supplied.
+        let supplied: std::collections::HashSet<&str> =
+            accumulators.iter().map(|a| a.name.as_str()).collect();
+        for name in &reactor.accumulator_names {
+            if !supplied.contains(name.as_str()) {
+                return Err(format!(
+                    "reactor '{}' declares accumulator '{}' but no AccumulatorDeclaration was \
+                     supplied for it",
+                    reactor.name, name
+                ));
             }
-            self.owned.lock().unwrap().push(id.clone());
-            Ok(true)
-        }
-        async fn release(
-            &self,
-            id: &super::super::reactor_ownership::ReactorId,
-        ) -> Result<(), String> {
-            self.owned.lock().unwrap().retain(|o| o != id);
-            Ok(())
-        }
-        async fn verify(&self) -> super::super::reactor_ownership::OwnershipCheck {
-            self.next_check
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or(super::super::reactor_ownership::OwnershipCheck::AllHeld)
-        }
-        async fn believed_owned(&self) -> Vec<super::super::reactor_ownership::ReactorId> {
-            self.owned.lock().unwrap().clone()
-        }
-    }
-
-    /// With no owner of reactors (embedded use, SQLite), the watchdog must do
-    /// nothing. CLOACINA-A-0012 requires those deployments to stay the same. A
-    /// tick that stopped anything here breaks each current user.
-    #[tokio::test]
-    async fn watchdog_tick_is_inert_without_ownership_coordination() {
-        use super::super::reactor_ownership::OwnershipWatchdog;
-
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("graph should load");
-
-        assert!(!scheduler.has_ownership_coordination());
-        let mut wd = OwnershipWatchdog::new(3);
-        let halted = scheduler.ownership_watchdog_tick(&mut wd).await;
-
-        assert!(halted.is_empty(), "no ownership installed → nothing halted");
-        assert_eq!(
-            scheduler.reactors.read().await.len(),
-            1,
-            "the reactor must still be running"
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// A good check must not stop anything.
-    #[tokio::test]
-    async fn watchdog_tick_leaves_confirmed_reactors_running() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
-
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        let fake = Arc::new(FakeOwnership::default());
-        fake.owned
-            .lock()
-            .unwrap()
-            .push(ReactorId::new(Some("acme"), "rx"));
-        *fake.next_check.lock().unwrap() = Some(OwnershipCheck::AllHeld);
-        scheduler.set_ownership(fake);
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("graph should load");
-
-        let mut wd = OwnershipWatchdog::new(3);
-        assert!(scheduler.ownership_watchdog_tick(&mut wd).await.is_empty());
-        assert_eq!(scheduler.reactors.read().await.len(), 1);
-        scheduler.shutdown_all().await;
-    }
-
-    /// The full loss path: the check reports a lost lock, the watchdog says
-    /// stop, and the reactor stops.
-    #[tokio::test]
-    async fn watchdog_tick_halts_a_reactor_whose_lock_was_lost() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
-
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        let lost = ReactorId::new(Some("acme"), "rx");
-        let fake = Arc::new(FakeOwnership::default());
-        *fake.next_check.lock().unwrap() = Some(OwnershipCheck::Lost(vec![lost.clone()]));
-        scheduler.set_ownership(fake);
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("graph should load");
-        assert_eq!(scheduler.reactors.read().await.len(), 1);
-
-        let mut wd = OwnershipWatchdog::new(3);
-        let halted = scheduler.ownership_watchdog_tick(&mut wd).await;
-
-        assert_eq!(halted, vec![lost], "the lost reactor must be halted");
-        assert!(
-            scheduler.reactors.read().await.is_empty(),
-            "a reactor we no longer own must not keep running"
-        );
-        scheduler.shutdown_all().await;
-    }
-
-    /// Checks that fail for a long time must at last stop all. They must NOT
-    /// stop on the first short error. Both parts are necessary. An early stop
-    /// makes reactors stop and start. No stop leaves a replica that is cut off
-    /// to process each event twice, for ever.
-    #[tokio::test]
-    async fn watchdog_tick_halts_everything_after_sustained_indeterminacy() {
-        use super::super::reactor_ownership::{OwnershipCheck, OwnershipWatchdog, ReactorId};
-
-        let registry = EndpointRegistry::new();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        let fake = Arc::new(FakeOwnership::default());
-        fake.owned
-            .lock()
-            .unwrap()
-            .push(ReactorId::new(Some("acme"), "rx"));
-        *fake.next_check.lock().unwrap() =
-            Some(OwnershipCheck::Indeterminate("db unreachable".into()));
-        scheduler.set_ownership(fake);
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("graph should load");
-
-        let mut wd = OwnershipWatchdog::new(3);
-        assert!(
-            scheduler.ownership_watchdog_tick(&mut wd).await.is_empty(),
-            "first unverifiable tick must be tolerated"
-        );
-        assert!(
-            scheduler.ownership_watchdog_tick(&mut wd).await.is_empty(),
-            "second unverifiable tick must be tolerated"
-        );
-        assert_eq!(
-            scheduler.reactors.read().await.len(),
-            1,
-            "reactor still running while within tolerance"
-        );
-
-        let halted = scheduler.ownership_watchdog_tick(&mut wd).await;
-        assert_eq!(halted.len(), 1, "threshold crossed → presume loss and halt");
-        assert!(scheduler.reactors.read().await.is_empty());
-        scheduler.shutdown_all().await;
-    }
-
-    /// A lost claim must stop the reactor, EVEN WHEN a subscriber still
-    /// declares it as its upstream. `unload_reactor` refuses then, on purpose.
-    /// The stop path must not refuse, else two replicas run the same reactor.
-    #[tokio::test]
-    async fn halt_unowned_stops_a_reactor_that_unload_would_refuse() {
-        use super::super::reactor_ownership::ReactorId;
-
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("graph should load");
-        assert_eq!(scheduler.reactors.read().await.len(), 1);
-
-        // Precondition: the ordinary unload path refuses while a subscriber
-        // remains. If this ever stops being true the test below proves less
-        // than it claims, so assert it rather than assume it.
-        let refused = scheduler
-            .unload_reactor("rx", TenantScope::tenant("acme"))
-            .await;
-        assert!(
-            refused.is_err(),
-            "unload_reactor should refuse while a subscriber remains; got {refused:?}"
-        );
-        assert_eq!(scheduler.reactors.read().await.len(), 1, "still loaded");
-
-        let stopped = scheduler
-            .halt_unowned_reactors(&[ReactorId::new(Some("acme"), "rx")])
-            .await;
-
-        assert_eq!(stopped.len(), 1, "the lost reactor must be stopped");
-        assert!(
-            scheduler.reactors.read().await.is_empty(),
-            "halted reactor must be gone from the map"
-        );
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// A usual unload can remove a reactor between the liveness check and the
-    /// stop. That must do nothing: no panic, and no false "stopped".
-    #[tokio::test]
-    async fn halt_unowned_is_a_noop_for_a_reactor_that_is_not_loaded() {
-        use super::super::reactor_ownership::ReactorId;
-
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        let stopped = scheduler
-            .halt_unowned_reactors(&[ReactorId::new(Some("acme"), "never_loaded")])
-            .await;
-        assert!(stopped.is_empty(), "nothing was loaded, so nothing stopped");
-    }
-
-    /// The stop of the reactor of one tenant must not touch the reactor of the
-    /// same name of another tenant. The owner key and the scheduler key must
-    /// agree.
-    #[tokio::test]
-    async fn halt_unowned_is_tenant_scoped() {
-        use super::super::reactor_ownership::ReactorId;
-
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-        for tenant in ["acme", "globex"] {
-            scheduler
-                .load_graph(tenant_decl("pipeline", "rx", Some(tenant)))
-                .await
-                .unwrap_or_else(|e| panic!("tenant {tenant} should load: {e}"));
-        }
-        assert_eq!(scheduler.reactors.read().await.len(), 2);
-
-        let stopped = scheduler
-            .halt_unowned_reactors(&[ReactorId::new(Some("acme"), "rx")])
-            .await;
-        assert_eq!(stopped.len(), 1);
-
-        let remaining = scheduler.list_reactors().await;
-        assert_eq!(remaining.len(), 1, "globex's reactor must survive");
-        assert_eq!(remaining[0].tenant_id.as_deref(), Some("globex"));
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// Two tenants load a graph AND a reactor with the SAME names on ONE shared
-    /// scheduler. Both stay, and neither replaces the other.
-    #[tokio::test]
-    async fn two_tenants_same_graph_and_reactor_names_coexist() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        for tenant in ["acme", "globex"] {
-            scheduler
-                .load_graph(tenant_decl("pipeline", "rx", Some(tenant)))
-                .await
-                .unwrap_or_else(|e| panic!("tenant {tenant} should load its own graph: {e}"));
         }
 
-        assert_eq!(scheduler.reactors.read().await.len(), 2);
-        assert_eq!(scheduler.graph_to_reactor.read().await.len(), 2);
-        assert_eq!(scheduler.graph_topologies.read().await.len(), 2);
-
-        let graphs = scheduler.list_graphs().await;
-        assert_eq!(graphs.len(), 2);
-        let mut tenants: Vec<Option<String>> = graphs.iter().map(|g| g.tenant_id.clone()).collect();
-        tenants.sort();
-        assert_eq!(
-            tenants,
-            vec![Some("acme".to_string()), Some("globex".to_string())]
-        );
-        assert!(graphs.iter().all(|g| g.name == "pipeline"));
-
-        let reactors = scheduler.list_reactors().await;
-        assert_eq!(reactors.len(), 2);
-        assert!(reactors.iter().all(|r| r.name == "rx"));
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// The unload of the graph of one tenant leaves the graph and the reactor
-    /// of the other tenant running.
-    #[tokio::test]
-    async fn unload_graph_is_tenant_scoped() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        for tenant in ["acme", "globex"] {
-            scheduler
-                .load_graph(tenant_decl("pipeline", "rx", Some(tenant)))
-                .await
-                .unwrap();
-        }
-
-        scheduler
-            .unload_graph("pipeline", TenantScope::tenant("acme"))
-            .await
-            .expect("acme unloads its own graph");
-
-        // Only globex's entries remain — and they are globex's.
-        let reactors = scheduler.list_reactors().await;
-        assert_eq!(reactors.len(), 1);
-        assert_eq!(reactors[0].tenant_id.as_deref(), Some("globex"));
-        let graphs = scheduler.list_graphs().await;
-        assert_eq!(graphs.len(), 1);
-        assert_eq!(graphs[0].tenant_id.as_deref(), Some("globex"));
-        assert_eq!(scheduler.graph_topologies.read().await.len(), 1);
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// A tenant cannot see, unbind or stop the reactor of another tenant.
-    #[tokio::test]
-    async fn other_tenants_reactors_are_unreachable() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .unwrap();
-
-        let outsider = TenantScope::tenant("globex");
-        assert!(
-            scheduler
-                .reactor_accumulator_names("rx", outsider)
-                .await
-                .is_none()
-        );
-        assert!(scheduler.unload_reactor("rx", outsider).await.is_err());
-        assert!(
-            scheduler
-                .unbind_graph_from_reactor("pipeline", outsider)
-                .await
-                .is_err()
-        );
-        assert!(
-            scheduler
-                .bind_graph_to_reactor(
-                    "intruder".to_string(),
-                    "rx".to_string(),
-                    outsider,
-                    nop_graph_fn(),
-                )
-                .await
-                .is_err()
-        );
-
-        // The owner's entries are untouched.
-        assert!(
-            scheduler
-                .reactor_accumulator_names("rx", TenantScope::tenant("acme"))
-                .await
-                .is_some()
-        );
-        assert_eq!(scheduler.reactors.read().await.len(), 1);
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// EMBEDDED USE: with `tenant_id: None` everywhere, the keys are bare
-    /// names. The full life of a graph behaves as it did before the tenant
-    /// keys. A tenant view still finds the reactor with no tenant, as a
-    /// fallback.
-    #[tokio::test]
-    async fn untenanted_lifecycle_is_unchanged_and_globally_addressable() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", None))
-            .await
-            .unwrap();
-
-        let key = scheduler
-            .reactors
-            .read()
-            .await
-            .keys()
-            .next()
-            .unwrap()
-            .clone();
-        assert_eq!(key, TenantKey::new(None, "rx"));
-
-        // Untenanted callers address it by bare name, as always…
-        assert!(
-            scheduler
-                .reactor_accumulator_names("rx", TenantScope::untenanted())
-                .await
-                .is_some()
-        );
-        // …and a tenant-scoped caller reaches it through the untenanted
-        // fallback, which is how an embedded/inventory reactor stays usable
-        // once a deployment grows tenants.
-        assert!(
-            scheduler
-                .reactor_accumulator_names("rx", TenantScope::tenant("acme"))
-                .await
-                .is_some()
-        );
-
-        scheduler
-            .unload_graph("pipeline", TenantScope::untenanted())
-            .await
-            .unwrap();
-        assert!(scheduler.reactors.read().await.is_empty());
-        assert!(scheduler.graph_to_reactor.read().await.is_empty());
-        assert!(scheduler.graph_topologies.read().await.is_empty());
-    }
-
-    /// A tenant can subscribe to an upstream reactor with no tenant (embedded
-    /// use). `unload_graph` follows the bind back to that exact entry. It does
-    /// not look for a reactor of the same name in the tenant of the
-    /// subscriber.
-    #[tokio::test]
-    async fn tenant_graph_can_bind_untenanted_upstream() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        scheduler
-            .load_reactor(
-                "upstream".to_string(),
-                vec![AccumulatorDeclaration {
-                    name: "alpha".to_string(),
-                    factory: Arc::new(TestAccumulatorFactory),
-                }],
-                ReactionCriteria::WhenAny,
-                InputStrategy::Latest,
-                None,
-                vec![],
-                None,
-            )
-            .await
-            .unwrap();
-
-        scheduler
-            .bind_graph_to_reactor(
-                "subscriber".to_string(),
-                "upstream".to_string(),
-                TenantScope::tenant("acme"),
-                nop_graph_fn(),
-            )
-            .await
-            .expect("a tenant may subscribe to an untenanted upstream");
-
-        // The binding records the UNTENANTED reactor key…
-        let bound = scheduler
-            .graph_to_reactor
-            .read()
-            .await
-            .get(&TenantKey::new(Some("acme"), "subscriber"))
-            .cloned();
-        assert_eq!(bound, Some(TenantKey::new(None, "upstream")));
-
-        // …and unloading the subscriber (its last subscriber) tears down that
-        // exact reactor.
-        scheduler
-            .unload_graph("subscriber", TenantScope::tenant("acme"))
-            .await
-            .unwrap();
-        assert!(scheduler.reactors.read().await.is_empty());
-    }
-
-    /// The same graph name from two packages in the same tenant is still
-    /// "already loaded": a clear collision in one tenant.
-    #[tokio::test]
-    async fn same_tenant_duplicate_graph_is_rejected() {
-        let registry = EndpointRegistry::new();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx_a", Some("acme")))
-            .await
-            .unwrap();
-        let err = scheduler
-            .load_graph(tenant_decl("pipeline", "rx_b", Some("acme")))
-            .await
-            .expect_err("a second package in the same tenant must not silently replace");
-        assert!(err.contains("already loaded"), "{err}");
-
-        scheduler.shutdown_all().await;
-    }
-
-    // -----------------------------------------------------------------------
-    // CLOACINA-T-1053: on a server every graph has a tenant; `public` is one
-    // -----------------------------------------------------------------------
-
-    /// A scheduler whose registry requires tenants refuses a graph or a
-    /// reactor with no tenant. So the allow-all policy cannot exist on a
-    /// server.
-    #[tokio::test]
-    async fn t1053_server_scheduler_refuses_a_graph_with_no_tenant() {
-        let registry = EndpointRegistry::requiring_tenants();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-
-        let err = scheduler
-            .load_graph(tenant_decl("pipeline", "rx", None))
-            .await
-            .expect_err("an untenanted graph must be refused");
-        assert!(err.contains("has no tenant"), "{err}");
-
-        let err = scheduler
-            .load_reactor(
-                "rx".to_string(),
-                vec![],
-                ReactionCriteria::WhenAny,
-                InputStrategy::Latest,
-                None,
-                vec![],
-                None,
-            )
-            .await
-            .expect_err("an untenanted reactor must be refused");
-        assert!(err.contains("has no tenant"), "{err}");
-
-        let err = scheduler
-            .bind_graph_to_reactor(
-                "pipeline".to_string(),
-                "rx".to_string(),
-                TenantScope::untenanted(),
-                nop_graph_fn(),
-            )
-            .await
-            .expect_err("an untenanted bind must be refused");
-        assert!(err.contains("has no tenant"), "{err}");
-
-        assert!(scheduler.list_graphs().await.is_empty());
-        assert!(scheduler.list_reactors().await.is_empty());
-        assert!(registry.list_accumulator_keys().await.is_empty());
-        assert!(registry.list_reactor_keys().await.is_empty());
-    }
-
-    /// The test loads a graph of the `public` tenant as the reconciler of the
-    /// admin runner does: with `tenant_id = Some("public")`. Its status has
-    /// that tenant. The key of another tenant and a key with no tenant cannot
-    /// reach its endpoints.
-    #[tokio::test]
-    async fn t1053_public_graph_is_closed_to_other_tenants_and_to_no_tenant_keys() {
-        use crate::computation_graph::registry::{EndpointScope, KeyContext, ReactorOp};
-
-        let registry = EndpointRegistry::requiring_tenants();
-        let scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("public")))
-            .await
-            .expect("a public graph loads");
-
-        let graphs = scheduler.list_graphs().await;
-        assert_eq!(graphs.len(), 1);
-        assert_eq!(graphs[0].tenant_id.as_deref(), Some("public"));
-        let reactors = scheduler.list_reactors().await;
-        assert_eq!(reactors.len(), 1);
-        assert_eq!(reactors[0].tenant_id.as_deref(), Some("public"));
-
-        let id = uuid::Uuid::new_v4();
-        let key = |tenant, is_admin| KeyContext {
-            key_id: &id,
-            tenant_id: tenant,
-            is_admin,
+        let decl = ComputationGraphDeclaration {
+            name: graph_name,
+            accumulators,
+            reactor: ReactorDeclaration {
+                criteria: reactor.reaction_mode,
+                strategy: InputStrategy::Latest,
+                graph_fn,
+                // Split-form (`#[computation_graph(trigger = reactor(T))]`) does
+                // not author WASM reactor constructors — native firing only.
+                constructor: None,
+            },
+            tenant_id,
+            // Split-form callers carry an explicit reactor identity. Multiple
+            // graphs naming the same reactor here share one reactor instance
+            // (CLOACINA-T-0544 fan-out).
+            reactor_name: Some(reactor.name.clone()),
+            topology: None,
         };
-        for outsider in [key(Some("acme"), false), key(None, false)] {
-            assert!(
-                registry
-                    .check_accumulator_auth("pipeline_acc", &outsider)
-                    .await
-                    .is_err()
-            );
-            for op in [ReactorOp::ForceFire, ReactorOp::Pause, ReactorOp::Resume] {
-                assert!(
-                    registry
-                        .check_reactor_op_auth("rx", &outsider, &op)
-                        .await
-                        .is_err()
-                );
-                // The graph name is an alias of its reactor: closed too.
-                assert!(
-                    registry
-                        .check_reactor_op_auth("pipeline", &outsider, &op)
-                        .await
-                        .is_err()
-                );
-            }
-            assert!(
-                registry
-                    .list_accumulators_with_health_for_key(&outsider)
-                    .await
-                    .is_empty()
-            );
-            assert!(
-                registry
-                    .send_to_accumulator(
-                        "pipeline_acc",
-                        EndpointScope::from_key_context(&outsider),
-                        b"{}".to_vec()
-                    )
-                    .await
-                    .is_err()
-            );
-        }
 
-        let public = key(Some("public"), false);
-        assert!(
-            registry
-                .check_accumulator_auth("pipeline_acc", &public)
-                .await
-                .is_ok()
-        );
-        assert!(
-            registry
-                .check_reactor_op_auth("rx", &public, &ReactorOp::ForceFire)
-                .await
-                .is_ok()
-        );
-        let admin = key(None, true);
-        assert!(
-            registry
-                .check_accumulator_auth("pipeline_acc", &admin)
-                .await
-                .is_ok()
-        );
-
-        scheduler.shutdown_all().await;
-    }
-
-    /// The search across tenants for a foreign accumulator is for an admin.
-    /// A caller with no tenant that is not an admin finds nothing.
-    #[tokio::test]
-    async fn t1053_foreign_lookup_across_tenants_needs_admin() {
-        let registry = EndpointRegistry::requiring_tenants();
-        let mut scheduler = ComputationGraphScheduler::new(registry.clone());
-        scheduler.set_ownership(Arc::new(FakeOwnership {
-            refuse_claim: std::sync::atomic::AtomicBool::new(true),
-            ..Default::default()
-        }));
-        scheduler
-            .load_graph(tenant_decl("pipeline", "rx", Some("acme")))
-            .await
-            .expect("load succeeds even when the claim is lost");
-
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::untenanted(), "pipeline_acc")
-                .await
-                .is_none(),
-            "no tenant and not admin must not resolve another tenant's accumulator"
-        );
-        let hit = scheduler
-            .foreign_reactor_for_accumulator(TenantScope::admin(), "pipeline_acc")
-            .await
-            .expect("an admin resolves the unique match");
-        assert_eq!(hit.tenant_id.as_deref(), Some("acme"));
-        assert!(
-            scheduler
-                .foreign_reactor_for_accumulator(TenantScope::tenant("acme"), "pipeline_acc")
-                .await
-                .is_some()
-        );
+        self.load_graph(decl).await
     }
 }
+
+#[cfg(test)]
+mod tests;

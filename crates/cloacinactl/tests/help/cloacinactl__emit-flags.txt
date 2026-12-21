@@ -1,0 +1,61 @@
+$ --help
+Print the flag reference of this command as JSON and exit. `angreal docs flags` writes the reference pages of the docs from it
+
+Usage: cloacinactl emit-flags [OPTIONS]
+
+Options:
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Print the flag reference of this command as JSON and exit. `angreal docs flags` writes the reference pages of the docs from it
+
+Usage: cloacinactl emit-flags [OPTIONS]
+
+Options:
+  -v, --verbose            Enable verbose logging
+      --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>    Override the profile's server URL
+      --api-key <API_KEY>  Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --tenant <TENANT>    Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json               Shortcut for `-o json`
+  -o, --output <OUTPUT>    Output format (default table) [possible values: table, json, yaml, id]
+      --no-color           Disable ANSI colors
+  -h, --help               Print help (see more with '--help')

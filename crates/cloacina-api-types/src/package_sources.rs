@@ -78,6 +78,8 @@ impl PackageSourceKind {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetPackageSourceRequest {
+    /// The kind of the source. It sets which other fields the request must
+    /// give.
     pub kind: PackageSourceKind,
     /// The host name, with a port for `git_https` only
     /// (`git.example.com`, `git.example.com:8443`).
@@ -131,11 +133,15 @@ impl std::fmt::Debug for SetPackageSourceRequest {
 pub struct PackageSourceInfo {
     /// The name of the source. For a `cargo_registry`, the registry name.
     pub name: String,
+    /// The kind of the source.
     pub kind: PackageSourceKind,
+    /// The host name of a `git_https` or `git_ssh` source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The index URL of a `cargo_registry` or `python_index` source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The user name of a `git_https` or `python_index` source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// Whether the source has a token, a password or a private key.

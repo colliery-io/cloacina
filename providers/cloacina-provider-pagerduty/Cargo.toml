@@ -53,3 +53,8 @@ wit-bindgen = "0.62"
 opt-level = "s"
 lto = true
 strip = true
+
+# CLOACINA-T-1459: a function above cognitive complexity 25 (clippy.toml
+# of the repository root) gets a warning. CI runs clippy with -D warnings.
+[lints.clippy]
+cognitive_complexity = "warn"

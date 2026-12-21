@@ -37,7 +37,7 @@ use crate::shared::error::CliError;
 
 /// The source language of the package, from `[metadata].language`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PackageLanguage {
+pub(crate) enum PackageLanguage {
     Rust,
     Python,
 }
@@ -47,7 +47,7 @@ pub enum PackageLanguage {
 /// user. Examples are an unknown key such as `package_type`, a
 /// `[[metadata.triggers]]` table, or no `language`. It returns the full
 /// manifest: the `[package]` header and `[metadata]`.
-pub fn read_manifest(
+pub(crate) fn read_manifest(
     dir: &Path,
 ) -> Result<fidius_core::package::PackageManifest<CloacinaMetadata>, CliError> {
     if !dir.join("package.toml").exists() {
@@ -63,12 +63,12 @@ pub fn read_manifest(
 }
 
 /// Read only the `[metadata]` table. See [`read_manifest`].
-pub fn read_metadata(dir: &Path) -> Result<CloacinaMetadata, CliError> {
+pub(crate) fn read_metadata(dir: &Path) -> Result<CloacinaMetadata, CliError> {
     Ok(read_manifest(dir)?.metadata)
 }
 
 /// Resolve the package language from `[metadata].language`.
-pub fn language(meta: &CloacinaMetadata) -> Result<PackageLanguage, CliError> {
+pub(crate) fn language(meta: &CloacinaMetadata) -> Result<PackageLanguage, CliError> {
     match meta.language.as_str() {
         "rust" => Ok(PackageLanguage::Rust),
         "python" => Ok(PackageLanguage::Python),
@@ -79,7 +79,7 @@ pub fn language(meta: &CloacinaMetadata) -> Result<PackageLanguage, CliError> {
 }
 
 /// Read `package.toml` and return its language in one step.
-pub fn read_language(dir: &Path) -> Result<PackageLanguage, CliError> {
+pub(crate) fn read_language(dir: &Path) -> Result<PackageLanguage, CliError> {
     language(&read_metadata(dir)?)
 }
 
@@ -88,7 +88,7 @@ pub fn read_language(dir: &Path) -> Result<PackageLanguage, CliError> {
 /// path `entry_module` must resolve to a module under it. So the common
 /// "top-level module" mistake fails at pack time. Else it fails at upload,
 /// with `Missing workflow source directory`.
-pub fn validate_python_layout(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
+pub(crate) fn validate_python_layout(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
     let entry = meta.entry_module.as_deref().ok_or_else(|| {
         CliError::UserError(
             "python package requires `entry_module` in [metadata] (dotted path relative to workflow/)"
@@ -137,7 +137,7 @@ pub fn validate_python_layout(dir: &Path, meta: &CloacinaMetadata) -> Result<(),
 ///   Python of the official agent image.
 /// - Each platform of `[metadata.vendored]` has its `vendor/<platform>/`
 ///   folder. A record that says "no compiled code" must be true.
-pub fn validate_python_env(
+pub(crate) fn validate_python_env(
     dir: &Path,
     package: &str,
     meta: &CloacinaMetadata,
@@ -242,7 +242,7 @@ fn check_unpacked_size(dir: &Path, max_bytes: u64, max_entries: u64) -> Result<(
 /// `src/lib.rs`. The compiler builds `src/` into a cdylib after the upload.
 /// When `build.rs` (which calls `cloacina_build::configure()`) is not there,
 /// the function gives a warning, not an error.
-pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     if !dir.join("Cargo.toml").exists() {
         return Err(CliError::UserError(format!(
             "rust package is missing Cargo.toml ({} not found)",
@@ -266,7 +266,7 @@ pub fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
 /// from `[package].version` of `package.toml` only. The check skips a
 /// `Cargo.toml` with no version of its own (none, or
 /// `version.workspace = true`).
-pub fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
     let Some(cargo_version) = fs::read_to_string(dir.join("Cargo.toml"))
         .ok()
         .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
@@ -297,7 +297,7 @@ pub fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
 /// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
 ///   trigger binds through `on`, not through the poll-trigger list of the
 ///   workflow.
-pub fn lint_footguns(
+pub(crate) fn lint_footguns(
     dir: &Path,
     lang: PackageLanguage,
     meta: &CloacinaMetadata,

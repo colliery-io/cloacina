@@ -33,3 +33,6 @@ thiserror = { version = "2" }
 # Snapshots of the macro expansions (CLOACINA-T-1433).
 insta = "1"
 prettyplease = "0.3"
+
+[lints]
+workspace = true

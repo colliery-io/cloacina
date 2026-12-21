@@ -20,6 +20,7 @@
 //! These are API-level types. The DAL models in `dal::unified::models` do the
 //! database storage on both backends.
 
+#[cfg(any(test, feature = "test-support"))]
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,7 @@ impl std::fmt::Display for StorageType {
 
 /// Domain model for workflow package metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct WorkflowPackage {
     pub id: UniversalUuid,
     pub registry_id: UniversalUuid,
@@ -79,16 +81,4 @@ pub struct WorkflowPackage {
     pub build_error: Option<String>,
     pub build_claimed_at: Option<UniversalTimestamp>,
     pub compiled_at: Option<UniversalTimestamp>,
-}
-
-/// Model for creating new workflow package metadata entries (domain type).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewWorkflowPackage {
-    pub registry_id: UniversalUuid,
-    pub package_name: String,
-    pub version: String,
-    pub description: Option<String>,
-    pub author: Option<String>,
-    pub metadata: String,
-    pub storage_type: StorageType,
 }

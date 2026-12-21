@@ -24,7 +24,7 @@
 ///
 /// All fields own their data; they hold no raw pointers.
 #[derive(Debug, Clone)]
-pub struct OwnedTaskMetadata {
+pub(crate) struct OwnedTaskMetadata {
     /// Local task ID (for example "collect_data").
     pub local_id: String,
     /// JSON string of the task dependencies.
@@ -53,7 +53,7 @@ pub struct OwnedTaskMetadata {
 ///
 /// All fields own their data; they hold no raw pointers.
 #[derive(Debug, Clone)]
-pub struct OwnedTaskMetadataCollection {
+pub(crate) struct OwnedTaskMetadataCollection {
     /// Name of the workflow (for example "data_processing").
     pub workflow_name: String,
     /// Name of the package (for example "simple_demo").

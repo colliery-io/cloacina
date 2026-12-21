@@ -23,15 +23,25 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentInfo {
+    /// The id of the agent. The agent gives it at registration.
     pub agent_id: String,
+    /// The target triple of the agent, for example `x86_64-unknown-linux-gnu`.
+    /// The fleet sends an agent only the packages that have a build for its
+    /// platform.
     pub target_triple: String,
+    /// The largest number of tasks that the agent runs at one time.
     pub max_concurrency: u32,
+    /// The number of tasks that the agent runs now.
     pub in_flight: u32,
+    /// The free capacity of the agent at its last heartbeat: `max_concurrency -
+    /// in_flight`.
     pub available_capacity: u32,
     /// Seconds since the last heartbeat of this agent. An operator reads it
     /// to see if the agent is alive. The server computes it from the
     /// wall-clock time of the heartbeat in the roster.
     pub seconds_since_heartbeat: u64,
+    /// The capability tags that the agent gives at registration
+    /// (`--capabilities`).
     pub capabilities: Vec<String>,
     /// The tenant that the agent registered for, if any.
     pub tenant_id: Option<String>,
@@ -425,6 +435,7 @@ impl From<AgentPoolSettingsInfo> for AgentPoolSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AgentPoolInfo {
+    /// The tenant of the pool.
     pub tenant_id: String,
     /// Pool name. Every tenant has `default`.
     pub pool: String,
@@ -455,6 +466,7 @@ pub struct AgentPoolInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FleetScaleInfo {
+    /// The tenant.
     pub tenant_id: String,
     /// The tenant's requested agent count (self-service provisioning target).
     pub desired_count: u32,
@@ -474,6 +486,7 @@ pub struct FleetScaleInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SetAgentLimitRequest {
+    /// The largest number of agents that the tenant may have.
     pub max_agents: u32,
 }
 
@@ -481,6 +494,7 @@ pub struct SetAgentLimitRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantAgentLimitInfo {
+    /// The tenant.
     pub tenant_id: String,
     /// Platform-wide default (`CLOACINA_DEFAULT_MAX_AGENTS`).
     pub default_max_agents: u32,

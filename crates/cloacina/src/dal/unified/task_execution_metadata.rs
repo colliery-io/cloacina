@@ -73,7 +73,8 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Retrieves task execution metadata for a specific workflow and task.
-    pub async fn get_by_workflow_and_task(
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn get_by_workflow_and_task(
         &self,
         workflow_id: UniversalUuid,
         task_namespace: &TaskNamespace,

@@ -19,6 +19,7 @@
 //! tests have no compiler, so an upload stays `pending`. The tests set the
 //! other states with SQL.
 
+use super::support::sql;
 use super::*;
 use diesel::RunQueryDsl;
 
@@ -116,20 +117,6 @@ async fn delete_rows(state: &AppState, token: &str, actor: &str) -> Vec<serde_js
 struct Count {
     #[diesel(sql_type = diesel::sql_types::BigInt)]
     n: i64,
-}
-
-/// Runs one SQL statement. The text holds only values that this file made:
-/// UUIDs and package names of the form `t1122-pkg-<hex>`.
-async fn sql(state: &AppState, statement: String) {
-    let conn = state
-        .database
-        .get_postgres_connection()
-        .await
-        .expect("connection");
-    conn.interact(move |conn| diesel::sql_query(statement).execute(conn))
-        .await
-        .expect("interact")
-        .expect("statement");
 }
 
 async fn count(state: &AppState, query: String) -> i64 {

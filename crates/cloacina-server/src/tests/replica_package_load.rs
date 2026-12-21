@@ -20,6 +20,7 @@
 //! scheduler. These tests need Postgres, like the other router tests of this
 //! crate.
 
+use super::support::tenant_database;
 use super::*;
 
 use cloacina::dal::DAL;
@@ -52,12 +53,6 @@ async fn replica_state() -> AppState {
         .with_graph_scheduler(state.graph_scheduler.clone()),
     );
     state
-}
-
-/// A database of the schema of the tenant that no server state owns.
-fn tenant_database(tenant: &str) -> cloacina::Database {
-    cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 2, Some(tenant))
-        .expect("tenant database")
 }
 
 /// The metadata document of the workflow of the fixture, with one task, as a
@@ -345,4 +340,25 @@ async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it(
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["fired"], 1, "{body}");
     assert_eq!(body["executions"][0]["workflow_name"], WORKFLOW, "{body}");
+}
+
+/// A replica reads the stored metadata document of a package through the
+/// `WorkflowRegistry` trait. This crate builds `cloacina` without the
+/// `test-support` feature. Thus the call must reach the inherent method of
+/// `WorkflowRegistryImpl`, not the trait method again, which overflowed the
+/// stack (CLOACINA-T-1574).
+#[tokio::test]
+#[serial]
+async fn the_registry_trait_reads_a_stored_package_description() {
+    let state = test_state().await;
+    let registry = DAL::new(state.database.clone()).workflow_registry(
+        cloacina::dal::UnifiedRegistryStorage::new(state.database.clone()),
+    );
+    let stored = cloacina::registry::WorkflowRegistry::get_package_description(
+        &registry,
+        uuid::Uuid::new_v4(),
+    )
+    .await
+    .expect("read the description");
+    assert!(stored.is_none(), "no row has this ID");
 }

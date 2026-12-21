@@ -529,6 +529,8 @@ impl AlertSender {
         stats
     }
 
+    // Cognitive complexity 43 (limit 25): CLOACINA-T-1563 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     async fn process_row(
         &self,
         dal: &DAL,

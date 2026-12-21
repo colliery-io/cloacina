@@ -43,19 +43,19 @@ use crate::shared::error::CliError;
 const CLOACINA_CRATE_VERSION: &str = "0.14";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ScaffoldLang {
+pub(crate) enum ScaffoldLang {
     Python,
     Rust,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ScaffoldKind {
+pub(crate) enum ScaffoldKind {
     Workflow,
     Graph,
     Cron,
 }
 
-pub fn run(
+pub(crate) fn run(
     name: &str,
     lang: ScaffoldLang,
     kind: ScaffoldKind,

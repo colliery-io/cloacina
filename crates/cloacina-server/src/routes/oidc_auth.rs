@@ -121,6 +121,8 @@ pub struct CallbackQuery {
         (status = 501, description = "The server has no OIDC login. Codes: `oidc_disabled`.", body = cloacina_api_types::ErrorBody),
     ),
 )]
+// Cognitive complexity 46 (limit 25): CLOACINA-T-1559 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn oidc_callback(
     State(state): State<AppState>,
     Query(q): Query<CallbackQuery>,

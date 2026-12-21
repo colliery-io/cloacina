@@ -25,12 +25,13 @@
 //!
 //! They need Postgres, like the other tests of this crate.
 
+use super::support::{all_migrations, dal, make_state_tenant};
 use super::*;
 
 use cloacina::dal::unified::{DeclarationStatus, TenantDeclarationRow};
-use cloacina::database::{DatabaseAdmin, POSTGRES_MIGRATIONS, TenantConfig};
+use cloacina::database::{DatabaseAdmin, POSTGRES_MIGRATIONS};
 use diesel::connection::SimpleConnection;
-use diesel::migration::{Migration, MigrationSource};
+use diesel::migration::Migration;
 use diesel::pg::{Pg, PgConnection};
 use diesel::prelude::*;
 use diesel_migrations::MigrationHarness;
@@ -42,27 +43,6 @@ const MIGRATION_116: &str = "116";
 const LAST_OF_0131: &str = "115";
 
 const TABLES: [&str; 2] = ["tenant_declarations", "tenants_file_state"];
-
-fn dal(state: &AppState) -> cloacina::dal::DAL {
-    cloacina::dal::DAL::new(state.database.clone())
-}
-
-async fn make_tenant(cleanup: &Cleanup, state: &AppState, label: &str) -> String {
-    let name = cleanup.tenant(&format!(
-        "t1513_{}_{}",
-        label,
-        uuid::Uuid::new_v4().simple()
-    ));
-    DatabaseAdmin::new(state.database.clone())
-        .create_tenant(TenantConfig {
-            schema_name: name.clone(),
-            username: name.clone(),
-            password: "testpass123".to_string(),
-        })
-        .await
-        .expect("create tenant");
-    name
-}
 
 /// The declarations of `tenant`, by pool (the tenant row first).
 async fn rows_of(state: &AppState, tenant: &str) -> Vec<TenantDeclarationRow> {
@@ -186,8 +166,8 @@ async fn the_file_state_round_trip() {
 async fn tenant_removal_deletes_its_declarations() {
     let state = test_state().await;
     let cleanup = Cleanup::new();
-    let a = make_tenant(&cleanup, &state, "rma").await;
-    let b = make_tenant(&cleanup, &state, "rmb").await;
+    let a = make_state_tenant(&cleanup, &state, "t1513", "rma").await;
+    let b = make_state_tenant(&cleanup, &state, "t1513", "rmb").await;
     let decl = dal(&state);
     let decl = decl.tenant_declarations();
     for tenant in [&a, &b] {
@@ -231,14 +211,6 @@ struct Count {
 
 fn connect() -> PgConnection {
     PgConnection::establish(TEST_DB_URL).expect("connect")
-}
-
-/// Every migration of this server version, oldest first.
-fn all_migrations() -> Vec<Box<dyn Migration<Pg>>> {
-    let mut migrations =
-        MigrationSource::<Pg>::migrations(&POSTGRES_MIGRATIONS).expect("migrations");
-    migrations.sort_by(|a, b| a.name().version().cmp(&b.name().version()));
-    migrations
 }
 
 fn has_table(schema: &str, table: &str) -> bool {

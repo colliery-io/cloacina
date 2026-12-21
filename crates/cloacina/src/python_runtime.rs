@@ -173,7 +173,8 @@ pub fn mark_python_runtime_wedged(reason: impl Into<String>) {
 }
 
 /// Whether the embedded Python interpreter of this process has wedged.
-pub fn is_python_runtime_wedged() -> bool {
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn is_python_runtime_wedged() -> bool {
     PYTHON_RUNTIME_WEDGED.load(Ordering::SeqCst)
 }
 

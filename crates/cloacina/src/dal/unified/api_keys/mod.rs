@@ -67,14 +67,14 @@ pub enum RevokeOutcome {
 }
 
 /// The role of the key of an agent.
-pub const AGENT_ROLE: &str = "agent";
+pub(crate) const AGENT_ROLE: &str = "agent";
 
 /// Refuse a key of role `agent` with no tenant (CLOACINA-T-1118). An agent
 /// registers in the tenant of its key. An agent with no tenant serves no
 /// tenant's work. The only code that writes an `api_keys` row calls it,
 /// through [`ApiKeyDAL::create_key`] and [`ApiKeyDAL::mint_key`]. So no route
 /// can make such a key.
-pub fn check_key_scope(tenant_id: Option<&str>, role: &str) -> Result<(), ValidationError> {
+pub(crate) fn check_key_scope(tenant_id: Option<&str>, role: &str) -> Result<(), ValidationError> {
     if role == AGENT_ROLE && tenant_id.is_none() {
         return Err(ValidationError::ExecutionFailed {
             message: "a key of role `agent` needs a tenant".to_string(),
@@ -240,12 +240,6 @@ impl<'a> ApiKeyDAL<'a> {
         crud::validate_hash(self.dal, key_hash).await
     }
 
-    /// Check if any non-revoked API keys exist.
-    #[cfg(feature = "postgres")]
-    pub async fn has_any_keys(&self) -> Result<bool, ValidationError> {
-        crud::has_any_keys(self.dal).await
-    }
-
     /// List all API keys (no hashes).
     #[cfg(feature = "postgres")]
     pub async fn list_keys(&self) -> Result<Vec<ApiKeyInfo>, ValidationError> {
@@ -295,6 +289,15 @@ impl<'a> ApiKeyDAL<'a> {
     #[cfg(feature = "postgres")]
     pub async fn revoke_keys_for_tenant(&self, tenant_id: &str) -> Result<usize, ValidationError> {
         crud::revoke_keys_for_tenant(self.dal, tenant_id).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<'a> ApiKeyDAL<'a> {
+    /// Check if any non-revoked API keys exist.
+    #[cfg(feature = "postgres")]
+    pub async fn has_any_keys(&self) -> Result<bool, ValidationError> {
+        crud::has_any_keys(self.dal).await
     }
 }
 

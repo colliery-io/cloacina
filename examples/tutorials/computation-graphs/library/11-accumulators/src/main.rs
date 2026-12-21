@@ -27,20 +27,18 @@
 //! - `accumulator_runtime()` — spawning the 3-task merge channel model
 //! - `shutdown_signal()` for graceful shutdown
 //! - Channel plumbing: socket, boundary, manual, shutdown
-//! - `Reactor` with `WhenAny` + `Latest`
+//! - `ReactorRuntime` with `WhenAny` + `Latest`
 //! - Pushing serialized events and watching the graph fire
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
     shutdown_signal,
 };
-use cloacina::computation_graph::reactor::{
-    CompiledGraphFn, InputStrategy, ReactionCriteria, Reactor,
-};
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName, serialize};
+use cloacina::reactor::{CompiledGraphFn, InputStrategy, ReactionMode, ReactorRuntime};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -126,7 +124,7 @@ pub mod pricing_graph {
 struct PricingAccumulator;
 
 #[async_trait::async_trait]
-impl cloacina::computation_graph::Accumulator for PricingAccumulator {
+impl cloacina::accumulator::Accumulator for PricingAccumulator {
     type Output = PricingSignal;
 
     fn process(&mut self, event: Vec<u8>) -> Option<PricingSignal> {
@@ -206,9 +204,9 @@ async fn main() {
         })
     });
 
-    let reactor = Reactor::new(
+    let reactor = ReactorRuntime::new(
         graph_fn,
-        ReactionCriteria::WhenAny,
+        ReactionMode::WhenAny,
         InputStrategy::Latest,
         boundary_rx,
         manual_rx,

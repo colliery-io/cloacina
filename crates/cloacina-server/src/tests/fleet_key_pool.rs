@@ -23,8 +23,8 @@ use super::*;
 use crate::agent_registry::AgentRegistry;
 use crate::routes::agent::AGENT_KEY_POOL_TARGET;
 use cloacina::dal::unified::FleetAgentRegistration;
-use cloacina::fleet::EphemeralKeyEntry;
 use cloacina::security::ownership::Principal;
+use cloacina_fleet_protocol::EphemeralKeyEntry;
 use std::collections::HashSet;
 use std::sync::Arc;
 

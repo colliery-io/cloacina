@@ -91,7 +91,7 @@ use crate::dispatcher::{ExecutionResult, TaskReadyEvent};
 use crate::error::ExecutorError;
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
 use crate::retry::RetryCondition;
 use crate::retry::RetryHint;
 use crate::retry::RetryPolicy;
@@ -260,6 +260,8 @@ impl TaskResultHandler {
     /// - The handler reads `retry_policy` only on the error branch.
     /// - `duration` is the wall-clock time of the task closure. The handler uses
     ///   it for logs and puts it into the returned `ExecutionResult`.
+    // Cognitive complexity 58 (limit 25): CLOACINA-T-1553 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     pub async fn handle_outcome(
         &self,
         event: &TaskReadyEvent,
@@ -626,15 +628,8 @@ impl TaskResultHandler {
     }
 
     /// Decides whether an error looks transient enough to retry under
-    /// `RetryCondition::TransientOnly`. It is public for the unit tests of the
-    /// classification (they came here from ThreadTaskExecutor in CLOACINA-T-0630).
-    /// The tests call it directly.
-    pub fn is_transient_error(&self, error: &ExecutorError) -> bool {
-        Self::error_is_transient(error)
-    }
-
-    /// [`Self::is_transient_error`] with no handler: the classification reads
-    /// only the error.
+    /// `RetryCondition::TransientOnly`. The classification reads only the
+    /// error.
     pub fn error_is_transient(error: &ExecutorError) -> bool {
         match error {
             ExecutorError::TaskTimeout => true,
@@ -798,42 +793,33 @@ mod retry_hint_tests {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
 mod is_transient_tests {
     //! These tests moved from `thread_task_executor.rs` in CLOACINA-T-0630 (the classification
-    //! function now lives on `TaskResultHandler`). The original assertions
-    //! stay the same, word for word.
+    //! function now lives on `TaskResultHandler`). The assertions are the
+    //! original ones. They call `error_is_transient` directly.
 
     use super::*;
-    use crate::database::Database;
-
-    fn handler() -> TaskResultHandler {
-        let db = Database::new("sqlite://:memory:", "", 1);
-        let dal = DAL::new(db);
-        TaskResultHandler::new(
-            dal,
-            Arc::new(AtomicU64::new(0)),
-            Arc::new(AtomicU64::new(0)),
-            None,
-        )
-    }
 
     #[test]
     fn test_is_transient_timeout() {
-        assert!(handler().is_transient_error(&ExecutorError::TaskTimeout));
+        assert!(TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskTimeout
+        ));
     }
 
     #[test]
     fn test_is_transient_task_not_found() {
-        assert!(!handler().is_transient_error(&ExecutorError::TaskNotFound("missing".to_string())));
+        assert!(!TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskNotFound("missing".to_string())
+        ));
     }
 
     #[test]
     fn test_is_transient_connection_pool() {
-        assert!(
-            handler()
-                .is_transient_error(&ExecutorError::ConnectionPool("pool exhausted".to_string()))
-        );
+        assert!(TaskResultHandler::error_is_transient(
+            &ExecutorError::ConnectionPool("pool exhausted".to_string())
+        ));
     }
 
     #[test]
@@ -843,7 +829,9 @@ mod is_transient_tests {
             task_id: "test".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        assert!(handler().is_transient_error(&ExecutorError::TaskExecution(task_err)));
+        assert!(TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskExecution(task_err)
+        ));
     }
 
     #[test]
@@ -853,7 +841,9 @@ mod is_transient_tests {
             task_id: "test".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        assert!(!handler().is_transient_error(&ExecutorError::TaskExecution(task_err)));
+        assert!(!TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskExecution(task_err)
+        ));
     }
 
     #[test]
@@ -863,7 +853,9 @@ mod is_transient_tests {
             task_id: "test".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        assert!(handler().is_transient_error(&ExecutorError::TaskExecution(task_err)));
+        assert!(TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskExecution(task_err)
+        ));
     }
 
     #[test]
@@ -873,7 +865,9 @@ mod is_transient_tests {
             task_id: "test".to_string(),
             timestamp: chrono::Utc::now(),
         };
-        assert!(handler().is_transient_error(&ExecutorError::TaskExecution(task_err)));
+        assert!(TaskResultHandler::error_is_transient(
+            &ExecutorError::TaskExecution(task_err)
+        ));
     }
 
     /// CLOACINA-T-1024: the retry conditions do not read the details of a failure

@@ -49,7 +49,7 @@ use crate::shared::error::CliError;
 
 /// The CPU architectures of the official agent image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Arch {
+pub(crate) enum Arch {
     /// 64-bit x86 (`x86_64-linux`).
     #[value(name = "x86_64")]
     X86_64,
@@ -63,34 +63,34 @@ pub enum Arch {
 /// The dependency flags of `package build` and `package publish`. They apply
 /// to Python packages only.
 #[derive(Debug, Clone, Args)]
-pub struct VendorArgs {
+pub(crate) struct VendorArgs {
     /// Python packages: also install the dependencies into
     /// `vendor/<platform>/`, so the package ships them. Without it the build
     /// writes `requirements.lock` only, and the compiler vendors the
     /// dependencies when the package is published.
     #[arg(long, conflicts_with = "no_lock")]
-    pub vendor: bool,
+    pub(crate) vendor: bool,
     /// Python packages: the Python version the dependencies are locked (and
     /// with `--vendor`, vendored) for.
     #[arg(long, value_name = "MAJOR.MINOR", default_value = DEFAULT_PYTHON_VERSION)]
-    pub python_version: String,
+    pub(crate) python_version: String,
     /// Python packages, with `--vendor`: the CPU architecture of the Linux
     /// agents to vendor for.
     #[arg(long, value_enum, default_value_t = Arch::Both, conflicts_with = "platform")]
-    pub arch: Arch,
+    pub(crate) arch: Arch,
     /// Python packages, with `--vendor`: a platform to vendor for, as
     /// `<arch>-<os>` (for example aarch64-macos). Repeat it for more than
     /// one. It replaces the platforms that `--arch` gives.
     #[arg(long = "platform", value_name = "ARCH-OS", requires = "vendor")]
-    pub platform: Vec<String>,
+    pub(crate) platform: Vec<String>,
     /// Python packages: use the `requirements.lock` in the package as it is.
     /// Without it the build resolves the versions again.
     #[arg(long)]
-    pub locked: bool,
+    pub(crate) locked: bool,
     /// Python packages: read no `pyproject.toml`, write no lock file and do
     /// not touch `vendor/`. For a package whose `vendor/` is filled by hand.
     #[arg(long)]
-    pub no_lock: bool,
+    pub(crate) no_lock: bool,
 }
 
 impl Default for VendorArgs {
@@ -108,7 +108,7 @@ impl Default for VendorArgs {
 
 impl VendorArgs {
     /// The platforms to vendor for, sorted, with no duplicates.
-    pub fn platforms(&self) -> Result<Vec<String>, CliError> {
+    pub(crate) fn platforms(&self) -> Result<Vec<String>, CliError> {
         let mut out: Vec<String> = if self.platform.is_empty() {
             match self.arch {
                 Arch::X86_64 => vec!["x86_64-linux".to_string()],
@@ -132,7 +132,7 @@ impl VendorArgs {
     }
 
     /// The Python version, after a check that it is `major.minor`.
-    pub fn python(&self) -> Result<String, CliError> {
+    pub(crate) fn python(&self) -> Result<String, CliError> {
         let (major, minor) =
             python_env::major_minor(&self.python_version).map_err(CliError::UserError)?;
         Ok(format!("{major}.{minor}"))
@@ -141,7 +141,7 @@ impl VendorArgs {
 
 /// What a run of the dependency step of the build did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VendorOutcome {
+pub(crate) enum VendorOutcome {
     /// `--no-lock`: the step read and wrote nothing.
     Skipped,
     /// The package declares no dependencies.
@@ -155,7 +155,7 @@ pub enum VendorOutcome {
 
 /// The `uv` program: `$CLOACINA_UV` when it has a value, else `uv` on
 /// `PATH`.
-pub fn uv_program() -> PathBuf {
+pub(crate) fn uv_program() -> PathBuf {
     std::env::var_os("CLOACINA_UV")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -166,7 +166,7 @@ pub fn uv_program() -> PathBuf {
 ///
 /// `Ok(None)`: there is no `pyproject.toml`. `Ok(Some(vec![]))`: the file
 /// declares no dependencies.
-pub fn read_dependencies(dir: &Path) -> Result<Option<Vec<String>>, CliError> {
+pub(crate) fn read_dependencies(dir: &Path) -> Result<Option<Vec<String>>, CliError> {
     let path = dir.join("pyproject.toml");
     if !path.exists() {
         return Ok(None);
@@ -185,7 +185,7 @@ pub fn read_dependencies(dir: &Path) -> Result<Option<Vec<String>>, CliError> {
 /// Three cases are errors. The first is dependencies with no lock file. The
 /// second is a lock file that does not pin one of them. The third is a lock
 /// file with more than pins and hashes.
-pub fn check_dependencies_ship(dir: &Path, name: &str) -> Result<(), CliError> {
+pub(crate) fn check_dependencies_ship(dir: &Path, name: &str) -> Result<(), CliError> {
     python_vendor::vendor_plan(name, dir)
         .map(|_| ())
         .map_err(CliError::UserError)
@@ -193,12 +193,16 @@ pub fn check_dependencies_ship(dir: &Path, name: &str) -> Result<(), CliError> {
 
 /// Lock the dependencies of the Python package in `dir`, and with `--vendor`
 /// vendor them. See the module documentation.
-pub fn run(dir: &Path, args: &VendorArgs) -> Result<VendorOutcome, CliError> {
+pub(crate) fn run(dir: &Path, args: &VendorArgs) -> Result<VendorOutcome, CliError> {
     run_with_uv(dir, args, &uv_program())
 }
 
 /// [`run`] with the `uv` program given (the tests give a script).
-pub fn run_with_uv(dir: &Path, args: &VendorArgs, uv: &Path) -> Result<VendorOutcome, CliError> {
+pub(crate) fn run_with_uv(
+    dir: &Path,
+    args: &VendorArgs,
+    uv: &Path,
+) -> Result<VendorOutcome, CliError> {
     if args.no_lock {
         println!(
             "--no-lock: {} and vendor/ of {} are left as they are",
@@ -509,7 +513,7 @@ fn refuse_hand_filled_vendor(dir: &Path, previous: Option<&Vendored>) -> Result<
 
 /// Write the `[metadata.vendored]` table of `<dir>/package.toml`, or remove
 /// it with `None`. The rest of the file keeps its text and comments.
-pub fn write_vendored_record(dir: &Path, record: Option<&Vendored>) -> Result<(), CliError> {
+pub(crate) fn write_vendored_record(dir: &Path, record: Option<&Vendored>) -> Result<(), CliError> {
     let path = dir.join("package.toml");
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| CliError::UserError(format!("read {}: {e}", path.display())))?;

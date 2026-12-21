@@ -20,25 +20,27 @@
 use crate::GlobalOpts;
 use crate::shared::error::CliError;
 
-pub mod accumulator;
-pub mod audit;
-pub mod backfill;
-pub mod compiler;
-pub mod constructor;
-pub mod daemon;
-pub mod execution;
-pub mod graph;
-pub mod instance;
-pub mod key;
-pub mod package;
-pub mod reactor;
-pub mod secret;
-pub mod server;
-pub mod tenant;
-pub mod tenants_file;
-pub mod trigger;
-pub mod trusted_key;
-pub mod workflow;
+pub(crate) mod accumulator;
+pub(crate) mod admin;
+pub(crate) mod audit;
+pub(crate) mod backfill;
+pub(crate) mod compiler;
+pub(crate) mod config;
+pub(crate) mod constructor;
+pub(crate) mod daemon;
+pub(crate) mod execution;
+pub(crate) mod graph;
+pub(crate) mod instance;
+pub(crate) mod key;
+pub(crate) mod package;
+pub(crate) mod reactor;
+pub(crate) mod secret;
+pub(crate) mod server;
+pub(crate) mod tenant;
+pub(crate) mod tenants_file;
+pub(crate) mod trigger;
+pub(crate) mod trusted_key;
+pub(crate) mod workflow;
 
 /// The composite status: run the daemon, server and compiler status, and
 /// print all three. It is the one exception to the strict noun-verb rule.
@@ -47,7 +49,7 @@ pub mod workflow;
 /// The result is a network error (exit code 2) when the server or the
 /// compiler is not healthy. A daemon that does not run does not change the
 /// result.
-pub async fn top_level_status(globals: &GlobalOpts) -> Result<(), CliError> {
+pub(crate) async fn top_level_status(globals: &GlobalOpts) -> Result<(), CliError> {
     println!("=== daemon ===");
     if let Err(e) = daemon::status::run(globals).await {
         println!("daemon unreachable: {e:#}");

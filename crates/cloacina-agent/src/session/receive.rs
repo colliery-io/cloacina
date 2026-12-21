@@ -34,8 +34,9 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context as _, Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use cloacina::fleet::{
-    CANCEL_PACKET_KIND, CancelPacket, POLL_PACKET_KIND, RefusalReason, WORK_PACKET_KIND, WorkPacket,
+use cloacina::fleet::POLL_PACKET_KIND;
+use cloacina_fleet_protocol::{
+    CANCEL_PACKET_KIND, CancelPacket, RefusalReason, WORK_PACKET_KIND, WorkPacket,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
@@ -52,6 +53,8 @@ use crate::{drain, jobs, reactor, worker};
 /// Reads the delivery socket of `session` until it closes, and sends the
 /// acks and the reactor checkpoints that the jobs queue. An error of one
 /// frame goes to the log; the loop continues.
+// Cognitive complexity 39 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn receive_loop<S>(
     mut stream: tokio_tungstenite::WebSocketStream<S>,
     session: Session,
@@ -155,6 +158,8 @@ impl Frames<'_> {
 
     /// Handles a push: records its id, then gives it to the handler of its
     /// kind.
+    // Cognitive complexity 27 (limit 25): CLOACINA-T-1554 splits this function.
+    #[allow(clippy::cognitive_complexity)]
     fn push(&self, env: &serde_json::Value) -> Result<()> {
         let push_id = env
             .get("id")
@@ -315,7 +320,7 @@ impl Frames<'_> {
         guard: &mut PushGuard,
     ) {
         let tenant = env.get("tenant_id").and_then(|v| v.as_str());
-        match decode_payload::<cloacina::computation_graph::reactor::ReactorCommand>(env) {
+        match decode_payload::<cloacina::reactor::runtime::ReactorCommand>(env) {
             Ok(command) => {
                 if reactor::deliver_command(tenant, reactor_name, command) {
                     guard.hand_over();
@@ -469,7 +474,7 @@ mod tests {
     use super::*;
     use crate::jobs::work::process_work_packet;
     use crate::test_support::{pkt, session};
-    use cloacina::fleet::{AGENT_PROTOCOL_VERSION, host_target_triple};
+    use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, host_target_triple};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;

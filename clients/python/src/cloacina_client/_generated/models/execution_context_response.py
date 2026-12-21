@@ -22,13 +22,13 @@ class ExecutionContextResponse:
     context values of an execution (CLOACINA-T-1507).
 
         Attributes:
-            execution_id (str):
+            execution_id (str): The UUID of the execution.
             max_context_bytes (int): The largest context, in bytes, that the answer gives with its values.
             max_total_bytes (int): The largest sum of context sizes, in bytes, that one answer gives
                 with their values.
             tasks (list[TaskContextDetail]): The context that each task returned, in task name order. A task
                 that has not ended has no row.
-            tenant_id (str):
+            tenant_id (str): The tenant of the execution.
             context (None | StoredContext | Unset):
     """
 

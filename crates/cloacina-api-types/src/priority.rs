@@ -39,6 +39,10 @@ pub const DEFAULT_PRIORITY: u8 = 5;
 pub const DEFAULT_PRIORITY_AGING_INTERVAL: Duration = Duration::from_secs(120);
 
 /// Check a declared priority. The error is one plain sentence.
+///
+/// # Errors
+///
+/// Returns a message when `value` is outside 0 to 10.
 pub fn validate_priority(value: i64) -> Result<u8, String> {
     if (HIGHEST_PRIORITY as i64..=LOWEST_PRIORITY as i64).contains(&value) {
         Ok(value as u8)

@@ -181,14 +181,14 @@ impl BackgroundService for TaskSchedulerService {
 }
 
 /// Wraps the unified cron + trigger scheduler loop.
-pub(super) struct UnifiedSchedulerService {
+pub(super) struct TriggerSchedulerService {
     scheduler: Arc<Scheduler>,
     inner_shutdown_tx: watch::Sender<bool>,
     span: tracing::Span,
     handle: Option<JoinHandle<()>>,
 }
 
-impl UnifiedSchedulerService {
+impl TriggerSchedulerService {
     pub(super) fn new(
         scheduler: Arc<Scheduler>,
         inner_shutdown_tx: watch::Sender<bool>,
@@ -204,7 +204,7 @@ impl UnifiedSchedulerService {
 }
 
 #[async_trait]
-impl BackgroundService for UnifiedSchedulerService {
+impl BackgroundService for TriggerSchedulerService {
     fn name(&self) -> &'static str {
         "unified_scheduler"
     }

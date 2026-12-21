@@ -76,11 +76,13 @@ pub(crate) fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io:
 /// GETs the artifact from `/v1/agent/artifact/{digest}`, and caches it under
 /// `cache_dir/<digest>.<ext>` by the content-addressed digest. Returns the
 /// path. On a cache hit, the function makes no REST call.
+// Cognitive complexity 26 (limit 25): CLOACINA-T-1554 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn fetch_and_cache_artifact(
     http: &reqwest::Client,
     server: &str,
     api_key: &str,
-    artifact: &cloacina::fleet::ArtifactRef,
+    artifact: &cloacina_fleet_protocol::ArtifactRef,
     cache_dir: &std::path::Path,
 ) -> Result<std::path::PathBuf> {
     let ext = library_extension();

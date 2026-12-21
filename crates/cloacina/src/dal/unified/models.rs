@@ -20,14 +20,19 @@
 //! SQL types that work with both PostgreSQL and SQLite backends.
 
 use crate::database::schema::unified::audit_events;
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
+use crate::database::schema::unified::reactor_owner_addresses;
 use crate::database::schema::unified::{
-    accumulator_boundaries, accumulator_checkpoints, agent_pools, contexts, delivery_outbox,
-    execution_events, fleet_agents, fleet_result_inbox, key_trust_acls, login_throttle,
-    package_artifacts, package_providers, package_signatures, reactor_owner_addresses,
-    reactor_state, recovery_events, schedule_executions, schedules, secrets, signing_keys,
+    accumulator_boundaries, accumulator_checkpoints, contexts, delivery_outbox, execution_events,
+    key_trust_acls, package_artifacts, package_providers, package_signatures, reactor_state,
+    recovery_events, schedule_executions, schedules, secrets, signing_keys,
     state_accumulator_buffers, task_attempt_errors, task_attempt_outputs, task_execution_metadata,
     task_executions, tenant_data_keys, trusted_keys, workflow_execution_package_pins,
-    workflow_executions, workflow_packages, workflow_registry, ws_tickets,
+    workflow_executions, workflow_packages, workflow_registry,
+};
+#[cfg(feature = "server-internal")]
+use crate::database::schema::unified::{
+    agent_pools, fleet_agents, fleet_result_inbox, login_throttle, ws_tickets,
 };
 use crate::database::universal_types::{
     UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
@@ -359,7 +364,7 @@ pub struct NewUnifiedExecutionEvent {
 /// push delivery for the interservice communication substrate.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = delivery_outbox)]
-pub struct UnifiedDeliveryOutbox {
+pub(crate) struct UnifiedDeliveryOutbox {
     pub id: i64,
     pub recipient: String,
     pub kind: String,
@@ -374,7 +379,7 @@ pub struct UnifiedDeliveryOutbox {
 
 #[derive(Debug, Insertable)]
 #[diesel(table_name = delivery_outbox)]
-pub struct NewUnifiedDeliveryOutbox {
+pub(crate) struct NewUnifiedDeliveryOutbox {
     pub recipient: String,
     pub kind: String,
     pub tenant_id: Option<String>,
@@ -386,10 +391,11 @@ pub struct NewUnifiedDeliveryOutbox {
 
 // =====================================================================// Fleet Result Inbox Models (CLOACINA-T-1015)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// An agent report kept for the server replica that waits for it.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_result_inbox)]
-pub struct UnifiedFleetResultInbox {
+pub(crate) struct UnifiedFleetResultInbox {
     pub id: UniversalUuid,
     pub task_execution_id: UniversalUuid,
     pub dispatch_id: Option<String>,
@@ -397,6 +403,7 @@ pub struct UnifiedFleetResultInbox {
     pub created_at: UniversalTimestamp,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = fleet_result_inbox)]
 pub struct NewUnifiedFleetResultInbox {
@@ -409,6 +416,7 @@ pub struct NewUnifiedFleetResultInbox {
 
 // =====================================================================// Unified WS Ticket Models (CLOACINA-T-0916)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Single-use WebSocket auth ticket row. DB-backed so a ticket minted on one
 /// server replica redeems on any other (no session affinity required).
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -425,6 +433,7 @@ pub struct UnifiedWsTicket {
     pub redeemed_at: Option<UniversalTimestamp>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = ws_tickets)]
 pub struct NewUnifiedWsTicket {
@@ -441,6 +450,7 @@ pub struct NewUnifiedWsTicket {
 
 // =====================================================================// Unified Login-Throttle Models (CLOACINA-T-0923)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// One failed-login counter. `throttle_key` is opaque and carries its own scope
 /// prefix (`u:<tenant-or-_>/<username>` or `ip:<source>`) so the two scopes
 /// share a table without colliding.
@@ -455,6 +465,7 @@ pub struct UnifiedLoginThrottle {
     pub locked_until: Option<UniversalTimestamp>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable, AsChangeset)]
 #[diesel(table_name = login_throttle)]
 #[diesel(treat_none_as_null = true)]
@@ -469,13 +480,14 @@ pub struct NewUnifiedLoginThrottle {
 
 // =====================================================================// Unified Fleet Agent Models (CLOACINA-T-0916)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Row of the agent fleet roster. It stores the register and heartbeat state,
 /// so that selection, capacity views and the reclaim of dead agents are
 /// correct across replicas.
 /// `capabilities` is a JSON string array.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_agents)]
-pub struct UnifiedFleetAgent {
+pub(crate) struct UnifiedFleetAgent {
     pub agent_id: String,
     pub tenant_id: Option<String>,
     pub target_triple: String,
@@ -497,6 +509,7 @@ pub struct UnifiedFleetAgent {
     pub plugin_interface_version: Option<i32>,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable, AsChangeset)]
 #[diesel(table_name = fleet_agents)]
 #[diesel(treat_none_as_null = true)]
@@ -515,12 +528,13 @@ pub struct NewUnifiedFleetAgent {
     /// (bytes), as it reported them. `None` = it reported none.
     pub cpu_millis: Option<i64>,
     pub memory_bytes: Option<i64>,
-    /// CLOACINA-T-1086: as in [`UnifiedFleetAgent`].
+    /// CLOACINA-T-1086: as in `UnifiedFleetAgent`.
     pub agent_version: Option<String>,
     pub protocol_version: Option<i32>,
     pub plugin_interface_version: Option<i32>,
 }
 
+#[cfg(feature = "server-internal")]
 /// One agent pool of a tenant (CLOACINA-T-1021). `settings` is a JSON object;
 /// the server owns its shape.
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -533,6 +547,7 @@ pub struct UnifiedAgentPool {
     pub updated_at: UniversalTimestamp,
 }
 
+#[cfg(feature = "server-internal")]
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = agent_pools)]
 pub struct NewUnifiedAgentPool {
@@ -545,11 +560,12 @@ pub struct NewUnifiedAgentPool {
 
 // =====================================================================// Unified Audit Event Models (CLOACINA-T-1024)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// One audit row: who did what, when, in which tenant. `detail` is a JSON
 /// object as text.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = audit_events)]
-pub struct UnifiedAuditEvent {
+pub(crate) struct UnifiedAuditEvent {
     pub id: i64,
     pub created_at: UniversalTimestamp,
     pub tenant_id: Option<String>,
@@ -565,7 +581,7 @@ pub struct UnifiedAuditEvent {
 
 #[derive(Debug, Clone, Insertable)]
 #[diesel(table_name = audit_events)]
-pub struct NewUnifiedAuditEvent {
+pub(crate) struct NewUnifiedAuditEvent {
     pub created_at: UniversalTimestamp,
     pub tenant_id: Option<String>,
     pub actor_key_id: String,
@@ -909,7 +925,7 @@ pub struct NewTenantDataKey {
 /// exist only transiently in memory during an internal resolve.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = secrets)]
-pub struct Secret {
+pub(crate) struct Secret {
     pub id: UniversalUuid,
     pub org_id: UniversalUuid,
     pub name: String,
@@ -1007,17 +1023,13 @@ pub struct NewUnifiedPackageSignature {
 
 use crate::models::context::DbContext;
 use crate::models::execution_event::ExecutionEvent;
-use crate::models::key_trust_acl::KeyTrustAcl;
-use crate::models::package_signature::PackageSignature;
 use crate::models::recovery_event::RecoveryEvent;
 use crate::models::schedule::{Schedule, ScheduleExecution};
-use crate::models::signing_key::SigningKey;
 use crate::models::task_execution::TaskExecution;
 use crate::models::task_execution_metadata::TaskExecutionMetadata;
-use crate::models::trusted_key::TrustedKey;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
+#[cfg(any(test, feature = "test-support"))]
 use crate::models::workflow_packages::WorkflowPackage;
-use crate::models::workflow_registry::WorkflowRegistryEntry;
 
 impl From<UnifiedDbContext> for DbContext {
     fn from(u: UnifiedDbContext) -> Self {
@@ -1143,16 +1155,7 @@ impl From<UnifiedExecutionEvent> for ExecutionEvent {
     }
 }
 
-impl From<UnifiedWorkflowRegistryEntry> for WorkflowRegistryEntry {
-    fn from(u: UnifiedWorkflowRegistryEntry) -> Self {
-        WorkflowRegistryEntry {
-            id: u.id,
-            created_at: u.created_at,
-            data: u.data.into_inner(),
-        }
-    }
-}
-
+#[cfg(any(test, feature = "test-support"))]
 impl From<UnifiedWorkflowPackage> for WorkflowPackage {
     fn from(u: UnifiedWorkflowPackage) -> Self {
         WorkflowPackage {
@@ -1174,60 +1177,6 @@ impl From<UnifiedWorkflowPackage> for WorkflowPackage {
             build_error: u.build_error,
             build_claimed_at: u.build_claimed_at,
             compiled_at: u.compiled_at,
-        }
-    }
-}
-
-impl From<UnifiedSigningKey> for SigningKey {
-    fn from(u: UnifiedSigningKey) -> Self {
-        SigningKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_name: u.key_name,
-            encrypted_private_key: u.encrypted_private_key.into_inner(),
-            public_key: u.public_key.into_inner(),
-            key_fingerprint: u.key_fingerprint,
-            created_at: u.created_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedTrustedKey> for TrustedKey {
-    fn from(u: UnifiedTrustedKey) -> Self {
-        TrustedKey {
-            id: u.id,
-            org_id: u.org_id,
-            key_fingerprint: u.key_fingerprint,
-            public_key: u.public_key.into_inner(),
-            key_name: u.key_name,
-            trusted_at: u.trusted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedKeyTrustAcl> for KeyTrustAcl {
-    fn from(u: UnifiedKeyTrustAcl) -> Self {
-        KeyTrustAcl {
-            id: u.id,
-            parent_org_id: u.parent_org_id,
-            child_org_id: u.child_org_id,
-            granted_at: u.granted_at,
-            revoked_at: u.revoked_at,
-        }
-    }
-}
-
-impl From<UnifiedPackageSignature> for PackageSignature {
-    fn from(u: UnifiedPackageSignature) -> Self {
-        PackageSignature {
-            id: u.id,
-            package_hash: u.package_hash,
-            key_fingerprint: u.key_fingerprint,
-            signature: u.signature.into_inner(),
-            signed_at: u.signed_at,
-            org_id: u.org_id,
         }
     }
 }
@@ -1382,8 +1331,9 @@ pub struct NewUnifiedStateAccumulatorBuffer {
 
 // =====================================================================// Reactor Owner Address Models (CLOACINA-T-0851 / CLOACINA-A-0012 Amendment 3)
 // =====================================================================
+#[cfg(feature = "server-internal")]
 /// Where to reach the replica that owns a reactor. It is ONLY A ROUTING HINT.
-/// The advisory lock in `computation_graph::reactor_lock_key` alone decides
+/// The advisory lock in `reactor::lock_key` alone decides
 /// ownership. A stale row here can cost a wasted redirect, never a wrong
 /// ownership decision.
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -1395,9 +1345,10 @@ pub struct UnifiedReactorOwnerAddress {
     pub claimed_at: UniversalTimestamp,
 }
 
+#[cfg(any(feature = "postgres", feature = "server-internal"))]
 #[derive(Debug, Insertable)]
 #[diesel(table_name = reactor_owner_addresses)]
-pub struct NewUnifiedReactorOwnerAddress {
+pub(crate) struct NewUnifiedReactorOwnerAddress {
     pub tenant_id: Option<String>,
     pub reactor_name: String,
     pub address: String,

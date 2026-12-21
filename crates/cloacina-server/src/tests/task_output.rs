@@ -19,9 +19,9 @@
 
 use super::*;
 
-use cloacina::fleet::AttemptOutput;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
+use cloacina_fleet_protocol::AttemptOutput;
 
 /// A run with one task, in `public`.
 async fn one_task(state: &AppState) -> (cloacina::UniversalUuid, cloacina::UniversalUuid) {

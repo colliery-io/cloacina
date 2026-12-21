@@ -29,17 +29,17 @@ use tokio::task::JoinHandle;
 
 use cloacina_workflow_plugin::{GraphExecutionRequest, GraphPackageMetadata};
 
-use super::accumulator::{
+use crate::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BatchAccumulator, BatchAccumulatorConfig,
     BoundarySender, StateAccumulator, accumulator_runtime, batch_accumulator_runtime, flush_signal,
     state_accumulator_runtime,
 };
-use super::reactor::{CompiledGraphFn, InputStrategy, ReactionCriteria};
-use super::scheduler::{
+use crate::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig,
     ComputationGraphDeclaration, ReactorDeclaration,
 };
-use super::types::{GraphError, GraphResult, InputCache, SourceName};
+use crate::computation_graph::types::{GraphError, GraphResult, InputCache, SourceName};
+use crate::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
 
 /// A handle to a loaded FFI graph plugin, which stays loaded.
 ///
@@ -106,7 +106,7 @@ impl LoadedGraphPlugin {
     }
 
     /// The poll function of the polling accumulator `accumulator` of the
-    /// package, as a closure for [`PollingAccumulatorFactory`]
+    /// package, as a closure for `PollingAccumulatorFactory`
     /// (CLOACINA-T-1378). Each call runs one poll in the package through
     /// `invoke_accumulator_poll`, with `limit` as its time limit. It gives the
     /// value as JSON bytes. A poll that fails gives `None` and a log line. The
@@ -180,7 +180,7 @@ impl LoadedGraphPlugin {
     }
 
     /// Calls `execute_graph` on the loaded plugin.
-    pub fn execute_graph(
+    pub(crate) fn execute_graph(
         &self,
         request: GraphExecutionRequest,
     ) -> Result<cloacina_workflow_plugin::GraphExecutionResult, String> {
@@ -225,11 +225,9 @@ fn missing_poll_function(
 /// exports them again, so the users of
 /// `crate::computation_graph::packaging_bridge::METHOD_*` keep their import
 /// paths.
-pub use cloacina_workflow_plugin::{
-    METHOD_EXECUTE_GRAPH, METHOD_EXECUTE_TASK, METHOD_GET_CONSTRUCTOR_METADATA,
-    METHOD_GET_GRAPH_METADATA, METHOD_GET_REACTOR_METADATA, METHOD_GET_TASK_METADATA,
-    METHOD_GET_TRIGGER_METADATA, METHOD_GET_TRIGGERLESS_GRAPH_METADATA,
-    METHOD_INVOKE_ACCUMULATOR_POLL, METHOD_INVOKE_TRIGGER_POLL, METHOD_INVOKE_TRIGGERLESS_GRAPH,
+pub(crate) use cloacina_workflow_plugin::{
+    METHOD_EXECUTE_GRAPH, METHOD_GET_CONSTRUCTOR_METADATA, METHOD_GET_GRAPH_METADATA,
+    METHOD_GET_REACTOR_METADATA, METHOD_GET_TRIGGER_METADATA, METHOD_INVOKE_ACCUMULATOR_POLL,
 };
 
 /// Calls `get_reactor_metadata` (method index 4) on a loaded fidius plugin.
@@ -240,7 +238,8 @@ pub use cloacina_workflow_plugin::{
 /// trait v2, or `_ffi` blocks of each macro with empty stubs. Both mean that
 /// "the package declares no reactors". The reconciler then skips the reactor
 /// step for that package.
-pub fn call_get_reactor_metadata(
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) fn call_get_reactor_metadata(
     handle: &fidius_host::PluginHandle,
 ) -> Result<Vec<cloacina_workflow_plugin::ReactorPackageMetadata>, String> {
     match handle.call_method::<(), Vec<cloacina_workflow_plugin::ReactorPackageMetadata>>(
@@ -259,7 +258,7 @@ pub fn call_get_reactor_metadata(
 /// v4 gives `CallError::NotImplemented`. This function then gives
 /// `Ok(vec![])` ("the package declares no constructor nodes"). So older
 /// packages still load with no change.
-pub fn call_get_constructor_metadata(
+pub(crate) fn call_get_constructor_metadata(
     handle: &fidius_host::PluginHandle,
 ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, String> {
     match handle.call_method::<(), Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>>(
@@ -312,7 +311,7 @@ pub fn build_declaration_from_ffi(
 /// package carries. Each accumulator of the declaration that uses a provider
 /// resolves there. It does not use the ambient state, which the load of
 /// another tenant at the same time can change.
-pub fn build_declaration_from_ffi_in(
+pub(crate) fn build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
     library_data: Vec<u8>,
     provider_root: Option<&std::path::Path>,
@@ -354,7 +353,7 @@ pub fn declaration_from_plugin(
 /// [`build_declaration_from_ffi_in`] that fails when the graph library does
 /// not open (CLOACINA-T-1153). The package load fails with the reason. So no
 /// graph loads that fails at each firing.
-pub fn try_build_declaration_from_ffi_in(
+pub(crate) fn try_build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
     library_data: &[u8],
     provider_root: Option<&std::path::Path>,
@@ -410,8 +409,8 @@ fn declaration_with(
     library: Option<&Arc<LoadedGraphPlugin>>,
 ) -> Result<ComputationGraphDeclaration, String> {
     let criteria = match graph_meta.reaction_mode.as_str() {
-        "when_all" => ReactionCriteria::WhenAll,
-        _ => ReactionCriteria::WhenAny,
+        "when_all" => ReactionMode::WhenAll,
+        _ => ReactionMode::WhenAny,
     };
 
     let strategy = input_strategy_named(&graph_meta.input_strategy);
@@ -450,7 +449,7 @@ fn declaration_with(
             graph_fn,
             // CLOACINA-T-0830: the FFI/cdylib packaged path doesn't yet carry a
             // reactor-constructor reference through `GraphPackageMetadata`
-            // (deferred — see `dispatch_package_reactors_into_scheduler`). Native
+            // (deferred — see `dispatch_package_reactors_into_scheduler_in`). Native
             // dirty-flag firing only for this path.
             constructor: None,
         },
@@ -472,7 +471,9 @@ fn declaration_with(
 /// source name → UTF-8 JSON string. The FFI graph call uses it. Boundary
 /// frames are `bincode(Vec<u8>)` of raw event JSON. A value that is not UTF-8
 /// becomes hex text.
-pub fn input_cache_to_ffi_cache(cache: &InputCache) -> Result<HashMap<String, String>, String> {
+pub(crate) fn input_cache_to_ffi_cache(
+    cache: &InputCache,
+) -> Result<HashMap<String, String>, String> {
     let cache_snapshot = cache.snapshot();
     let mut ffi_cache: HashMap<String, String> = HashMap::new();
     for source_name in cache_snapshot.sources() {
@@ -564,7 +565,7 @@ pub struct PassthroughAccumulatorFactory;
 struct GenericPassthroughAccumulator;
 
 #[async_trait::async_trait]
-impl super::Accumulator for GenericPassthroughAccumulator {
+impl crate::accumulator::Accumulator for GenericPassthroughAccumulator {
     type Output = Vec<u8>;
 
     fn process(&mut self, event: Vec<u8>) -> Option<Vec<u8>> {
@@ -583,7 +584,7 @@ impl AccumulatorFactory for PassthroughAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(64);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
 
         let sender = BoundarySender::with_freshness(
@@ -668,7 +669,7 @@ impl ProviderStreamAccumulatorFactory {
 
     /// Uses an EXPLICIT provider tree: the tree that the reconciler made for
     /// the package that declares this accumulator.
-    pub fn new_in(
+    pub(crate) fn new_in(
         config: std::collections::HashMap<String, String>,
         provider_root: std::path::PathBuf,
     ) -> Self {
@@ -700,7 +701,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -747,7 +748,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                      [metadata.providers] (e.g. cloacina-provider-kafka)"
                 );
                 if let Some(tx) = &health_tx {
-                    let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                    let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                 }
                 return;
             }
@@ -773,7 +774,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                              '{k}': {names}"
                         );
                         if let Some(tx) = &health_tx {
-                            let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                            let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                         }
                         return;
                     }
@@ -797,7 +798,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                         constructor = %constructor,
                         "provider-backed stream accumulator started (native, trusted)"
                     );
-                    super::accumulator::accumulator_runtime_with_source(
+                    crate::accumulator::accumulator_runtime_with_source(
                         GenericPassthroughAccumulator,
                         ctx,
                         socket_rx,
@@ -817,7 +818,7 @@ impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
                         "provider stream accumulator FAILED to load: {e}"
                     );
                     if let Some(tx) = &health_tx {
-                        let _ = tx.send(super::accumulator::AccumulatorHealth::Disconnected);
+                        let _ = tx.send(crate::accumulator::AccumulatorHealth::Disconnected);
                     }
                 }
             }
@@ -879,7 +880,7 @@ impl AccumulatorFactory for StateAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
 
         let sender = BoundarySender::with_freshness(
@@ -940,13 +941,13 @@ impl BatchAccumulator for JsonListBatchAccumulator {
 /// events in a buffer. It flushes the whole buffer as one boundary on the
 /// flush interval, or when the buffer is full. Like `StateAccumulatorFactory`,
 /// the socket feeds it. So it fits the spawn contract with no FFI change.
-pub struct BatchAccumulatorFactory {
+pub(crate) struct BatchAccumulatorFactory {
     flush_interval: Option<std::time::Duration>,
     max_buffer_size: Option<usize>,
 }
 
 impl BatchAccumulatorFactory {
-    pub fn new(
+    pub(crate) fn new(
         flush_interval: Option<std::time::Duration>,
         max_buffer_size: Option<usize>,
     ) -> Self {
@@ -969,7 +970,7 @@ impl AccumulatorFactory for BatchAccumulatorFactory {
         let (flush_tx, flush_rx) = flush_signal();
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -1073,7 +1074,7 @@ struct ClosurePollingAccumulator {
 const POLL_LIMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[async_trait::async_trait]
-impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
+impl crate::accumulator::PollingAccumulator for ClosurePollingAccumulator {
     type Output = Vec<u8>;
 
     async fn poll(&mut self) -> Option<Vec<u8>> {
@@ -1126,7 +1127,7 @@ impl super::accumulator::PollingAccumulator for ClosurePollingAccumulator {
 /// The factory of a packaged polling accumulator. It holds the poll closure of
 /// its accumulator, and runs `polling_accumulator_runtime` at the set
 /// interval.
-pub struct PollingAccumulatorFactory {
+pub(crate) struct PollingAccumulatorFactory {
     interval: std::time::Duration,
     poll_fn: PollClosure,
     /// CLOACINA-T-1378: the time limit of one poll in the library of a Rust
@@ -1140,7 +1141,7 @@ impl PollingAccumulatorFactory {
     /// With `library` (a Rust package, CLOACINA-T-1378), each poll runs in it,
     /// for at most the `timeout` of `config`. With `None`, the poll function
     /// comes from the registered resolver (the Python extension).
-    pub fn for_accumulator(
+    pub(crate) fn for_accumulator(
         name: &str,
         config: &std::collections::HashMap<String, String>,
         library: Option<&Arc<LoadedGraphPlugin>>,
@@ -1187,7 +1188,7 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
         let (socket_tx, socket_rx) = mpsc::channel(1024);
 
         let checkpoint = config.dal.map(|dal| {
-            super::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
+            crate::accumulator::CheckpointHandle::new(dal, config.graph_name.clone(), name.clone())
         });
         let sender = BoundarySender::with_freshness(
             boundary_tx,
@@ -1209,7 +1210,7 @@ impl AccumulatorFactory for PollingAccumulatorFactory {
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             name: name.clone(),
         };
-        let handle = tokio::spawn(super::accumulator::polling_accumulator_runtime(
+        let handle = tokio::spawn(crate::accumulator::polling_accumulator_runtime(
             poller, ctx, socket_rx,
         ));
         (socket_tx, handle)
@@ -1229,7 +1230,8 @@ fn polling_interval_from_config(
 
 /// The time limit of one poll when the accumulator sets no `timeout`
 /// (CLOACINA-T-1378): as for a member trigger's poll.
-pub const DEFAULT_ACCUMULATOR_POLL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const DEFAULT_ACCUMULATOR_POLL_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(60);
 
 /// The time limit of one poll of a polling accumulator: its `timeout` (for
 /// example, `"10s"`), else [`DEFAULT_ACCUMULATOR_POLL_LIMIT`]. A limit of zero,
@@ -1245,11 +1247,15 @@ fn polling_limit_from_config(
 }
 
 /// The accumulator types a package can declare (CLOACINA-T-1235).
-pub const ACCUMULATOR_TYPES: &[&str] = &["passthrough", "stream", "state", "batch", "polling"];
+pub(crate) const ACCUMULATOR_TYPES: &[&str] =
+    &["passthrough", "stream", "state", "batch", "polling"];
 
 /// Refuses an accumulator type that is not one of [`ACCUMULATOR_TYPES`]
 /// (CLOACINA-T-1235). The error names the accumulator and lists the types.
-pub fn check_accumulator_type(accumulator: &str, accumulator_type: &str) -> Result<(), String> {
+pub(crate) fn check_accumulator_type(
+    accumulator: &str,
+    accumulator_type: &str,
+) -> Result<(), String> {
     if ACCUMULATOR_TYPES.contains(&accumulator_type) {
         Ok(())
     } else {
@@ -1346,7 +1352,7 @@ fn accumulator_factory_for(
 /// the first error.
 pub async fn dispatch_runtime_reactors_into_scheduler(
     runtime: &crate::Runtime,
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
 ) -> Result<Vec<String>, String> {
@@ -1364,9 +1370,9 @@ pub async fn dispatch_runtime_reactors_into_scheduler(
 /// tree: the directory that the reconciler made for this package. The
 /// `#[reactor(from = ..)]` constructor of the reactor and its accumulators
 /// with a provider both resolve there.
-pub async fn dispatch_runtime_reactors_into_scheduler_in(
+pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
     runtime: &crate::Runtime,
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1442,34 +1448,6 @@ pub async fn dispatch_runtime_reactors_into_scheduler_in(
     Ok(dispatched)
 }
 
-/// Loads the reactors that a packaged Rust cdylib declares.
-///
-/// It reads the `Vec<ReactorPackageMetadata>` from `get_reactor_metadata` of
-/// the `cloacina::package!()` shell. It adds each reactor to the
-/// `ComputationGraphScheduler`. It has the shape of
-/// `dispatch_runtime_reactors_into_scheduler`, which serves the Python path.
-/// So the reactor step of the reconciler is the same for both languages.
-///
-/// `accumulator_overrides` is the `[metadata].accumulators` table of the
-/// manifest. An entry for an accumulator replaces the type and the config
-/// that the package declares for it.
-pub async fn dispatch_package_reactors_into_scheduler(
-    reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
-    accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
-    tenant_id: Option<String>,
-) -> Result<Vec<String>, String> {
-    dispatch_package_reactors_into_scheduler_in(
-        reactor_metadata,
-        scheduler,
-        accumulator_overrides,
-        tenant_id,
-        None,
-        None,
-    )
-    .await
-}
-
 /// The provider member of a packaged reactor, in the form of the scheduler
 /// (CLOACINA-T-1292). Config values cross the FFI wire as JSON strings, and
 /// this function parses each one back. The runtime pin is not on the wire (as
@@ -1496,8 +1474,20 @@ pub(crate) fn reactor_constructor_ref(
     })
 }
 
-/// [`dispatch_package_reactors_into_scheduler`] with an EXPLICIT provider
-/// tree. See [`dispatch_runtime_reactors_into_scheduler_in`].
+/// Loads the reactors that a packaged Rust cdylib declares.
+///
+/// It reads the `Vec<ReactorPackageMetadata>` from `get_reactor_metadata` of
+/// the `cloacina::package!()` shell. It adds each reactor to the
+/// `ComputationGraphScheduler`. It has the shape of
+/// `dispatch_runtime_reactors_into_scheduler`, which serves the Python path.
+/// So the reactor step of the reconciler is the same for both languages.
+///
+/// `accumulator_overrides` is the `[metadata].accumulators` table of the
+/// manifest. An entry for an accumulator replaces the type and the config
+/// that the package declares for it.
+///
+/// `provider_root` is an EXPLICIT provider tree. See
+/// `dispatch_runtime_reactors_into_scheduler_in`.
 ///
 /// `graph_reactor` names the reactor that fires the graph of the package, with
 /// the input strategy of the graph (CLOACINA-T-1135). That reactor loads with
@@ -1505,7 +1495,7 @@ pub(crate) fn reactor_constructor_ref(
 /// reactor loads with `latest`.
 pub async fn dispatch_package_reactors_into_scheduler_in(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1553,7 +1543,7 @@ pub fn declares_polling_accumulator(
 /// registered resolver (the Python extension).
 pub async fn dispatch_package_reactors_from_library(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
-    scheduler: &super::scheduler::ComputationGraphScheduler,
+    scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
     accumulator_overrides: &[cloacina_workflow_plugin::types::AccumulatorConfig],
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
@@ -1656,7 +1646,7 @@ mod tests {
     /// When it has returned, the next poll gives a value.
     #[tokio::test]
     async fn a_poll_past_its_limit_gives_nothing_and_a_later_poll_gives_a_value() {
-        use super::super::accumulator::PollingAccumulator;
+        use crate::accumulator::PollingAccumulator;
         use std::sync::atomic::{AtomicU32, Ordering};
 
         let calls = Arc::new(AtomicU32::new(0));
@@ -1708,7 +1698,7 @@ mod tests {
     /// next poll runs.
     #[tokio::test]
     async fn a_poll_closure_that_panics_gives_nothing_and_the_next_poll_runs() {
-        use super::super::accumulator::PollingAccumulator;
+        use crate::accumulator::PollingAccumulator;
         use std::sync::atomic::{AtomicU32, Ordering};
 
         let calls = Arc::new(AtomicU32::new(0));
@@ -1899,13 +1889,15 @@ mod tests {
             accumulator_type: "polling".to_string(),
             config: Default::default(),
         };
-        let scheduler = super::super::scheduler::ComputationGraphScheduler::new(
-            super::super::registry::EndpointRegistry::new(),
+        let scheduler = crate::computation_graph::scheduler::ComputationGraphScheduler::new(
+            crate::reactor::endpoints::EndpointRegistry::new(),
         );
-        let error = dispatch_package_reactors_into_scheduler(
+        let error = dispatch_package_reactors_into_scheduler_in(
             std::slice::from_ref(&reactor),
             &scheduler,
             &[setting],
+            None,
+            None,
             None,
         )
         .await
@@ -1966,10 +1958,7 @@ mod tests {
             graph_data_json: None,
         };
         let decl_any = build_declaration_from_ffi(&meta_any, vec![]).expect("a declaration");
-        assert!(matches!(
-            decl_any.reactor.criteria,
-            ReactionCriteria::WhenAny
-        ));
+        assert!(matches!(decl_any.reactor.criteria, ReactionMode::WhenAny));
 
         let meta_all = GraphPackageMetadata {
             graph_name: "g".to_string(),
@@ -1981,10 +1970,7 @@ mod tests {
             graph_data_json: None,
         };
         let decl_all = build_declaration_from_ffi(&meta_all, vec![]).expect("a declaration");
-        assert!(matches!(
-            decl_all.reactor.criteria,
-            ReactionCriteria::WhenAll
-        ));
+        assert!(matches!(decl_all.reactor.criteria, ReactionMode::WhenAll));
         assert!(matches!(
             decl_all.reactor.strategy,
             InputStrategy::Sequential
@@ -2004,13 +1990,13 @@ mod commit_mode_tests {
     use cloacina_computation_graph::{CompiledGraphFn, GraphResult, InputCache};
 
     use super::ProviderStreamAccumulatorFactory;
-    use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
-    use crate::computation_graph::registry::EndpointRegistry;
     use crate::computation_graph::scheduler::{
         AccumulatorDeclaration, AccumulatorFactory, ComputationGraphDeclaration,
         ComputationGraphScheduler, ReactorDeclaration,
     };
-    use crate::computation_graph::state_store::MemoryStateStore;
+    use crate::reactor::endpoints::EndpointRegistry;
+    use crate::reactor::runtime::{InputStrategy, ReactionMode};
+    use crate::reactor::state_store::MemoryStateStore;
 
     fn factory(commit: Option<&str>) -> ProviderStreamAccumulatorFactory {
         let mut config: HashMap<String, String> = [
@@ -2039,7 +2025,7 @@ mod commit_mode_tests {
                 factory: Arc::new(factory(commit)),
             }],
             reactor: ReactorDeclaration {
-                criteria: ReactionCriteria::WhenAny,
+                criteria: ReactionMode::WhenAny,
                 strategy: InputStrategy::Latest,
                 graph_fn,
                 constructor: None,

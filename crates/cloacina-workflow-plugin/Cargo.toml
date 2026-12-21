@@ -43,3 +43,6 @@ fidius = { workspace = true, features = ["async"] }
 tempfile = "3"
 tracing = "0.1"
 toml = "1"
+
+[lints]
+workspace = true

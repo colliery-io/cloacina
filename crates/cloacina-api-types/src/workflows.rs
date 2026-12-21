@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 pub struct WorkflowUploadedResponse {
     /// UUID of the registered package.
     pub package_id: String,
+    /// The tenant of the package.
     pub tenant_id: String,
     /// The highest priority that the executions of this package may get, as
     /// its publisher may set now. A workflow or task that declares a higher
@@ -45,13 +46,17 @@ pub struct WorkflowUploadedResponse {
 pub struct WorkflowSummary {
     /// Package UUID.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
     /// Executable workflow name (the identifier for an execute). Under the
     /// standard convention it is not the same as `package_name` (package
     /// `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
     /// for a package that is older than the stored workflow name.
     pub workflow_name: String,
+    /// The version of the package.
     pub version: String,
+    /// The description of the package, from its metadata. `null` when the
+    /// package has none.
     pub description: Option<String>,
     /// IDs of the tasks in this package.
     pub tasks: Vec<String>,
@@ -104,10 +109,13 @@ pub struct NeedsNewBuild {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PackageNeedingNewBuild {
+    /// The tenant of the package.
     pub tenant_id: String,
     /// Package UUID.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
     /// The plugin interface version of the build of the package. Absent when
     /// the server does not know it.
@@ -125,7 +133,9 @@ pub struct PackageNeedingNewBuild {
 pub struct WorkflowDeletedResponse {
     /// Always `"deleted"`.
     pub status: String,
+    /// The name of the package that the call deleted.
     pub package_name: String,
+    /// The version that the call deleted.
     pub version: String,
 }
 
@@ -173,12 +183,15 @@ pub struct WorkflowSourceFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowSourceResponse {
+    /// The tenant of the package.
     pub tenant_id: String,
     /// Package UUID.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
     /// Executable workflow name (see `WorkflowSummary::workflow_name`).
     pub workflow_name: String,
+    /// The version of the package.
     pub version: String,
     /// Source files in the package, sorted by path. The list does not contain
     /// binary files or files that are too large.
@@ -190,16 +203,21 @@ pub struct WorkflowSourceResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowDetail {
+    /// The tenant of the package.
     pub tenant_id: String,
     /// Package UUID.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
     /// Executable workflow name (the identifier for an execute). Under the
     /// standard convention it is not the same as `package_name` (package
     /// `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
     /// for a package that is older than the stored workflow name.
     pub workflow_name: String,
+    /// The version of the package.
     pub version: String,
+    /// The description of the package, from its metadata. `null` when the
+    /// package has none.
     pub description: Option<String>,
     /// The author's doc of the workflow, in markdown: the doc comment or
     /// docstring that the build reads from the package source. `None` when
@@ -216,7 +234,11 @@ pub struct WorkflowDetail {
     pub task_graph: Vec<WorkflowTaskNode>,
     /// RFC 3339 timestamp.
     pub created_at: String,
+    /// The build state of the package: `pending`, `building`, `success`,
+    /// `failed` or `skipped`.
     pub build_status: String,
+    /// The error of the last build, when the build failed or the server refused
+    /// the package.
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
     /// package. A package has it when its build is older than the document
@@ -276,6 +298,7 @@ pub struct WorkflowDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowPauseResponse {
+    /// The tenant of the workflow.
     pub tenant_id: String,
     /// Package UUID of the affected workflow.
     pub id: String,
@@ -294,7 +317,9 @@ pub struct WorkflowPauseResponse {
 pub struct WorkflowVersionSummary {
     /// Package UUID of this version.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of this row.
     pub version: String,
     /// `true` for the version in service: built and not superseded. At most
     /// one version of a package is active.
@@ -308,6 +333,8 @@ pub struct WorkflowVersionSummary {
     /// later release can add a value: a client shows a value it does not
     /// know as it is.
     pub build_status: String,
+    /// The error of the build, or the reason for `skipped`. Absent when the
+    /// build had no error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_error: Option<String>,
     /// Why the compiler could not write the metadata document of this built
@@ -353,10 +380,13 @@ pub struct PackageSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WorkflowVersionActivatedResponse {
+    /// The tenant of the package.
     pub tenant_id: String,
     /// Package UUID of the version that is now active.
     pub id: String,
+    /// The name of the package.
     pub package_name: String,
+    /// The version that is now active.
     pub version: String,
     /// Always `"active"`.
     pub status: String,

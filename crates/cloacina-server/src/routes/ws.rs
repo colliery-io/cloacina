@@ -34,9 +34,9 @@ use serde::Deserialize;
 use tracing::{debug, info, warn};
 
 use cloacina::computation_graph::SourceName;
-use cloacina::computation_graph::reactor::{ManualCommand, ReactorCommand, ReactorResponse};
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope, KeyContext};
 use cloacina::computation_graph::types::InputCache;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope, KeyContext};
+use cloacina::reactor::runtime::{ManualCommand, ReactorCommand, ReactorResponse};
 
 use super::auth::AuthenticatedKey;
 use crate::AppState;
@@ -157,6 +157,8 @@ fn accumulator_ws_location(owner_addr: &str, name: &str) -> String {
     ),
     security(("api_key" = []))
 )]
+// Cognitive complexity 38 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 pub async fn accumulator_ws(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -384,6 +386,8 @@ pub async fn reactor_ws(
 /// Each binary frame becomes an outbox row for the owner agent of the reactor,
 /// in the order of the frames. When the server cannot send a frame, it closes
 /// the socket with 4404, as for an accumulator that does not exist.
+// Cognitive complexity 28 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_runner_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -427,6 +431,8 @@ async fn handle_runner_accumulator_socket(
 /// Reads the messages and sends them through the EndpointRegistry to all
 /// accumulators registered under this name. External clients send JSON. The
 /// receiver of the accumulator socket deserializes it.
+// Cognitive complexity 68 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -465,7 +471,7 @@ async fn handle_accumulator_socket(
                 // 4404 close fires, and the client's reconnect handshake
                 // performs the redirect — which is the correct recovery.
                 if let Some(foreign) = &known_foreign {
-                    match cloacina::computation_graph::reactor_routing::inject_event(
+                    match cloacina::reactor::routing::inject_event(
                         &registry,
                         Some(&dal),
                         &name,
@@ -539,6 +545,8 @@ async fn handle_accumulator_socket(
 /// Receives JSON `ReactorCommand` messages. Sends ForceFire and FireWith to the
 /// reactor through the EndpointRegistry. Sends GetState, Pause and Resume
 /// through the ReactorHandle. Sends back `ReactorResponse` JSON.
+// Cognitive complexity 44 (limit 25): CLOACINA-T-1560 splits this function.
+#[allow(clippy::cognitive_complexity)]
 async fn handle_reactor_socket(
     mut socket: axum::extract::ws::WebSocket,
     name: String,
@@ -709,8 +717,8 @@ async fn runner_reactor_command(
 }
 
 /// Maps a ReactorCommand to its ReactorOp, for the authorization checks.
-fn command_to_op(cmd: &ReactorCommand) -> cloacina::computation_graph::registry::ReactorOp {
-    use cloacina::computation_graph::registry::ReactorOp;
+fn command_to_op(cmd: &ReactorCommand) -> cloacina::reactor::endpoints::ReactorOp {
+    use cloacina::reactor::endpoints::ReactorOp;
     match cmd {
         ReactorCommand::ForceFire => ReactorOp::ForceFire,
         ReactorCommand::FireWith { .. } => ReactorOp::FireWith,
@@ -725,7 +733,7 @@ async fn process_reactor_command(
     name: &str,
     cmd: ReactorCommand,
     registry: &EndpointRegistry,
-    handle: &Option<cloacina::computation_graph::reactor::ReactorHandle>,
+    handle: &Option<cloacina::reactor::runtime::ReactorHandle>,
     key_id: uuid::Uuid,
     key_tenant_id: Option<String>,
     key_is_admin: bool,

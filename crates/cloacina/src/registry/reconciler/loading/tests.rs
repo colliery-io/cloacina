@@ -1040,9 +1040,9 @@ async fn step_load_cron_triggers_carries_the_declared_catchup_policy() {
 // and reverse-order unload pipeline e2e (in-crate scaffolding).
 // -----------------------------------------------------------------------
 
-use crate::computation_graph::reactor::{InputStrategy, ReactionCriteria};
-use crate::computation_graph::registry::EndpointRegistry;
 use crate::computation_graph::scheduler::{AccumulatorDeclaration, ComputationGraphScheduler};
+use crate::reactor::endpoints::EndpointRegistry;
+use crate::reactor::runtime::{InputStrategy, ReactionMode};
 
 fn make_test_view_with_subscriber_graph(
     package_name: &str,
@@ -1090,7 +1090,7 @@ async fn load_publishing_reactor_into_scheduler(
         .load_reactor(
             reactor_name.to_string(),
             acc_decls,
-            ReactionCriteria::WhenAny,
+            ReactionMode::WhenAny,
             InputStrategy::Latest,
             Some("public".to_string()),
             vec![],
@@ -1300,7 +1300,7 @@ async fn unload_package_rejects_when_subscribers_remain_bound() {
 
     // Bind a subscriber graph from another package to the reactor
     // (simulating the cross-package fan-out path).
-    let graph_fn: crate::computation_graph::reactor::CompiledGraphFn = Arc::new(|_cache| {
+    let graph_fn: crate::reactor::runtime::CompiledGraphFn = Arc::new(|_cache| {
         Box::pin(async { cloacina_computation_graph::GraphResult::completed(vec![]) })
     });
     scheduler
@@ -2815,8 +2815,8 @@ mod constructor_nodes {
     #[tokio::test]
     #[serial]
     async fn a_packaged_member_reactor_loads_into_the_scheduler() {
-        use crate::computation_graph::registry::EndpointRegistry;
         use crate::computation_graph::scheduler::ComputationGraphScheduler;
+        use crate::reactor::endpoints::EndpointRegistry;
 
         let reconciler = make_reconciler_with_providers(member_providers());
         let metadata = member_metadata();

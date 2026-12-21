@@ -36,14 +36,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     Accumulator, AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
-use cloacina::computation_graph::registry::{EndpointRegistry, EndpointScope};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig, ComputationGraphScheduler,
 };
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::tenant_scope::TenantScope;
 use cloacina_workflow_plugin::{AccumulatorDeclarationEntry, GraphPackageMetadata};
 

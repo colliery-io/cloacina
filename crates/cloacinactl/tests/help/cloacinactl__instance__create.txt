@@ -1,0 +1,104 @@
+$ --help
+Create a named instance of a workflow
+
+Usage: cloacinactl instance create [OPTIONS] <WORKFLOW> <INSTANCE>
+
+Arguments:
+  <WORKFLOW>
+          Workflow name
+
+  <INSTANCE>
+          Instance name, unique per workflow
+
+Options:
+      --param <KEY=VALUE>
+          Bind one parameter as `key=value`. Repeatable. The value is parsed as JSON when it parses (`count=5` binds the number 5) and taken as a string otherwise (`mode=copy`)
+
+  -v, --verbose
+          Enable verbose logging
+
+      --home <HOME>
+          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given
+          
+          [env: CLOACINA_HOME=]
+          [default: /nonexistent-home/.cloacina]
+
+      --params <FILE>
+          Read all parameters from a JSON object file, or `-` for stdin. Merged UNDER `--param`, so an explicit flag wins on conflict
+
+      --cron <CRON>
+          Cron expression. Omit to create an unscheduled binding that never fires on its own
+
+      --profile <PROFILE>
+          Named profile from `~/.cloacina/config.toml`
+
+      --server <SERVER>
+          Override the profile's server URL
+
+      --timezone <TIMEZONE>
+          IANA timezone for `--cron` (default: UTC)
+
+      --api-key <API_KEY>
+          Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+
+      --catchup <POLICY>
+          What the schedule does with the fire times it missed: `skip` (default) or `run_all`. Needs `--cron`
+
+      --max-active-runs <N>
+          The most runs of the schedule that may be active at once, 1 or more. At the limit no new run starts and the schedule stays due. Needs `--cron`
+
+      --tenant <TENANT>
+          Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+
+      --json
+          Shortcut for `-o json`
+
+      --priority <PRIORITY>
+          The workflow priority of each fire, 0 (the highest) to 10. Each fire is held to your limit at the time of the fire. Not set: the priority the workflow declares
+
+      --disabled
+          Create the schedule disabled
+
+  -o, --output <OUTPUT>
+          Output format (default table)
+
+          Possible values:
+          - table
+          - json
+          - yaml
+          - id:    One ID per line — useful for piping
+
+      --no-color
+          Disable ANSI colors
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ -h
+Create a named instance of a workflow
+
+Usage: cloacinactl instance create [OPTIONS] <WORKFLOW> <INSTANCE>
+
+Arguments:
+  <WORKFLOW>  Workflow name
+  <INSTANCE>  Instance name, unique per workflow
+
+Options:
+      --param <KEY=VALUE>    Bind one parameter as `key=value`. Repeatable. The value is parsed as JSON when it parses (`count=5` binds the number 5) and taken as a string otherwise (`mode=copy`)
+  -v, --verbose              Enable verbose logging
+      --home <HOME>          Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
+      --params <FILE>        Read all parameters from a JSON object file, or `-` for stdin. Merged UNDER `--param`, so an explicit flag wins on conflict
+      --cron <CRON>          Cron expression. Omit to create an unscheduled binding that never fires on its own
+      --profile <PROFILE>    Named profile from `~/.cloacina/config.toml`
+      --server <SERVER>      Override the profile's server URL
+      --timezone <TIMEZONE>  IANA timezone for `--cron` (default: UTC)
+      --api-key <API_KEY>    Override the profile's API key (accepts `env:VAR` or `file:PATH`)
+      --catchup <POLICY>     What the schedule does with the fire times it missed: `skip` (default) or `run_all`. Needs `--cron`
+      --max-active-runs <N>  The most runs of the schedule that may be active at once, 1 or more. At the limit no new run starts and the schedule stays due. Needs `--cron`
+      --tenant <TENANT>      Tenant of the commands that act on a tenant. Replaces the tenant of the profile; without both, `public`. With `config profile set`, the tenant to store in the profile
+      --json                 Shortcut for `-o json`
+      --priority <PRIORITY>  The workflow priority of each fire, 0 (the highest) to 10. Each fire is held to your limit at the time of the fire. Not set: the priority the workflow declares
+      --disabled             Create the schedule disabled
+  -o, --output <OUTPUT>      Output format (default table) [possible values: table, json, yaml, id]
+      --no-color             Disable ANSI colors
+  -h, --help                 Print help (see more with '--help')
