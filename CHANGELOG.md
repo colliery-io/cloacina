@@ -239,6 +239,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of each reactor and accumulator. The compiler describes again each stored
   package of an older format.
 
+### Fixed
+
+- **A package build lost to a node or k3s restart builds again**
+  (CLOACINA-T-1591). A build Job whose pod was lost (for example
+  `Unknown (exit 255)`) ended its package version `failed` for good, and the
+  publisher had to publish again. Now a build that ends with no result on its
+  row goes back to `pending` and builds again, at most 2 times. After that the
+  version ends `failed` with `the build Job failed: <reason> (retried 2 times)`.
+  The compiler's own result (exit 3), an OOM and the Job deadline still end
+  the version `failed` at once. The Docker actuator has the same rule. Shipped
+  in 0.14.0.
+
 ### Upgrade notes
 
 - Six `RUST_LOG` targets change with the module move (CLOACINA-T-1571):

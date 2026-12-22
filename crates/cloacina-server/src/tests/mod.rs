@@ -158,6 +158,9 @@ mod task_order;
 /// The tasks route gives why a task waits (CLOACINA-T-1148).
 mod wait_reason;
 
+/// A build that a node or k3s restart lost builds again, and the retries
+/// have a limit (CLOACINA-T-1591).
+mod build_retry;
 /// No maintenance build runs while each due package waits for its next
 /// fetch try (CLOACINA-T-1499).
 mod maintenance_fetch_wait;
