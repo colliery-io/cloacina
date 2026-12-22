@@ -174,7 +174,9 @@ struct Cli {
     /// Repeatable; the list you supply must start with the cargo subcommand
     /// (usually `build`). Dropping `--frozen --offline` this way re-enables
     /// network access during the compile phase — that is the point of making it
-    /// an explicit escape hatch. Conflicts with `--cargo-flag`.
+    /// an explicit escape hatch. Conflicts with `--cargo-flag`. With
+    /// `--locked` in the list, the fetch keeps the `Cargo.lock` of a package
+    /// too, and a lock that does not agree with `Cargo.toml` fails the build.
     #[arg(long = "cargo-flags-replace", conflicts_with = "cargo_flags")]
     cargo_flags_replace: Vec<String>,
 

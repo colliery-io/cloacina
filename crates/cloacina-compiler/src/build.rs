@@ -984,9 +984,7 @@ fn cargo_build_failure_text(stderr: &str, max: usize) -> String {
 /// 1. **Missing crates.** `error: no matching package named \`<name>\` found`
 ///    appears once for each missing crate. The function puts the names in one
 ///    "dependencies not available offline" message.
-/// 2. **Missing Cargo.lock under `--frozen`.** A build with no lock file
-///    fails with `the lock file ... needs to be generated but --frozen
-///    was specified`. The package author must commit `Cargo.lock`.
+/// 2. **A lock that cargo must not write.** See [`classify_lock_failure`].
 /// 3. **Git source offline.** A build with a git dependency that is not in
 ///    the vendor cache fails with `failed to load source for dependency`
 ///    and the word "offline". The operator must vendor the dependency.
@@ -1019,15 +1017,9 @@ fn classify_offline_failure(stderr: &str) -> Option<String> {
         ));
     }
 
-    // 2. Missing Cargo.lock under --frozen.
-    if stderr.contains("lock file")
-        && stderr.contains("needs to be generated but --frozen was specified")
-    {
-        return Some(
-            "Cargo.lock is missing from the package source; --frozen requires \
-             it. Commit `Cargo.lock` to the package and re-upload."
-                .to_string(),
-        );
+    // 2. A lock that cargo must not write.
+    if let Some(message) = classify_lock_failure(stderr) {
+        return Some(message);
     }
 
     // 3. Git source unavailable offline.
@@ -1039,6 +1031,40 @@ fn classify_offline_failure(stderr: &str) -> Option<String> {
         );
     }
 
+    None
+}
+
+/// Turn a cargo error about `Cargo.lock` under `--locked` or `--frozen` into
+/// a message that tells the package author what to do (CLOACINA-T-1493). It
+/// returns `None` when the stderr has no such error.
+///
+/// - **Stale lock.** `cannot update the lock file ... because --locked was
+///   passed`: the lock does not agree with `Cargo.toml`.
+/// - **Missing lock.** `cannot create the lock file ... because --frozen was
+///   passed`: the package has no `Cargo.lock`.
+fn classify_lock_failure(stderr: &str) -> Option<String> {
+    let flag_passed =
+        stderr.contains("--locked was passed") || stderr.contains("--frozen was passed");
+    if !flag_passed {
+        return None;
+    }
+    if stderr.contains("cannot update the lock file") {
+        return Some(
+            "Cargo.lock of the package does not agree with its Cargo.toml, and \
+             the build uses the lock as it is (--locked or --frozen). Update \
+             the lock in the package folder (`cargo check` writes it), then \
+             pack and upload the package again."
+                .to_string(),
+        );
+    }
+    if stderr.contains("cannot create the lock file") {
+        return Some(
+            "Cargo.lock is missing from the package source, and the build \
+             flags (--frozen, or --locked with --offline) need it. Add \
+             `Cargo.lock` to the package and upload it again."
+                .to_string(),
+        );
+    }
     None
 }
 
@@ -1116,6 +1142,14 @@ fn operator_offline(config: &CompilerConfig) -> bool {
         .any(|f| f == "--frozen" || f == "--offline")
 }
 
+/// `--locked` in the cargo flags, and the package has a `Cargo.lock`. Then
+/// the fetch also runs with `--locked`, because the fetch writes the lock
+/// that the build uses (CLOACINA-T-1493). A package with no `Cargo.lock`
+/// gets one from the fetch, and the build with `--locked` uses it.
+fn fetch_locked(source_dir: &Path, config: &CompilerConfig) -> bool {
+    config.cargo_flags.iter().any(|f| f == "--locked") && source_dir.join("Cargo.lock").is_file()
+}
+
 /// The Rust half of the fetch container of a build Job (CLOACINA-T-1484).
 /// It runs `cargo fetch` of the whole graph, git dependencies included.
 /// cargo gets the environment of the package sources. `outside`: a folder
@@ -1140,7 +1174,10 @@ pub(crate) async fn fetch_crates(
         source_dir,
         &policy,
         config.build_timeout,
-        false,
+        FetchMode {
+            offline: false,
+            locked: fetch_locked(source_dir, config),
+        },
         outside,
     )
     .await
@@ -1148,6 +1185,16 @@ pub(crate) async fn fetch_crates(
         BuildError::Failed { reason, .. } => reason,
         BuildError::TimedOut { elapsed } => format!("cargo fetch timed out after {elapsed:?}"),
     })
+}
+
+/// The flags of a `cargo fetch`.
+#[derive(Debug, Clone, Copy)]
+struct FetchMode {
+    /// `--offline`: the fetch container of the build Job fetched already
+    /// (CLOACINA-T-1484); this fetch only pins the graph from the cargo home.
+    offline: bool,
+    /// `--locked`: see [`fetch_locked`].
+    locked: bool,
 }
 
 /// Phase 1 of the two-phase build (CLOACINA-T-0887): `cargo fetch`. The fetch
@@ -1165,8 +1212,7 @@ pub(crate) async fn fetch_crates(
 /// resolving a crate that the fetch did not pin. The fetch also writes the
 /// `Cargo.lock` of phase 2, so the two phases see one graph.
 ///
-/// `offline`: the fetch container of the build Job fetched already
-/// (CLOACINA-T-1484); this fetch only pins the graph from the cargo home.
+/// `mode`: see [`FetchMode`].
 /// `outside`: run in this folder with `--manifest-path`, so cargo reads no
 /// configuration file of the package (a fetch with credentials).
 async fn run_cargo_fetch(
@@ -1174,19 +1220,23 @@ async fn run_cargo_fetch(
     source_dir: &Path,
     policy: &ChildPolicy,
     timeout: Duration,
-    offline: bool,
+    mode: FetchMode,
     outside: Option<&Path>,
 ) -> Result<(), BuildError> {
     const MAX_ERR: usize = 16 * 1024;
     tracing::info!(
         package_id = %package_id,
-        offline,
+        offline = mode.offline,
+        locked = mode.locked,
         "two-phase build: cargo fetch (no package code runs in this phase)"
     );
     let mut cmd = cargo_child(policy, ChildStep::Resolve);
     cmd.arg("fetch");
-    if offline {
+    if mode.offline {
         cmd.arg("--offline");
+    }
+    if mode.locked {
+        cmd.arg("--locked");
     }
     match outside {
         Some(dir) => {
@@ -1223,8 +1273,12 @@ async fn run_cargo_fetch(
         if err.len() > MAX_ERR {
             err.truncate(MAX_ERR);
         }
+        let reason = match classify_lock_failure(&err) {
+            Some(message) => format!("{message}\ncargo fetch failed:\n{err}"),
+            None => format!("cargo fetch failed:\n{err}"),
+        };
         return Err(BuildError::Failed {
-            reason: format!("cargo fetch failed:\n{err}"),
+            reason,
             exit_status: out.status.code(),
             exit_signal: None,
         });
@@ -1258,7 +1312,10 @@ async fn cargo_build(
             source_dir,
             &child_policy(config),
             config.build_timeout,
-            config.fetched.is_some(),
+            FetchMode {
+                offline: config.fetched.is_some(),
+                locked: fetch_locked(source_dir, config),
+            },
             None,
         )
         .await?;
@@ -1905,6 +1962,123 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // CLOACINA-T-1493: `--locked` keeps the lock of the package
+    // -----------------------------------------------------------------------
+
+    /// The lock of `locked_probe_package`: it names `t1493-dep` 0.1.0.
+    const LOCK_WITH_DEP_0_1_0: &str = "version = 4\n\n\
+        [[package]]\nname = \"t1493-dep\"\nversion = \"0.1.0\"\n\n\
+        [[package]]\nname = \"t1493-probe\"\nversion = \"0.0.0\"\n\
+        dependencies = [\n \"t1493-dep\",\n]\n";
+
+    /// Make a package with a path dependency `t1493-dep` of version
+    /// `dep_version`. A path dependency needs no registry. With `lock`, the
+    /// package has [`LOCK_WITH_DEP_0_1_0`]: it agrees with the manifest only
+    /// when `dep_version` is `0.1.0`.
+    fn locked_probe_package(work: &Path, dep_version: &str, lock: bool) -> PathBuf {
+        let dep = work.join("t1493-dep");
+        std::fs::create_dir_all(dep.join("src")).expect("mkdir dep/src");
+        std::fs::write(
+            dep.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"t1493-dep\"\nversion = \"{dep_version}\"\n\
+                 edition = \"2024\"\n"
+            ),
+        )
+        .expect("write dep/Cargo.toml");
+        std::fs::write(dep.join("src/lib.rs"), "").expect("write dep/src/lib.rs");
+
+        let pkg = work.join("t1493-probe");
+        std::fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+        std::fs::write(
+            pkg.join("Cargo.toml"),
+            "[package]\nname = \"t1493-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\nt1493-dep = { path = \"../t1493-dep\" }\n",
+        )
+        .expect("write Cargo.toml");
+        std::fs::write(pkg.join("src/lib.rs"), "").expect("write src/lib.rs");
+        if lock {
+            std::fs::write(pkg.join("Cargo.lock"), LOCK_WITH_DEP_0_1_0).expect("write Cargo.lock");
+        }
+        pkg
+    }
+
+    /// The default flags of the Helm chart: a release build with `--locked`.
+    fn locked_config(home: &Path) -> CompilerConfig {
+        let mut config = test_config(home, Duration::from_secs(300));
+        config.cargo_flags = ["build", "--release", "--lib", "--locked"]
+            .map(String::from)
+            .to_vec();
+        config
+    }
+
+    /// CLOACINA-T-1493: with `--locked`, a lock that does not agree with the
+    /// manifest fails the build with a clear message. The compiler does not
+    /// write the lock.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_stale_lock_fails_the_build_under_locked() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = locked_probe_package(tmp.path(), "0.2.0", true);
+        let config = locked_config(tmp.path());
+
+        let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
+
+        match result {
+            Err(BuildError::Failed { reason, .. }) => {
+                assert!(
+                    reason.starts_with(
+                        "Cargo.lock of the package does not agree with its Cargo.toml"
+                    ),
+                    "unexpected reason: {reason}"
+                );
+                assert!(
+                    reason.contains("--locked was passed"),
+                    "no cargo error: {reason}"
+                );
+            }
+            Err(other) => panic!("expected BuildError::Failed, got {other:?}"),
+            Ok(_) => panic!("a stale lock built under --locked"),
+        }
+        let lock = std::fs::read_to_string(package.join("Cargo.lock")).expect("read Cargo.lock");
+        assert_eq!(lock, LOCK_WITH_DEP_0_1_0, "the compiler wrote the lock");
+    }
+
+    /// CLOACINA-T-1493: with `--locked`, a lock that agrees with the manifest
+    /// builds.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_matching_lock_builds_under_locked() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = locked_probe_package(tmp.path(), "0.1.0", true);
+        let config = locked_config(tmp.path());
+
+        let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
+
+        assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    /// CLOACINA-T-1493: with `--locked`, a package with no `Cargo.lock` still
+    /// builds: the fetch writes the lock.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_package_without_a_lock_builds_under_locked() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let package = locked_probe_package(tmp.path(), "0.2.0", false);
+        let config = locked_config(tmp.path());
+
+        let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
+
+        assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    // -----------------------------------------------------------------------
     // CLOACINA-T-0918 / CLOACINA-T-1054: every child's environment and limits
     // -----------------------------------------------------------------------
 
@@ -2399,7 +2573,10 @@ mod tests {
             tmp.path(),
             &child_policy(&config),
             config.build_timeout,
-            false,
+            FetchMode {
+                offline: false,
+                locked: false,
+            },
             None,
         )
         .await;
@@ -2466,17 +2643,34 @@ error: no matching package named `alpha` found\n";
 
     #[test]
     fn classify_offline_failure_recognizes_missing_lockfile() {
+        // The words of cargo 1.100.
         let stderr = "\
-error: the lock file /tmp/t0574/Cargo.lock needs to be generated but --frozen was specified\n";
+error: cannot create the lock file /tmp/t0574/Cargo.lock because --frozen was passed to prevent this\n";
         let msg = classify_offline_failure(stderr).expect("should classify");
         assert!(
-            msg.contains("Cargo.lock"),
-            "should mention Cargo.lock, got: {msg}"
+            msg.starts_with("Cargo.lock is missing"),
+            "should say the lock is missing, got: {msg}"
         );
         assert!(
             msg.contains("--frozen"),
             "should mention --frozen, got: {msg}"
         );
+    }
+
+    /// CLOACINA-T-1493: the words of cargo 1.100 for a stale lock, under
+    /// `--frozen` and under `--locked`.
+    #[test]
+    fn classify_offline_failure_recognizes_a_stale_lock() {
+        for flag in ["--frozen", "--locked"] {
+            let stderr = format!(
+                "error: cannot update the lock file /tmp/t1493/Cargo.lock because {flag} was passed to prevent this\n"
+            );
+            let msg = classify_offline_failure(&stderr).expect("should classify");
+            assert!(
+                msg.starts_with("Cargo.lock of the package does not agree with its Cargo.toml"),
+                "{flag}: got {msg}"
+            );
+        }
     }
 
     #[test]
