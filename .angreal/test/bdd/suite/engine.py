@@ -147,6 +147,18 @@ def format_time(epoch):
     return datetime.fromtimestamp(float(epoch), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def log_gap(gaps, begin, end):
+    """The text of the first gap of a log source (`Snapshot.log_gaps`) that
+    overlaps [begin, end], or None. A line printed in that time may be lost,
+    so a rule cannot judge from the lines that are not there."""
+    for gap in gaps:
+        start, until = parse_time(gap.get("from")), parse_time(gap.get("until"))
+        if start is not None and until is not None and start <= end and until >= begin:
+            return (f"the log of {gap.get('pod')} from {format_time(start)} to "
+                    f"{format_time(until)} is not read: {gap.get('why')}")
+    return None
+
+
 class Window:
     """One disturbance: something broken on purpose, on record."""
 
@@ -292,6 +304,13 @@ class Snapshot:
         """From when a log source's lines are kept (an epoch), or None when
         the entry does not say (CLOACINA-T-1352)."""
         return parse_time(self._entry(tenant, "logs", name).get("kept_from"))
+
+    def log_gaps(self, tenant, name):
+        """The times in which a log source could not read the log of a pod
+        (CLOACINA-T-1588): `{"pod", "container", "from", "until", "why"}`
+        each. An entry with no gaps (a snapshot from before) has none."""
+        return [gap for gap in self._entry(tenant, "logs", name).get("gaps") or []
+                if isinstance(gap, dict)]
 
     def log_pods(self, tenant, name):
         """The pods a log source read in this pass."""

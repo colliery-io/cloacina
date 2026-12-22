@@ -30,7 +30,7 @@ import math
 import re
 
 from .. import sources, workload
-from ..engine import Missing, broken, format_time, holds, parse_time, unknown
+from ..engine import Missing, broken, format_time, holds, log_gap, parse_time, unknown
 from . import _shared, run_once
 
 CHAPTER = "failure"
@@ -152,10 +152,11 @@ class BodyStarts:
     line (a store started later, an older snapshot) has a count that is not
     known, never 0 (CLOACINA-T-1352)."""
 
-    def __init__(self, counts, kept_from=None, away=None):
+    def __init__(self, counts, kept_from=None, away=None, gaps=()):
         self.counts = counts  # (run key, workflow) -> starts; None when not read
         self.kept_from = kept_from
         self.away = away
+        self.gaps = gaps
 
     def of(self, run):
         """(starts, None), or (None, why the count is not known)."""
@@ -167,6 +168,11 @@ class BodyStarts:
         if self.kept_from is not None and run.get("start_epoch") is not None \
                 and run["start_epoch"] < self.kept_from:
             return None, f"the marks kept start at {format_time(self.kept_from)}"
+        if run.get("start_epoch") is not None:
+            end = run.get("end_epoch") if run.get("end_epoch") is not None else float("inf")
+            why = log_gap(self.gaps, run["start_epoch"], end)
+            if why:
+                return None, why
         return self.counts.get((key, run.get("workflow_name")), 0), None
 
 
@@ -177,6 +183,7 @@ def body_starts(snapshot, tenant):
     try:
         lines = snapshot.logs(tenant, "marks")
         kept_from = snapshot.log_kept_from(tenant, "marks")
+        gaps = snapshot.log_gaps(tenant, "marks")
     except Missing as exc:
         return BodyStarts(None, away=str(exc))
     if kept_from is None:
@@ -187,13 +194,13 @@ def body_starts(snapshot, tenant):
         key = run_once.run_key(mark) if mark else None
         if key is not None:
             found[(key, mark.get("workflow"))] = found.get((key, mark.get("workflow")), 0) + 1
-    return BodyStarts(found, kept_from)
+    return BodyStarts(found, kept_from, gaps=gaps)
 
 
 def starts_of(run, starts):
     """How many times the bodies of a run's tasks started, or None when that
-    is not known (no marks read, a run older than the kept marks, or a run
-    that names neither a schedule nor a tag)."""
+    is not known (no marks read, a run older than the kept marks, a run in
+    a gap of the marks, or a run that names neither a schedule nor a tag)."""
     if starts is None:
         return None
     return starts.of(run)[0]

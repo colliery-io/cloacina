@@ -15,6 +15,7 @@ from unittest import mock
 
 from suite import engine, rules, sources
 from suite.rules import failure
+from suite.tests.test_logs import FakeKubectl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HEALTHY = os.path.join(HERE, "recorded", "healthy.json")
@@ -353,19 +354,14 @@ class MarksKeepTest(unittest.TestCase):
     def _read(self, name, keep=None, output=None):
         """One read of a source through a fake kubectl at 14:20. Returns the
         entry and the `kubectl logs` arguments."""
-        answers = ["cloacina-agent-b2 true\n", self.KUBECTL_LOGS if output is None else output]
-        calls = []
-
-        def run(args, **_kwargs):
-            calls.append(args)
-            return mock.Mock(returncode=0, stderr="", stdout=answers.pop(0))
-
+        fake = FakeKubectl(["cloacina-agent-b2"])
+        fake.logs = self.KUBECTL_LOGS if output is None else output
         with tempfile.TemporaryDirectory() as folder:
             logs = sources.Logs("/nowhere/kubeconfig", "ns", folder, keep=keep)
-            with mock.patch.object(sources.subprocess, "run", side_effect=run):
+            with mock.patch.object(sources.subprocess, "run", side_effect=fake):
                 entry = logs.read("agents", "team_b", name, "STANDING_MARK",
                                   now=engine.parse_time(self.NOW))
-        return entry, calls[1]
+        return entry, next(call for call in fake.calls if call[0] == "logs")
 
     def test_each_source_reads_and_keeps_its_own_span(self):
         marks, args = self._read("marks")

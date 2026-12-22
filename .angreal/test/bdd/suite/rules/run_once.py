@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 
 from .. import workload
-from ..engine import BROKEN, ROLL, broken, holds, parse_time, unknown
+from ..engine import BROKEN, ROLL, broken, holds, log_gap, parse_time, unknown
 from . import _shared
 
 CHAPTER = "run_once"
@@ -224,6 +224,19 @@ def excused(snapshot, count):
                for kind in ("kill_agent", ROLL) for window in snapshot.windows(kind))
 
 
+def log_gap_of(snapshot, count):
+    """Why a task with fewer marks than attempts cannot be judged: its time
+    overlaps a gap of the marks of its tenant, so its mark may be in a log
+    that the checker could not read (CLOACINA-T-1588). None when the marks
+    of its time were read."""
+    if count.starts >= count.attempts:
+        return None
+    begin, end = count.span()
+    if begin is None:
+        return None
+    return log_gap(snapshot.log_gaps(count.tenant, "marks"), begin, end)
+
+
 def judge_counts(snapshot, counts, what):
     """A verdict for counts of one promise."""
     if not counts:
@@ -234,7 +247,7 @@ def judge_counts(snapshot, counts, what):
         # not printed. That says nothing about the tasks.
         return unknown(f"no mark of any task is kept, for {len(counts)} ended {what}s: the "
                        "agents' output is not read, or the tasks print no mark")
-    faults = []
+    faults, unjudged = [], []
     spared = 0
     for count in counts:
         if count.once:
@@ -242,11 +255,22 @@ def judge_counts(snapshot, counts, what):
         if excused(snapshot, count):
             spared += 1
             continue
+        why = log_gap_of(snapshot, count)
+        if why:
+            unjudged.append(f"{count.name()}: cannot judge, {why}")
+            continue
         faults.append(count.fault())
     if faults:
-        return broken(f"{len(faults)} of {len(counts)} {what}s did not run one time", faults)
-    note = f" ({spared} next to a killed agent not counted)" if spared else ""
-    return holds(f"{len(counts) - spared} {what}s each ran one time{note}")
+        return broken(f"{len(faults)} of {len(counts)} {what}s did not run one time",
+                      faults + unjudged)
+    judged = len(counts) - spared - len(unjudged)
+    gaps = f"{len(unjudged)} in a time of unread agent log not judged" if unjudged else ""
+    if unjudged and not judged:
+        return unknown(f"no {what} can be judged: {gaps}", unjudged)
+    notes = [note for note in (f"{spared} next to a killed agent not counted" if spared else "",
+                               gaps) if note]
+    note = f" ({'; '.join(notes)})" if notes else ""
+    return holds(f"{judged} {what}s each ran one time{note}", unjudged)
 
 
 def register(registry):

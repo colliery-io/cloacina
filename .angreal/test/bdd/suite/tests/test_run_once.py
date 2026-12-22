@@ -14,6 +14,7 @@ from unittest import mock
 
 from suite import engine, promises, rules, sources, workload
 from suite.rules import run_once as run_once_rules
+from suite.tests.test_logs import FakeKubectl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BDD = os.path.dirname(os.path.dirname(HERE))
@@ -352,27 +353,20 @@ class LogSourceTest(unittest.TestCase):
         self.assertEqual(run_once.parse_mark(rows[1]["text"])["task"], "hold")
 
     def test_lines_read_once_stay_after_their_pod_is_gone(self):
-        answers = []
-
-        def run(args, **_kwargs):
-            proc = mock.Mock(returncode=0, stderr="")
-            proc.stdout = answers.pop(0)
-            return proc
-
+        fake = FakeKubectl(["cloacina-agent-7d4b9-a1", "cloacina-agent-7d4b9-a2"])
+        fake.logs = self.OUTPUT
         with tempfile.TemporaryDirectory() as folder:
             logs = sources.Logs("/nowhere/kubeconfig", "ns", folder)
             now = engine.parse_time("2026-11-27T12:01:00Z")
-            with mock.patch.object(sources.subprocess, "run", side_effect=run) as called:
-                answers.extend(["cloacina-agent-7d4b9-a1 true\ncloacina-agent-7d4b9-a2 true\n",
-                                self.OUTPUT])
+            with mock.patch.object(sources.subprocess, "run", side_effect=fake):
                 first = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now)
-                args = called.call_args_list[1][0][0]
+                args = next(call for call in fake.calls if call[0] == "logs")
                 self.assertIn("--since=21600s", args)
                 self.assertIn("cloacina-tenant-team-a", args)
                 # The pod a1 is gone; a2 prints nothing new.
-                answers.extend(["cloacina-agent-7d4b9-a2 true\n", ""])
+                fake.pods, fake.logs, fake.calls = ["cloacina-agent-7d4b9-a2"], "", []
                 second = logs.read("agents", "team_a", "marks", "STANDING_MARK", now=now + 60)
-                self.assertIn("--since=300s", called.call_args_list[3][0][0])
+                self.assertIn("--since=300s", next(call for call in fake.calls if call[0] == "logs"))
             self.assertEqual(len(first["rows"]), 2)
             self.assertEqual(first["kept_from"], now - 6 * 3600)
             self.assertEqual(second["kept_from"], now + 60 - 6 * 3600)
