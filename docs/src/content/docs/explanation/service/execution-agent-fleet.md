@@ -771,10 +771,13 @@ the fleet lock. So the caps have one writer, and need no lock of their own.
 The pass:
 
 1. Lists the live builds of all tenants in one call.
-2. Ends each build that ended. If its row is still `building`, the row gets
-   `failed` with the reason, for example
-   `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. Then the
-   pass deletes the Job.
+2. Ends each build that ended. If its row is still `building`, the build
+   wrote no result. After an OOM or the deadline, the row gets `failed` with
+   the reason, for example
+   `the build Job failed: OOMKilled (exit 137), memory limit 6Gi`. After
+   another end, for example a pod lost to a node restart, the row goes back
+   to `pending` and builds again, at most 2 times. Then the pass deletes the
+   Job.
 3. Sets a `building` row with no build back to `pending`. This occurs after
    a start that failed, a Job that someone deleted, or an upgrade.
 4. Starts builds for the `pending` rows, the oldest row first, one tenant
@@ -789,11 +792,19 @@ whose maintenance fetch failed waits for its next try, and is not to check
 until then: a source that stays down does not start a maintenance build at
 each tick.
 
-The server does not try a failed build again. A Job has `backoffLimit: 0`.
-Its `podFailurePolicy` fails the Job on a non-zero exit, and does not count a
-pod that a node drain or an eviction stopped: Kubernetes makes a new pod.
-The deadline of the Job (`activeDeadlineSeconds`) is the build timeout and
-420 s. A failed package stays `failed` until the next publish.
+A Job has `backoffLimit: 0`. Its `podFailurePolicy` fails the Job on a
+non-zero exit, and does not count a pod that a node drain or an eviction
+stopped: Kubernetes makes a new pod. The deadline of the Job
+(`activeDeadlineSeconds`) is the build timeout and 420 s.
+
+The server, not Kubernetes, builds a package again (CLOACINA-T-1591). The
+compiler's result (exit 3), an OOM and the deadline are final: a new build of
+the same package ends the same way. A build that ended with no result on its
+row, for example `Unknown (exit 255)` after a k3s restart, builds again, at
+most 2 times. Then the row ends `failed` with
+`the build Job failed: <reason> (retried 2 times)`. The leader keeps the count
+in memory, so a new leader starts it again. The Docker actuator has the same
+rule. A failed package stays `failed` until the next publish.
 
 A Job connects to the database as the build role of its tenant
 (`<tenant>$build`), with the URL in the Secret `cloacina-compiler-db`. The
