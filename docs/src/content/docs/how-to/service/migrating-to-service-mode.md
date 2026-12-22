@@ -37,8 +37,8 @@ Replace the dependencies:
 
 ```toml
 [dependencies]
-cloacina-workflow = { version = "0.14", features = ["packaged", "macros"] }
-cloacina-workflow-plugin = "0.14"
+cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
+cloacina-workflow-plugin = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
@@ -119,7 +119,7 @@ Add the full `cloacina` crate as a development dependency:
 
 ```toml
 [dev-dependencies]
-cloacina = { version = "0.14", features = ["macros", "sqlite"] }
+cloacina = { version = "0.15", features = ["macros", "sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

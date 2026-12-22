@@ -49,9 +49,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cloacina-workflow = { version = "0.14", features = ["packaged", "macros"] }
-cloacina-workflow-plugin = "0.14"
-cloacina-macros = "0.14"
+cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
+cloacina-workflow-plugin = "0.15"
+cloacina-macros = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
@@ -133,7 +133,7 @@ cd pricing-subscriber
 
 ### `Cargo.toml`, `package.toml`
 
-Use the same shape as the publisher, with a different `name`. Add `cloacina-computation-graph = "0.14"` to the dependencies,
+Use the same shape as the publisher, with a different `name`. Add `cloacina-computation-graph = "0.15"` to the dependencies,
 for the runtime types of the graph macro. Set `workflow_name = "price_consumer"` in `[metadata]`. Do not add build settings.
 
 ### `src/lib.rs`

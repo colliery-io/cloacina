@@ -77,10 +77,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cloacina-computation-graph = "0.14"
-cloacina-macros = "0.14"
-cloacina-workflow = { version = "0.14", features = ["packaged", "macros"] }
-cloacina-workflow-plugin = "0.14"
+cloacina-computation-graph = "0.15"
+cloacina-macros = "0.15"
+cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
+cloacina-workflow-plugin = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
