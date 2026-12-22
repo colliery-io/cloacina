@@ -167,13 +167,13 @@ default = ["packaged"]
 packaged = []
 
 [dependencies]
-cloacina-macros = "0.14"
-cloacina-workflow = { version = "0.14", features = ["packaged"] }
-cloacina-workflow-plugin = "0.14"
+cloacina-macros = "0.15"
+cloacina-workflow = { version = "0.15", features = ["packaged"] }
+cloacina-workflow-plugin = "0.15"
 serde_json = "1.0"
 
 [build-dependencies]
-cloacina-build = "0.14"
+cloacina-build = "0.15"
 """
 
 RUST_BUILD_RS = """\
