@@ -26,6 +26,22 @@ DRIVER_RUNS_SQL = (
 # limit is 600 s.
 SETTLE_SECONDS = 900
 
+# A query reads rows that started inside its window. A row that started
+# before the window can overlap a row in it, and the query does not have it.
+# So a rule that excuses a row by its neighbours judges a row only when the
+# row started this long after the start of the window: longer than the
+# longest run. On the standing cluster (48 h to 2026-12-22, with two k3s
+# restarts) the longest `standing_aws` run took 426 s, and the longest hold
+# waited 175 s after its run started (CLOACINA-T-1582).
+NEIGHBOUR_GUARD_SECONDS = 30 * 60
+
+
+def neighbours_read(now, window_seconds, started):
+    """True when a row that started at `started` started NEIGHBOUR_GUARD_SECONDS
+    or more after the start of a query window of `window_seconds` that ends
+    at `now`. Then the query has each row that overlaps it."""
+    return started is not None and started - (now - window_seconds) >= NEIGHBOUR_GUARD_SECONDS
+
 
 def need_clock(registry):
     registry.need_admin_db("clock", CLOCK_SQL)

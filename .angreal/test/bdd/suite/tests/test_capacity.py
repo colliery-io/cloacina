@@ -8,7 +8,7 @@ import sys
 import unittest
 
 from suite import engine, rules, sources
-from suite.rules import capacity
+from suite.rules import _shared, capacity
 from suite.tests.test_workload import Context, load_fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -281,6 +281,38 @@ class OthersOnTimeTest(unittest.TestCase):
         tenant_rows(data, "team_a", "capacity_scheduled_runs")[0]["first_task_started"] = \
             "2026-11-27T11:29:00"
         self.assertEqual(judge(data)["capacity.others_on_time"].state, engine.HOLDS)
+
+    def full_tenant_left_the_window(self, now):
+        """team_a was full from 11:20 (its late fire of 11:25 is excused by
+        that), and team_b was full from 11:21. The hold runs of team_a
+        started 1 s before the start of the window, so the query has only
+        the holds of team_b."""
+        data = healthy()
+        rows = tenant_rows(data, "team_a", "capacity_hold_tasks")
+        tenant_rows(data, "team_b", "capacity_hold_tasks")[:] = [
+            dict(row, created_at="2026-11-27T11:21:00", started_at="2026-11-27T11:28:00")
+            for row in rows]
+        rows[:] = []
+        tenant_rows(data, "team_a", "capacity_scheduled_runs")[0]["first_task_started"] = \
+            "2026-11-27T11:27:00"
+        data["admin"]["db"]["clock"]["rows"] = [{"now": now}]
+        return judge(data)["capacity.others_on_time"]
+
+    def test_a_fire_whose_full_window_left_the_query_is_not_judged(self):
+        # CLOACINA-T-1582: the window of the query starts at 11:20:00.
+        start = engine.parse_time("2026-11-27T11:20:00")
+        verdict = self.full_tenant_left_the_window(start + capacity.HOLDS_WINDOW_SECONDS)
+        self.assertNotEqual(verdict.state, engine.BROKEN, verdict.details)
+
+    def test_a_fire_after_the_guard_is_judged(self):
+        # The guard ends 1 s before the fire of 11:25, so the fire is judged.
+        # Here team_a has no hold row, and its fire is late.
+        guard_end = engine.parse_time("2026-11-27T11:24:59")
+        verdict = self.full_tenant_left_the_window(
+            guard_end - _shared.NEIGHBOUR_GUARD_SECONDS + capacity.HOLDS_WINDOW_SECONDS)
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("team_a/standing_rollup: the fire of 2026-11-27T11:25:00Z started its first "
+                      "task 120 s late", verdict.details)
 
 
 def postgres_away(data, start, end, settle_until):

@@ -264,6 +264,8 @@ The rules of the AWS tasks are in the Providers row. Their chapter is `providers
 
 A run next to a `kill_agent`, `restart_server` or `postgres_away` window can have one more attempt. The rules do not count this as a fault. The rule `providers_aws.written_once` does not count the snapshots of a run next to a disturbance. It also does not count them when two runs of a tenant ran at the same time. The two runs insert into one table. For such a run, the rule only checks that the table got a snapshot.
 
+The rule reads the runs that started in the last 170 minutes. A run that started before that window can still overlap a run in it. So the rule counts the snapshots of a run only when the run started 30 minutes or more after the start of the window. Thirty minutes is longer than the longest run. `capacity.others_on_time` uses the same guard. It judges a fire time only when the fire time is 30 minutes or more after the start of the window of its hold rows.
+
 No run of this workflow fails on purpose, and the emulator gives no planned error. The disturbance `provider_away` stops the pod of the emulator: see [A stopped service](#a-stopped-service).
 
 The test `crates/cloacina-python/tests/standing_aws_fixture.rs` loads the package and runs its tasks in sequence against the AWS Emulator, three times. The third time is after a drop of the Iceberg table. It runs in the CI job `AWS Emulator`. The job runs it again through the relay, with plain HTTP.
