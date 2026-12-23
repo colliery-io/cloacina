@@ -270,6 +270,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values that it got; before, it did not run when one of its upstream edges
   was a route not taken. A node that two routes of one routing node reach
   now runs; before, it never ran.
+- **A failed task has its error message in the execution result**
+  (CLOACINA-T-1348). `task_results[].error_message` of a failed task was
+  `None`, and its status said "Unknown error", when the failure had no
+  traceback (a provider member task, for example). The message was only in the
+  task's `last_error`. Now the result gives `last_error`.
 
 ### Upgrade notes
 
