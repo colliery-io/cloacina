@@ -451,12 +451,18 @@ fleet:
       # compiler (`compiler.image.tag`).
       tag: ""
     # -- The whole cargo flag list of a build (the compiler's
-    # `--cargo-flags-replace`). The default builds online, as the chart's own
-    # compiler does. An empty list keeps the compiler's own default,
-    # `build --release --lib --frozen --offline`, which needs `vendorDir`.
+    # `--cargo-flags-replace`). The default is an online release build that
+    # keeps the package's `Cargo.lock` (`--locked`): a lock that does not
+    # agree with `Cargo.toml` fails the build. A package with no `Cargo.lock`
+    # gets one from the fetch. Drop `--release` for a debug build: it compiles
+    # faster, and its code runs slower. An empty list keeps the compiler's own
+    # default, `build --release --lib --frozen --offline`, which needs
+    # `vendorDir`.
     cargoFlags:
       - build
+      - --release
       - --lib
+      - --locked
     # -- `--vendor-dir`: a cargo home inside the compiler image that holds
     # every crate a build may use. For an install with no route to a registry.
     vendorDir: ""
@@ -939,12 +945,15 @@ compiler:
   pollIntervalMs: 1000
   # -- Extra CLI args. The default is a full override of the default cargo
   # flag list (`--cargo-flags-replace`), dropping `--frozen`/`--offline` for
-  # online in-cluster builds. `["--tenant-schema", "acme"]` makes a
-  # per-tenant build-isolation compiler. `--cargo-flag=<flag>` appends to the
-  # defaults instead.
+  # online in-cluster builds: a release build that keeps the package's
+  # `Cargo.lock` (`--locked`), as `fleet.compiler.cargoFlags` does.
+  # `["--tenant-schema", "acme"]` makes a per-tenant build-isolation
+  # compiler. `--cargo-flag=<flag>` appends to the defaults instead.
   extraArgs:
     - "--cargo-flags-replace=build"
+    - "--cargo-flags-replace=--release"
     - "--cargo-flags-replace=--lib"
+    - "--cargo-flags-replace=--locked"
   # -- Extra environment variables of the compiler container.
   extraEnv: []
   # Python packages (CLOACINA-T-1073). A package that is published with a

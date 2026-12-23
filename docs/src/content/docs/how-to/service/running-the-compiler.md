@@ -121,7 +121,34 @@ the cargo subcommand. You cannot use the two flags together.
 
 Without `--frozen` or `--offline`, `cargo fetch` first downloads the
 dependencies. Then the compile runs with `--offline` added. The Helm chart
-replaces the flags with `build --lib`, so a chart deployment builds this way.
+replaces the flags with `build --release --lib --locked`, so a chart
+deployment builds this way.
+
+#### The lock of a package
+
+With `--locked` in the flags, the compiler keeps the `Cargo.lock` of the
+package as it is:
+
+- A package with a `Cargo.lock` builds with the versions of the lock. The
+  fetch also runs with `--locked`, so it does not write the lock. A lock that
+  does not agree with `Cargo.toml` fails the build with the message
+  `Cargo.lock of the package does not agree with its Cargo.toml`. Run
+  `cargo check` in the package folder to update the lock, then pack and
+  upload the package again.
+- A package with no `Cargo.lock` gets one from the fetch, with the newest
+  versions that agree with `Cargo.toml`. Then the build runs with that lock.
+
+Without `--locked`, the fetch updates a lock that does not agree with
+`Cargo.toml`, and the build can use other versions than the lock names.
+`--frozen` is `--locked` and `--offline` together: it needs a `Cargo.lock`
+in each package.
+
+#### Release or debug build
+
+`--release` builds with the release profile of cargo. The code of the
+package runs faster, and the build takes longer. Without `--release`, cargo
+builds with the debug profile. Use a debug build for development, when build
+time is more important than run time.
 
 `--offline` does not stop a build script, a proc-macro or the manifest binary
 of a provider from opening a connection. The steps that pack providers run
