@@ -881,8 +881,10 @@ impl TaskExecutor for ThreadTaskExecutor {
     /// 5. When `enable_claiming` is true, start the heartbeat.
     /// 6. Stamp `started_at` of the task.
     /// 7. Find the task, check the version pin, and build the input context
-    ///    (`ThreadTaskExecutor::prepare_task`). If one of these fails, mark
-    ///    the task Failed and return `Failed` (`ThreadTaskExecutor::fail_before_run`).
+    ///    (`ThreadTaskExecutor::prepare_task`). If one of these fails, stop
+    ///    the heartbeat, mark the task Failed
+    ///    (`ThreadTaskExecutor::fail_before_run`), release the claim, and
+    ///    return `Failed`.
     /// 8. Run the task in its time limit, in a race against the cancel
     ///    signal (`ThreadTaskExecutor::run_task`).
     /// 9. Stop the heartbeat.
@@ -905,7 +907,9 @@ impl TaskExecutor for ThreadTaskExecutor {
     ///   `sub_status` only for a task with a handle.
     /// - A failure of a best-effort write (steps 4, 6 and 11, and the
     ///   `sub_status` writes) logs a warning. It does not stop the task.
-    /// - A failure in step 7 returns before steps 9 and 11.
+    /// - A failure in step 7 skips steps 8 and 10. It does steps 9 and 11:
+    ///   the heartbeat stops before the Failed write, and the claim release
+    ///   comes after it.
     ///
     /// # Errors
     ///
@@ -964,9 +968,14 @@ impl TaskExecutor for ThreadTaskExecutor {
         let (task, context) = match self.prepare_task(&event, &claimed_task).await {
             Ok(prepared) => prepared,
             Err(failure) => {
-                return Ok(self
+                // CLOACINA-T-1529: steps 9 and 11 also on this exit. Else the
+                // heartbeat runs on: the Failed write keeps `claimed_by`.
+                stop_heartbeat(heartbeat_handle).await;
+                let result = self
                     .fail_before_run(&event, &claimed_task, failure, start)
-                    .await);
+                    .await;
+                self.release_claim(&event).await;
+                return Ok(result);
             }
         };
 

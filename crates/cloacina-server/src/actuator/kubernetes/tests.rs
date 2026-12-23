@@ -2524,6 +2524,11 @@ fn namespace_is_sanitized_and_prefixed() {
     assert_eq!(tenant_namespace("acme"), "cloacina-tenant-acme");
     // Uppercase + underscores → lowercase + single dashes.
     assert_eq!(tenant_namespace("Acme_Corp"), "cloacina-tenant-acme-corp");
+    // The example of the fleet how-to (CLOACINA-T-1351).
+    assert_eq!(
+        tenant_namespace("tenant_acme"),
+        "cloacina-tenant-tenant-acme"
+    );
     // UUID-style ids stay valid labels.
     assert_eq!(
         tenant_namespace("11111111-2222-3333-4444-555555555555"),

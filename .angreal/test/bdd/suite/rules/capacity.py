@@ -59,6 +59,9 @@ PLANNED_429 = "rate limited (HTTP 429)"
 # capacity: the rules of the Failure row judge it.
 DISTURBANCES = ("kill_agent", "restart_server", "postgres_away")
 
+# The window of the query of the hold tasks: the runs that started in it.
+HOLDS_WINDOW_SECONDS = 3 * 3600
+
 # Each hold task of the last three hours, with its run and its priority.
 HOLD_TASKS_SQL = (
     "SELECT we.id AS run, we.status AS run_status, we.priority AS priority, "
@@ -69,7 +72,7 @@ HOLD_TASKS_SQL = (
     "FROM {schema}.workflow_executions we "
     "JOIN {schema}.task_executions te ON te.workflow_execution_id = we.id "
     f"WHERE we.workflow_name = '{workload.HOLD_WORKFLOW}' "
-    "AND we.started_at > now() - interval '3 hours' "
+    f"AND we.started_at > now() - interval '{HOLDS_WINDOW_SECONDS} seconds' "
     "ORDER BY te.created_at"
 )
 
@@ -381,6 +384,10 @@ def register(registry):
             own = windows[tenant]
             for row in snapshot.db(tenant, "capacity_scheduled_runs"):
                 fired = parse_time(row.get("scheduled_time"))
+                # Near the start of the window, a hold that made the tenant
+                # itself full can be out of the query (CLOACINA-T-1582).
+                if not _shared.neighbours_read(now, HOLDS_WINDOW_SECONDS, fired):
+                    continue
                 if not _inside(fired, others) or _inside(fired, own):
                     continue
                 if disturbed(snapshot, fired, fired + ON_TIME_SECONDS):

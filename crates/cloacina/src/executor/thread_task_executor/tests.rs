@@ -1209,6 +1209,65 @@ mod sqlite_tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
+    /// CLOACINA-T-1529: with claiming on, a failure before the run stops the
+    /// heartbeat and releases the claim. The heartbeat writes `heartbeat_at`
+    /// only while this runner has the claim, so a value that does not change
+    /// after `execute` shows that no heartbeat runs.
+    async fn assert_fails_before_the_run_and_lets_go(f: &Fixture, exec: &ThreadTaskExecutor) {
+        let result = TaskExecutor::execute(exec, event_for(f)).await.unwrap();
+        assert_eq!(result.status, crate::dispatcher::ExecutionStatus::Failed);
+        let row = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+        assert_eq!(row.status, "Failed");
+        assert_eq!(row.claimed_by, None, "the claim is released");
+        let beat = row.heartbeat_at;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let later = f.dal.task_execution().get_by_id(f.task_id).await.unwrap();
+        assert_eq!(later.heartbeat_at, beat, "the heartbeat has stopped");
+        assert_eq!(later.claimed_by, None, "the claim stays released");
+    }
+
+    fn fast_heartbeat() -> ExecutorConfig {
+        ExecutorConfig {
+            heartbeat_interval: std::time::Duration::from_millis(10),
+            ..ExecutorConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn with_claiming_a_bad_task_name_stops_the_heartbeat_and_releases_the_claim() {
+        let f = fixture("claim_bad_name", "not_a_namespace").await;
+        let (runtime, _, _) = counting_runtime(false);
+        let exec = executor_on(&f, runtime, fast_heartbeat());
+        assert_fails_before_the_run_and_lets_go(&f, &exec).await;
+    }
+
+    #[tokio::test]
+    async fn with_claiming_a_missing_task_stops_the_heartbeat_and_releases_the_claim() {
+        let f = fixture("claim_not_found", "public::embedded::exit_wf::missing").await;
+        let (runtime, _, _) = counting_runtime(false);
+        let exec = executor_on(&f, runtime, fast_heartbeat());
+        assert_fails_before_the_run_and_lets_go(&f, &exec).await;
+    }
+
+    #[tokio::test]
+    async fn with_claiming_a_context_failure_stops_the_heartbeat_and_releases_the_claim() {
+        let f = fixture("claim_too_large", COUNTED).await;
+        let (runtime, runs, _) = counting_runtime(false);
+        let exec = executor_on(
+            &f,
+            runtime,
+            ExecutorConfig {
+                context_limits: crate::executor::context_size::ContextSizeLimits {
+                    warn_bytes: 0,
+                    max_bytes: 1,
+                },
+                ..fast_heartbeat()
+            },
+        );
+        assert_fails_before_the_run_and_lets_go(&f, &exec).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
     /// A task that asks for a handle gets one that holds the slot. After
     /// the run, `sub_status` is clear and the slot is free.
     #[tokio::test]

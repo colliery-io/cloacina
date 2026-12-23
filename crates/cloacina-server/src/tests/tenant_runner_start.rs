@@ -562,6 +562,67 @@ async fn a_runner_made_while_the_old_one_stops_keeps_an_open_pool() {
     clean_up(&[&state], &[&tenant]).await;
 }
 
+/// CLOACINA-T-1525: the removal of a tenant's runner stops the takeover loop
+/// of its fleet executor. The registrar of this test gives a loop that runs
+/// until something stops it, as the takeover loop does while its executor
+/// lives.
+#[tokio::test]
+#[serial]
+async fn the_removal_of_a_tenant_runner_stops_its_fleet_loop() {
+    let mut state = test_state().await;
+    let loops: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+    let seen = loops.clone();
+    let registrar: crate::tenant_runner_cache::FleetRegistrar = Arc::new(move |_runner| {
+        let handle = tokio::spawn(async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        seen.lock().unwrap().push(handle.abort_handle());
+        handle
+    });
+    state.tenant_runners = Arc::new(
+        TenantRunnerCache::new(
+            std::num::NonZeroUsize::new(8).expect("limit 8"),
+            runner_config_for_tenant_cache(
+                None,
+                "default",
+                false,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+            ),
+        )
+        .with_fleet_registrar(registrar),
+    );
+    let cleanup = Cleanup::new();
+    let deleted = make_state_tenant(&cleanup, &state, "t1525", "deleted").await;
+    let elsewhere = make_state_tenant(&cleanup, &state, "t1525", "elsewhere").await;
+    let both = [deleted.clone(), elsewhere.clone()];
+    assert_eq!(ensure_runners(&state, &both).await, 2);
+    let handles = loops.lock().unwrap().clone();
+    assert_eq!(handles.len(), 2, "one loop for each runner");
+
+    // The delete route of this replica.
+    state
+        .tenant_runners
+        .evict_with_timeout(&deleted, state.tenant_deletion_drain_timeout)
+        .await;
+    // The pass, after another replica deleted the tenant.
+    let held = state.tenant_runners.tenant_ids().await;
+    crate::tenant_runner_cache::apply_tenant_list(&state, &held, &[]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    for handle in &handles {
+        assert!(
+            handle.is_finished(),
+            "the fleet loop of a removed runner runs"
+        );
+    }
+    clean_up(&[&state], &[&deleted, &elsewhere]).await;
+}
+
 /// The tenant create route and the package upload route make the runner of
 /// the tenant. Thus a new tenant and a publish need no other call.
 #[tokio::test]

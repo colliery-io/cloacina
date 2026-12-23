@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from suite import engine, rules, sources, workload
+from suite import engine, rules, sources, tenant_wall, workload
 from suite.tests import test_reactors, test_tenants
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -235,6 +235,52 @@ class RotatedLogTest(unittest.TestCase):
         entry = self.reader.read("2026-11-27T12:20:00Z")
         self.assertNotIn(self.mark["at"], [row["at"] for row in entry["rows"]])
         self.assertEqual(self.judge_with(entry).state, engine.BROKEN)
+
+
+class RotatedServerLogTest(unittest.TestCase):
+    """`tenants.ack_refused` reads the server's refusal lines with the same
+    reader (CLOACINA-T-1524). The kubelet rotated server a's log at 12:15:05,
+    after its refusal of row 88120 at 12:15:00.640: the line is only in the
+    rotated file."""
+
+    SERVER_A, SERVER_B = "bdd-standing-cloacina-server-5f7c9-a", "bdd-standing-cloacina-server-5f7c9-b"
+    ROTATED = "0.log.20261127-121505"
+
+    def setUp(self):
+        self.data = test_tenants.healthy()
+        rows = self.data["admin"]["logs"]["tenant_wall_acks"]["rows"]
+        self.refusal, self.later = rows
+        self.fake = FakeKubectl(pods=(self.SERVER_A, self.SERVER_B))
+        # After the rotation, `kubectl logs` gives server a's new file only.
+        self.fake.logs = (prefixed(self.SERVER_A, "2026-11-27T12:15:05.200Z", "INFO new file")
+                          + prefixed(self.SERVER_B, self.later["at"], self.later["text"]))
+        self.rotated = (cri("2026-11-27T06:00:01.000Z", "INFO server started")
+                        + cri(self.refusal["at"], self.refusal["text"])
+                        + cri("2026-11-27T12:15:05.000Z", "DEBUG last line"))
+        store = tempfile.TemporaryDirectory()
+        self.addCleanup(store.cleanup)
+        self.logs = sources.Logs("/nowhere/kubeconfig", "ns", store.name)
+
+    def judge_with_read(self):
+        with mock.patch.object(sources.subprocess, "run", side_effect=self.fake):
+            entry = self.logs.read("server", None, "tenant_wall_acks",
+                                   tenant_wall.ACK_REFUSED_MARK,
+                                   now=engine.parse_time("2026-11-27T12:20:00Z"))
+        self.data["admin"]["logs"]["tenant_wall_acks"] = entry
+        return entry, test_tenants.judge(self.data)["tenants.ack_refused"]
+
+    def test_a_refusal_line_in_a_rotated_server_file_counts(self):
+        self.fake.files[folder(self.SERVER_A, "ns")] = {"0.log": "", self.ROTATED: self.rotated}
+        entry, verdict = self.judge_with_read()
+        self.assertEqual(entry["gaps"], [])
+        self.assertEqual(verdict.state, engine.HOLDS, f"{verdict.evidence} {verdict.details}")
+        self.assertIn("2 acks of another tenant's row refused", verdict.evidence)
+
+    def test_without_the_rotated_server_file_the_ack_is_broken(self):
+        # The pass of the old reader: `kubectl logs` alone.
+        _entry, verdict = self.judge_with_read()
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("row 88120 of team_b", verdict.details[0])
 
 
 class CriLineTest(unittest.TestCase):

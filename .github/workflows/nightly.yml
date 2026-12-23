@@ -36,8 +36,11 @@ on:
         type: boolean
         default: false
 
+# The group holds the ref. A release calls this workflow on its tag, so its
+# group is not the group of the scheduled run on main, and a scheduled run
+# cannot cancel the release's validation (CLOACINA-T-1526).
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
 # Resilience against transient crates.io download flakes ([56] connection reset /

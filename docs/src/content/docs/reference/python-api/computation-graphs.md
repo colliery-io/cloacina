@@ -194,6 +194,22 @@ arguments depend on the place of the node in the graph:
 
 If a routing node does not return a tuple of two items, the traversal fails.
 
+### Which nodes run
+
+A node with no upstream node runs on each traversal. A node with one or more
+upstream nodes runs only when one or more of them sent a value to it:
+
+- A route that the routing node did not select sends no value. Its target
+  node does not run, and the nodes after that node do not run.
+- A node that did not run sends no value.
+- A node that gets values from two or more routes, or from a route and
+  another node, runs when one of them sent a value. It gets one argument for
+  each value that it got. For example, with `"decide": {"routes": {"A": "a",
+  "B": "b"}}`, `"a": {"next": "join"}` and `"b": {"next": "join"}`, a
+  traversal that selects `B` calls `join` with one argument: the output of
+  `b`. Declare the parameters of such a node as `*args` when the count can
+  change.
+
 ## @cloaca.node
 
 `@cloaca.node` (a bare decorator) registers a function as a node of the
