@@ -121,7 +121,34 @@ the cargo subcommand. You cannot use the two flags together.
 
 Without `--frozen` or `--offline`, `cargo fetch` first downloads the
 dependencies. Then the compile runs with `--offline` added. The Helm chart
-replaces the flags with `build --lib`, so a chart deployment builds this way.
+replaces the flags with `build --release --lib --locked`, so a chart
+deployment builds this way.
+
+#### The lock of a package
+
+With `--locked` in the flags, the compiler keeps the `Cargo.lock` of the
+package as it is:
+
+- A package with a `Cargo.lock` builds with the versions of the lock. The
+  fetch also runs with `--locked`, so it does not write the lock. A lock that
+  does not agree with `Cargo.toml` fails the build with the message
+  `Cargo.lock of the package does not agree with its Cargo.toml`. Run
+  `cargo check` in the package folder to update the lock, then pack and
+  upload the package again.
+- A package with no `Cargo.lock` gets one from the fetch, with the newest
+  versions that agree with `Cargo.toml`. Then the build runs with that lock.
+
+Without `--locked`, the fetch updates a lock that does not agree with
+`Cargo.toml`, and the build can use other versions than the lock names.
+`--frozen` is `--locked` and `--offline` together: it needs a `Cargo.lock`
+in each package.
+
+#### Release or debug build
+
+`--release` builds with the release profile of cargo. The code of the
+package runs faster, and the build takes longer. Without `--release`, cargo
+builds with the debug profile. Use a debug build for development, when build
+time is more important than run time.
 
 `--offline` does not stop a build script, a proc-macro or the manifest binary
 of a provider from opening a connection. The steps that pack providers run
@@ -276,9 +303,24 @@ between builds. At each tick of the fleet loop
    to describe or to check. It counts in the caps. A package that waits for
    the next try of a failed maintenance fetch is not to check until then.
 
-The server claims the row (`building`) before it starts the build. It does
-not try a failed build again. When you remove a tenant, the server deletes its
-builds, its NetworkPolicy and its cache claim.
+The server claims the row (`building`) before it starts the build. When you
+remove a tenant, the server deletes its builds, its NetworkPolicy and its
+cache claim.
+
+Which failed builds the server tries again:
+
+| End of the build | Package | Retry |
+|---|---|---|
+| The compiler wrote `failed` (exit 3) | `failed` | No. It is the result of the build. |
+| `OOMKilled` | `failed` | No. A new build of the same package uses the same memory. |
+| `DeadlineExceeded` | `failed` | No. A new build of the same package takes the same time. |
+| Another end with no result on the row, for example `Unknown (exit 255)` (the pod was lost to a node or k3s restart) or exit 1 (the compiler could not read or write the row) | `pending`, then `building` again | Yes, at most 2 times. |
+
+A build that ends with no result 3 times ends `failed` with
+`the build Job failed: <reason> (retried 2 times)`. The replica that leads
+the fleet loop keeps the count in memory: a new leader or a restart of the
+server starts the count again. A pod that a node drain or an eviction stopped
+does not count: Kubernetes makes a new pod for the same Job.
 
 On Kubernetes, a build is a Job `cloacina-build-<package id>` in
 `cloacina-tenant-<tenant>`, next to the agents. A maintenance build is a Job
@@ -297,7 +339,8 @@ The status of a build Job follows the build status of the package:
 |---|---|---|
 | Complete | `success` | The build wrote its result. |
 | Failed, exit 3 | `failed` | The build or the fetch failed. `build_error` holds the reason. |
-| Failed, another end | `failed`, `build_error` starts with `the build Job failed:` | The pod failed before the compiler wrote a result, for example `OOMKilled` or `DeadlineExceeded`. The server writes the reason. |
+| Failed, `OOMKilled` or `DeadlineExceeded` | `failed`, `build_error` starts with `the build Job failed:` | The pod failed before the compiler wrote a result. The server writes the reason. |
+| Failed, another end | `pending`, or `failed` after 2 retries | The pod failed before the compiler wrote a result, for example `Unknown (exit 255)`. The server builds the package again. |
 
 A Job that ends with exit 0 and leaves the package `building` gets
 `failed` with `the build Job ended with no result`. A maintenance build ends
@@ -786,7 +829,7 @@ limit, and the next build fails in the same way. For larger sets, raise
    |---|---|---|
    | `OOMKilled (exit 137), memory limit <limit>` | The pod used more memory than its limit. | Declare a larger `memory_limit` in `[metadata.build]` of the package, up to the cap. Or increase `fleet.compiler.resources.limits.memory` and `buildRlimitMem`. Then publish again. |
    | `DeadlineExceeded: the Job ran longer than <n> s` | The Job passed its deadline. | Declare a larger `timeout_s` in `[metadata.build]`, up to the cap. Or increase `fleet.compiler.buildTimeoutSeconds`. Then publish again. |
-   | `<reason> (exit <code>)` | The compiler stopped with an error. | Read the logs of the Job (step 3) before the server deletes it. |
+   | `<reason> (exit <code>) (retried 2 times)` | The build ended with no result 3 times: the pod was lost, or the compiler stopped with an error. | Read the logs of the Job (step 3) before the server deletes it, and the server log (`builds: a build ended with no result`). Then publish again. |
 
    If `build_error` starts with `the build was refused:`, the package asks
    for more than a cap of `fleet.compiler.buildCaps`. The operator lowered the

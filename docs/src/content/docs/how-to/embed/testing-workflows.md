@@ -47,7 +47,7 @@ To examine one task, use `result["my_task"].is_completed()`, or iterate over `re
 
 ## Test a failure and its dependents
 
-When a task fails, the runner skips all the tasks that depend on it, directly or through other tasks. Tasks on independent branches continue to run:
+When a task fails, `TestRunner` skips all the tasks that depend on it, directly or through other tasks. Tasks on independent branches continue to run:
 
 ```rust
 // fetch (fails) -> transform (skipped); validate_config is independent
@@ -55,6 +55,8 @@ result.assert_task_failed("fetch");
 result.assert_task_skipped("transform");
 result.assert_task_completed("validate_config");
 ```
+
+`TestRunner` does not read trigger rules. The `DefaultRunner` reads them, and a task with no `trigger_rules` gets `Always`: it runs after a dependency that failed. Thus in a real run, `transform` runs after `fetch` fails, unless it has `trigger_rules = task_success("fetch")`. See [trigger rules](../../../explanation/engine/trigger-rules/).
 
 ## Test part of a workflow
 

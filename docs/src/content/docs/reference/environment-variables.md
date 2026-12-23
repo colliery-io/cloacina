@@ -233,7 +233,7 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 | `CLOACINA_TENANT_COMPILERS` | Run the builds of each tenant as Kubernetes Jobs or Docker containers. | `false` (the chart sets `true` with `fleet.actuator=kubernetes`) |
 | `CLOACINA_TENANT_COMPILER_IMAGE` | The compiler image. | `cloacina-compiler:latest` |
 | `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each build connects as the build role of its tenant, `<tenant>$build`, with a password that the server sets when the tenant has no live build. | The URL of the server |
-| `CLOACINA_TENANT_COMPILER_CARGO_FLAGS` | The full cargo flag list of a build, separated by spaces (the `--cargo-flags-replace` of the compiler). Empty keeps `build --release --lib --frozen --offline`. | empty |
+| `CLOACINA_TENANT_COMPILER_CARGO_FLAGS` | The full cargo flag list of a build, separated by spaces (the `--cargo-flags-replace` of the compiler). Empty keeps `build --release --lib --frozen --offline`. | empty (the chart sets `build --release --lib --locked`) |
 | `CLOACINA_TENANT_COMPILER_VENDOR_DIR` | `--vendor-dir`: a cargo home in the compiler image. | None |
 | `CLOACINA_TENANT_COMPILER_DEV_WORKSPACE` | `--dev-workspace`: a Cloacina workspace in the image. Development only. | None |
 | `CLOACINA_TENANT_COMPILER_TARGET_DIR` | `--cargo-target-dir`, an absolute path, with the cache `none`. With the cache `volume`, the target folder is `/var/cloacina/cache/target/<package name>`. | `/workspace/target` |

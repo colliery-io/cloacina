@@ -290,8 +290,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package holds the doc of the workflow, the doc of each graph, and the doc
   of each reactor and accumulator. The compiler describes again each stored
   package of an older format.
+- **The chart builds packages in release and keeps their `Cargo.lock`**
+  (CLOACINA-T-1493). The default of `fleet.compiler.cargoFlags` is
+  `[build, --release, --lib, --locked]`, not `[build, --lib]`; the default of
+  `compiler.extraArgs` gets the same two flags. Before, the fetch of a build
+  updated a `Cargo.lock` that did not agree with `Cargo.toml`, so a package
+  could build with other versions than its lock names. With `--locked` in the
+  flags, the compiler also runs the fetch with `--locked` when the package
+  has a `Cargo.lock`. A lock that does not agree with `Cargo.toml` fails the
+  build with the message `Cargo.lock of the package does not agree with its
+  Cargo.toml`. A package with no `Cargo.lock` still builds. A release build
+  takes longer than a debug build, and its code runs faster.
+
+### Fixed
+
+- **A package build lost to a node or k3s restart builds again**
+  (CLOACINA-T-1591). A build Job whose pod was lost (for example
+  `Unknown (exit 255)`) ended its package version `failed` for good, and the
+  publisher had to publish again. Now a build that ends with no result on its
+  row goes back to `pending` and builds again, at most 2 times. After that the
+  version ends `failed` with `the build Job failed: <reason> (retried 2 times)`.
+  The compiler's own result (exit 3), an OOM and the Job deadline still end
+  the version `failed` at once. The Docker actuator has the same rule. Shipped
+  in 0.14.0.
+- **A Python computation graph runs no node after a route not taken**
+  (CLOACINA-T-1527). Before, a node after the target of a route that the
+  routing node did not select ran with no argument for that route, and so
+  did the route targets of a routing node that did not run. Now a node with
+  upstream nodes runs only when one or more of them sent a value to it. A
+  node that joins two routes, or a route and another node, runs with the
+  values that it got; before, it did not run when one of its upstream edges
+  was a route not taken. A node that two routes of one routing node reach
+  now runs; before, it never ran.
+- **A failed task has its error message in the execution result**
+  (CLOACINA-T-1348). `task_results[].error_message` of a failed task was
+  `None`, and its status said "Unknown error", when the failure had no
+  traceback (a provider member task, for example). The message was only in the
+  task's `last_error`. Now the result gives `last_error`.
+- **A task that fails before it runs stops its claim heartbeat**
+  (CLOACINA-T-1529). With task claiming on, a task that failed before it ran
+  (a bad task name, a task the runtime does not have, a version pin that does
+  not match, or an input context that cannot be built) kept its heartbeat
+  running and its claim set. Now the executor stops the heartbeat and releases
+  the claim, as it does after a run.
+- **A removed tenant's fleet takeover loop stops** (CLOACINA-T-1525). After a
+  tenant delete, the takeover loop of the tenant's fleet executor read the
+  removed schema every 15 seconds and logged an error each time. Now the
+  removal of a tenant's runner stops the loop. Shipped in 0.13.0.
 
 ### Upgrade notes
+
+- With the chart defaults, a package whose `Cargo.lock` does not agree with
+  its `Cargo.toml` fails the build; before 0.15.0 it built (CLOACINA-T-1493).
+  Run `cargo check` in the package folder to update the lock, then pack and
+  publish the package again. To keep the old behavior, set
+  `fleet.compiler.cargoFlags` to `[build, --lib]` (and `compiler.extraArgs`
+  to `--cargo-flags-replace=build` and `--cargo-flags-replace=--lib`).
 
 - Six `RUST_LOG` targets change with the module move (CLOACINA-T-1571):
 

@@ -17,7 +17,7 @@ import time
 import unittest
 
 from suite import aws_emulator, disturb, engine, provider_services, rules, sources, workload
-from suite.rules import providers_aws
+from suite.rules import _provider_runs, _shared, providers_aws
 from suite.tests.test_providers import (Context, fake_cloaca, kill_window, quiet, stops,
                                         without_stops)
 
@@ -64,6 +64,19 @@ def task_rows(data, tenant, hhmm, task=None):
 def set_result(data, tenant, hhmm, **values):
     for row in task_rows(data, tenant, hhmm):
         row["result"] = dict(row["result"], **values)
+
+
+def at_window_start(data, stamp, guard=False):
+    """Move the clock so that the query window of the AWS rows starts at
+    `stamp` (with `guard`: so that the guard ends at `stamp`), and drop the
+    rows that the query no longer has."""
+    start = engine.parse_time(stamp)
+    if guard:
+        start -= _shared.NEIGHBOUR_GUARD_SECONDS
+    data["admin"]["db"]["clock"]["rows"] = [{"now": start + _provider_runs.WINDOW_SECONDS}]
+    for tenant in workload.TENANTS:
+        rows = data["tenants"][tenant]["db"]["aws_tasks"]["rows"]
+        rows[:] = [row for row in rows if engine.parse_time(row["run_started_at"]) > start]
 
 
 # --- the fixture -----------------------------------------------------------------
@@ -624,6 +637,30 @@ class WrittenOnceTest(unittest.TestCase):
         verdict = judge(data)[WRITTEN]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
         self.assertIn("5 of them counted", verdict.evidence)
+
+    def test_a_run_whose_neighbour_left_the_window_is_not_counted(self):
+        # CLOACINA-T-1582: the run of 12:10 ran beside the run of 12:15 and
+        # started 1 s before the start of the window, so the query no longer
+        # has it. The run of 12:15 must not look alone.
+        data = healthy()
+        for row in task_rows(data, "team_a", "12:10"):
+            row["run_completed_at"] = "2026-11-27T12:15:08.000"
+        set_result(data, "team_a", "12:15", lake_after=15)
+        at_window_start(data, "2026-11-27T12:10:02.900")
+        verdict = judge(data)[WRITTEN]
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.details)
+        self.assertIn("0 of them counted", verdict.evidence)
+
+    def test_a_double_write_of_a_run_alone_after_the_guard_breaks_it(self):
+        data = healthy()
+        set_result(data, "team_a", "12:15", lake_after=15)
+        # The run of 12:15 started 1 s after the guard; the runs of 12:10 are
+        # in the rows as its neighbours, and none ran beside it.
+        at_window_start(data, "2026-11-27T12:15:00.900", guard=True)
+        verdict = judge(data)[WRITTEN]
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("got 2 snapshots, the server recorded 1 attempt(s) of lake_append",
+                      verdict.details[0])
 
     def test_a_snapshot_that_is_not_an_append_of_one_record_breaks_it(self):
         data = healthy()

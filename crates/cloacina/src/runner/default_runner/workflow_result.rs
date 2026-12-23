@@ -93,6 +93,16 @@ async fn workflow_result_from_dal(
     let task_results: Vec<TaskResult> = task_executions
         .into_iter()
         .map(|task_exec| {
+            // CLOACINA-T-1348: `mark_failed` writes the message of a failure to
+            // `last_error`, and only a traceback to `error_details`.
+            let error_message = if task_exec.status == "Failed" {
+                task_exec
+                    .last_error
+                    .clone()
+                    .or_else(|| task_exec.error_details.clone())
+            } else {
+                task_exec.error_details.clone()
+            };
             let status = match task_exec.status.as_str() {
                 "Pending" => TaskState::Pending,
                 "Running" => TaskState::Running {
@@ -108,8 +118,7 @@ async fn workflow_result_from_dal(
                         .unwrap_or_else(chrono::Utc::now),
                 },
                 "Failed" => TaskState::Failed {
-                    error: task_exec
-                        .error_details
+                    error: error_message
                         .clone()
                         .unwrap_or_else(|| "Unknown error".to_string()),
                     failure_time: task_exec
@@ -156,7 +165,7 @@ async fn workflow_result_from_dal(
                 end_time: task_exec.completed_at.map(|ts| ts.0),
                 duration,
                 attempt_count: task_exec.attempt,
-                error_message: task_exec.error_details,
+                error_message,
             }
         })
         .collect();
@@ -253,5 +262,61 @@ mod tests {
             "a cancelled task reads as {:?}",
             state_of("waiting")
         );
+    }
+
+    /// CLOACINA-T-1348: the message of a failure goes to `last_error`, and
+    /// `error_details` holds only a traceback. A failure with no traceback
+    /// (a constructor task) must keep its message in the result.
+    #[tokio::test]
+    async fn a_failed_task_reports_its_error_message() {
+        let url = format!(
+            "file:workflow_result_failed_{}?mode=memory&cache=shared",
+            Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations()
+            .await
+            .expect("migrations should succeed");
+        let dal = DAL::new(db);
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "workflow-result-failed".into(),
+                workflow_version: "1.0".into(),
+                status: "Running".into(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let task = dal
+            .task_execution()
+            .create(NewTaskExecution {
+                workflow_execution_id: run,
+                task_name: "t::p::w::notify".into(),
+                status: "Running".into(),
+                attempt: 1,
+                max_attempts: 1,
+                trigger_rules: r#"{"type":"Always"}"#.into(),
+                task_configuration: "{}".into(),
+            })
+            .await
+            .unwrap()
+            .id;
+        dal.task_execution()
+            .mark_failed(task, "slack answered ok: false", None)
+            .await
+            .unwrap();
+
+        let result = workflow_result_from_dal(&dal, run.0).await.unwrap();
+        let notify = &result.task_results[0];
+        assert_eq!(
+            notify.error_message.as_deref(),
+            Some("slack answered ok: false")
+        );
+        match &notify.status {
+            TaskState::Failed { error, .. } => assert_eq!(error, "slack answered ok: false"),
+            other => panic!("the task reads as {other:?}"),
+        }
     }
 }

@@ -24,9 +24,12 @@
 //! 1. At its first tick, it deletes the long-running compilers of an older
 //!    server, once for each start.
 //! 2. It lists the live builds of all tenants in one call.
-//! 3. It ends the builds that ended. A row that is still `building` gets
-//!    `failed` with the reason, for example `OOMKilled (exit 137)`. Then it
-//!    deletes the Job. There is no retry.
+//! 3. It ends the builds that ended. A row that is still `building` has no
+//!    result. After an OOM or the deadline, it gets `failed` with the reason,
+//!    for example `OOMKilled (exit 137)`. After another end, for example a pod
+//!    lost to a node restart, it goes back to `pending` and builds again, at
+//!    most [`MAX_BUILD_RETRIES`] times (CLOACINA-T-1591). Then the pass
+//!    deletes the Job.
 //! 4. It puts a `building` row that has no build back to `pending`.
 //! 5. It plans the starts with [`plan_builds`]. The plan has at most
 //!    [`MAX_BUILDS_PER_TENANT`] for each tenant and `max_builds` in total. The
@@ -39,8 +42,9 @@
 //! count it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -54,6 +58,18 @@ use super::{ActuatorError, FleetActuator};
 /// The maximum number of live builds of one tenant (COLLIERY-I-0705, decision
 /// 1).
 pub const MAX_BUILDS_PER_TENANT: u32 = 4;
+
+/// The maximum number of times that the pass builds a row again after its
+/// build ended with no result (CLOACINA-T-1591). A node or k3s restart is
+/// rare, so two lost builds of one row in a row are already rare. A third
+/// loss points to a cause that stays, for example a database that the build
+/// cannot reach. Each try can run up to the deadline of the Job.
+pub const MAX_BUILD_RETRIES: u32 = 2;
+
+/// How long the pass keeps the retry count of a row after its last retry. A
+/// row that never builds again (a newer version replaced it) does not stay
+/// in memory.
+const RETRY_MEMORY: Duration = Duration::from_secs(24 * 3600);
 
 /// What one build does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +98,9 @@ pub enum FailureKind {
     Oom,
     /// The Job ran past its deadline.
     Deadline,
-    /// Another end: a non-zero exit, or a Job that ended with no result.
+    /// Another end: a non-zero exit, or a Job that ended with no result. When
+    /// the row is still `building`, the pass builds it again
+    /// (CLOACINA-T-1591).
     Exit,
     /// A `building` row that had no build. Causes are a build that a person
     /// deleted, a failed start, or a compiler of an older server.
@@ -292,6 +310,43 @@ pub fn plan_builds(
     plan
 }
 
+/// The kind and the reason that the pass writes on a `building` row whose
+/// build ended and that it does not build again. `retries`: how many times
+/// the pass built the row again (CLOACINA-T-1591). Pure.
+fn end_reason(state: &BuildState, retries: u32) -> (FailureKind, String) {
+    match state {
+        BuildState::Failed {
+            kind: FailureKind::Exit,
+            detail,
+        } if retries > 0 => (
+            FailureKind::Exit,
+            format!("the build Job failed: {detail} (retried {retries} times)"),
+        ),
+        BuildState::Failed { kind, detail } => (*kind, format!("the build Job failed: {detail}")),
+        // The compiler ends with 0 when it wrote `success`: a row that is
+        // still `building` did not get a result.
+        _ => (
+            FailureKind::Exit,
+            "the build Job ended with no result".to_string(),
+        ),
+    }
+}
+
+/// Logs and counts a row that went back to `pending` to build again
+/// (CLOACINA-T-1591).
+fn record_retry(tenant: &str, id: Uuid, attempt: u32, detail: &str) {
+    warn!(
+        tenant = %tenant,
+        package_id = %id,
+        reason = %detail,
+        attempt,
+        max = MAX_BUILD_RETRIES,
+        "builds: a build ended with no result; back to pending to build again"
+    );
+    metrics::counter!("cloacina_build_jobs_failed_total", "reason" => FailureKind::Exit.label())
+        .increment(1);
+}
+
 // ---------------------------------------------------------------------------
 // The rows
 // ---------------------------------------------------------------------------
@@ -475,7 +530,8 @@ pub fn describe_metrics() {
         "cloacina_build_jobs_failed_total",
         "Builds that ended without their result (CLOACINA-T-1409), by \
          `reason`: `oom` (memory limit), `deadline` (the Job's deadline), \
-         `exit` (another end), `gone` (a `building` row with no build, put \
+         `exit` (another end; each retry counts, CLOACINA-T-1591), `gone` \
+         (a `building` row with no build, put \
          back to `pending`), `refused` (the package's build limits are over a \
          cap of the server, CLOACINA-T-1485)."
     );
@@ -487,6 +543,10 @@ pub struct BuildPass {
     /// The compilers of an older server no longer exist (CLOACINA-T-1409,
     /// decision 9 of COLLIERY-I-0705). The pass sets it once for all tenants.
     old_compilers_removed: AtomicBool,
+    /// For each row that the pass built again: how many times, and when the
+    /// last time was (CLOACINA-T-1591). Only the leader of the fleet loop
+    /// writes it, so a new leader or a restart starts each count again.
+    retries: Mutex<HashMap<Uuid, (u32, Instant)>>,
 }
 
 impl BuildPass {
@@ -494,7 +554,24 @@ impl BuildPass {
         Self {
             rows,
             old_compilers_removed: AtomicBool::new(false),
+            retries: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// How many times the pass built the row again.
+    fn retries_of(&self, id: Uuid) -> u32 {
+        let retries = self.retries.lock().unwrap_or_else(|e| e.into_inner());
+        retries.get(&id).map_or(0, |r| r.0)
+    }
+
+    /// Records a retry of the row (`Some(count)`), or removes its count
+    /// (`None`).
+    fn set_retries(&self, id: Uuid, count: Option<u32>) {
+        let mut retries = self.retries.lock().unwrap_or_else(|e| e.into_inner());
+        match count {
+            Some(n) => retries.insert(id, (n, Instant::now())),
+            None => retries.remove(&id),
+        };
     }
 
     /// One tick. It runs inside the fleet leader lock. Returns how many builds it
@@ -524,6 +601,10 @@ impl BuildPass {
                 return 0;
             }
         };
+        self.retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (_, at)| at.elapsed() < RETRY_MEMORY);
         for build in builds.iter().filter(|b| !b.is_running()) {
             self.end_build(actuator, build).await;
         }
@@ -651,23 +732,29 @@ impl BuildPass {
         }
     }
 
-    /// Writes the end of a build on its row, then deletes the build.
+    /// Writes the end of a build on its row, then deletes the build. A build
+    /// that ended with no result on its row and not by an OOM or the deadline
+    /// builds again, at most [`MAX_BUILD_RETRIES`] times (CLOACINA-T-1591).
     // Cognitive complexity 36 (limit 25): CLOACINA-T-1563 splits this function.
     #[allow(clippy::cognitive_complexity)]
     async fn end_build(&self, actuator: &dyn FleetActuator, build: &LiveBuild) {
         let tenant = &build.tenant_id;
         if let Some(id) = build.package_id {
-            let (kind, reason) = match &build.state {
-                BuildState::Failed { kind, detail } => {
-                    (*kind, format!("the build Job failed: {detail}"))
-                }
-                // The compiler ends with 0 when it wrote `success`: a row
-                // that is still `building` did not get a result.
-                _ => (
-                    FailureKind::Exit,
-                    "the build Job ended with no result".to_string(),
-                ),
-            };
+            let retries = self.retries_of(id);
+            // The compiler writes its result before it ends, also a failure
+            // (exit 3). Thus a row that is still `building` has no result:
+            // its pod was lost, or the compiler could not reach the database.
+            if let BuildState::Failed {
+                kind: FailureKind::Exit,
+                detail,
+            } = &build.state
+                && retries < MAX_BUILD_RETRIES
+            {
+                self.retry_build(actuator, build, id, retries + 1, detail)
+                    .await;
+                return;
+            }
+            let (kind, reason) = end_reason(&build.state, retries);
             match self.rows.fail(tenant, id, &reason).await {
                 Ok(true) => {
                     warn!(tenant = %tenant, package_id = %id, reason = %reason, "builds: build failed");
@@ -681,11 +768,44 @@ impl BuildPass {
                     return;
                 }
             }
+            self.set_retries(id, None);
         } else if let BuildState::Failed { detail, .. } = &build.state {
             warn!(tenant = %tenant, reason = %detail, "builds: maintenance build failed");
         }
         if let Err(e) = actuator.delete_build(build).await {
             warn!(tenant = %tenant, build = %build.name, error = %e, "builds: delete failed");
+        }
+    }
+
+    /// Puts the row of a build that ended with no result back to `pending`,
+    /// as retry `attempt` (CLOACINA-T-1591). The next tick claims the row and
+    /// starts a new build.
+    async fn retry_build(
+        &self,
+        actuator: &dyn FleetActuator,
+        build: &LiveBuild,
+        id: Uuid,
+        attempt: u32,
+        detail: &str,
+    ) {
+        let tenant = &build.tenant_id;
+        // The old build goes first. A new build of the row has the same Job
+        // name, and an old build that stays listed would end the new one.
+        if let Err(e) = actuator.delete_build(build).await {
+            warn!(tenant = %tenant, build = %build.name, error = %e, "builds: delete failed");
+            return;
+        }
+        // Recorded before the release: when the release fails, the next tick
+        // puts the row back as a row with no build, and the count stays.
+        self.set_retries(id, Some(attempt));
+        match self.rows.release(tenant, id).await {
+            Ok(true) => record_retry(tenant, id, attempt, detail),
+            // The row has its result, for example the compiler's `failed`
+            // (exit 3). Nothing to build again.
+            Ok(false) => self.set_retries(id, None),
+            Err(e) => {
+                warn!(tenant = %tenant, package_id = %id, error = %e, "builds: release failed")
+            }
         }
     }
 
@@ -959,6 +1079,13 @@ mod tests {
             };
             rows.remove(i);
             self.released.lock().unwrap().push(id);
+            // `pending` again, and the oldest row: the next claim takes it.
+            self.pending
+                .lock()
+                .unwrap()
+                .entry(tenant_id.to_string())
+                .or_default()
+                .insert(0, (id, format!("pkg-{id}")));
             Ok(true)
         }
     }
@@ -1172,6 +1299,140 @@ mod tests {
         assert_eq!(a.deleted.lock().unwrap().len(), 1);
         assert!(a.builds.lock().unwrap().is_empty());
         assert_eq!(a.starts.lock().unwrap().len(), 1);
+    }
+
+    /// The end of a build that a node or k3s restart lost: the kubelet
+    /// reports the container `Unknown (exit 255)`.
+    fn lost() -> BuildState {
+        BuildState::Failed {
+            kind: FailureKind::Exit,
+            detail: "Unknown (exit 255)".to_string(),
+        }
+    }
+
+    /// The package ids of the package builds that the actuator started.
+    fn started_ids(a: &FakeBuilds) -> Vec<Uuid> {
+        a.starts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| match &s.run {
+                BuildRun::Package { id, .. } => Some(*id),
+                BuildRun::Maintenance { .. } => None,
+            })
+            .collect()
+    }
+
+    /// CLOACINA-T-1591: a build ended with no result on its row. A restart
+    /// lost its pod, or the compiler could not reach the database. The row
+    /// goes back to `pending`, and a new build of the row starts. The pass
+    /// deletes the old Job first.
+    #[tokio::test]
+    async fn a_lost_build_goes_back_to_pending_and_builds_again() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+        assert_eq!(started_ids(&a), ids);
+
+        a.end(ids[0], lost());
+        p.run(&a).await;
+        assert!(rows.failed.lock().unwrap().is_empty(), "not failed");
+        assert_eq!(*rows.released.lock().unwrap(), ids, "back to pending");
+        assert_eq!(a.deleted.lock().unwrap().len(), 1, "the old Job is deleted");
+
+        // The next tick claims the row again and starts a new build.
+        p.run(&a).await;
+        assert_eq!(started_ids(&a), [ids[0], ids[0]]);
+        assert_eq!(a.running("acme"), 1);
+
+        // The compiler could not reach the database (exit 1): the same.
+        a.end(
+            ids[0],
+            BuildState::Failed {
+                kind: FailureKind::Exit,
+                detail: "Error (exit 1)".to_string(),
+            },
+        );
+        p.run(&a).await;
+        p.run(&a).await;
+        assert!(rows.failed.lock().unwrap().is_empty(), "not failed");
+        assert_eq!(started_ids(&a), [ids[0]; 3]);
+
+        // The third build writes its result: the row is not `building`.
+        rows.building.lock().unwrap().clear();
+        a.end(ids[0], BuildState::Succeeded);
+        p.run(&a).await;
+        assert!(rows.failed.lock().unwrap().is_empty());
+        assert_eq!(started_ids(&a).len(), 3, "no build after the result");
+    }
+
+    /// CLOACINA-T-1591: the retries have a limit. After 2 retries, the next
+    /// loss ends the row `failed`, and the reason says how many times the
+    /// pass built it again.
+    #[tokio::test]
+    async fn a_build_lost_after_two_retries_fails_with_the_count() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 1, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+        for _ in 0..2 {
+            a.end(ids[0], lost());
+            p.run(&a).await;
+            p.run(&a).await;
+        }
+        assert_eq!(
+            started_ids(&a),
+            [ids[0]; 3],
+            "the first build and 2 retries"
+        );
+        assert!(rows.failed.lock().unwrap().is_empty());
+
+        a.end(ids[0], lost());
+        p.run(&a).await;
+        p.run(&a).await;
+        assert_eq!(
+            *rows.failed.lock().unwrap(),
+            vec![(
+                ids[0],
+                "the build Job failed: Unknown (exit 255) (retried 2 times)".to_string()
+            )]
+        );
+        assert_eq!(started_ids(&a).len(), 3, "no fourth build");
+        assert!(a.builds.lock().unwrap().is_empty(), "the Job is deleted");
+    }
+
+    /// CLOACINA-T-1591: an OOM and the deadline still end the row `failed`
+    /// at once. They depend on the package, so a new build ends the same way.
+    #[tokio::test]
+    async fn an_oom_and_the_deadline_are_not_retried() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 2, false);
+        let a = FakeBuilds::default();
+        let p = pass(&rows);
+        p.run(&a).await;
+        a.end(
+            ids[0],
+            BuildState::Failed {
+                kind: FailureKind::Oom,
+                detail: "OOMKilled (exit 137), memory limit 6Gi".to_string(),
+            },
+        );
+        a.end(
+            ids[1],
+            BuildState::Failed {
+                kind: FailureKind::Deadline,
+                detail: "DeadlineExceeded: the Job ran longer than 1020 s".to_string(),
+            },
+        );
+        p.run(&a).await;
+        p.run(&a).await;
+        let failed: Vec<Uuid> = rows.failed.lock().unwrap().iter().map(|f| f.0).collect();
+        assert_eq!(failed, ids);
+        assert!(rows.released.lock().unwrap().is_empty(), "no retry");
+        assert_eq!(started_ids(&a).len(), 2);
     }
 
     /// A row whose build did not start goes back to `pending` on the next
