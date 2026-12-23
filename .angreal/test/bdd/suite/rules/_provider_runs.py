@@ -35,12 +35,14 @@ DISTURBANCES = ("kill_agent", "restart_server", "postgres_away", SERVICE_AWAY)
 # A Service sends connections to a new pod some seconds after the pod is
 # ready: a run that starts in this time is judged as a run of the stop.
 BACK_SECONDS = 15
+# The window of the query of the task rows: the runs that started in it.
+WINDOW_SECONDS = 170 * 60
 # A stop is judged while the query of the task rows still holds its runs.
 LOOKBACK_SECONDS = 150 * 60
 
 
 def tasks_sql(workflow, run_key, result_key):
-    """Each task of the workflow's runs of the last 170 minutes, with what
+    """Each task of the workflow's runs of the last WINDOW_SECONDS, with what
     names the run and what its provider tasks gave back: from the run's
     context, and from the context each task wrote (`task_*`).
 
@@ -66,7 +68,7 @@ def tasks_sql(workflow, run_key, result_key):
         "LEFT JOIN {schema}.task_execution_metadata tm ON tm.task_execution_id = te.id "
         "LEFT JOIN {schema}.contexts tc ON tc.id = tm.context_id "
         f"WHERE we.workflow_name = '{workflow}' "
-        "AND we.started_at > now() - interval '170 minutes' "
+        f"AND we.started_at > now() - interval '{WINDOW_SECONDS} seconds' "
         "ORDER BY te.created_at"
     )
 

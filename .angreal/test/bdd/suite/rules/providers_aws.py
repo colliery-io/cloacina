@@ -87,6 +87,8 @@ def written(snapshot, run, others=()):
     # iceberg: one new snapshot, with one record, for each attempt of the
     # insert. A run next to a disturbance, or beside another run of the
     # tenant, does not give a count: the other insert is in the same table.
+    # A run near the start of the query window does not give a count: a run
+    # beside it can be out of the query (CLOACINA-T-1582).
     before, after = result.get("lake_before"), result.get("lake_after")
     if not isinstance(before, int) or not isinstance(after, int):
         faults.append(f"{run.name()}: the snapshots of the Iceberg table were not counted "
@@ -96,7 +98,9 @@ def written(snapshot, run, others=()):
         faults.append(f"{run.name()}: the last snapshot after lake_append is "
                       f"{result.get('lake_operation')!r} with {result.get('lake_added_records')!r} "
                       "added records, not an append of 1")
-    alone = (not run.disturbed(snapshot, service_away=False)
+    alone = (_shared.neighbours_read(_shared.clock(snapshot), _provider_runs.WINDOW_SECONDS,
+                                     run.started)
+             and not run.disturbed(snapshot, service_away=False)
              and not any(run.overlaps(other) for other in others if other is not run))
     if not alone:
         if after <= before:
