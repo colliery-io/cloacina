@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+### Upgrade notes
+
+## [0.15.0] - 2026-12-23
+
 ### Added
 
 - **Read one version of a package** (CLOACINA-T-1576).
@@ -172,7 +178,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normal build does not compile them, or makes them `pub(crate)`. The
   `test-support` feature makes them public for the tests of the Cloacina
   crates. The feature is not part of the public API, and semver does not
-  cover it.
+  cover it. It adds an optional dependency, `visibility` 0.1 (0.1.1, licence
+  Zlib OR MIT OR Apache-2.0), which builds only with `test-support` or
+  `server-internal`.
 - **Items that only the Cloacina binaries use are no longer public**
   (CLOACINA-T-1449). A normal build does not compile them, or makes them
   `pub(crate)`: the DAL of the service tables (`dal::unified::{api_keys,
@@ -200,6 +208,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `server-internal` feature builds them for `cloacina-server`,
   `cloacina-agent` and `cloacina-compiler`. The feature is not part of the
   public API, and semver does not cover it.
+- **Items that only `cloacina` uses are `pub(crate)`, and unused items are
+  removed** (CLOACINA-T-1434). The module paths stay, so the `RUST_LOG`
+  targets of these modules do not change. Items that the crate uses only
+  inside itself are no longer public in these modules (0.14.0 paths):
+  `computation_graph::{limits, metrics_relay, packaging_bridge, reactor,
+  reactor_host, reactor_lock_key, reactor_ownership, reactor_routing, report,
+  scheduler, state_store, stream_backend}`, `security::{audit,
+  workflow_secret}`, `registry::{package_description, plugin_interface,
+  reconciler, workflow_registry, loader}`, `database::{admin, migration_lock,
+  schema_release, connection, schema, universal_types}`,
+  `execution_planner::{context_manager, priority, scheduler_loop,
+  state_manager}`, `executor::context_size`, `packaging::{build_child,
+  constructor_provider, provider_bundle, validation}`, `trigger::{cursor,
+  dispatched}`, `models::{backfill, schedule}`, `crypto::signing`,
+  `dal::filesystem_dal`, `runner::default_runner::cron_api` and
+  `dal::unified`. These public paths are removed, because nothing used
+  them:
+  - `database::schema::sqlite`;
+  - `dal::unified::oidc_sessions::RefreshSession`;
+  - `registry::loader::{load_reactor_constructor_node,
+    load_reactor_constructor_node_pinned}`;
+  - `computation_graph::stream_backend::{StreamBackendRegistry, MockBackend,
+    MockBackendProducer, mock_backend}`;
+  - `computation_graph::packaging_bridge::dispatch_package_reactors_into_scheduler`
+    (`dispatch_package_reactors_into_scheduler_in` stays);
+  - five constants of `computation_graph::packaging_bridge`:
+    `METHOD_EXECUTE_TASK`, `METHOD_GET_TASK_METADATA`,
+    `METHOD_GET_TRIGGERLESS_GRAPH_METADATA`, `METHOD_INVOKE_TRIGGERLESS_GRAPH`
+    and `METHOD_INVOKE_TRIGGER_POLL` (they stay in
+    `cloacina-workflow-plugin`);
+  - `executor::types::ExecutionScope`;
+  - `models::{key_trust_acl, package_signature, signing_key, trusted_key,
+    workflow_registry}` and `models::workflow_packages::NewWorkflowPackage`;
+  - `security::audit::{KEY_SIGNING_CREATE_FAILED,
+    log_signing_key_create_failed}`. Nothing emitted the audit event
+    `key.signing.create_failed`, and the package-signing reference no longer
+    lists it.
+- **The fleet protocol types moved to the new crate
+  `cloacina-fleet-protocol`** (CLOACINA-T-1448). `cloacina::fleet::protocol`
+  is removed, and `cloacina::fleet` no longer re-exports its items (for
+  example `WorkPacket`, `AgentRegisterRequest` and
+  `AGENT_PROTOCOL_VERSION`). Use `cloacina_fleet_protocol::…`; the names do
+  not change. The new crate depends only on `cloacina-api-types`, and
+  `cloacina` depends on it. The wire format does not change.
 - **Reactor and accumulator code moved out of `cloacina::computation_graph`**
   (CLOACINA-T-1571). Embedded Rust code that names an old path does not
   compile; use the new path. The old paths have no re-export. Macro output,
@@ -310,6 +362,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reactor and accumulator logs: add `cloacina::reactor` and
   `cloacina::accumulator`. The documented target
   `cloacina::computation_graph::scheduler` does not change.
+- Five `RUST_LOG` targets of `cloacinactl` change: the code of its
+  `commands/` folder moved into `nouns/` (CLOACINA-T-1455). The commands,
+  their flags and their help text do not change.
+
+  | Old target | New target |
+  |---|---|
+  | `cloacinactl::commands::daemon` | `cloacinactl::nouns::daemon::runtime` |
+  | `cloacinactl::commands::watcher` | `cloacinactl::nouns::daemon::watcher` |
+  | `cloacinactl::commands::health` | `cloacinactl::nouns::daemon::health_socket` |
+  | `cloacinactl::commands::cleanup_events` | `cloacinactl::nouns::admin::cleanup_events` |
+  | `cloacinactl::commands::config` | `cloacinactl::nouns::config` |
+
+  The health-socket log lines with the target `cloacina::health` keep it.
+- No Helm value, server, agent or compiler flag, or environment variable
+  changes in this release, and there is no new migration.
+- Stored packages and package description format 3 (CLOACINA-T-1531): no
+  package is built again. After the upgrade, the compiler describes again
+  each package in service whose metadata document has an older format, five
+  packages on each sweep tick, from the stored library (Rust) or the stored
+  archive (Python). No package leaves service while it waits.
+  `cloacina-compiler --maintenance` runs the same pass once. A package that
+  the compiler cannot describe gets a `describe_error` with the reason, and
+  this compiler version does not try it again.
+- For Rust code that uses the `cloacina` crate:
+  - Change the paths of the reactor and accumulator items (the table in
+    Changed (breaking), CLOACINA-T-1571).
+  - Change `cloacina::fleet::protocol::…` and the fleet protocol items of
+    `cloacina::fleet` to the new crate `cloacina-fleet-protocol`
+    (CLOACINA-T-1448). Add it as a dependency, at the version of
+    `cloacina`.
+  - Code that named an item that is now `pub(crate)`, hidden or removed
+    (CLOACINA-T-1434, T-1435, T-1449) does not compile. These three
+    changes keep public each item that the docs, the examples and the
+    macro output use.
+  - The features `test-support` and `server-internal` are for the Cloacina
+    crates. They are not part of the public API, and semver does not cover
+    them.
+- The SQL providers (`cloacina-provider-duckdb`, `-mysql` and `-postgres`)
+  now share code in a new crate, `cloacina-provider-sql-common` 0.1.0
+  (CLOACINA-T-1452). The providers release on their own: this release
+  does not publish it or the providers.
 
 ## [0.14.0] - 2026-12-13
 

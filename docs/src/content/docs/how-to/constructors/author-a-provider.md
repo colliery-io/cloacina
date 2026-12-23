@@ -340,7 +340,7 @@ the `http` grant of the member.
 
 ```toml
 [dependencies]
-cloacina-constructor-contract = { version = "0.14", features = ["http"] }
+cloacina-constructor-contract = { version = "0.15", features = ["http"] }
 ```
 
 ```rust
