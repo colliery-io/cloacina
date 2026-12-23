@@ -211,9 +211,10 @@ pub(crate) fn build_tenant_runners(
                     .with_task_time_limits(fleet_task_time_limits)
                     .with_artifact_fetch_wait(fleet_artifact_fetch_wait);
                     // CLOACINA-T-1084: take over the tenant's fleet dispatches
-                    // whose replica stopped. The loop ends with the executor.
+                    // whose replica stopped. The cache stops the loop when it
+                    // removes the runner (CLOACINA-T-1525).
                     let fleet_executor = Arc::new(fleet_executor);
-                    fleet_executor.spawn_takeover_loop(reg_shutdown.clone());
+                    let takeover_loop = fleet_executor.spawn_takeover_loop(reg_shutdown.clone());
                     if runner.register_executor("fleet", fleet_executor) {
                         info!(target: LOG_TARGET, "Fleet executor registered on per-tenant runner dispatcher");
                     } else {
@@ -222,6 +223,7 @@ pub(crate) fn build_tenant_runners(
                              not fire for this tenant"
                         );
                     }
+                    takeover_loop
                 },
             );
             cache.with_fleet_registrar(registrar)
