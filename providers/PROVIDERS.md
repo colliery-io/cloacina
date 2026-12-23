@@ -15,21 +15,21 @@ it mechanically.
 
 ## Roster
 
-| Provider | Version | Kind | Members | Certified core | Status |
+| Provider | Version | Kind | Members | Core | Status |
 |---|---|---|---|---|---|
-| `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | 0.10 (in-repo build) | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | 0.14 (in-repo build) | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
-| `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
-| `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0696) |
-| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
-| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
-| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core by path until the release with the async contract | pre-publication (`publish = false` until first wave; COLLIERY-I-0698) |
-| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core by path until the async-contract release | pre-publication (`publish = false` until first wave) |
-| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | pre-publication (`publish = false`); publish before the providers that use it |
+| `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | core range `>=0.14, <0.16` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite| `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger)| core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core range `0.15` | candidate of wave 2026.12 (CLOACINA-T-1593) |
+| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | ready to publish (`publish` on); publish by hand before the providers that use it |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 

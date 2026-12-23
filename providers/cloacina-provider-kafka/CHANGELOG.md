@@ -7,6 +7,11 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Changed
 
+- Core 0.15: `cloacina-macros` and `cloacina-constructor-contract` "0.15".
+  The certify harness builds against `cloacina` 0.15 (it was 0.10): it
+  imports `cloacina::accumulator` (the path after CLOACINA-T-1571) and sets
+  `commit`. The floor is 0.15 because the harness does not build against
+  0.13 or 0.14. No behavior or config-schema change (CLOACINA-T-1593).
 - The consumer commits no offset by itself (`enable.auto.commit=false`). The
   host tells the source how many items it stored, and the source commits the
   offset after the last of them for each partition. A message that the host

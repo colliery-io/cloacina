@@ -5,6 +5,15 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ## [0.1.0] - UNRELEASED
 
+### Changed
+
+- Core from crates.io: `cloacina-macros`, `cloacina-constructor-contract`
+  and `cloacina-tabular` "0.15", not by path; the certify
+  harness names `cloacina` "0.15". First publish, in the provider wave
+  2026.12. No behavior or config-schema change (CLOACINA-T-1593).
+- `cloacina-provider-sql-common` by version only ("0.1"), not by path
+  (CLOACINA-T-1593).
+
 ### Added
 
 - An untrusted server certificate fails with a message that says to set

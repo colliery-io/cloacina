@@ -5,6 +5,13 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ## [0.1.0] - UNRELEASED
 
+### Changed
+
+- Core from crates.io: `cloacina-macros` and
+  `cloacina-constructor-contract` "0.15", not by path; the certify
+  harness names `cloacina` "0.15". First publish, in the provider wave
+  2026.12. No behavior or config-schema change (CLOACINA-T-1593).
+
 ### Added
 
 - The first version (CLOACINA-T-1340, COLLIERY-I-0697). A native provider on
