@@ -275,6 +275,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`, and its status said "Unknown error", when the failure had no
   traceback (a provider member task, for example). The message was only in the
   task's `last_error`. Now the result gives `last_error`.
+- **A task that fails before it runs stops its claim heartbeat**
+  (CLOACINA-T-1529). With task claiming on, a task that failed before it ran
+  (a bad task name, a task the runtime does not have, a version pin that does
+  not match, or an input context that cannot be built) kept its heartbeat
+  running and its claim set. Now the executor stops the heartbeat and releases
+  the claim, as it does after a run.
 
 ### Upgrade notes
 
