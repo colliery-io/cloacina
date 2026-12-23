@@ -110,7 +110,10 @@ impl EvictOutcome {
 /// tenant, with a DAL and a result handler of the tenant. All tenants share
 /// the roster, coordinator, wake and runtime. The closure registers the
 /// executor under the "fleet" key.
-pub type FleetRegistrar = Arc<dyn Fn(&DefaultRunner) + Send + Sync>;
+///
+/// The closure gives the takeover loop of the executor. The cache stops the
+/// loop when it removes the runner (CLOACINA-T-1525).
+pub type FleetRegistrar = Arc<dyn Fn(&DefaultRunner) -> tokio::task::JoinHandle<()> + Send + Sync>;
 
 /// How often the server looks for tenants with no runner (CLOACINA-T-1031).
 /// A tenant made through another replica gets its runner on this replica
@@ -125,6 +128,20 @@ struct Entry {
     /// `None` when the cache cannot read the oid when it builds the runner. The
     /// next pass records the current oid.
     schema_oid: Option<i64>,
+    /// The takeover loop of the tenant's fleet executor, when the cache has a
+    /// fleet registrar (CLOACINA-T-1525).
+    fleet_loop: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Entry {
+    /// Stops the fleet loop of the entry, and gives its runner. Each removal
+    /// of a runner from the cache goes through here (CLOACINA-T-1525).
+    fn stop(self) -> Arc<DefaultRunner> {
+        if let Some(fleet_loop) = self.fleet_loop {
+            fleet_loop.abort();
+        }
+        self.runner
+    }
 }
 
 /// The oid of each schema of `names` that exists, read through `database`.
@@ -316,9 +333,10 @@ impl TenantRunnerCache {
         // so tasks routed to "fleet" reach the agent fleet. Must run before the
         // runner starts claiming work; the global runner's registration does not
         // cover tenant schemas.
-        if let Some(registrar) = &self.fleet_registrar {
-            registrar(&runner);
-        }
+        let fleet_loop = self
+            .fleet_registrar
+            .as_ref()
+            .map(|registrar| registrar(&runner));
         // CLOACINA-T-1045, CLOACINA-T-1123: a priority that a package of this
         // tenant declares, or a schedule asks for, is held to the limit of
         // who published or created it, at each run start.
@@ -338,6 +356,7 @@ impl TenantRunnerCache {
                 Entry {
                     runner: runner.clone(),
                     schema_oid,
+                    fleet_loop,
                 },
             );
             cache.len()
@@ -362,7 +381,7 @@ impl TenantRunnerCache {
     pub async fn evict(&self, tenant_id: &str) -> Result<bool, cloacina::WorkflowExecutionError> {
         let runner = {
             let mut cache = self.cache.lock().await;
-            cache.remove(tenant_id).map(|e| e.runner)
+            cache.remove(tenant_id).map(Entry::stop)
         };
         match runner {
             Some(r) => {
@@ -388,7 +407,7 @@ impl TenantRunnerCache {
     ) -> EvictOutcome {
         let runner = {
             let mut cache = self.cache.lock().await;
-            cache.remove(tenant_id).map(|e| e.runner)
+            cache.remove(tenant_id).map(Entry::stop)
         };
         Self::drain(tenant_id, runner, drain_timeout).await
     }
@@ -415,7 +434,7 @@ impl TenantRunnerCache {
                 None => false,
             };
             if remade {
-                cache.remove(tenant_id).map(|e| e.runner)
+                cache.remove(tenant_id).map(Entry::stop)
             } else {
                 None
             }
@@ -474,7 +493,7 @@ impl TenantRunnerCache {
     pub async fn shutdown_all(&self) -> HashMap<String, Result<(), String>> {
         let runners: Vec<(String, Arc<DefaultRunner>)> = {
             let mut cache = self.cache.lock().await;
-            cache.drain().map(|(t, e)| (t, e.runner)).collect()
+            cache.drain().map(|(t, e)| (t, e.stop())).collect()
         };
         let mut results = HashMap::with_capacity(runners.len());
         for (tenant_id, runner) in runners {

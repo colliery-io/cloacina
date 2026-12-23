@@ -281,6 +281,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not match, or an input context that cannot be built) kept its heartbeat
   running and its claim set. Now the executor stops the heartbeat and releases
   the claim, as it does after a run.
+- **A removed tenant's fleet takeover loop stops** (CLOACINA-T-1525). After a
+  tenant delete, the takeover loop of the tenant's fleet executor read the
+  removed schema every 15 seconds and logged an error each time. Now the
+  removal of a tenant's runner stops the loop. Shipped in 0.13.0.
 
 ### Upgrade notes
 
