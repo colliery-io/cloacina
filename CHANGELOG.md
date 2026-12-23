@@ -250,6 +250,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The compiler's own result (exit 3), an OOM and the Job deadline still end
   the version `failed` at once. The Docker actuator has the same rule. Shipped
   in 0.14.0.
+- **A Python computation graph runs no node after a route not taken**
+  (CLOACINA-T-1527). Before, a node after the target of a route that the
+  routing node did not select ran with no argument for that route, and so
+  did the route targets of a routing node that did not run. Now a node with
+  upstream nodes runs only when one or more of them sent a value to it. A
+  node that joins two routes, or a route and another node, runs with the
+  values that it got; before, it did not run when one of its upstream edges
+  was a route not taken. A node that two routes of one routing node reach
+  now runs; before, it never ran.
 
 ### Upgrade notes
 
