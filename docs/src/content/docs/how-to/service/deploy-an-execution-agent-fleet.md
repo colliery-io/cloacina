@@ -433,10 +433,11 @@ only when a pod starts. So also change the pod template, or delete the pods.
 A provider member reads its credentials from the environment of the agent
 (database passwords, API tokens). Put them in a Kubernetes Secret with the
 name `cloacina-tenant-env`, in the namespace of the tenant
-(`cloacina-tenant-<tenant>`):
+(`cloacina-tenant-<tenant>`, in lower case, with `-` for each `_`). The
+tenant `tenant_acme` has the namespace `cloacina-tenant-tenant-acme`:
 
 ```bash
-kubectl -n cloacina-tenant-acme create secret generic cloacina-tenant-env \
+kubectl -n cloacina-tenant-tenant-acme create secret generic cloacina-tenant-env \
   --from-literal=POSTGRES_WAREHOUSE_HOST=db.example.internal \
   --from-literal=POSTGRES_WAREHOUSE_USER=etl \
   --from-literal=POSTGRES_WAREHOUSE_PASSWORD='…'
@@ -457,7 +458,7 @@ kubectl -n cloacina-tenant-acme create secret generic cloacina-tenant-env \
   the agent reads its settings from those names.
 - Kubernetes reads the Secret when a pod starts. After you change a value,
   restart the agents of the tenant, for example with
-  `kubectl -n cloacina-tenant-acme rollout restart deployment`.
+  `kubectl -n cloacina-tenant-tenant-acme rollout restart deployment`.
 - Each native provider and each task on an agent of the tenant can read
   each variable. A WASM provider member reads only the variables that its
   `env` grant names.
