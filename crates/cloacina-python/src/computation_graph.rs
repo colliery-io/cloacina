@@ -1243,10 +1243,15 @@ fn python_graph_topology_json(executor: &PythonGraphExecutor) -> String {
 /// The upstream edges of each node, as `(from_node, variant)`.
 type IncomingEdges = HashMap<String, Vec<(String, Option<String>)>>;
 
-/// The key of the selected variant of the routing node `node_name` in the
-/// node results.
-fn selected_variant_key(node_name: &str) -> String {
-    format!("{}:__selected_variant", node_name)
+/// The key of the value that the edge from `from_node` gives, in the node
+/// results. A linear edge gives the output of `from_node`. A routing edge
+/// gives the value of its variant, and only when `from_node` selected that
+/// variant.
+fn edge_value_key(from_node: &str, variant: Option<&str>) -> String {
+    match variant {
+        Some(variant) => format!("{}:{}", from_node, variant),
+        None => from_node.to_string(),
+    }
 }
 
 impl PythonGraphExecutor {
@@ -1259,9 +1264,10 @@ impl PythonGraphExecutor {
     /// cache input) gets that context as its only argument.
     ///
     /// The function gives a `(terminal_name, value)` pair for each terminal
-    /// node that fired, in the order in which they fired. A node after a
-    /// route that its routing node did not select does not run, and gives no
-    /// pair.
+    /// node that fired, in the order in which they fired. A node with
+    /// upstream edges runs only when one or more of these edges gives a
+    /// value. Thus a node after a route that its routing node did not select
+    /// does not run, and the nodes after it do not run.
     fn run_nodes(
         &self,
         py: Python<'_>,
@@ -1276,7 +1282,7 @@ impl PythonGraphExecutor {
             let node_decl = self.node_map.get(node_name).ok_or_else(|| {
                 GraphError::Execution(format!("node '{}' not found in topology", node_name))
             })?;
-            if route_not_taken(py, node_name, &incoming, &node_results) {
+            if no_upstream_value(node_name, &incoming, &node_results) {
                 continue;
             }
 
@@ -1313,24 +1319,20 @@ impl PythonGraphExecutor {
     }
 }
 
-/// Tells if `node_name` is after a route that its routing node did not
-/// select.
-fn route_not_taken(
-    py: Python<'_>,
+/// Tells if `node_name` has upstream edges and none of them gives a value.
+///
+/// An edge gives no value when its upstream node did not run. A route that
+/// its routing node did not select also gives no value (CLOACINA-T-1527).
+fn no_upstream_value(
     node_name: &str,
     incoming: &IncomingEdges,
     node_results: &HashMap<String, Py<PyAny>>,
 ) -> bool {
-    let Some(sources) = incoming.get(node_name) else {
-        return false;
-    };
-    sources.iter().any(|(from_node, variant)| {
-        let Some(variant) = variant else {
-            return false;
-        };
-        node_results
-            .get(&selected_variant_key(from_node))
-            .is_some_and(|selected| selected.extract::<String>(py).unwrap_or_default() != *variant)
+    incoming.get(node_name).is_some_and(|sources| {
+        !sources.is_empty()
+            && !sources.iter().any(|(from_node, variant)| {
+                node_results.contains_key(&edge_value_key(from_node, variant.as_deref()))
+            })
     })
 }
 
@@ -1348,8 +1350,8 @@ fn terminal_value(
     })
 }
 
-/// Keeps the result of the routing node `node_name`: the value under
-/// `node:variant`, and the name of the selected variant.
+/// Keeps the value of the selected variant of the routing node `node_name`,
+/// under `node:variant`.
 ///
 /// The result must be a `(variant_name, value)` tuple, with a string as
 /// `variant_name`.
@@ -1391,9 +1393,10 @@ fn record_route(
         .map_err(|e| GraphError::NodeExecution(format!("tuple index error: {}", e)))?
         .unbind();
 
-    node_results.insert(format!("{}:{}", node_name, variant_name), variant_value);
-    let variant_py = PyString::new(py, &variant_name);
-    node_results.insert(selected_variant_key(node_name), variant_py.unbind().into());
+    node_results.insert(
+        edge_value_key(node_name, Some(&variant_name)),
+        variant_value,
+    );
     Ok(())
 }
 
@@ -1473,11 +1476,7 @@ fn build_node_args<'py>(
     // Upstream node outputs
     if let Some(sources) = incoming.get(node_name) {
         for (from_node, variant) in sources {
-            let key = if let Some(v) = variant {
-                format!("{}:{}", from_node, v)
-            } else {
-                from_node.clone()
-            };
+            let key = edge_value_key(from_node, variant.as_deref());
             if let Some(result) = node_results.get(&key) {
                 args.push(result.clone_ref(py));
             }

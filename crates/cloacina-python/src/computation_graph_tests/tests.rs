@@ -767,6 +767,175 @@ with ComputationGraphBuilder("t1447_tless_route",
     );
 }
 
+/// Defines the trigger-less graph `name` from `code`, and runs it with an
+/// empty context. Gives the `(terminal, value)` pairs.
+async fn run_trigger_less(name: &str, code: &std::ffi::CStr) -> Vec<(String, serde_json::Value)> {
+    Python::initialize();
+    let ctx = Python::attach(|py| {
+        let (_rt, _scope) = install_runtime_and_reactor(py);
+        define_graph_and_get_executor(py, name, code);
+        Py::new(
+            py,
+            crate::context::PyContext::from_rust_context(cloacina::Context::new()),
+        )
+        .unwrap()
+        .into_any()
+    });
+    let executor = computation_graph::get_graph_executor(name).unwrap();
+    executor.execute_trigger_less(ctx).await.unwrap()
+}
+
+/// CLOACINA-T-1527: a node after a route that the graph does not select
+/// does not run. This is true for a plain next node of the route target, and
+/// for the routes of a routing node that did not run.
+#[tokio::test]
+#[serial]
+async fn test_node_after_a_route_not_taken_does_not_run() {
+    let pairs = run_trigger_less(
+        "t1527_chain",
+        c_str!(
+            r#"
+with ComputationGraphBuilder("t1527_chain",
+    graph={
+        "decide": {"routes": {"A": "x", "B": "z", "C": "inner"}},
+        "x": {"next": "y"},
+        "y": {},
+        "inner": {"routes": {"P": "p", "Q": "q"}},
+        "p": {},
+        "q": {},
+        "z": {},
+    }
+) as builder:
+
+    @node
+    def decide(ctx):
+        return ("B", {"n": 1})
+
+    @node
+    def x(value):
+        return value
+
+    @node
+    def y(*args):
+        return {"y_args": len(args)}
+
+    @node
+    def inner(value):
+        return ("P", value)
+
+    @node
+    def p(*args):
+        return {"p_args": len(args)}
+
+    @node
+    def q(*args):
+        return {"q_args": len(args)}
+
+    @node
+    def z(value):
+        return {"z": value["n"]}
+"#
+        ),
+    )
+    .await;
+    assert_eq!(pairs, vec![("z".to_string(), serde_json::json!({"z": 1}))]);
+}
+
+/// CLOACINA-T-1527: a node with two or more upstream edges runs when one or
+/// more of them gives a value. It gets one argument for each upstream edge
+/// that gave a value, as the Python reference says.
+#[tokio::test]
+#[serial]
+async fn test_join_of_a_taken_and_a_not_taken_route_runs_with_the_taken_value() {
+    let pairs = run_trigger_less(
+        "t1527_join",
+        c_str!(
+            r#"
+with ComputationGraphBuilder("t1527_join",
+    graph={
+        "decide": {"routes": {"A": "a", "B": "b", "C": "direct_join"}},
+        "a": {"next": "join"},
+        "b": {"next": "join"},
+        "join": {},
+        "pre": {"next": "direct_join"},
+        "direct_join": {},
+    }
+) as builder:
+
+    @node
+    def decide(ctx):
+        return ("B", {"from": "decide"})
+
+    @node
+    def a(value):
+        return {"from": "a"}
+
+    @node
+    def b(value):
+        return {"from": "b"}
+
+    @node
+    def join(*args):
+        return {"join": [arg["from"] for arg in args]}
+
+    @node
+    def pre(ctx):
+        return {"from": "pre"}
+
+    @node
+    def direct_join(*args):
+        return {"direct_join": [arg["from"] for arg in args]}
+"#
+        ),
+    )
+    .await;
+    let mut pairs = pairs;
+    pairs.sort_by(|l, r| l.0.cmp(&r.0));
+    assert_eq!(
+        pairs,
+        vec![
+            (
+                "direct_join".to_string(),
+                serde_json::json!({"direct_join": ["pre"]})
+            ),
+            ("join".to_string(), serde_json::json!({"join": ["b"]})),
+        ]
+    );
+}
+
+/// CLOACINA-T-1527: a node that two routes of one routing node reach runs
+/// on each of the two routes.
+#[tokio::test]
+#[serial]
+async fn test_node_on_two_routes_runs_on_each_route() {
+    let pairs = run_trigger_less(
+        "t1527_shared_target",
+        c_str!(
+            r#"
+with ComputationGraphBuilder("t1527_shared_target",
+    graph={
+        "decide": {"routes": {"A": "out", "B": "out"}},
+        "out": {},
+    }
+) as builder:
+
+    @node
+    def decide(ctx):
+        return ("B", {"route": "B"})
+
+    @node
+    def out(*args):
+        return {"routes": [arg["route"] for arg in args]}
+"#
+        ),
+    )
+    .await;
+    assert_eq!(
+        pairs,
+        vec![("out".to_string(), serde_json::json!({"routes": ["B"]}))]
+    );
+}
+
 // =========================================================================
 // Accumulator decorator tests
 // =========================================================================
