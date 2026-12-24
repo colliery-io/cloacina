@@ -1060,7 +1060,10 @@ jobs:
           CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "true"
         run: |
           eval "$(angreal aws-emulator env)"
-          cargo test --manifest-path providers/cloacina-provider-duckdb/Cargo.toml --test s3
+          # Cargo reads the support patch (CLOACINA-T-1593) from the folder
+          # it runs in, so the test runs in the provider folder.
+          cd providers/cloacina-provider-duckdb
+          cargo test --test s3
 
       - name: Emulator log
         if: failure() && matrix.provider == 'cloacina-provider-duckdb'
