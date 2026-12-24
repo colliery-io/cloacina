@@ -385,6 +385,8 @@ dependencies = [
 [[package]]
 name = "cloacina-provider-sql-common"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb12997b6bfca0315ba03fb369552c9dd270b81d318443a3b05bcbf389cad943"
 dependencies = [
  "rcgen",
  "serde_json",
