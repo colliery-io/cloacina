@@ -17,7 +17,6 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
-publish = false
 
 # Not a provider: no members and no certify harness. The provider wave skips
 # it (scripts/provider_wave.py).

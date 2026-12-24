@@ -29,7 +29,7 @@ use ed25519_dalek::SigningKey;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use cloacina::computation_graph::accumulator::{
+use cloacina::accumulator::{
     Accumulator, AccumulatorContext, AccumulatorError, AccumulatorRuntimeConfig, BoundarySender,
     accumulator_runtime_with_source, shutdown_signal,
 };
@@ -48,6 +48,8 @@ struct KafkaSourceConfig {
     broker: String,
     topic: String,
     group: String,
+    /// `after_stored` (the member's default) or `auto` (CLOACINA-T-1381).
+    commit: String,
 }
 
 /// Passthrough accumulator: each streamed payload IS the boundary.
@@ -168,6 +170,7 @@ async fn main() {
             broker: broker.clone(),
             topic: topic.clone(),
             group: format!("certify-group-{run_id}"),
+            commit: "after_stored".to_string(),
         },
     )
     .await

@@ -4,9 +4,8 @@
 # goes through the member's `http` grant.
 #
 # Standalone crate (empty [workspace], under providers/*, excluded from the
-# cloacina workspace). Core is a path dependency until the release that carries
-# the async provider contract (COLLIERY-I-0696, decision 32); the wave
-# (COLLIERY-I-0699) changes it to a crates.io version.
+# cloacina workspace). Core comes from crates.io:
+# the range below names the core minors it supports (providers/PROVIDERS.md).
 [workspace]
 
 [package]
@@ -18,7 +17,6 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
-publish = false
 
 [package.metadata.cloacina]
 wasm-target = "wasm32-wasip3"
@@ -37,8 +35,8 @@ name = "emit_manifest"
 path = "src/bin/emit_manifest.rs"
 
 [dependencies]
-cloacina-macros = { path = "../../crates/cloacina-macros" }
-cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract", features = ["http"] }
+cloacina-macros = "0.15"
+cloacina-constructor-contract = { version = "0.15", features = ["http"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

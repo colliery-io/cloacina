@@ -986,6 +986,14 @@ jobs:
         with:
           image: duckdb
 
+      # CLOACINA-T-1593: a support crate that is not on crates.io yet (the
+      # wave publishes it) is taken from the checkout, through a cargo config
+      # in the provider folder. Once it is published this writes nothing.
+      - name: Support crates not on crates.io yet
+        run: |
+          python3 scripts/provider_wave.py support-patch "${{ matrix.provider }}" \
+            --cargo-config "$GITHUB_WORKSPACE/providers/${{ matrix.provider }}/.cargo/config.toml"
+
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
         env:
@@ -1052,7 +1060,10 @@ jobs:
           CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "true"
         run: |
           eval "$(angreal aws-emulator env)"
-          cargo test --manifest-path providers/cloacina-provider-duckdb/Cargo.toml --test s3
+          # Cargo reads the support patch (CLOACINA-T-1593) from the folder
+          # it runs in, so the test runs in the provider folder.
+          cd providers/cloacina-provider-duckdb
+          cargo test --test s3
 
       - name: Emulator log
         if: failure() && matrix.provider == 'cloacina-provider-duckdb'

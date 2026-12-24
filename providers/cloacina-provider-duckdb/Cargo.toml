@@ -3,8 +3,8 @@
 # `cloacina-provider-postgres`. No extensions; no credentials (decision 26).
 #
 # Standalone crate (empty [workspace], under providers/*, excluded from the
-# cloacina workspace). Core is a path dependency until the release that carries
-# the async provider contract (COLLIERY-I-0696, decision 32).
+# cloacina workspace). Core comes from crates.io:
+# the range below names the core minors it supports (providers/PROVIDERS.md).
 [workspace]
 
 [package]
@@ -16,7 +16,6 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
-publish = false
 
 # Used by macro output, which cargo-machete cannot see.
 [package.metadata.cargo-machete]
@@ -37,12 +36,12 @@ default = ["native"]
 native = []
 
 [dependencies]
-cloacina-macros = { path = "../../crates/cloacina-macros" }
-cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+cloacina-macros = "0.15"
+cloacina-constructor-contract = "0.15"
 # CSV output in the forms of the other database providers (CLOACINA-T-1358).
-cloacina-tabular = { path = "../../crates/cloacina-tabular" }
+cloacina-tabular = "0.15"
 # The code that the SQL providers share (CLOACINA-T-1452).
-cloacina-provider-sql-common = { path = "../cloacina-provider-sql-common", version = "0.1" }
+cloacina-provider-sql-common = "0.1"
 fidius-core = { version = "=0.6.1", features = ["async"] }
 fidius-macro = "=0.6.1"
 serde = { version = "1", features = ["derive"] }

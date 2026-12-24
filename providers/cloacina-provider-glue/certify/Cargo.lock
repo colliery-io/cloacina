@@ -372,7 +372,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed105bd37872e089fc856f8ec7f549b097933f42e0399dcccbf1e8a32677fa33"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -386,6 +388,7 @@ dependencies = [
  "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-constructor-contract",
+ "cloacina-fleet-protocol",
  "cloacina-macros",
  "cloacina-workflow",
  "cloacina-workflow-plugin",
@@ -409,10 +412,12 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "pem",
+ "percent-encoding",
  "petgraph 0.8.3",
  "rand",
  "regex",
- "semver",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "serial_test",
@@ -421,6 +426,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-log",
@@ -434,7 +440,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-api-types"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2900cf4df8b87f72fed23ecad89df53d45253d4b7aeb8fc09a14be84353056c"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -444,14 +452,18 @@ dependencies = [
 
 [[package]]
 name = "cloacina-build"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3647aaf9e723ef4e200adf2ee26bb0a32d65f1fdcfcb8e84e793f83e7d63ae7"
 dependencies = [
  "pyo3-build-config",
 ]
 
 [[package]]
 name = "cloacina-computation-graph"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6d865d1cc424ceb4241e3af95700c4f98ea77b3a8ac130fa0eab86100d258e4"
 dependencies = [
  "bincode",
  "serde",
@@ -461,7 +473,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-constructor-contract"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c2bdfa13c3e5279cead8e711fb05c3d53b0866c5c5023ffa3cfd0e3493e495a"
 dependencies = [
  "cloacina-api-types",
  "fidius",
@@ -472,8 +486,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloacina-fleet-protocol"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a72da67dc7973897eed98131456142c3b59e626575620e1faa3d438dab08cc6"
+dependencies = [
+ "cloacina-api-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cloacina-macros"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cd92c70f6e5d1b15e4045969fe6428c33a0621ccb644fe4d193f8c7d1b7b072"
 dependencies = [
  "cloacina-api-types",
  "once_cell",
@@ -487,7 +514,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-workflow"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32ec0d332ff32fe01c6855add7302467c376a20b4faba237a2395ebe9c0fd98b"
 dependencies = [
  "async-trait",
  "chrono",
@@ -506,8 +535,11 @@ dependencies = [
 
 [[package]]
 name = "cloacina-workflow-plugin"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26d00f6e62073b04602b1729f40a2bea58f2a3f6e49557b53167768abaef2e6c"
 dependencies = [
+ "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-workflow",
  "fidius",
@@ -546,6 +578,16 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
 
 [[package]]
 name = "core-foundation-sys"
@@ -2249,6 +2291,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2782,6 +2830,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2806,6 +2866,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
@@ -2837,6 +2903,29 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
 
 [[package]]
 name = "semver"

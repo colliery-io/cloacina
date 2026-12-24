@@ -6,9 +6,8 @@
 # workflows on an embedded runner that use `post_message`, with grants, in
 # place of the Slack Web API. Exit 0 earns the compat claim.
 #
-# Core is a path dependency until the release that carries the async provider
-# contract (COLLIERY-I-0696, decision 32). The wave (COLLIERY-I-0699) changes
-# these to crates.io versions, as the fs and kafka harnesses have.
+# Core resolves from crates.io, with the same range as the provider, never by
+# path (providers/PROVIDERS.md, "The build boundary").
 #
 # `python/` is the Python consumer package of the provider; the test
 # `crates/cloacina-python/tests/provider_slack_consumption.rs` loads it.
@@ -26,13 +25,13 @@ ignored = ["cloacina-workflow"]
 [workspace]
 
 [dependencies]
-cloacina = { path = "../../../crates/cloacina", features = ["constructors-wasm"] }
-cloacina-workflow = { path = "../../../crates/cloacina-workflow" }
-cloacina-testing = { path = "../../../crates/cloacina-testing" }
+cloacina = { version = "0.15", features = ["constructors-wasm"] }
+cloacina-workflow = "0.15"
+cloacina-testing = "0.15"
 tokio = { version = "1.0", features = ["full"] }
 serde_json = "1.0"
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]
-cloacina-build = { path = "../../../crates/cloacina-build" }
+cloacina-build = "0.15"

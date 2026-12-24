@@ -22,7 +22,7 @@ publish = false
 [workspace]
 
 [dependencies]
-cloacina = { version = "0.10", features = ["constructors-wasm"] }
+cloacina = { version = "0.15", features = ["constructors-wasm"] }
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"

@@ -4,9 +4,8 @@
 # catalog only on request.
 #
 # Standalone crate (empty [workspace], under providers/*, excluded from the
-# cloacina workspace). Core is a path dependency until the release that carries
-# the async provider contract (COLLIERY-I-0696, decision 32); the wave
-# (COLLIERY-I-0699) changes it to a crates.io version.
+# cloacina workspace). Core comes from crates.io:
+# the range below names the core minors it supports (providers/PROVIDERS.md).
 [workspace]
 
 [package]
@@ -18,7 +17,6 @@ license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 edition = "2024"
 rust-version = "1.100"
-publish = false
 
 # Used by macro output, which cargo-machete cannot see.
 [package.metadata.cargo-machete]
@@ -56,8 +54,8 @@ native = []
 fixture = ["tokio/rt-multi-thread", "tokio/macros"]
 
 [dependencies]
-cloacina-macros = { path = "../../crates/cloacina-macros" }
-cloacina-constructor-contract = { path = "../../crates/cloacina-constructor-contract" }
+cloacina-macros = "0.15"
+cloacina-constructor-contract = "0.15"
 fidius-core = { version = "=0.6.1", features = ["async"] }
 fidius-macro = "=0.6.1"
 serde = { version = "1", features = ["derive"] }

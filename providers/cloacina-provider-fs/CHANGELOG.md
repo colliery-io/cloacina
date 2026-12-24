@@ -7,6 +7,9 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
 ### Changed
 
+- Core range `>=0.14, <0.16`, in the provider and in the certify harness:
+  the provider certifies against core 0.14 and 0.15. No behavior or
+  config-schema change (CLOACINA-T-1593).
 - Edition 2024 and `rust-version = "1.99"`, with the 2024 rustfmt style; no
   behavior or config-schema change (CLOACINA-T-0954).
 - fidius 0.5.10 (`fidius-guest`, `fidius-macro`), the version the cloacina host

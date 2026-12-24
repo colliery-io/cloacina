@@ -1112,7 +1112,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-api-types"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2900cf4df8b87f72fed23ecad89df53d45253d4b7aeb8fc09a14be84353056c"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1122,7 +1124,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-constructor-contract"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c2bdfa13c3e5279cead8e711fb05c3d53b0866c5c5023ffa3cfd0e3493e495a"
 dependencies = [
  "cloacina-api-types",
  "fidius",
@@ -1134,7 +1138,9 @@ dependencies = [
 
 [[package]]
 name = "cloacina-macros"
-version = "0.12.0"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cd92c70f6e5d1b15e4045969fe6428c33a0621ccb644fe4d193f8c7d1b7b072"
 dependencies = [
  "cloacina-api-types",
  "once_cell",

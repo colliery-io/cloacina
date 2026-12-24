@@ -125,6 +125,112 @@ provider = false
         self.assertEqual([d.name for d in wave.providers()],
                          ["cloacina-provider-db", "cloacina-provider-demo"])
 
+    # --- support crates (CLOACINA-T-1593) -------------------------------
+
+    SUPPORT = """[workspace]
+
+[package]
+name = "cloacina-provider-sql-common"
+version = "0.2.0"
+
+[package.metadata.cloacina]
+provider = false
+"""
+
+    def sql_provider(self):
+        self.write("cloacina-provider-sql-common", self.SUPPORT)
+        return self.write("cloacina-provider-pg", NATIVE.replace("cloacina-provider-db", "cloacina-provider-pg")
+                          + 'cloacina-provider-sql-common = "0.2"\n'
+                          + '\n[dev-dependencies]\n'
+                          + 'cloacina-provider-sql-common = { version = "0.2", features = ["test-support"] }\n')
+
+    def test_a_support_crate_is_a_candidate_when_its_version_is_not_on_crates_io(self):
+        self.sql_provider()
+        self.assertEqual([d.name for d in wave.support_crates()], ["cloacina-provider-sql-common"])
+        rows = wave.support_rows(lambda name: ["0.1.0"])
+        self.assertEqual(rows, [{"dir": "cloacina-provider-sql-common", "name": "cloacina-provider-sql-common",
+                                 "version": "0.2.0", "candidate": True}])
+        self.assertFalse(wave.support_rows(lambda name: ["0.1.0", "0.2.0"])[0]["candidate"])
+        self.assertTrue(wave.support_rows(lambda name: [])[0]["candidate"])  # never published
+
+    def test_support_deps(self):
+        pg = self.sql_provider()
+        self.assertEqual([(n, v) for _, n, v in wave.support_deps(pg)],
+                         [("cloacina-provider-sql-common", "0.2.0")])
+        self.assertEqual(wave.support_deps(self.db), [])
+
+    def test_support_patch_names_the_unpublished_support_crate_only(self):
+        pg = self.sql_provider()
+        config = self.repo / "cargo-home" / "config.toml"
+        self.assertEqual(wave.support_patch(pg, config, lambda name: ["0.1.0"]),
+                         [("cloacina-provider-sql-common", "0.2.0")])
+        text = config.read_text()
+        self.assertIn("[patch.crates-io]", text)
+        path = (self.providers / "cloacina-provider-sql-common").resolve()
+        self.assertIn(f'cloacina-provider-sql-common = {{ path = "{path}" }}', text)
+        self.assertNotIn("crates/", text)  # never core
+        patches = [line for line in text.splitlines() if "= { path" in line]
+        self.assertEqual(len(patches), 1)
+        # It does not write over a cargo config, and boundary still holds.
+        with self.assertRaises(ValueError):
+            wave.support_patch(pg, config, lambda name: [])
+        self.assertEqual(wave.boundary(pg), [])
+
+    def test_support_patch_writes_nothing_when_crates_io_has_the_version(self):
+        pg = self.sql_provider()
+        config = self.repo / "cargo-home" / "config.toml"
+        self.assertEqual(wave.support_patch(pg, config, lambda name: ["0.2.0"]), [])
+        self.assertFalse(config.exists())
+        self.assertEqual(wave.support_patch(self.db, config, lambda name: []), [])
+        self.assertFalse(config.exists())
+
+    def test_boundary_still_refuses_a_committed_patch_of_a_support_crate(self):
+        pg = self.sql_provider()
+        (pg / "Cargo.toml").write_text((pg / "Cargo.toml").read_text()
+                                       + '\n[patch.crates-io]\ncloacina-provider-sql-common = { path = "../cloacina-provider-sql-common" }\n')
+        self.assertTrue(any("[patch] table" in f for f in wave.boundary(pg)))
+
+    def test_support_check_and_wait(self):
+        pg = self.sql_provider()
+        self.assertEqual(wave.support_check(pg, lambda n, v: True), [])
+        fails = wave.support_check(pg, lambda n, v: False)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("cloacina-provider-sql-common 0.2.0 is not on crates.io", fails[0])
+        self.assertEqual(wave.support_check(self.db, lambda n, v: False), [])
+        seen = iter([False, False, True])
+        slept = []
+        self.assertTrue(wave.support_wait("x", "1.0.0", timeout=60, every=10,
+                                          has=lambda n, v: next(seen), sleep=slept.append))
+        self.assertEqual(slept, [10, 10])
+        self.assertFalse(wave.support_wait("x", "1.0.0", timeout=20, every=10,
+                                           has=lambda n, v: False, sleep=lambda s: None))
+
+    def test_index_path(self):
+        self.assertEqual(wave.index_path("cloacina-provider-sql-common"),
+                         "cl/oa/cloacina-provider-sql-common")
+        self.assertEqual(wave.index_path("abc"), "3/a/abc")
+        self.assertEqual(wave.index_path("ab"), "2/ab")
+
+    def test_a_leg_on_the_local_support_crate_says_so(self):
+        pg = {"name": "cloacina-provider-pg", "dir": "cloacina-provider-pg", "version": "0.2.0",
+              "candidate": True, "published": "dry-run", "core": "0.13", "certified": True,
+              "local_support": "cloacina-provider-sql-common 0.2.0"}
+        d = self.legs(pg, {"name": "cloacina-provider-sql-common", "dir": "cloacina-provider-sql-common",
+                           "version": "0.2.0", "stage": "support", "published": "dry-run"})
+        v = wave.read_verdicts(d)
+        self.assertNotIn("cloacina-provider-sql-common", v)  # not a provider leg
+        self.assertIn("certified against the local cloacina-provider-sql-common 0.2.0, not on crates.io",
+                      wave.provider_state(v["cloacina-provider-pg"]))
+        self.assertEqual(wave.gate_rows(v), [
+            {"dir": "cloacina-provider-pg", "name": "cloacina-provider-pg", "version": "0.2.0"}])
+        support = wave.read_support_verdicts(d)
+        notes = wave.wave_notes("2026.12", v, dry_run=True, support=support)
+        self.assertIn("| `cloacina-provider-sql-common` | 0.2.0 | `cargo publish --dry-run` of 0.2.0 passed |",
+                      notes)
+        self.assertEqual(wave.support_state({"published": "yes", "version": "0.2.0"}), "published 0.2.0")
+        self.assertEqual(wave.support_state({"published": "failed", "version": "0.2.0"}),
+                         "publish of 0.2.0 failed")
+
     def test_matrix_rows(self):
         rows = {r["dir"]: r for r in wave.matrix_rows(
             lambda name: "0.2.0" if name.endswith("db") else None, lambda name: ["0.13.0"])}
