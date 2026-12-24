@@ -21,6 +21,17 @@ group() {
   echo "::endgroup::"
 }
 
+# CLOACINA-T-1593: a support crate that is not on crates.io yet comes from
+# the checkout, through a cargo config in the provider folder. Once it is
+# published this writes nothing.
+# The script is in the checkout, not in the skeleton: the patch it writes
+# names the checkout, so the path is changed to the skeleton's.
+checkout=$(cd "$(dirname "$0")/../../.." && pwd)
+python3 "$checkout/scripts/provider_wave.py" support-patch cloacina-provider-duckdb \
+  --cargo-config "$root/providers/cloacina-provider-duckdb/.cargo/config.toml"
+if [ -f "$root/providers/cloacina-provider-duckdb/.cargo/config.toml" ]; then
+  sed -i "s#$checkout/#$root/#" "$root/providers/cloacina-provider-duckdb/.cargo/config.toml"
+fi
 cd "$root/providers/cloacina-provider-duckdb"
 # The step `fmt, clippy and tests of the provider` sets this variable (see
 # ci.yml). With it, clippy and the tests use one build of DuckDB.
