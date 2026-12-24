@@ -39,6 +39,17 @@
 # published release of that core (crates.io, never the dev patch, no manifest
 # change). One failed leg refuses the provider's publish, and its verdict names
 # the core. COMPAT.toml gets one row per provider and core.
+#
+# Support crates (CLOACINA-T-1593): a crate under providers/ with
+# `[package.metadata.cloacina] provider = false` (cloacina-provider-sql-common)
+# is a candidate when its local version is not on crates.io. A tag run
+# publishes each candidate (`support-publish`, environment `production`) and
+# waits until the crates.io index serves it, before any certify leg starts; the
+# legs then resolve it from crates.io as normal. A dry run runs
+# `cargo publish --dry-run` for it (`support-dry-run`), and a leg whose
+# provider needs an unpublished support crate certifies against the local
+# folder through a `[patch.crates-io]` for that crate alone, in the runner's
+# cargo config (not a file of the checkout). Its verdict says so.
 name: "Provider Release Wave"
 
 on:
@@ -69,6 +80,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      support: ${{ steps.support.outputs.support }}
+      support_any: ${{ steps.support.outputs.any }}
       publish: ${{ steps.mode.outputs.publish }}
       wave: ${{ steps.wave.outputs.id }}
     steps:
@@ -105,9 +118,136 @@ jobs:
           python3 scripts/provider_wave.py matrix
           echo "matrix=$(python3 scripts/provider_wave.py matrix --json)" >> "$GITHUB_OUTPUT"
 
+      - name: Support crates to publish
+        id: support
+        run: |
+          python3 scripts/provider_wave.py support
+          rows=$(python3 scripts/provider_wave.py support --json --candidates)
+          echo "support=$rows" >> "$GITHUB_OUTPUT"
+          if [ "$rows" = "[]" ]; then echo "any=false"; else echo "any=true"; fi >> "$GITHUB_OUTPUT"
+
+  # Dry run: `cargo publish --dry-run` of each candidate support crate.
+  support-dry-run:
+    name: "Support crate dry run: ${{ matrix.name }}"
+    needs: plan
+    if: needs.plan.outputs.publish != 'true' && needs.plan.outputs.support_any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.support) }}
+    env:
+      SUPPORT_DIR: ${{ matrix.dir }}
+      SUPPORT_NAME: ${{ matrix.name }}
+      SUPPORT_VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Publish dry run
+        id: dry_run
+        working-directory: providers/${{ matrix.dir }}
+        run: cargo publish --dry-run
+
+      - name: Verdict
+        if: always()
+        env:
+          OUTCOME: ${{ steps.dry_run.outcome }}
+        run: |
+          mkdir -p verdict
+          python3 - <<'EOF'
+          import json, os
+          e = os.environ
+          v = {"name": e["SUPPORT_NAME"], "dir": e["SUPPORT_DIR"], "version": e["SUPPORT_VERSION"],
+               "stage": "support",
+               "published": "dry-run" if e["OUTCOME"] == "success" else "dry-run-failed"}
+          print(json.dumps(v))
+          with open(f"verdict/support-{e['SUPPORT_DIR']}.json", "w") as f:
+              json.dump(v, f)
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict-support-${{ matrix.dir }}
+          path: verdict/
+          retention-days: 30
+
+  # Tag run: publish each candidate support crate before any certify leg
+  # starts, then wait until the crates.io index serves it (the legs resolve it
+  # from crates.io). Same environment and secret as the provider publish job.
+  support-publish:
+    name: "Publish support crate: ${{ matrix.name }}"
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.support_any == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://crates.io/crates/${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.support) }}
+    env:
+      SUPPORT_DIR: ${{ matrix.dir }}
+      SUPPORT_NAME: ${{ matrix.name }}
+      SUPPORT_VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      # As the provider publish below: as committed, PIPESTATUS, "already
+      # exists" is a success.
+      - name: Publish
+        id: publish
+        working-directory: providers/${{ matrix.dir }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          cargo publish 2>&1 | tee /tmp/publish.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -qE "already (exists|uploaded)" /tmp/publish.log \
+              && echo "already published" || exit 1
+          fi
+
+      # The index can lag the upload: the certify legs start only when cargo
+      # can resolve the new version.
+      - name: Wait for the crates.io index
+        id: index
+        run: python3 scripts/provider_wave.py support-wait "$SUPPORT_NAME" "$SUPPORT_VERSION" --timeout 900
+
+      - name: Verdict
+        if: always()
+        env:
+          OUTCOME: ${{ steps.publish.outcome }}
+          INDEX: ${{ steps.index.outcome }}
+        run: |
+          mkdir -p verdict
+          python3 - <<'EOF'
+          import json, os
+          e = os.environ
+          ok = e["OUTCOME"] == "success" and e["INDEX"] == "success"
+          v = {"name": e["SUPPORT_NAME"], "dir": e["SUPPORT_DIR"], "version": e["SUPPORT_VERSION"],
+               "stage": "support", "published": "yes" if ok else "failed"}
+          print(json.dumps(v))
+          with open(f"verdict/support-{e['SUPPORT_DIR']}.json", "w") as f:
+              json.dump(v, f)
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict-support-${{ matrix.dir }}
+          path: verdict/
+          retention-days: 30
+
   certify:
     name: "Certify: ${{ matrix.name }} (core ${{ matrix.core || 'none' }})"
-    needs: plan
+    # After the support crate jobs, skipped or not. A failed support publish
+    # fails only the legs that need that crate (`support-check`).
+    needs: [plan, support-dry-run, support-publish]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -217,6 +357,24 @@ jobs:
         id: boundary
         run: python3 scripts/provider_wave.py boundary "$PROVIDER_DIR"
 
+      # The support crates the provider uses (CLOACINA-T-1593). Tag run: each
+      # must be on crates.io (the support-publish job put it there). Dry run:
+      # one that is not on crates.io is patched to its folder, in the
+      # runner's cargo config, for this leg only; never core.
+      - name: Support crates
+        id: support
+        run: |
+          if [ "$PUBLISH" = "true" ]; then
+            python3 scripts/provider_wave.py support-check "$PROVIDER_DIR"
+          else
+            used=$(python3 scripts/provider_wave.py support-patch "$PROVIDER_DIR" \
+              --cargo-config "${CARGO_HOME:-$HOME/.cargo}/config.toml")
+            echo "local=$used" >> "$GITHUB_OUTPUT"
+            if [ -n "$used" ]; then
+              echo "$PROVIDER_NAME (core $CORE): certified against the local support crate $used, not on crates.io (dry run)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
       - name: Guard (candidates only)
         id: guard
         if: matrix.candidate
@@ -265,6 +423,8 @@ jobs:
           PIN: ${{ steps.pin.outcome }}
           CERTIFY: ${{ steps.certify.outcome }}
           DRY_RUN: ${{ steps.dry_run.outcome }}
+          SUPPORT: ${{ steps.support.outcome }}
+          LOCAL_SUPPORT: ${{ steps.support.outputs.local }}
         run: |
           mkdir -p verdict
           python3 - <<'EOF'
@@ -272,7 +432,8 @@ jobs:
           e = os.environ
           core = e["CORE"]
           failed = next((s for s, k in (
-              ("core window", "WINDOW_STEP"), ("build boundary", "BOUNDARY"), ("guard", "GUARD"),
+              ("core window", "WINDOW_STEP"), ("build boundary", "BOUNDARY"),
+              ("support crates", "SUPPORT"), ("guard", "GUARD"),
               (f"resolve core {core}", "PIN"), (f"certify against core {core}", "CERTIFY"),
           ) if e[k] == "failure"), "")
           certified = e["CERTIFY"] == "success"
@@ -286,6 +447,8 @@ jobs:
                "version": e["PROVIDER_VERSION"],
                "candidate": e["CANDIDATE"] == "true", "certified": certified,
                "published": published,
+               # The support crates this leg took from their folders (dry run).
+               "local_support": e.get("LOCAL_SUPPORT", ""),
                # A service or toolchain step that failed skips the others.
                "failed_step": failed or ("" if certified else f"setup (core {core})")}
           print(json.dumps(v))

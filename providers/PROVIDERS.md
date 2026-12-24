@@ -29,7 +29,7 @@ it mechanically.
 | `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
 | `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
 | `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.2.0 (CLOACINA-T-1593) |
-| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | never published; ready to publish (`publish` on): publish by hand before the providers that use it |
+| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | never published; wave 2026.12 would publish 0.1.0 before the SQL providers (CLOACINA-T-1593) |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
@@ -151,7 +151,8 @@ runtime, target, services and candidate state.
 ### Support crates
 
 A support crate holds code that more than one provider uses. It has no
-members and no certify harness. Its manifest says so, and the wave skips it:
+members and no certify harness. Its manifest says so, and the wave does not
+certify it:
 
 ```toml
 [package.metadata.cloacina]
@@ -162,12 +163,34 @@ provider = false
 (duckdb, mysql and postgres): the `new_rows` poll, the connection settings
 from the environment, the TLS test harness (feature `test-support`), and
 `certify/harness.rs`, the steps that the certify harnesses of these providers
-share. It has its own version. A wave does not publish it: publish it with
-`cargo publish` in its folder before the wave that publishes a provider that
-needs its new version. Before a release, a provider names it by path and
-version (`{ path = "../cloacina-provider-sql-common", version = "0.1" }`).
+share. It has its own version. Before a release, a provider names it by
+path and version (`{ path = "../cloacina-provider-sql-common", version = "0.1" }`).
 The guard refuses a path dependency, so the wave prep changes it to the
 version only, as it does for the core crates.
+
+The wave publishes support crates itself (CLOACINA-T-1593):
+
+- A support crate is a candidate when its local version is not on
+  crates.io (`python3 scripts/provider_wave.py support`).
+- A tag run publishes each candidate first, in the job `support-publish`:
+  `cargo publish` in its folder, in the environment `production`, with the
+  repository secret `CARGO_REGISTRY_TOKEN`. "Already exists" is a success.
+  The job then waits until the crates.io index serves the new version
+  (`support-wait`, at most 15 minutes).
+- No certify leg starts before that job ends. The legs resolve the support
+  crate from crates.io, as they do core. A leg whose provider needs a
+  support crate version that crates.io does not have fails at the step
+  "support crates" (`support-check`). The other providers go on.
+- A dry run publishes nothing. The job `support-dry-run` runs
+  `cargo publish --dry-run` for each candidate. A leg whose provider needs a
+  support crate that is not on crates.io certifies against its local folder:
+  `support-patch` writes a `[patch.crates-io]` for that support crate alone
+  to the cargo config of the runner (`$CARGO_HOME/config.toml`), not to a
+  file of the checkout, and never for core. The verdict, the notes and the
+  job summary say that the leg used the local support crate.
+
+`boundary` is not changed by this: a committed `[patch]` table, also one for
+a support crate, and a path dep on core still fail it.
 
 ### The build boundary
 
@@ -226,14 +249,17 @@ its window (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699):
 
 1. Core window: the leg has a core minor.
 2. Build boundary.
-3. Classify: if the local version is not on crates.io, the provider is a
+3. Support crates: in a tag run, each support crate the provider uses is on
+   crates.io; in a dry run, one that is not is taken from its folder (see
+   "Support crates").
+4. Classify: if the local version is not on crates.io, the provider is a
    candidate.
-4. Guards (candidates only): a CHANGELOG entry, no path deps, no
+5. Guards (candidates only): a CHANGELOG entry, no path deps, no
    `publish = false`, a range of `cloacina-constructor-contract` with a floor.
-5. Resolve the core minor from crates.io (`pin-core`).
-6. Certify: `cargo run --release` in `certify/`, with the services of the
+6. Resolve the core minor from crates.io (`pin-core`).
+7. Certify: `cargo run --release` in `certify/`, with the services of the
    manifest.
-7. Publish (candidates certified against each minor of the window): a
+8. Publish (candidates certified against each minor of the window): a
    separate job in the environment `production`. A required reviewer on the
    environment approves it.
 
@@ -258,7 +284,9 @@ After all legs, the `record` job:
 1. Release core first, if the wave certifies against a new core minor.
 2. Run `angreal providers wave`.
 3. Run a dry run (see below) and read its summary.
-4. Push the tag `providers-vYYYY.MM[.N]`. This is a human step.
+4. Push the tag `providers-vYYYY.MM[.N]`. This is a human step. The tag run
+   publishes the candidate support crates first, then certifies and
+   publishes the providers. Do not publish a support crate by hand.
 
 ### Dry run
 
@@ -269,6 +297,12 @@ certified candidate, it runs
 job summary. It does not run the publish job, opens no PR and creates no
 release. The dry run of `cargo publish` runs in the floor leg only, with the
 committed lock files.
+
+Each candidate support crate gets `cargo publish --dry-run` too. A provider
+that needs a support crate that is not on crates.io yet certifies against
+the local support crate (see "Support crates"). Its state in the notes ends
+with "certified against the local <crate> <version>, not on crates.io". The
+tag run certifies it again against the published support crate.
 
 ```sh
 gh workflow run provider_release.yml --ref <branch>
