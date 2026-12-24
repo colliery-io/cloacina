@@ -986,6 +986,14 @@ jobs:
         with:
           image: duckdb
 
+      # CLOACINA-T-1593: a support crate that is not on crates.io yet (the
+      # wave publishes it) is taken from the checkout, through a cargo config
+      # in the provider folder. Once it is published this writes nothing.
+      - name: Support crates not on crates.io yet
+        run: |
+          python3 scripts/provider_wave.py support-patch "providers/${{ matrix.provider }}" \
+            --cargo-config "providers/${{ matrix.provider }}/.cargo/config.toml"
+
       - name: fmt, clippy and tests of the provider
         working-directory: providers/${{ matrix.provider }}
         env:
