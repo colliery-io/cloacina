@@ -1,0 +1,46 @@
+---
+name: Full CI label
+
+# CLOACINA-T-1627: the label `full-ci`, added to an open pull request, starts
+# the full plan of ci.yml.
+#
+# The trigger is here and not in ci.yml. A `labeled` trigger in ci.yml starts
+# a CI run for each label: that run cancels the run of the last push (they
+# share a concurrency group), and its `CI result` is skipped, which a ruleset
+# reads as a pass. Here a label that is not `full-ci` starts one skipped job
+# and no CI run.
+#
+# The job runs the CI run of the head commit again; the plan of that run
+# reads the labels from the API. A pull request from a fork has a token that
+# cannot do this: there, select Re-run all jobs on the page of the run.
+# See docs/src/content/docs/contributing/ci.md.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: full-ci-label-${{ github.ref }}
+
+jobs:
+  full-ci-label:
+    name: Start the full plan
+    if: >-
+      github.event.label.name == 'full-ci'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Run the CI run of the head commit again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/full-ci-label.sh

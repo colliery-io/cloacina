@@ -441,5 +441,43 @@ class ComposeImageTagTests(unittest.TestCase):
         self.assertEqual(in_folder - set(version_lockstep._COMPOSE_FILES), set())
 
 
+class DocsImageTagTests(unittest.TestCase):
+    """The tags of the three images in the docs follow the version (CLOACINA-T-1627)."""
+
+    PAGE = "docs/src/content/docs/reference/some-page.md"
+
+    def tags(self, rel, text):
+        return [mm.group(2) for mm in version_lockstep._doc_image_tags(rel, text)]
+
+    def test_a_tag_of_each_of_the_three_images_is_found(self):
+        text = (
+            "image: ghcr.io/colliery-io/cloacina-server:0.13.0\n"
+            "image: ghcr.io/colliery-io/cloacina-compiler:0.13.1\n"
+            "image: ghcr.io/colliery-io/cloacina-agent:0.13.2\n"
+            "image: ghcr.io/colliery-io/cloacina-ci:0.1.0\n"
+        )
+        self.assertEqual(self.tags(self.PAGE, text), ["0.13.0", "0.13.1", "0.13.2"])
+
+    def test_a_tag_on_the_list_is_not_read_and_only_in_its_file(self):
+        (rel, image), = list(version_lockstep._DOC_IMAGE_TAGS_THAT_STAY)[:1]
+        self.assertEqual(self.tags(rel, f"set `fleet.agentImage: {image}`."), [])
+        self.assertEqual(len(self.tags(self.PAGE, f"set `fleet.agentImage: {image}`.")), 1)
+
+    def test_each_tag_on_the_list_is_in_its_file_and_has_a_reason(self):
+        """An entry whose text is gone from the page is removed from the list."""
+        for (rel, image), reason in version_lockstep._DOC_IMAGE_TAGS_THAT_STAY.items():
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as page:
+                self.assertIn(image, page.read(), rel)
+            self.assertTrue(reason.strip(), image)
+
+    def test_no_agent_or_compiler_tag_of_the_docs_is_at_an_old_version(self):
+        source = version_lockstep.source_version()
+        old = [
+            (label, got) for label, got, exp in version_lockstep.found_versions(source)
+            if label.startswith("docs image tag") and got != exp
+        ]
+        self.assertEqual(old, [])
+
+
 if __name__ == "__main__":
     unittest.main()

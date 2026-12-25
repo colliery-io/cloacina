@@ -21,6 +21,9 @@
 #   fast   runs on each push to a pull request.
 #   heavy  runs in the merge queue, on a pull request with the label
 #          `full-ci`, and everywhere while MERGE_QUEUE is not `on`.
+#
+# The base branch of a pull request also decides: most jobs run only for a
+# base of main or develop. The label `full-ci` takes that limit away.
 set -euo pipefail
 
 : "${EVENT:?}" "${CHANGED:?}"
@@ -58,6 +61,23 @@ esac
 pr_or_queue=false
 if $is_pr || $in_queue; then pr_or_queue=true; fi
 
+# --- the label `full-ci` ------------------------------------------------------
+# The labels come from the API, so a new run of the same event sees a label
+# that was added after the push. The event's own list is the fallback.
+labels=$EVENT_LABELS
+if $is_pr && [ -n "$PR_NUMBER" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  if live=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '[.[].name]' 2>/dev/null); then
+    labels=$live
+  else
+    echo "::warning::could not read the labels from the API; the labels of the event are used"
+  fi
+fi
+full_ci=false
+if $is_pr && jq -e '(. // []) | index("full-ci") != null' <<<"$labels" >/dev/null; then
+  full_ci=true
+fi
+
+# --- the base branch -----------------------------------------------------------
 # The jobs that ci.yml always had run for a base of main or develop. The
 # merge queue and a push are on those branches.
 main_base=true
@@ -77,25 +97,18 @@ if $is_pr; then
   esac
 fi
 
+# CLOACINA-T-1627: with the label `full-ci`, a pull request has the plan of a
+# pull request into main, for each base branch. A task pull request into an
+# integration branch gets its checks this way, before the branch goes to main.
+if $full_ci; then
+  main_base=true
+  gate_base=true
+fi
+
 push_main=false
 if $on_push && [ "$REF" = refs/heads/main ]; then push_main=true; fi
 
 # --- the heavy tier (the one place that decides it) --------------------------
-# The labels come from the API, so a new run of the same event sees a label
-# that was added after the push. The event's own list is the fallback.
-labels=$EVENT_LABELS
-if $is_pr && [ -n "$PR_NUMBER" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
-  if live=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '[.[].name]' 2>/dev/null); then
-    labels=$live
-  else
-    echo "::warning::could not read the labels from the API; the labels of the event are used"
-  fi
-fi
-full_ci=false
-if $is_pr && jq -e '(. // []) | index("full-ci") != null' <<<"$labels" >/dev/null; then
-  full_ci=true
-fi
-
 heavy=false
 if $in_queue || $full_ci || [ "$MERGE_QUEUE" != on ]; then heavy=true; fi
 
