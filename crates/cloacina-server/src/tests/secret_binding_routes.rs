@@ -47,7 +47,7 @@ fn fixture_of_this_run() -> (Vec<u8>, String) {
     (std::fs::read(&archive).expect("read the archive"), name)
 }
 
-async fn admin_key(state: &AppState) -> String {
+pub(super) async fn admin_key(state: &AppState) -> String {
     let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
     let name = format!("t1134-{}", uuid::Uuid::new_v4().simple());
     cloacina::dal::DAL::new(state.database.clone())
@@ -79,7 +79,7 @@ async fn count(state: &AppState, query: String) -> i64 {
 
 /// Uploads the fixture as a new, built package in the tenant `public`. The
 /// package declares the secret `warehouse`. Returns the package name.
-async fn package_declaring_warehouse(state: &AppState, token: &str) -> String {
+pub(super) async fn package_declaring_warehouse(state: &AppState, token: &str) -> String {
     let (bytes, name) = fixture_of_this_run();
     let (boundary, body_bytes) = multipart_file_body(&bytes);
     let req = axum::http::Request::builder()
@@ -106,7 +106,7 @@ async fn package_declaring_warehouse(state: &AppState, token: &str) -> String {
     name
 }
 
-async fn remove_rows_of(state: &AppState, name: &str) {
+pub(super) async fn remove_rows_of(state: &AppState, name: &str) {
     sql(
         state,
         format!("DELETE FROM schedules WHERE workflow_name = '{name}'"),
@@ -123,7 +123,7 @@ async fn remove_rows_of(state: &AppState, name: &str) {
     .await;
 }
 
-fn post(uri: String, token: &str, body: serde_json::Value) -> axum::http::Request<Body> {
+pub(super) fn post(uri: String, token: &str, body: serde_json::Value) -> axum::http::Request<Body> {
     axum::http::Request::builder()
         .method("POST")
         .uri(uri)
@@ -133,7 +133,7 @@ fn post(uri: String, token: &str, body: serde_json::Value) -> axum::http::Reques
         .unwrap()
 }
 
-async fn runs_of(state: &AppState, name: &str) -> i64 {
+pub(super) async fn runs_of(state: &AppState, name: &str) -> i64 {
     count(
         state,
         format!("SELECT count(*) AS n FROM workflow_executions WHERE workflow_name = '{name}'"),

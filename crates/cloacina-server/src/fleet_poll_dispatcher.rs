@@ -519,7 +519,8 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// code gets a floor of one agent in its pool `default`. Polls go to that
 /// pool. Thus its polls have an agent to run on. A tenant without such code
 /// keeps the configured floor and can scale to zero.
-// Cognitive complexity 39 (limit 25): CLOACINA-T-1562 splits this function.
+// Cognitive complexity 39 (limit 25), 11 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn tenants_with_polls(
     admin: &cloacina::database::Database,

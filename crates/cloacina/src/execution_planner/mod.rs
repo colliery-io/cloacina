@@ -481,7 +481,8 @@ impl TaskScheduler {
     /// writes it in the transaction that creates the execution. When the method does
     /// not create the execution, the old cursor stays.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    // Cognitive complexity 52 (limit 25): CLOACINA-T-1552 splits this function.
+    // Cognitive complexity 52 (limit 25), 17 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn schedule_workflow_execution_saving_cursor(
         &self,

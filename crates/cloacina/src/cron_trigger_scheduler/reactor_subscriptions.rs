@@ -59,7 +59,8 @@ impl Scheduler {
         self.check_and_process_reactor_subscriptions().await
     }
 
-    // Cognitive complexity 26 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_process_reactor_subscriptions(
         &self,

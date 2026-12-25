@@ -81,7 +81,8 @@ fn cursor_change(
 
 impl Scheduler {
     /// Checks all enabled triggers and processes those that are due.
-    // Cognitive complexity 43 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 43 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_process_triggers(
         &mut self,
@@ -260,7 +261,8 @@ impl Scheduler {
     /// cursor of a skip, or fires the workflow and saves the cursor with the
     /// run (CLOACINA-T-1307). A failed poll, a cursor over the limit, or a
     /// fire that fails keeps the old cursor.
-    // Cognitive complexity 69 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 69 (limit 25), 13 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn apply_poll(
         &self,
@@ -429,7 +431,8 @@ impl Scheduler {
     /// consecutive failures, or on shutdown, it leaves the row open and linked.
     /// The cron recovery sweep backfills the completion of a linked row once its
     /// run is terminal.
-    // Cognitive complexity 33 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 33 (limit 25), 12 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn complete_trigger_execution_when_done(
         &self,
@@ -527,7 +530,8 @@ impl Scheduler {
 
     /// Hands a trigger workflow off to the workflow executor and returns the
     /// id of the workflow execution. It does not wait for the run to end.
-    // Cognitive complexity 47 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 47 (limit 25), 12 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn execute_trigger_workflow(
         &self,

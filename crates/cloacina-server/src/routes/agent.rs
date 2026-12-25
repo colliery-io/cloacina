@@ -163,7 +163,8 @@ async fn require_agent_owner(
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 32 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 32 (limit 25), 4 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn register_agent(
     State(state): State<AppState>,
@@ -1034,7 +1035,8 @@ pub async fn list_agents(
 /// of the "Task failed" line of the dispatcher. The context of a success, the
 /// full message of a failure and the message of a refusal are task data. Only
 /// the trace line holds them, and an operator must turn it on.
-// Cognitive complexity 26 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 fn log_reported_result(req: &AgentResultRequest) {
     let failure_message = match &req.outcome {
