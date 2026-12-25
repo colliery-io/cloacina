@@ -44,6 +44,10 @@ loads each package from what the compiler stored in the database.
    cloacinactl compiler health  # exit 0 if up, 2 if not
    ```
 
+   The two commands ask the compiler at `127.0.0.1:9000`. For a compiler on
+   another address, add `--addr <ADDR>` with the `--bind` of that compiler.
+   The status counts the packages of the tenant that the compiler builds.
+
 With Docker Compose, `deploy/docker-compose/cloacina.yml` starts PostgreSQL,
 the server and the compiler. `deploy/docker-compose/cloacina-sqlite.yml`
 uses one SQLite file, for a demonstration on one machine only. On Kubernetes,
@@ -118,6 +122,14 @@ dependency that is not in the vendor folder. `--cargo-flag` adds to the
 default list (`build --release --lib --frozen --offline`).
 `--cargo-flags-replace` replaces the full list, and the list must start with
 the cargo subcommand. You cannot use the two flags together.
+
+Give each flag one time for each cargo flag. This command builds with network
+access and keeps the `Cargo.lock` of each package:
+
+```bash
+cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema acme \
+  --cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked
+```
 
 Without `--frozen` or `--offline`, `cargo fetch` first downloads the
 dependencies. Then the compile runs with `--offline` added. The Helm chart
@@ -850,7 +862,9 @@ limit, and the next build fails in the same way. For larger sets, raise
    a time, increase `fleet.compiler.maxBuilds`.
 7. If `build_status` stays `pending` and you run the compilers, run
    `cloacinactl compiler status` on each replica. If `pending` is above 0 and
-   no row is `building`, no compiler runs.
+   no row is `building`, no compiler runs. The status of a compiler counts
+   the packages of its tenant only. `GET /v1/compiler/status` on the server
+   (admin key) names each tenant that has a package that waits.
 
 ## Audit events: what to grep
 

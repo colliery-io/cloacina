@@ -22,7 +22,8 @@ class ExecutionTrigger:
             schedule_type (str): `cron`, `trigger` or `backfill`.
             workflow_name (str): The workflow that the schedule starts.
             cron_expression (None | str | Unset): The cron expression of a `cron` schedule.
-            trigger_name (None | str | Unset): The name of a `trigger` schedule.
+            trigger_name (None | str | Unset): The name of the trigger of the schedule. `null` for a `cron` schedule
+                that no named trigger declares.
     """
 
     id: str

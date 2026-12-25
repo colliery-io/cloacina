@@ -290,6 +290,19 @@ pub trait CronWorkflowRegistrar: Send + Sync {
             .await
     }
 
+    /// Gives the schedule of a cron trigger the name of the trigger
+    /// (CLOACINA-T-1612). The reconciler calls it after the registration.
+    /// The default does nothing, so an older registrar still compiles.
+    /// `DalCronRegistrar` writes the name on the schedule row.
+    async fn name_cron_schedule(
+        &self,
+        schedule_id: &str,
+        trigger_name: &str,
+    ) -> Result<(), String> {
+        let _ = (schedule_id, trigger_name);
+        Ok(())
+    }
+
     /// Deletes a cron schedule by the ID that
     /// [`register_cron_workflow`](Self::register_cron_workflow) returned.
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String>;

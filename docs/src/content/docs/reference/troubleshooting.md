@@ -424,9 +424,11 @@ After one minute, `cloacinactl package inspect <package_id>` shows a
 Each tenant needs its own compiler, `public` too: see
 [How many compilers a deployment runs](../../how-to/service/running-the-compiler/#how-many-compilers-a-deployment-runs).
 In the Helm chart, `compiler.enabled` is `false` by default: set it to `true`.
-`cloacinactl compiler status` (it reads `[compiler].local_addr`) shows the
-health and the queue of one compiler. `GET /v1/compiler/status` (admin)
-counts the packages of `public` only.
+`cloacinactl compiler status` (it reads `--addr`, else
+`[compiler].local_addr`) shows the health and the queue of one compiler: the
+packages of the tenant on its `tenant` line. `GET /v1/compiler/status` (admin)
+counts the packages of all tenants, and its `tenants` list names each tenant
+that has a package that waits or builds.
 
 ### The fleet executor runs nothing
 

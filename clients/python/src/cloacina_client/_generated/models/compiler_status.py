@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.compiler_tenant_queue import CompilerTenantQueue
+
 
 T = TypeVar("T", bound="CompilerStatus")
 
@@ -18,8 +22,8 @@ class CompilerStatus:
     directly, so it makes no HTTP call to the compiler.
 
         Attributes:
-            building (int): Packages currently building.
-            pending (int): Packages that wait for the compiler.
+            building (int): Packages currently building, of all tenants.
+            pending (int): Packages that wait for a compiler, of all tenants.
             status (str): A summary of the queue. `"building"`: a build runs now.
                 `"backlogged"`: packages wait, but none builds, so the compiler can be
                 down. `"idle"`: nothing waits; the queue alone cannot show if the
@@ -29,6 +33,11 @@ class CompilerStatus:
             seconds_since_heartbeat (int | None | Unset): Seconds since the compiler last claimed a build (its heartbeat in
                 the
                 database). It has a meaning only while a build runs.
+            tenants (list[CompilerTenantQueue] | Unset): The tenants with a package that waits or builds, with the counts of
+                each (CLOACINA-T-1612). `public` is the tenant of the default schema.
+                A compiler builds the packages of one tenant, so a tenant that stays
+                here with `pending` has no compiler. Empty when nothing waits or
+                builds, and from an older server.
     """
 
     building: int
@@ -37,6 +46,7 @@ class CompilerStatus:
     last_failure_at: None | str | Unset = UNSET
     last_success_at: None | str | Unset = UNSET
     seconds_since_heartbeat: int | None | Unset = UNSET
+    tenants: list[CompilerTenantQueue] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -64,6 +74,13 @@ class CompilerStatus:
         else:
             seconds_since_heartbeat = self.seconds_since_heartbeat
 
+        tenants: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.tenants, Unset):
+            tenants = []
+            for tenants_item_data in self.tenants:
+                tenants_item = tenants_item_data.to_dict()
+                tenants.append(tenants_item)
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -79,11 +96,15 @@ class CompilerStatus:
             field_dict["last_success_at"] = last_success_at
         if seconds_since_heartbeat is not UNSET:
             field_dict["seconds_since_heartbeat"] = seconds_since_heartbeat
+        if tenants is not UNSET:
+            field_dict["tenants"] = tenants
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.compiler_tenant_queue import CompilerTenantQueue
+
         d = dict(src_dict)
         building = d.pop("building")
 
@@ -120,6 +141,15 @@ class CompilerStatus:
             d.pop("seconds_since_heartbeat", UNSET)
         )
 
+        _tenants = d.pop("tenants", UNSET)
+        tenants: list[CompilerTenantQueue] | Unset = UNSET
+        if _tenants is not UNSET:
+            tenants = []
+            for tenants_item_data in _tenants:
+                tenants_item = CompilerTenantQueue.from_dict(tenants_item_data)
+
+                tenants.append(tenants_item)
+
         compiler_status = cls(
             building=building,
             pending=pending,
@@ -127,6 +157,7 @@ class CompilerStatus:
             last_failure_at=last_failure_at,
             last_success_at=last_success_at,
             seconds_since_heartbeat=seconds_since_heartbeat,
+            tenants=tenants,
         )
 
         compiler_status.additional_properties = d

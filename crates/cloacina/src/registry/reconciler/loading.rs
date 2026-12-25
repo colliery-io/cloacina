@@ -2484,6 +2484,16 @@ impl RegistryReconciler {
                         timezone,
                         id
                     );
+                    // CLOACINA-T-1612: the schedule row carries the name of
+                    // its trigger. A name that another schedule holds leaves
+                    // the row with no name; the schedule still fires.
+                    if let Err(e) = registrar.name_cron_schedule(&id, &t.name).await {
+                        warn!(
+                            "Package {} v{}: cron schedule {} of workflow '{}' has no \
+                             trigger name: {}",
+                            metadata.package_name, metadata.version, id, target_workflow, e
+                        );
+                    }
                     schedule_ids.push(id);
                 }
                 Err(e) => {

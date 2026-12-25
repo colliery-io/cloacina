@@ -4,6 +4,9 @@ Terse HTTP /health probe — exit 0 if up, 2 otherwise
 Usage: cloacinactl compiler health [OPTIONS]
 
 Options:
+      --addr <ADDR>
+          The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address
+
   -v, --verbose
           Enable verbose logging
 
@@ -49,6 +52,7 @@ Terse HTTP /health probe — exit 0 if up, 2 otherwise
 Usage: cloacinactl compiler health [OPTIONS]
 
 Options:
+      --addr <ADDR>        The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address
   -v, --verbose            Enable verbose logging
       --home <HOME>        Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
       --profile <PROFILE>  Named profile from `~/.cloacina/config.toml`

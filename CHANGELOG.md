@@ -46,6 +46,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attempt. The Task Decorator reference now gives the default of each retry
   parameter. Tutorial 05 and the Trigger Decorator reference say when to use
   `register_cron_workflow` and when a cron trigger.
+- **The CLI shows a run and the compiler in full** (CLOACINA-T-1612).
+  - The table of `cloacinactl execution events` has the event type and the
+    task name in full, the attempt number of a retry, and the other data of
+    the event. Each table of `cloacinactl` now sizes a column to its longest
+    value; before, it cut each value to the width of its header. On a
+    terminal a value over 48 characters is cut; in a pipe nothing is cut.
+  - `cloacinactl execution list` has the column `ORIGIN`: `manual`, or the
+    schedule that started the run. A row of
+    `GET /v1/tenants/{tenant_id}/executions` has the new field `trigger`, the
+    schedule that started the execution, as the execution detail has it.
+  - The schedule of a packaged cron trigger has the name of the trigger
+    (`trigger_name` in the trigger list and in `trigger` of an execution).
+    Before, it was `null`. A schedule from before gets its name at the next
+    load of its package. A name that another schedule has is not written.
+  - A poll trigger that fires writes `last_run_at`; before, only a cron
+    schedule had it.
+  - `cloacinactl compiler status` and `compiler health` take
+    `--addr <ADDR>`. They read `[compiler].local_addr` of `config.toml`, not
+    the profile; a compiler that does not answer now gets a hint that says so.
+  - `GET /v1/compiler/status` counts the packages of all tenants; before, it
+    counted `public` only and said `pending: 0` while a package of another
+    tenant waited. The new field `tenants` names each tenant with a package
+    that waits or builds. The `/v1/status` of a compiler and
+    `cloacinactl compiler status` name the tenant of their counts.
+  - `--cargo-flags-replace` and `--cargo-flag` of `cloacina-compiler` and of
+    `cloacinactl compiler start` take a value that starts with `--` as a
+    separate argument (`--cargo-flags-replace build --cargo-flags-replace
+    --lib`). Before, only the `=` form worked.
+  - Service tutorial 01 shows how to read a retry in the event table, the
+    context that each task wrote (`execution context`) and the origin of a
+    run. The environment variables page has `CLOACINA_HOME`.
 
 ### Changed (breaking)
 

@@ -3,7 +3,8 @@
 The test runs the commands of the tutorial page, in the order of the page:
 start the server, get the bootstrap key, create the tenant, start the compiler
 of the tenant, make a tenant key and a profile, upload the scaffolded package,
-and run the workflow. It fails when the package does not load.
+run the workflow, and read the events, the context and the origin of the run
+(CLOACINA-T-1612). It fails when the package does not load.
 
 Each command is a line of the page. `_step` refuses a command that the page
 does not hold, so a change of the page that the test does not follow fails the
@@ -290,6 +291,37 @@ def service_tutorial(database_url=None):
             time.sleep(1.0)
         assert "Completed" in status, f"the execution did not complete:\n{status}"
         print(f"  ok: step 9, execution {page.vars['EXEC_ID']} completed")
+
+        # Step 9, reading the run (CLOACINA-T-1612). The event table has the
+        # event types and the task names in full; before, it cut each cell to
+        # the width of its header (`task_comp…`).
+        events = page.run('cloacinactl execution events "$EXEC_ID" --tenant acme')
+        for text in (
+            "EVENT_TYPE",
+            "ATTEMPT",
+            "task_completed",
+            "workflow_completed",
+            "acme::hello-world::hello_world::hello",
+            "acme::hello-world::hello_world::goodbye",
+        ):
+            assert text in events, f"the event table has no `{text}`:\n{events}"
+        assert "…" not in events, f"the event table cuts a cell:\n{events}"
+        context = page.run('cloacinactl execution context "$EXEC_ID" --tenant acme')
+        for text in (
+            "--- execution (",
+            "--- task acme::hello-world::hello_world::hello (",
+            '"hello": "world"',
+            '"done": true',
+        ):
+            assert text in context, f"the context has no `{text}`:\n{context}"
+        listed = page.run("cloacinactl execution list --tenant acme")
+        row = next(
+            (line for line in listed.splitlines() if page.vars["EXEC_ID"] in line), ""
+        )
+        assert "ORIGIN" in listed and "manual" in row, (
+            f"the execution list does not show the origin of the run:\n{listed}"
+        )
+        print("  ok: step 9, events, context and origin read")
 
         print_final_success("service tutorial 01 e2e")
     except BaseException:
