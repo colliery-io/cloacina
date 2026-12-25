@@ -257,6 +257,10 @@ mod agent_key_expiry;
 /// OIDC sessions follow the group map and the IdP (CLOACINA-T-1082).
 mod oidc_group_changes;
 
+/// The memberships of an OIDC login, and the logout of the whole login
+/// (CLOACINA-T-1598).
+mod login_memberships;
+
 /// The execute and instance routes refuse an undeclared secret binding
 /// (CLOACINA-T-1134).
 mod secret_binding_routes;

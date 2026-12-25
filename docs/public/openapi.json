@@ -1568,7 +1568,7 @@
           "auth"
         ],
         "summary": "Log out",
-        "description": "Revokes the caller's key and forgets its refresh state.",
+        "description": "Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes the key of each other tenant of that login.",
         "operationId": "logout",
         "responses": {
           "200": {
@@ -1593,6 +1593,86 @@
           },
           "403": {
             "description": "The role of the key lacks the permission. Codes: `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error. Codes: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/memberships": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The tenant memberships of a login",
+        "description": "Replaces each key of the caller's OIDC login with a new short-lived key, one for each tenant that the allowlist maps the identity to now. A tenant added after the sign-in gets a key. A tenant that the allowlist removed gets none, and its key is revoked. The deadline of the login session does not move.",
+        "operationId": "memberships",
+        "responses": {
+          "200": {
+            "description": "One key for each tenant of the login, returned once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OidcMembership"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The key is not a key of an OIDC login with stored claims. Codes: `not_refreshable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid key, the login session has passed its absolute deadline, the identity provider ended the login, or the identity maps to no tenant. Codes: `unauthorized`, `key_expired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role of the key lacks the permission. Codes: `insufficient_permissions`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another request changed the keys of the login at the same time. Ask again with a live key of the login. Codes: `login_changed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13124,7 +13204,7 @@
       },
       "OidcMembership": {
         "type": "object",
-        "description": "One tenant membership of an OIDC login: a key for one tenant that the\nidentity maps to.",
+        "description": "One tenant membership of an OIDC login: a key for one tenant that the\nidentity maps to. The callback and `/v1/auth/memberships` answer a list\nof them.",
         "required": [
           "key",
           "tenant",

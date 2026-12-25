@@ -75,7 +75,7 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `invalid_input` | `POST /v1/health/reactors/{name}/fire`, `POST /v1/health/accumulators/{name}/inject` | The server cannot encode a value to the wire format of the boundary. |
 | `invalid_pool_settings` | `PUT /v1/tenants/{tenant_id}/pools/{pool}` | The body is not a valid pool settings object. The message names the field. |
 | `invalid_callback` | `GET /v1/auth/callback` | The OpenID Connect (OIDC) callback has no `code` or no `state`. |
-| `not_refreshable` | `POST /v1/auth/refresh` | The key is not a login key. Only a key that a login made can be refreshed. |
+| `not_refreshable` | `POST /v1/auth/refresh`, `POST /v1/auth/memberships` | The key is not a login key. Only a key that a login made can be refreshed. Only a key of an OIDC sign-in has memberships. |
 | `protocol_version_mismatch` | The `POST /v1/agent/*` routes | The agent sends a `protocol_version` that the server does not support. |
 | `agent_version_unsupported` | `POST /v1/agent/register` | The `agent_version` cannot be read, is newer than the server, or is older than the minor release before the server. An agent with no `agent_version` counts as `0.12.0`. The server does not register the agent. |
 | `invalid_task_execution_id` | `POST /v1/agent/result` | `task_execution_id` is not a UUID. |
@@ -146,6 +146,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 |---|---|---|
 | `tenant_exists` | `POST /v1/tenants` | A tenant with this name exists. The message names the tenant. |
 | `tenant_namespace_taken` | `POST /v1/tenants` | A tenant with another name has the Kubernetes namespace of this name. The message names the other tenant and the namespace. |
+| `login_changed` | `POST /v1/auth/memberships` | Another request changed the keys of the sign-in at the same time. The server changes nothing. Send the request again with a key of the sign-in that has not expired. |
 | `last_platform_admin_key` | `DELETE /v1/auth/keys/{key_id}` | The key is the last live platform admin key. Make another one first. |
 | `secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenant has a secret with this name. |
 | `workflow_secret_exists` | `POST /v1/tenants/{tenant_id}/secrets` | The tenants file declares a workflow secret with this name for the tenant. Choose another name. |
