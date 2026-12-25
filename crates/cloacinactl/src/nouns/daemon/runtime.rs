@@ -300,6 +300,9 @@ fn migrate_legacy_db_files(home: &Path) {
 
 /// Log the summary of a daemon that runs: its home, its watch directories,
 /// its database and its poll interval.
+// Cognitive complexity 71 (limit 25), 1 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
 fn log_running(home: &Path, watch_dirs: &[PathBuf], db_path: &Path, poll_interval_ms: u64) {
     info!("");
     info!("Daemon is running.");
@@ -331,6 +334,9 @@ struct Reconciles<'a> {
 impl Reconciles<'_> {
     /// The first reconcile pass. It logs the counts, records the pass in the
     /// health state and registers the triggers. A failure goes to the log.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
     async fn initial(&self) {
         info!("Running initial reconciliation...");
         match self.reconciler.reconcile().await {
@@ -412,6 +418,9 @@ impl Reload<'_> {
 /// The event loop of the daemon. It reconciles on a change in a watch
 /// directory and on each tick of the poll interval, and reloads config.toml
 /// on SIGHUP. It returns on SIGINT or SIGTERM.
+// Cognitive complexity 66 (limit 25), 10 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
 async fn event_loop(
     reconciles: &Reconciles<'_>,
     reload: &mut Reload<'_>,
@@ -476,6 +485,9 @@ async fn event_loop(
 /// Stop the runner: wait until the in-flight workflows end, for
 /// `shutdown_timeout` at most. A second Ctrl+C ends the process at once,
 /// with exit code 1.
+// Cognitive complexity 49 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
 async fn drain_runner(runner: &DefaultRunner, shutdown_timeout: Duration) {
     info!(
         "Draining in-flight workflows (timeout: {}s)...",
@@ -510,6 +522,9 @@ async fn drain_runner(runner: &DefaultRunner, shutdown_timeout: Duration) {
 /// 4. Make the `FilesystemWorkflowRegistry` for all watch directories.
 /// 5. Start the `RegistryReconciler` (first scan and background loop).
 /// 6. Wait until Ctrl+C.
+// Cognitive complexity 47 (limit 25), 5 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     home: PathBuf,
     watch_dirs: Vec<PathBuf>,
