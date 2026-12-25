@@ -362,6 +362,92 @@ fn check_constructor_reference(
     Ok(())
 }
 
+/// Refuses a `#[reactor]` target that is not a unit struct with no generic
+/// parameters. Only a unit struct gives a zero-size type path that the
+/// `#[computation_graph]` macro can reference without an instance.
+fn check_unit_struct(struct_item: &ItemStruct) -> syn::Result<()> {
+    if !matches!(struct_item.fields, syn::Fields::Unit) {
+        return Err(syn::Error::new_spanned(
+            struct_item,
+            "#[reactor] must be applied to a unit struct (e.g. `pub struct Name;`)",
+        ));
+    }
+    if !struct_item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &struct_item.generics,
+            "#[reactor] structs cannot have generic parameters",
+        ));
+    }
+    Ok(())
+}
+
+/// The accumulators that the criteria read (CLOACINA-T-1189). Empty when the
+/// criteria name every accumulator, so a reactor whose criteria cover all of
+/// them registers as before.
+fn criteria_names(parsed: &ReactorArgs) -> Vec<String> {
+    if parsed
+        .accumulators
+        .iter()
+        .all(|a| parsed.criteria_accumulators.contains(a))
+    {
+        Vec::new()
+    } else {
+        parsed
+            .criteria_accumulators
+            .iter()
+            .map(|i| i.to_string())
+            .collect()
+    }
+}
+
+/// The optional reactor constructor reference of an inventory submission
+/// (CLOACINA-T-0830, CLOACINA-T-1292). It is `None` without `from` and
+/// `constructor`. `config_pair` lowers one `config` value with the
+/// `serde_json` path of the build mode. The tenant grants are raw
+/// `(kind, patterns)` pairs (CLOACINA-T-0834). The trust-tier pin stays a
+/// `String`, so `cloacina-computation-graph` keeps no dependency on the
+/// constructor contract (CLOACINA-T-0920).
+fn constructor_ref(
+    parsed: &ReactorArgs,
+    cg_path: &proc_macro2::TokenStream,
+    config_pair: impl Fn(&String, &Expr) -> proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    match (&parsed.from, &parsed.constructor) {
+        (Some(from_lit), Some(ctor_lit)) => {
+            let cfg_pairs = parsed.config.iter().map(|(k, v)| config_pair(k, v));
+            // CLOACINA-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
+            // alongside config; the scheduler translates them to a fidius egress
+            // policy + capability allow-list at load.
+            let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
+                quote! {
+                    (
+                        #kind.to_string(),
+                        ::std::vec![ #( #patterns.to_string() ),* ],
+                    )
+                }
+            });
+            // CLOACINA-T-0920: carry the optional trust-tier pin alongside grants. It
+            // stays a `String` on the ref (rather than the contract crate's
+            // `ProviderRuntime`) so `cloacina-computation-graph` keeps no dependency
+            // on the constructor contract; the loader re-parses it fail-closed.
+            let runtime_pin = match parsed.runtime.as_deref() {
+                Some(lit) => quote! { ::std::option::Option::Some(#lit.to_string()) },
+                None => quote! { ::std::option::Option::None },
+            };
+            quote! {
+                ::std::option::Option::Some(#cg_path::ReactorConstructorRef {
+                    from: #from_lit.to_string(),
+                    constructor: #ctor_lit.to_string(),
+                    config: ::std::vec![ #(#cfg_pairs),* ],
+                    grants: ::std::vec![ #(#grant_pairs),* ],
+                    runtime: #runtime_pin,
+                })
+            }
+        }
+        _ => quote! { ::std::option::Option::None },
+    }
+}
+
 pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     let args2 = proc_macro2::TokenStream::from(args);
     let input2 = proc_macro2::TokenStream::from(input);
@@ -371,8 +457,6 @@ pub fn reactor_attr(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-// Cognitive complexity 37 (limit 25): CLOACINA-T-1556 splits this function.
-#[allow(clippy::cognitive_complexity)]
 pub(crate) fn reactor_impl(
     args: proc_macro2::TokenStream,
     input: proc_macro2::TokenStream,
@@ -383,18 +467,7 @@ pub(crate) fn reactor_impl(
     // they give us a zero-size type path that the #[computation_graph] macro
     // can reference without forcing the user to construct an instance.
     let struct_item: ItemStruct = parse2(input)?;
-    if !matches!(struct_item.fields, syn::Fields::Unit) {
-        return Err(syn::Error::new_spanned(
-            &struct_item,
-            "#[reactor] must be applied to a unit struct (e.g. `pub struct Name;`)",
-        ));
-    }
-    if !struct_item.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &struct_item.generics,
-            "#[reactor] structs cannot have generic parameters",
-        ));
-    }
+    check_unit_struct(&struct_item)?;
 
     let struct_ident = &struct_item.ident;
     let struct_vis = &struct_item.vis;
@@ -430,19 +503,7 @@ pub(crate) fn reactor_impl(
     // CLOACINA-T-1189: the accumulators the criteria read. Empty when the
     // criteria name every accumulator, so a reactor whose criteria cover all
     // of them registers as before.
-    let criteria_strs: Vec<String> = if parsed
-        .accumulators
-        .iter()
-        .all(|a| parsed.criteria_accumulators.contains(a))
-    {
-        Vec::new()
-    } else {
-        parsed
-            .criteria_accumulators
-            .iter()
-            .map(|i| i.to_string())
-            .collect()
-    };
+    let criteria_strs = criteria_names(&parsed);
 
     // CLOACINA-T-0830: build the optional reactor-constructor reference token for
     // the LIB (embedded) inventory submission. The scheduler resolves it against
@@ -451,42 +512,9 @@ pub(crate) fn reactor_impl(
     // an embedded-host concern (behind `constructors-wasm`), not a packaged-cdylib
     // one, so the packaged submission always carries `None`. `config` values are
     // lowered to `serde_json` literals and bound BY NAME at load (CLOACINA-T-0829).
-    let lib_constructor_ref = match (&parsed.from, &parsed.constructor) {
-        (Some(from_lit), Some(ctor_lit)) => {
-            let cfg_pairs = parsed.config.iter().map(|(k, v)| {
-                quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
-            });
-            // CLOACINA-T-0834: carry the tenant grants as raw `(kind, patterns)` pairs
-            // alongside config; the scheduler translates them to a fidius egress
-            // policy + capability allow-list at load.
-            let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
-                quote! {
-                    (
-                        #kind.to_string(),
-                        ::std::vec![ #( #patterns.to_string() ),* ],
-                    )
-                }
-            });
-            // CLOACINA-T-0920: carry the optional trust-tier pin alongside grants. It
-            // stays a `String` on the ref (rather than the contract crate's
-            // `ProviderRuntime`) so `cloacina-computation-graph` keeps no dependency
-            // on the constructor contract; the loader re-parses it fail-closed.
-            let runtime_pin = match parsed.runtime.as_deref() {
-                Some(lit) => quote! { ::std::option::Option::Some(#lit.to_string()) },
-                None => quote! { ::std::option::Option::None },
-            };
-            quote! {
-                ::std::option::Option::Some(#cg_path::ReactorConstructorRef {
-                    from: #from_lit.to_string(),
-                    constructor: #ctor_lit.to_string(),
-                    config: ::std::vec![ #(#cfg_pairs),* ],
-                    grants: ::std::vec![ #(#grant_pairs),* ],
-                    runtime: #runtime_pin,
-                })
-            }
-        }
-        _ => quote! { ::std::option::Option::None },
-    };
+    let lib_constructor_ref = constructor_ref(&parsed, &cg_path, |k, v| {
+        quote! { (#k.to_string(), ::cloacina::serde_json::json!(#v)) }
+    });
 
     // CLOACINA-T-1292: a packaged build carries the same reference. The
     // cdylib cannot load the member (it does not link the loader), so the
@@ -494,40 +522,14 @@ pub(crate) fn reactor_impl(
     // and the host loads the member from the package's bundled providers. This
     // replaces the CLOACINA-T-1207 compile error. Config values go through the
     // plugin crate's `serde_json`, so the cdylib needs no direct dependency.
-    let pkg_constructor_ref = match (&parsed.from, &parsed.constructor) {
-        (Some(from_lit), Some(ctor_lit)) => {
-            let cfg_pairs = parsed.config.iter().map(|(k, v)| {
-                quote! {
-                    (
-                        #k.to_string(),
-                        ::cloacina_workflow_plugin::serde_json::json!(#v),
-                    )
-                }
-            });
-            let grant_pairs = parsed.grants.iter().map(|(kind, patterns)| {
-                quote! {
-                    (
-                        #kind.to_string(),
-                        ::std::vec![ #( #patterns.to_string() ),* ],
-                    )
-                }
-            });
-            let runtime_pin = match parsed.runtime.as_deref() {
-                Some(lit) => quote! { ::std::option::Option::Some(#lit.to_string()) },
-                None => quote! { ::std::option::Option::None },
-            };
-            quote! {
-                ::std::option::Option::Some(#cg_path::ReactorConstructorRef {
-                    from: #from_lit.to_string(),
-                    constructor: #ctor_lit.to_string(),
-                    config: ::std::vec![ #(#cfg_pairs),* ],
-                    grants: ::std::vec![ #(#grant_pairs),* ],
-                    runtime: #runtime_pin,
-                })
-            }
+    let pkg_constructor_ref = constructor_ref(&parsed, &cg_path, |k, v| {
+        quote! {
+            (
+                #k.to_string(),
+                ::cloacina_workflow_plugin::serde_json::json!(#v),
+            )
         }
-        _ => quote! { ::std::option::Option::None },
-    };
+    });
 
     let auto_register_ident = format_ident!(
         "_auto_register_reactor_{}",

@@ -44,12 +44,14 @@ fn sj_path(is_cloacina: bool) -> TokenStream {
     }
 }
 
-/// Check the graph against the functions of the module, and generate the compiled output.
-// Cognitive complexity 39 (limit 25): CLOACINA-T-1556 splits this function.
-#[allow(clippy::cognitive_complexity)]
-pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
-    // Extract functions from the module
-    let functions = extract_functions(module)?;
+/// Check that the graph and the functions of the module agree. Each node
+/// has a function, each function is a node, and a trigger-less graph
+/// declares no cache input.
+fn validate_graph(
+    ir: &GraphIR,
+    functions: &HashMap<String, ItemFn>,
+    is_triggerless: bool,
+) -> syn::Result<()> {
     let function_names: HashSet<String> = functions.keys().cloned().collect();
     let node_names: HashSet<String> = ir.nodes.keys().cloned().collect();
 
@@ -82,6 +84,32 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         }
     }
 
+    if is_triggerless {
+        for node in ir.nodes.values() {
+            if !node.cache_inputs.is_empty() {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    format!(
+                        "trigger-less computation graphs cannot declare cache inputs \
+                         (node '{}' lists `({})`). Trigger-less graphs receive a \
+                         `&Context<Value>` instead of an `InputCache` — entry nodes \
+                         should be declared as bare names like `entry -> next` and \
+                         their fn signatures should take `(ctx: &Context<Value>)`.",
+                        node.name,
+                        node.cache_inputs.join(", "),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the graph against the functions of the module, and generate the compiled output.
+pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
+    // Extract functions from the module
+    let functions = extract_functions(module)?;
+
     // Check for #[node(blocking)] attributes
     let blocking_nodes: HashSet<String> = functions
         .iter()
@@ -102,24 +130,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     // before generating any code so the diagnostic points at the macro
     // invocation rather than a generated identifier.
     let is_triggerless = matches!(&ir.trigger, TriggerSpec::None);
-    if is_triggerless {
-        for node in ir.nodes.values() {
-            if !node.cache_inputs.is_empty() {
-                return Err(syn::Error::new(
-                    proc_macro2::Span::call_site(),
-                    format!(
-                        "trigger-less computation graphs cannot declare cache inputs \
-                         (node '{}' lists `({})`). Trigger-less graphs receive a \
-                         `&Context<Value>` instead of an `InputCache` — entry nodes \
-                         should be declared as bare names like `entry -> next` and \
-                         their fn signatures should take `(ctx: &Context<Value>)`.",
-                        node.name,
-                        node.cache_inputs.join(", "),
-                    ),
-                ));
-            }
-        }
-    }
+    validate_graph(ir, &functions, is_triggerless)?;
 
     // Generate the compiled function
     let compiled_fn = generate_compiled_function(
@@ -175,37 +186,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         legacy_reaction_mode_expr,
         trigger_reactor_expr,
         type_binding_check,
-    ) = match &ir.trigger {
-        TriggerSpec::ByReactor(reactor_name) => {
-            // COLLIERY-I-0101 / T-A: reactor reference is a string name. Compile-time
-            // accumulator-subset / reaction-mode lookups via `<TypePath as
-            // Reactor>::ACCUMULATORS` are gone — the binding is resolved at
-            // load time by the reconciler's runtime contract validator.
-            let reactor_name_lit = reactor_name.clone();
-
-            let legacy_accs = quote! { Vec::<String>::new() };
-            let legacy_mode = quote! { "when_any".to_string() };
-            let trigger_reactor = quote! { Some(#reactor_name_lit.to_string()) };
-
-            (
-                legacy_accs,
-                legacy_mode,
-                trigger_reactor,
-                proc_macro2::TokenStream::new(),
-            )
-        }
-        TriggerSpec::None => {
-            let legacy_accs = quote! { Vec::<String>::new() };
-            let legacy_mode = quote! { "none".to_string() };
-            let trigger_reactor = quote! { None::<String> };
-            (
-                legacy_accs,
-                legacy_mode,
-                trigger_reactor,
-                proc_macro2::TokenStream::new(),
-            )
-        }
-    };
+    ) = trigger_fragments(&ir.trigger);
 
     // Path roots for emitted code differ between in-crate (cloacina) and
     // external consumers; trigger-less code paths additionally need access
@@ -250,7 +231,182 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         &quote! { ::cloacina_workflow::input_interface },
     );
 
+    let emit = Emit {
+        vis,
+        mod_name,
+        mod_name_str: &mod_name_str,
+        compiled_fn_name: &compiled_fn_name,
+        routing_use_stmts: &routing_use_stmts,
+        compiled_fn: &compiled_fn,
+        sj: &sj,
+        trigger_reactor_expr: &trigger_reactor_expr,
+        legacy_acc_names_expr: &legacy_acc_names_expr,
+        legacy_reaction_mode_expr: &legacy_reaction_mode_expr,
+        graph_data_json_lit: &graph_data_json_lit,
+        terminal_node_names: &terminal_node_names,
+    };
     let (compiled_fn_body, ctor_body) = if is_triggerless {
+        emit.triggerless(&cloacina_root, &cg_runtime_root, is_cloacina_crate_early)
+    } else if is_cloacina_crate_early {
+        emit.triggered_in_cloacina(&input_interface_via_workflow)
+    } else {
+        emit.triggered_external(&input_interface_via_cloacina, &input_interface_via_workflow)
+    };
+
+    // Compile-time graph handle: a unit struct that implements `Graph`.
+    // Other macros (notably `#[task(invokes = computation_graph(H))]`)
+    // reference graphs by type path through this handle so trigger-less-ness
+    // and the registered name can be const-checked at expansion time.
+    let handle_ident = format_ident!("__CGHandle_{}", mod_name);
+    // For trigger-less graphs, additionally implement `TriggerlessGraph` so
+    // `#[task(invokes = computation_graph(H))]` can reach the compiled fn +
+    // terminal-name routing through a single trait. Reactor-triggered graphs
+    // intentionally do not implement this trait — that's the compile-time
+    // gate keeping tasks from invoking them.
+    let triggerless_graph_impl = if is_triggerless {
+        // CLOACINA-T-0552: TriggerlessGraph trait + types relocated to
+        // cloacina-workflow-plugin. Cfg-gated path resolution per the same
+        // pattern as the inventory submissions above.
+        quote! {
+            #[cfg(not(feature = "packaged"))]
+            impl ::cloacina::cloacina_workflow_plugin::TriggerlessGraph for #handle_ident {
+                fn compiled_fn() -> ::cloacina::cloacina_workflow_plugin::TriggerlessGraphFn {
+                    ::std::sync::Arc::new(|context: ::cloacina::cloacina_workflow::Context<#sj::Value>| {
+                        Box::pin(async move { #compiled_fn_name(&context).await })
+                    })
+                }
+                fn terminal_node_names() -> &'static [&'static str] {
+                    &[#(#terminal_node_names),*]
+                }
+            }
+            #[cfg(feature = "packaged")]
+            impl ::cloacina_workflow_plugin::TriggerlessGraph for #handle_ident {
+                fn compiled_fn() -> ::cloacina_workflow_plugin::TriggerlessGraphFn {
+                    ::std::sync::Arc::new(|context: ::cloacina_workflow::Context<#sj::Value>| {
+                        Box::pin(async move { #compiled_fn_name(&context).await })
+                    })
+                }
+                fn terminal_node_names() -> &'static [&'static str] {
+                    &[#(#terminal_node_names),*]
+                }
+            }
+        }
+    } else {
+        proc_macro2::TokenStream::new()
+    };
+    let graph_handle_decl = quote! {
+        #[doc(hidden)]
+        #[allow(non_camel_case_types)]
+        pub struct #handle_ident;
+
+        impl #cg_path::Graph for #handle_ident {
+            const NAME: &'static str = #mod_name_str;
+            const IS_TRIGGERLESS: bool = #is_triggerless;
+        }
+
+        #triggerless_graph_impl
+    };
+
+    Ok(quote! {
+        #(#mod_attrs)*
+        #vis mod #mod_name {
+            #(#content)*
+        }
+
+        #compiled_fn_body
+
+        // Split form: trigger-reactor type alias (for FFI scoping) +
+        // const-eval check that the graph's entry accumulators are a
+        // subset of the referenced reactor's ACCUMULATORS. Empty for
+        // trigger-less.
+        #type_binding_check
+
+        // Compile-time handle struct + Graph trait impl
+        #graph_handle_decl
+
+        // Inventory registration. COLLIERY-I-0101 / T-C: gated only on
+        // `cfg(not(feature = "packaged"))` for now — the
+        // ComputationGraphEntry inventory submission needs to happen in
+        // packaged mode too once paths are migrated; see follow-up.
+        #ctor_body
+    })
+}
+
+/// The trigger-form fragments of a graph: the `accumulator_names`, the
+/// `reaction_mode` and the `trigger_reactor` of its registration, and the
+/// type binding check. The check is empty for both forms now.
+fn trigger_fragments(
+    trigger: &TriggerSpec,
+) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
+    match trigger {
+        TriggerSpec::ByReactor(reactor_name) => {
+            // COLLIERY-I-0101 / T-A: reactor reference is a string name. Compile-time
+            // accumulator-subset / reaction-mode lookups via `<TypePath as
+            // Reactor>::ACCUMULATORS` are gone — the binding is resolved at
+            // load time by the reconciler's runtime contract validator.
+            let reactor_name_lit = reactor_name.clone();
+
+            let legacy_accs = quote! { Vec::<String>::new() };
+            let legacy_mode = quote! { "when_any".to_string() };
+            let trigger_reactor = quote! { Some(#reactor_name_lit.to_string()) };
+
+            (
+                legacy_accs,
+                legacy_mode,
+                trigger_reactor,
+                proc_macro2::TokenStream::new(),
+            )
+        }
+        TriggerSpec::None => {
+            let legacy_accs = quote! { Vec::<String>::new() };
+            let legacy_mode = quote! { "none".to_string() };
+            let trigger_reactor = quote! { None::<String> };
+            (
+                legacy_accs,
+                legacy_mode,
+                trigger_reactor,
+                proc_macro2::TokenStream::new(),
+            )
+        }
+    }
+}
+
+/// The parts of the output of `generate` that each form of the compiled
+/// function and of its inventory submission uses.
+struct Emit<'a> {
+    vis: &'a syn::Visibility,
+    mod_name: &'a Ident,
+    mod_name_str: &'a str,
+    compiled_fn_name: &'a Ident,
+    routing_use_stmts: &'a [TokenStream],
+    compiled_fn: &'a TokenStream,
+    sj: &'a TokenStream,
+    trigger_reactor_expr: &'a TokenStream,
+    legacy_acc_names_expr: &'a TokenStream,
+    legacy_reaction_mode_expr: &'a TokenStream,
+    graph_data_json_lit: &'a proc_macro2::Literal,
+    terminal_node_names: &'a [String],
+}
+
+impl Emit<'_> {
+    /// The compiled function and the submission of a trigger-less graph.
+    fn triggerless(
+        &self,
+        cloacina_root: &TokenStream,
+        cg_runtime_root: &TokenStream,
+        is_cloacina_crate_early: bool,
+    ) -> (TokenStream, TokenStream) {
+        let Emit {
+            vis,
+            mod_name,
+            mod_name_str,
+            compiled_fn_name,
+            routing_use_stmts,
+            compiled_fn,
+            sj,
+            terminal_node_names,
+            ..
+        } = self;
         // Trigger-less form: the compiled fn takes a workflow `Context<Value>`
         // and the runtime registration goes into `TriggerlessGraphEntry`.
         //
@@ -332,7 +488,27 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         (fn_body, ctor)
-    } else if is_cloacina_crate_early {
+    }
+
+    /// The compiled function and the submission of a triggered graph inside
+    /// the `cloacina` crate.
+    fn triggered_in_cloacina(
+        &self,
+        input_interface_via_workflow: &TokenStream,
+    ) -> (TokenStream, TokenStream) {
+        let Emit {
+            vis,
+            mod_name,
+            mod_name_str,
+            compiled_fn_name,
+            routing_use_stmts,
+            compiled_fn,
+            trigger_reactor_expr,
+            legacy_acc_names_expr,
+            legacy_reaction_mode_expr,
+            graph_data_json_lit,
+            ..
+        } = self;
         // Triggered (split) form, inside cloacina crate.
         let fn_body = quote! {
             #vis async fn #compiled_fn_name(
@@ -367,7 +543,28 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         (fn_body, ctor)
-    } else {
+    }
+
+    /// The compiled function and the submission of a triggered graph in an
+    /// external crate.
+    fn triggered_external(
+        &self,
+        input_interface_via_cloacina: &TokenStream,
+        input_interface_via_workflow: &TokenStream,
+    ) -> (TokenStream, TokenStream) {
+        let Emit {
+            vis,
+            mod_name,
+            mod_name_str,
+            compiled_fn_name,
+            routing_use_stmts,
+            compiled_fn,
+            trigger_reactor_expr,
+            legacy_acc_names_expr,
+            legacy_reaction_mode_expr,
+            graph_data_json_lit,
+            ..
+        } = self;
         // Triggered (split) form, external crate.
         let fn_body = quote! {
             #vis async fn #compiled_fn_name(
@@ -422,85 +619,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
             }
         };
         (fn_body, ctor)
-    };
-
-    // Compile-time graph handle: a unit struct that implements `Graph`.
-    // Other macros (notably `#[task(invokes = computation_graph(H))]`)
-    // reference graphs by type path through this handle so trigger-less-ness
-    // and the registered name can be const-checked at expansion time.
-    let handle_ident = format_ident!("__CGHandle_{}", mod_name);
-    // For trigger-less graphs, additionally implement `TriggerlessGraph` so
-    // `#[task(invokes = computation_graph(H))]` can reach the compiled fn +
-    // terminal-name routing through a single trait. Reactor-triggered graphs
-    // intentionally do not implement this trait — that's the compile-time
-    // gate keeping tasks from invoking them.
-    let triggerless_graph_impl = if is_triggerless {
-        // CLOACINA-T-0552: TriggerlessGraph trait + types relocated to
-        // cloacina-workflow-plugin. Cfg-gated path resolution per the same
-        // pattern as the inventory submissions above.
-        quote! {
-            #[cfg(not(feature = "packaged"))]
-            impl ::cloacina::cloacina_workflow_plugin::TriggerlessGraph for #handle_ident {
-                fn compiled_fn() -> ::cloacina::cloacina_workflow_plugin::TriggerlessGraphFn {
-                    ::std::sync::Arc::new(|context: ::cloacina::cloacina_workflow::Context<#sj::Value>| {
-                        Box::pin(async move { #compiled_fn_name(&context).await })
-                    })
-                }
-                fn terminal_node_names() -> &'static [&'static str] {
-                    &[#(#terminal_node_names),*]
-                }
-            }
-            #[cfg(feature = "packaged")]
-            impl ::cloacina_workflow_plugin::TriggerlessGraph for #handle_ident {
-                fn compiled_fn() -> ::cloacina_workflow_plugin::TriggerlessGraphFn {
-                    ::std::sync::Arc::new(|context: ::cloacina_workflow::Context<#sj::Value>| {
-                        Box::pin(async move { #compiled_fn_name(&context).await })
-                    })
-                }
-                fn terminal_node_names() -> &'static [&'static str] {
-                    &[#(#terminal_node_names),*]
-                }
-            }
-        }
-    } else {
-        proc_macro2::TokenStream::new()
-    };
-    let graph_handle_decl = quote! {
-        #[doc(hidden)]
-        #[allow(non_camel_case_types)]
-        pub struct #handle_ident;
-
-        impl #cg_path::Graph for #handle_ident {
-            const NAME: &'static str = #mod_name_str;
-            const IS_TRIGGERLESS: bool = #is_triggerless;
-        }
-
-        #triggerless_graph_impl
-    };
-
-    Ok(quote! {
-        #(#mod_attrs)*
-        #vis mod #mod_name {
-            #(#content)*
-        }
-
-        #compiled_fn_body
-
-        // Split form: trigger-reactor type alias (for FFI scoping) +
-        // const-eval check that the graph's entry accumulators are a
-        // subset of the referenced reactor's ACCUMULATORS. Empty for
-        // trigger-less.
-        #type_binding_check
-
-        // Compile-time handle struct + Graph trait impl
-        #graph_handle_decl
-
-        // Inventory registration. COLLIERY-I-0101 / T-C: gated only on
-        // `cfg(not(feature = "packaged"))` for now — the
-        // ComputationGraphEntry inventory submission needs to happen in
-        // packaged mode too once paths are migrated; see follow-up.
-        #ctor_body
-    })
+    }
 }
 
 /// Get the named async functions of a module.
