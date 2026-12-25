@@ -753,19 +753,25 @@ pub trait PollingAccumulator: Send + 'static {
 /// Sends the last poll output of the checkpoint to the reactor, at the
 /// start of a polling accumulator. A failure goes to the log.
 async fn emit_restored_poll_output<T: Serialize + DeserializeOwned>(ctx: &AccumulatorContext) {
-    let Some(ref handle) = ctx.checkpoint else {
+    let Some(output) = load_poll_checkpoint::<T>(ctx).await else {
         return;
     };
+    tracing::info!(name = %ctx.name, "polling accumulator restored last output from checkpoint");
+    if let Err(e) = ctx.output.send(&output).await {
+        tracing::warn!(name = %ctx.name, "failed to emit restored poll output: {}", e);
+    }
+}
+
+/// The last poll output of the checkpoint of a polling accumulator. `None`
+/// with no checkpoint, with no stored output, or when the load fails; a
+/// failure goes to the log.
+async fn load_poll_checkpoint<T: DeserializeOwned>(ctx: &AccumulatorContext) -> Option<T> {
+    let handle = ctx.checkpoint.as_ref()?;
     match handle.load::<T>().await {
-        Ok(Some(output)) => {
-            tracing::info!(name = %ctx.name, "polling accumulator restored last output from checkpoint");
-            if let Err(e) = ctx.output.send(&output).await {
-                tracing::warn!(name = %ctx.name, "failed to emit restored poll output: {}", e);
-            }
-        }
-        Ok(None) => {}
+        Ok(output) => output,
         Err(e) => {
             tracing::warn!(name = %ctx.name, "failed to load polling checkpoint: {}", e);
+            None
         }
     }
 }
@@ -785,6 +791,50 @@ async fn emit_poll_output<T: Serialize>(ctx: &AccumulatorContext, output: &T) {
     {
         tracing::warn!(name = %ctx.name, "polling checkpoint save failed: {}", e);
         record_accumulator_persist_failure(ctx, "checkpoint");
+    }
+}
+
+/// One poll of a polling accumulator, and the send of its output. At
+/// shutdown the function drops a poll that is still out: its value would
+/// have no reactor to go to. Gives false at shutdown.
+async fn poll_once<P: PollingAccumulator>(
+    poller: &mut P,
+    ctx: &AccumulatorContext,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    let emit_started = std::time::Instant::now();
+    let polled = tokio::select! {
+        polled = poller.poll() => polled,
+        _ = shutdown.changed() => {
+            tracing::debug!(name = %ctx.name, "polling accumulator shutting down during a poll");
+            return false;
+        }
+    };
+    if let Some(output) = polled {
+        emit_poll_output(ctx, &output).await;
+        record_accumulator_event(ctx, "polling", emit_started);
+    }
+    true
+}
+
+/// Sends a JSON event of the socket of a polling accumulator as the
+/// boundary, and stores the boundary when the send succeeds. A failure
+/// goes to the log.
+async fn emit_socket_output<T: Serialize + DeserializeOwned>(
+    ctx: &AccumulatorContext,
+    bytes: &[u8],
+) {
+    match serde_json::from_slice::<T>(bytes) {
+        Ok(output) => {
+            if let Err(e) = ctx.output.send(&output).await {
+                tracing::error!(name = %ctx.name, "socket boundary send failed: {}", e);
+            } else {
+                persist_boundary(ctx, &output).await;
+            }
+        }
+        Err(e) => {
+            tracing::warn!(name = %ctx.name, "socket deserialize error: {}", e);
+        }
     }
 }
 
@@ -823,19 +873,8 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
     loop {
         tokio::select! {
             _ = timer.tick() => {
-                let emit_started = std::time::Instant::now();
-                // A poll still out at shutdown is dropped: its value would
-                // have no reactor to go to.
-                let polled = tokio::select! {
-                    polled = poller.poll() => polled,
-                    _ = shutdown.changed() => {
-                        tracing::debug!(name = %ctx.name, "polling accumulator shutting down during a poll");
-                        break;
-                    }
-                };
-                if let Some(output) = polled {
-                    emit_poll_output(&ctx, &output).await;
-                    record_accumulator_event(&ctx, "polling", emit_started);
+                if !poll_once(&mut poller, &ctx, &mut shutdown).await {
+                    break;
                 }
             }
             Some(bytes) = socket_rx.recv() => {
@@ -844,19 +883,7 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                     continue;
                 }
                 let emit_started = std::time::Instant::now();
-                // Socket receives JSON from external sources
-                match serde_json::from_slice::<P::Output>(&bytes) {
-                    Ok(output) => {
-                        if let Err(e) = ctx.output.send(&output).await {
-                            tracing::error!(name = %ctx.name, "socket boundary send failed: {}", e);
-                        } else {
-                            persist_boundary(&ctx, &output).await;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(name = %ctx.name, "socket deserialize error: {}", e);
-                    }
-                }
+                emit_socket_output::<P::Output>(&ctx, &bytes).await;
                 record_accumulator_event(&ctx, "polling", emit_started);
                 socket_event_consumed(&ctx);
             }
@@ -1302,28 +1329,8 @@ async fn restore_state_buffer<T: Serialize + DeserializeOwned + Send + Clone + '
         .await
     {
         Ok(Some((data, _cap))) => {
-            // JSON first (the current write format — see the save site for
-            // why bincode cannot work here), then bincode for rows written
-            // by older builds with a concrete T. A row that parses as
-            // NEITHER is reported loudly: the silent `if let Ok` this
-            // replaces is exactly how packaged windows vanished on
-            // takeover without a single log line.
-            match serde_json::from_slice::<std::collections::VecDeque<T>>(&data)
-                .ok()
-                .or_else(|| types::deserialize::<std::collections::VecDeque<T>>(&data).ok())
-            {
-                Some(buffer) => {
-                    acc.buffer = buffer;
-                    tracing::info!(name = %ctx.name, entries = acc.buffer.len(), "state accumulator restored from DAL");
-                }
-                None => {
-                    tracing::warn!(
-                        name = %ctx.name,
-                        bytes = data.len(),
-                        "persisted state buffer could not be decoded as JSON or legacy \
-                         bincode — the window is LOST and will restart empty"
-                    );
-                }
+            if let Some(buffer) = decode_state_buffer::<T>(ctx, &data) {
+                acc.buffer = buffer;
             }
         }
         Ok(None) => {
@@ -1334,7 +1341,47 @@ async fn restore_state_buffer<T: Serialize + DeserializeOwned + Send + Clone + '
         }
     }
 
-    // Emit current list to reactor immediately (so reactor has state on startup)
+    send_initial_window(acc, ctx).await;
+}
+
+/// Decodes a stored state buffer. A buffer that decodes as neither JSON nor
+/// bincode goes to the log, and gives `None`.
+fn decode_state_buffer<T: DeserializeOwned>(
+    ctx: &AccumulatorContext,
+    data: &[u8],
+) -> Option<std::collections::VecDeque<T>> {
+    // JSON first (the current write format — see the save site for
+    // why bincode cannot work here), then bincode for rows written
+    // by older builds with a concrete T. A row that parses as
+    // NEITHER is reported loudly: the silent `if let Ok` this
+    // replaces is exactly how packaged windows vanished on
+    // takeover without a single log line.
+    match serde_json::from_slice::<std::collections::VecDeque<T>>(data)
+        .ok()
+        .or_else(|| types::deserialize::<std::collections::VecDeque<T>>(data).ok())
+    {
+        Some(buffer) => {
+            tracing::info!(name = %ctx.name, entries = buffer.len(), "state accumulator restored from DAL");
+            Some(buffer)
+        }
+        None => {
+            tracing::warn!(
+                name = %ctx.name,
+                bytes = data.len(),
+                "persisted state buffer could not be decoded as JSON or legacy \
+                 bincode — the window is LOST and will restart empty"
+            );
+            None
+        }
+    }
+}
+
+/// Sends the restored list of a state accumulator to the reactor, so that
+/// the reactor has the state at start. A failure goes to the log.
+async fn send_initial_window<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
+    acc: &StateAccumulator<T>,
+    ctx: &AccumulatorContext,
+) {
     if !acc.buffer.is_empty() && acc.capacity != 0 {
         let list: Vec<T> = acc.buffer.iter().cloned().collect();
         match state_window_frame(&list) {
@@ -1415,6 +1462,33 @@ async fn emit_state_window<T: Serialize + DeserializeOwned + Send + Clone + 'sta
     }
 }
 
+/// Adds `value` to the buffer of a state accumulator, and removes the oldest
+/// over the capacity. Then it stores the buffer and sends the full list
+/// (unless the accumulator is write-only). Gives false when the buffer does
+/// not serialize: then the event stays open.
+async fn take_state_value<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
+    acc: &mut StateAccumulator<T>,
+    ctx: &AccumulatorContext,
+    value: T,
+) -> bool {
+    acc.buffer.push_back(value);
+    // Evict if over capacity (bounded mode)
+    if acc.capacity > 0 {
+        while acc.buffer.len() > acc.capacity as usize {
+            acc.buffer.pop_front();
+        }
+    }
+    set_accumulator_buffer_depth(ctx, acc.buffer.len() as f64);
+    if !store_state_buffer(acc, ctx).await {
+        return false;
+    }
+    // Emit full list as boundary (unless write-only mode)
+    if acc.capacity != 0 {
+        emit_state_window(acc, ctx).await;
+    }
+    true
+}
+
 /// Runs a state accumulator. It gets values on its socket and adds them to
 /// its `VecDeque`. Over the capacity, it removes the oldest. It stores the
 /// buffer and sends the full list as the boundary.
@@ -1457,25 +1531,8 @@ pub(crate) async fn state_accumulator_runtime<
                 // Socket receives JSON from external sources
                 match serde_json::from_slice::<T>(&bytes) {
                     Ok(value) => {
-                        // Append to buffer
-                        acc.buffer.push_back(value);
-
-                        // Evict if over capacity (bounded mode)
-                        if acc.capacity > 0 {
-                            while acc.buffer.len() > acc.capacity as usize {
-                                acc.buffer.pop_front();
-                            }
-                        }
-                        set_accumulator_buffer_depth(&ctx, acc.buffer.len() as f64);
-
-                        // Persist to DAL
-                        if !store_state_buffer(&acc, &ctx).await {
+                        if !take_state_value(&mut acc, &ctx, value).await {
                             continue;
-                        }
-
-                        // Emit full list as boundary (unless write-only mode)
-                        if acc.capacity != 0 {
-                            emit_state_window(&acc, &ctx).await;
                         }
                     }
                     Err(e) => {
