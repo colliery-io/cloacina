@@ -299,7 +299,8 @@ def ste(report=None, update=False):
     CLOACINA-D-0020. The check fails when a page has more findings than its
     count in docs/ste-baseline.json, or a Rust file of crates/*/src/ has more
     findings in its doc comments than its count in
-    docs/ste-baseline-source.json."""
+    docs/ste-baseline-source.json. It also fails when a file has fewer
+    findings than its count: lower the count with --update."""
     args = [sys.executable, str(PROJECT_ROOT / ".angreal" / "ste_check.py")]
     if report:
         args += ["--report", report]
