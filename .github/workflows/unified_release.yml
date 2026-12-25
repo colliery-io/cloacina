@@ -248,6 +248,10 @@ jobs:
         # crash forensics (CLOACI-I-0140); shipped wheels stay stripped/lean.
         run: maturin build --release --strip --target ${{ matrix.target }} --manifest-path crates/cloacina-python/Cargo.toml
 
+      # CLOACINA-T-1628: no wheel with an empty description goes to PyPI.
+      - name: The wheel has a description
+        run: python scripts/check_wheel_description.py target/wheels
+
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
         with:
@@ -276,6 +280,9 @@ jobs:
 
       - name: Build sdist
         run: maturin sdist --manifest-path crates/cloacina-python/Cargo.toml
+
+      - name: The sdist has a description
+        run: python scripts/check_wheel_description.py target/wheels
 
       - name: Upload sdist artifact
         uses: actions/upload-artifact@v4

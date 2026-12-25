@@ -200,6 +200,10 @@ jobs:
             --interpreter "$RUNNER_TEMP/wheel-env/bin/python"
           ls -l "$GITHUB_WORKSPACE/target/wheels"
 
+      # CLOACINA-T-1628: the wheel carries the description that PyPI shows.
+      - name: The wheel has a description
+        run: python3 scripts/check_wheel_description.py target/wheels
+
       - name: Upload the wheel
         uses: actions/upload-artifact@v4
         with:
