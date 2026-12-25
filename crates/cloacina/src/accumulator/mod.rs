@@ -1286,9 +1286,9 @@ fn state_window_frame<T: Serialize>(list: &[T]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(list).map_err(|e| e.to_string())
 }
 
-/// Loads the stored buffer of a state accumulator into `acc`, and sends the
-/// list to the reactor, so that the reactor has the state at start. A
-/// buffer that does not decode is lost, and goes to the log.
+/// Loads the stored buffer of a state accumulator into `acc`. Then it sends
+/// the list to the reactor, so that the reactor has the state at start. The
+/// function drops a buffer that does not decode, and logs it.
 async fn restore_state_buffer<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
     acc: &mut StateAccumulator<T>,
     ctx: &AccumulatorContext,

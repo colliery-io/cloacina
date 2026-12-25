@@ -1109,9 +1109,9 @@ async fn next_boundary(rx: &mut mpsc::Receiver<(SourceName, Vec<u8>)>) -> Vec<u8
         .1
 }
 
-/// CLOACINA-T-1548: the polling runtime sends its checkpoint at start, passes
-/// the JSON events of its socket through, drops an event that does not
-/// decode, and saves each poll output as its checkpoint.
+/// CLOACINA-T-1548: the polling runtime sends its checkpoint at start. It
+/// passes the JSON events of its socket through and drops an event that
+/// does not decode. It saves each poll output as its checkpoint.
 #[tokio::test]
 async fn test_polling_accumulator_restores_passes_socket_events_and_checkpoints_polls() {
     let ((ctx, mut boundary_rx, shutdown_tx), _store) = make_stored_ctx("poll_store");
@@ -1160,8 +1160,8 @@ async fn test_polling_accumulator_restores_passes_socket_events_and_checkpoints_
 }
 
 /// CLOACINA-T-1548: the state runtime restores its buffer and sends it at
-/// start, stores the buffer after each write, and drops an event that does
-/// not decode.
+/// start. It stores the buffer after each write, and drops an event that
+/// does not decode.
 #[tokio::test]
 async fn test_state_accumulator_restores_its_buffer_and_stores_each_write() {
     use crate::reactor::state_store::StateStore;
@@ -1208,8 +1208,8 @@ async fn test_state_accumulator_restores_its_buffer_and_stores_each_write() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
 
-/// CLOACINA-T-1548: a stored buffer that decodes as neither JSON nor bincode
-/// is lost: the state runtime sends nothing at start and starts empty.
+/// CLOACINA-T-1548: the state runtime drops a stored buffer that decodes as
+/// neither JSON nor bincode. It sends nothing at start and starts empty.
 #[tokio::test]
 async fn test_state_accumulator_starts_empty_on_a_buffer_that_does_not_decode() {
     use crate::reactor::state_store::StateStore;

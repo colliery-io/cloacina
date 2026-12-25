@@ -1087,8 +1087,8 @@ async fn t1053_foreign_lookup_across_tenants_needs_admin() {
     );
 }
 
-/// CLOACINA-T-1549: a reactor whose alias another reactor of the tenant
-/// holds is refused. The load unwinds: no endpoint of the refused reactor
+/// CLOACINA-T-1549: the scheduler refuses a reactor whose alias another
+/// reactor of the tenant holds. The load unwinds: no endpoint of the refused reactor
 /// stays, and the first reactor keeps its endpoints.
 #[tokio::test]
 async fn a_reactor_whose_alias_is_taken_is_refused_and_unwound() {

@@ -784,9 +784,9 @@ mod tests {
             runner.shutdown().await.expect("shutdown");
         }
 
-        /// Progress is readable while a backfill of `total` intervals runs:
-        /// the counts add up, and the status is running until the last
-        /// interval is taken.
+        /// Progress is readable while a backfill of `total` intervals runs.
+        /// The counts add up. The status is running until the runner takes
+        /// the last interval.
         async fn assert_progress_is_readable(dal: &DAL, id: UniversalUuid, total: i64) {
             assert!(
                 wait_until(Duration::from_secs(120), || async {
