@@ -367,6 +367,20 @@ def cloaca_extras():
 
 @docs()
 @angreal.command(
+    name="package-license",
+    about="check that each manifest states the license of the workspace",
+    when_to_use=["CI", "after a change of a license field, a classifier or a new manifest"],
+    when_not_to_use=[],
+)
+def package_license():
+    """Run scripts/check_package_license.py (CLOACINA-T-1646). It fails when a
+    manifest states a license that is not the license of the workspace."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_package_license.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],
