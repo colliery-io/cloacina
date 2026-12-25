@@ -63,7 +63,8 @@ pub(crate) fn collect_watch_dirs(
 ///
 /// It returns the new set of watch directories. On a failure it logs a
 /// warning, but it never returns an error, so the daemon keeps running.
-// Cognitive complexity 35 (limit 25): CLOACINA-T-1558 splits this function.
+// Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) fn apply_watch_dir_changes(
     watcher: &mut PackageWatcher,
@@ -225,6 +226,292 @@ pub(crate) async fn handle_reconcile(
     }
 }
 
+/// The handle that replaces the log filter of the daemon (CLOACINA-T-1204).
+type FilterHandle = tracing_subscriber::reload::Handle<EnvFilter, tracing_subscriber::Registry>;
+
+/// Make the logs directory and start the logs of the daemon: JSON to a daily
+/// file in `logs_dir`, and text to stderr.
+///
+/// The filter comes from `--verbose` and `RUST_LOG` only. The daemon reads
+/// config.toml later and replaces the filter through the handle, so that
+/// `daemon.log_level` applies (CLOACINA-T-1204). With `log_retention_days`
+/// 0, the appender removes no old file (CLOACINA-T-0592). Keep the guard
+/// until the daemon stops: when it drops, the file writer stops.
+fn init_logging(
+    logs_dir: &Path,
+    verbose: bool,
+    rust_log: Option<&str>,
+    log_retention_days: u64,
+) -> Result<(FilterHandle, tracing_appender::non_blocking::WorkerGuard)> {
+    std::fs::create_dir_all(logs_dir)
+        .with_context(|| format!("Failed to create logs dir: {}", logs_dir.display()))?;
+
+    let (filter, filter_handle) = tracing_subscriber::reload::Layer::new(log_filter(
+        verbose,
+        rust_log,
+        &DaemonSection::default(),
+    )?);
+
+    let mut log_builder = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("cloacina")
+        .filename_suffix("log");
+    if log_retention_days > 0 {
+        log_builder = log_builder.max_log_files(log_retention_days as usize);
+    }
+    let file_appender = log_builder.build(logs_dir).with_context(|| {
+        format!(
+            "Failed to build rolling log appender in {}",
+            logs_dir.display()
+        )
+    })?;
+    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer().with_writer(std::io::stderr))
+        .with(fmt::layer().json().with_writer(non_blocking))
+        .init();
+    Ok((filter_handle, guard))
+}
+
+/// Rename the database files of the daemons before CLOACINA-T-0912 to the
+/// current names, so that their state stays.
+///
+/// Those daemons added `?mode=rwc&_journal_mode=WAL` to the URL, and the
+/// bytes went into the file name on disk. The function renames the database
+/// and its WAL files, when the file with the current name does not exist.
+fn migrate_legacy_db_files(home: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let legacy = home.join(format!("cloacina.db?mode=rwc&_journal_mode=WAL{suffix}"));
+        let clean = home.join(format!("cloacina.db{suffix}"));
+        if legacy.exists() && !clean.exists() {
+            match std::fs::rename(&legacy, &clean) {
+                Ok(()) => info!("migrated legacy database file to {}", clean.display()),
+                Err(e) => warn!(
+                    "could not migrate legacy database file {}: {}",
+                    legacy.display(),
+                    e
+                ),
+            }
+        }
+    }
+}
+
+/// Log the summary of a daemon that runs: its home, its watch directories,
+/// its database and its poll interval.
+// Cognitive complexity 71 (limit 25), 1 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
+fn log_running(home: &Path, watch_dirs: &[PathBuf], db_path: &Path, poll_interval_ms: u64) {
+    info!("");
+    info!("Daemon is running.");
+    info!("  Home:       {}", home.display());
+    info!(
+        "  Watching:   {}",
+        watch_dirs
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    info!("  Database:   {}", db_path.display());
+    info!("  Poll:       {}ms", poll_interval_ms);
+    info!("");
+    info!("Drop .cloacina packages into the watch directories to load them.");
+    info!("Press Ctrl+C to shut down.");
+    info!("");
+}
+
+/// The parts of the daemon that a reconcile pass uses.
+struct Reconciles<'a> {
+    reconciler: &'a RegistryReconciler,
+    runner: &'a DefaultRunner,
+    registry: &'a Arc<FilesystemWorkflowRegistry>,
+    health_state: &'a super::health_socket::SharedDaemonState,
+}
+
+impl Reconciles<'_> {
+    /// The first reconcile pass. It logs the counts, records the pass in the
+    /// health state and registers the triggers. A failure goes to the log.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
+    async fn initial(&self) {
+        info!("Running initial reconciliation...");
+        match self.reconciler.reconcile().await {
+            Ok(result) => {
+                info!(
+                    "Initial reconciliation: {} loaded, {} unloaded, {} failed",
+                    result.packages_loaded.len(),
+                    result.packages_unloaded.len(),
+                    result.packages_failed.len()
+                );
+                self.health_state
+                    .set_packages_loaded(result.packages_loaded.len());
+                self.health_state
+                    .set_last_reconciliation(chrono::Utc::now())
+                    .await;
+                register_triggers_from_reconcile(self.runner, self.registry, &result).await;
+            }
+            Err(e) => {
+                warn!("Initial reconciliation failed: {}", e);
+            }
+        }
+    }
+
+    /// One reconcile pass of the event loop. It records the pass in the
+    /// health state and handles the result. `label` names the pass in the
+    /// log; a failure logs `<label> failed`.
+    async fn run(&self, label: &str) {
+        match self.reconciler.reconcile().await {
+            Ok(result) => {
+                self.health_state
+                    .set_packages_loaded(result.packages_loaded.len());
+                self.health_state
+                    .set_last_reconciliation(chrono::Utc::now())
+                    .await;
+                handle_reconcile(self.runner, self.registry, &result, label).await;
+            }
+            Err(e) => {
+                error!("{} failed: {}", label, e);
+            }
+        }
+    }
+}
+
+/// What the daemon needs to reload config.toml on SIGHUP: the paths, the
+/// watcher and the watch directories that it watches now.
+struct Reload<'a> {
+    config_path: &'a Path,
+    packages_dir: &'a Path,
+    cli_dirs: &'a [PathBuf],
+    watcher: PackageWatcher,
+    current: Vec<PathBuf>,
+}
+
+impl Reload<'_> {
+    /// Read config.toml again, and apply its watch directories to the
+    /// watcher.
+    ///
+    /// When the file does not parse, it logs the error and returns false:
+    /// the daemon keeps its settings and runs on (CLOACINA-T-1205).
+    fn reload(&mut self) -> bool {
+        let new_config = match CloacinaConfig::load(self.config_path) {
+            Ok(config) => config,
+            Err(e) => {
+                error!("Configuration not reloaded: {e:#}");
+                return false;
+            }
+        };
+        let new_watch_dirs = collect_watch_dirs(
+            self.packages_dir,
+            self.cli_dirs,
+            &new_config.resolve_watch_dirs(),
+        );
+        apply_watch_dir_changes(&mut self.watcher, &self.current, &new_watch_dirs);
+        self.current = new_watch_dirs;
+        true
+    }
+}
+
+/// The event loop of the daemon. It reconciles on a change in a watch
+/// directory and on each tick of the poll interval, and reloads config.toml
+/// on SIGHUP. It returns on SIGINT or SIGTERM.
+// Cognitive complexity 66 (limit 25), 10 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
+async fn event_loop(
+    reconciles: &Reconciles<'_>,
+    reload: &mut Reload<'_>,
+    reconcile_rx: &mut tokio::sync::mpsc::Receiver<super::watcher::ReconcileSignal>,
+    poll_interval_ms: u64,
+) -> Result<()> {
+    // 10. Set up signal handlers
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("Failed to register SIGTERM handler")?;
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .context("Failed to register SIGHUP handler")?;
+
+    // 11. Event loop: react to filesystem changes or periodic reconciliation
+    let poll_interval = Duration::from_millis(poll_interval_ms);
+    let mut periodic = tokio::time::interval(poll_interval);
+    periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            // Filesystem watcher detected a change
+            Some(_signal) = reconcile_rx.recv() => {
+                debug!("Filesystem change detected — reconciling");
+                reconciles.run("Reconciliation").await;
+            }
+
+            // Periodic reconciliation as a fallback
+            _ = periodic.tick() => {
+                debug!("Periodic reconciliation tick");
+                reconciles.run("Periodic reconciliation").await;
+            }
+
+            // SIGINT (Ctrl+C)
+            _ = tokio::signal::ctrl_c() => {
+                info!("");
+                info!("Received SIGINT — shutting down...");
+                return Ok(());
+            }
+
+            // SIGTERM
+            _ = sigterm.recv() => {
+                info!("Received SIGTERM — shutting down...");
+                return Ok(());
+            }
+
+            // SIGHUP — reload configuration
+            _ = sighup.recv() => {
+                info!("Received SIGHUP — reloading configuration...");
+                if !reload.reload() {
+                    continue;
+                }
+
+                // Trigger reconciliation to pick up packages in new dirs
+                info!("Triggering reconciliation after config reload...");
+                reconciles.run("Post-reload reconciliation").await;
+
+                info!("Configuration reload complete.");
+            }
+        }
+    }
+}
+
+/// Stop the runner: wait until the in-flight workflows end, for
+/// `shutdown_timeout` at most. A second Ctrl+C ends the process at once,
+/// with exit code 1.
+// Cognitive complexity 49 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
+#[allow(clippy::cognitive_complexity)]
+async fn drain_runner(runner: &DefaultRunner, shutdown_timeout: Duration) {
+    info!(
+        "Draining in-flight workflows (timeout: {}s)...",
+        shutdown_timeout.as_secs()
+    );
+    info!("Press Ctrl+C again to force exit immediately.");
+
+    tokio::select! {
+        result = runner.shutdown() => {
+            match result {
+                Ok(()) => info!("All workflows drained successfully."),
+                Err(e) => error!("Runner shutdown error: {}", e),
+            }
+        }
+        _ = tokio::time::sleep(shutdown_timeout) => {
+            error!("Shutdown timed out after {}s — forcing exit.", shutdown_timeout.as_secs());
+        }
+        _ = tokio::signal::ctrl_c() => {
+            warn!("Second SIGINT received — forcing immediate exit.");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Run the daemon.
 ///
 /// This is the main entry point of `cloacinactl daemon`. It does these
@@ -235,7 +522,8 @@ pub(crate) async fn handle_reconcile(
 /// 4. Make the `FilesystemWorkflowRegistry` for all watch directories.
 /// 5. Start the `RegistryReconciler` (first scan and background loop).
 /// 6. Wait until Ctrl+C.
-// Cognitive complexity 309 (limit 25): CLOACINA-T-1558 splits this function.
+// Cognitive complexity 47 (limit 25), 5 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     home: PathBuf,
@@ -249,42 +537,9 @@ pub(crate) async fn run(
         .with_context(|| format!("Failed to create daemon home: {}", home.display()))?;
 
     let logs_dir = home.join("logs");
-    std::fs::create_dir_all(&logs_dir)
-        .with_context(|| format!("Failed to create logs dir: {}", logs_dir.display()))?;
-
-    // Set up dual logging: JSON to file + human-readable to stderr.
-    // CLOACINA-T-1204: the filter is replaced once config.toml is read, so
-    // that `daemon.log_level` applies.
     let rust_log = std::env::var("RUST_LOG").ok();
-    let (filter, filter_handle) = tracing_subscriber::reload::Layer::new(log_filter(
-        verbose,
-        rust_log.as_deref(),
-        &DaemonSection::default(),
-    )?);
-
-    // Daily-rotated file appender with optional retention via
-    // `max_log_files`. `log_retention_days == 0` disables pruning per
-    // operator opt-out. CLOACINA-T-0592.
-    let mut log_builder = RollingFileAppender::builder()
-        .rotation(Rotation::DAILY)
-        .filename_prefix("cloacina")
-        .filename_suffix("log");
-    if log_retention_days > 0 {
-        log_builder = log_builder.max_log_files(log_retention_days as usize);
-    }
-    let file_appender = log_builder.build(&logs_dir).with_context(|| {
-        format!(
-            "Failed to build rolling log appender in {}",
-            logs_dir.display()
-        )
-    })?;
-    let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
-
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(fmt::layer().with_writer(std::io::stderr))
-        .with(fmt::layer().json().with_writer(non_blocking))
-        .init();
+    let (filter_handle, _guard) =
+        init_logging(&logs_dir, verbose, rust_log.as_deref(), log_retention_days)?;
 
     info!("Daemon home: {}", home.display());
     info!("Logging to: {}", logs_dir.display());
@@ -319,25 +574,7 @@ pub(crate) async fn run(
 
     // 3. Create/open SQLite database
     let db_path = home.join("cloacina.db");
-    // Pre-T-0912 daemons appended `?mode=rwc&_journal_mode=WAL` to the URL,
-    // and those bytes leaked into the literal on-disk filename (query params
-    // were never interpreted — WAL + busy_timeout are pragmas). Migrate the
-    // junk-named database (and its WAL sidecars) to the clean name so
-    // existing daemon state survives the URL cleanup.
-    for suffix in ["", "-wal", "-shm"] {
-        let legacy = home.join(format!("cloacina.db?mode=rwc&_journal_mode=WAL{suffix}"));
-        let clean = home.join(format!("cloacina.db{suffix}"));
-        if legacy.exists() && !clean.exists() {
-            match std::fs::rename(&legacy, &clean) {
-                Ok(()) => info!("migrated legacy database file to {}", clean.display()),
-                Err(e) => warn!(
-                    "could not migrate legacy database file {}: {}",
-                    legacy.display(),
-                    e
-                ),
-            }
-        }
-    }
+    migrate_legacy_db_files(&home);
     let db_url = format!("sqlite://{}", db_path.display());
     info!("Database: {}", db_path.display());
 
@@ -379,148 +616,38 @@ pub(crate) async fn run(
 
     // 7. Create RegistryReconciler (we drive it manually, not via its built-in loop)
     let reconciler = build_reconciler(&runner, registry, poll_interval_ms, shutdown_rx)?;
+    let reconciles = Reconciles {
+        reconciler: &reconciler,
+        runner: &runner,
+        registry: &registry_for_triggers,
+        health_state: &health_state,
+    };
 
     // 8. Perform initial reconciliation
-    info!("Running initial reconciliation...");
-    match reconciler.reconcile().await {
-        Ok(result) => {
-            info!(
-                "Initial reconciliation: {} loaded, {} unloaded, {} failed",
-                result.packages_loaded.len(),
-                result.packages_unloaded.len(),
-                result.packages_failed.len()
-            );
-            health_state.set_packages_loaded(result.packages_loaded.len());
-            health_state
-                .set_last_reconciliation(chrono::Utc::now())
-                .await;
-            register_triggers_from_reconcile(&runner, &registry_for_triggers, &result).await;
-        }
-        Err(e) => {
-            warn!("Initial reconciliation failed: {}", e);
-        }
-    }
+    reconciles.initial().await;
 
     // 9. Start filesystem watcher
     let debounce = Duration::from_millis(daemon_cfg.watcher_debounce_ms);
-    let (mut watcher, mut reconcile_rx) =
+    let (watcher, mut reconcile_rx) =
         PackageWatcher::new(&all_watch_dirs, debounce).context("Failed to start file watcher")?;
 
-    info!("");
-    info!("Daemon is running.");
-    info!("  Home:       {}", home.display());
-    info!(
-        "  Watching:   {}",
-        all_watch_dirs
-            .iter()
-            .map(|d| d.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    info!("  Database:   {}", db_path.display());
-    info!("  Poll:       {}ms", poll_interval_ms);
-    info!("");
-    info!("Drop .cloacina packages into the watch directories to load them.");
-    info!("Press Ctrl+C to shut down.");
-    info!("");
-
-    // 10. Set up signal handlers
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("Failed to register SIGTERM handler")?;
-    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        .context("Failed to register SIGHUP handler")?;
+    log_running(&home, &all_watch_dirs, &db_path, poll_interval_ms);
 
     // Track current watch dirs for diffing on reload
-    let mut current_watch_dirs = all_watch_dirs.clone();
-
-    // 11. Event loop: react to filesystem changes or periodic reconciliation
-    let poll_interval = Duration::from_millis(poll_interval_ms);
-    let mut periodic = tokio::time::interval(poll_interval);
-    periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-    loop {
-        tokio::select! {
-            // Filesystem watcher detected a change
-            Some(_signal) = reconcile_rx.recv() => {
-                debug!("Filesystem change detected — reconciling");
-                match reconciler.reconcile().await {
-                    Ok(result) => {
-                        health_state.set_packages_loaded(result.packages_loaded.len());
-                        health_state.set_last_reconciliation(chrono::Utc::now()).await;
-                        handle_reconcile(&runner, &registry_for_triggers, &result, "Reconciliation").await;
-                    }
-                    Err(e) => {
-                        error!("Reconciliation failed: {}", e);
-                    }
-                }
-            }
-
-            // Periodic reconciliation as a fallback
-            _ = periodic.tick() => {
-                debug!("Periodic reconciliation tick");
-                match reconciler.reconcile().await {
-                    Ok(result) => {
-                        health_state.set_packages_loaded(result.packages_loaded.len());
-                        health_state.set_last_reconciliation(chrono::Utc::now()).await;
-                        handle_reconcile(&runner, &registry_for_triggers, &result, "Periodic reconciliation").await;
-                    }
-                    Err(e) => {
-                        error!("Periodic reconciliation failed: {}", e);
-                    }
-                }
-            }
-
-            // SIGINT (Ctrl+C)
-            _ = tokio::signal::ctrl_c() => {
-                info!("");
-                info!("Received SIGINT — shutting down...");
-                break;
-            }
-
-            // SIGTERM
-            _ = sigterm.recv() => {
-                info!("Received SIGTERM — shutting down...");
-                break;
-            }
-
-            // SIGHUP — reload configuration
-            _ = sighup.recv() => {
-                info!("Received SIGHUP — reloading configuration...");
-                // CLOACINA-T-1205: a file that does not parse is not
-                // applied. The daemon keeps its settings and runs on.
-                let new_config = match CloacinaConfig::load(&config_path) {
-                    Ok(config) => config,
-                    Err(e) => {
-                        error!("Configuration not reloaded: {e:#}");
-                        continue;
-                    }
-                };
-                let new_watch_dirs = collect_watch_dirs(
-                    &packages_dir,
-                    &watch_dirs,
-                    &new_config.resolve_watch_dirs(),
-                );
-
-                apply_watch_dir_changes(&mut watcher, &current_watch_dirs, &new_watch_dirs);
-                current_watch_dirs = new_watch_dirs;
-
-                // Trigger reconciliation to pick up packages in new dirs
-                info!("Triggering reconciliation after config reload...");
-                match reconciler.reconcile().await {
-                    Ok(result) => {
-                        health_state.set_packages_loaded(result.packages_loaded.len());
-                        health_state.set_last_reconciliation(chrono::Utc::now()).await;
-                        handle_reconcile(&runner, &registry_for_triggers, &result, "Post-reload reconciliation").await;
-                    }
-                    Err(e) => {
-                        error!("Post-reload reconciliation failed: {}", e);
-                    }
-                }
-
-                info!("Configuration reload complete.");
-            }
-        }
-    }
+    let mut reload = Reload {
+        config_path: &config_path,
+        packages_dir: &packages_dir,
+        cli_dirs: &watch_dirs,
+        watcher,
+        current: all_watch_dirs.clone(),
+    };
+    event_loop(
+        &reconciles,
+        &mut reload,
+        &mut reconcile_rx,
+        poll_interval_ms,
+    )
+    .await?;
 
     // Stop health socket and pulse
     let _ = health_shutdown_tx.send(true);
@@ -528,29 +655,7 @@ pub(crate) async fn run(
     health_pulse_handle.abort();
 
     // Graceful shutdown with timeout and force-exit on second signal
-    let shutdown_timeout = Duration::from_secs(daemon_cfg.shutdown_timeout_s);
-    info!(
-        "Draining in-flight workflows (timeout: {}s)...",
-        shutdown_timeout.as_secs()
-    );
-    info!("Press Ctrl+C again to force exit immediately.");
-
-    // Race: runner shutdown vs timeout vs second Ctrl+C
-    tokio::select! {
-        result = runner.shutdown() => {
-            match result {
-                Ok(()) => info!("All workflows drained successfully."),
-                Err(e) => error!("Runner shutdown error: {}", e),
-            }
-        }
-        _ = tokio::time::sleep(shutdown_timeout) => {
-            error!("Shutdown timed out after {}s — forcing exit.", shutdown_timeout.as_secs());
-        }
-        _ = tokio::signal::ctrl_c() => {
-            warn!("Second SIGINT received — forcing immediate exit.");
-            std::process::exit(1);
-        }
-    }
+    drain_runner(&runner, Duration::from_secs(daemon_cfg.shutdown_timeout_s)).await;
 
     info!("Daemon shutdown complete.");
     Ok(())
@@ -559,7 +664,8 @@ pub(crate) async fn run(
 /// After a reconcile loads new packages, register their triggers with the
 /// trigger scheduler. Then the scheduler polls them, and they make
 /// TriggerSchedule rows in the database.
-// Cognitive complexity 60 (limit 25): CLOACINA-T-1558 splits this function.
+// Cognitive complexity 60 (limit 25), 18 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn register_triggers_from_reconcile(
     runner: &DefaultRunner,

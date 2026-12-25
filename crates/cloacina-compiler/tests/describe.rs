@@ -529,8 +529,6 @@ fn python_graph_document_equals_the_in_process_read() {
     }
 }
 
-// Cognitive complexity 29 (limit 25): CLOACINA-T-1565 splits this function.
-#[allow(clippy::cognitive_complexity)]
 fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
     let archive = fixture_archive(fixture);
     let dir = tempfile::TempDir::new().unwrap();
@@ -589,7 +587,31 @@ fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
     assert_eq!(doc.reactors[0].accumulators[0].name, accumulator);
     assert_eq!(doc.reactors[0].accumulators[0].accumulator_type, kind);
 
+    assert!(doc.constructors.is_empty());
     let graph = doc.graph.as_ref().expect("the graph");
+    assert_graph_entry(
+        fixture,
+        graph,
+        &declaration,
+        &view,
+        graph_name,
+        reactor_name,
+        kind,
+    );
+}
+
+/// The graph entry of the document of `fixture` agrees with its in-process
+/// load: the name, the reactor, the input strategy, the accumulators and the
+/// topology of the declaration, and the graph of the runtime walk.
+fn assert_graph_entry(
+    fixture: &str,
+    graph: &cloacina_workflow_plugin::GraphPackageMetadata,
+    declaration: &cloacina::computation_graph::scheduler::ComputationGraphDeclaration,
+    view: &cloacina::registry::package_description::PythonLoadView,
+    graph_name: &str,
+    reactor_name: &str,
+    kind: &str,
+) {
     assert_eq!(graph.graph_name, declaration.name);
     assert_eq!(graph.graph_name, graph_name);
     assert_eq!(graph.trigger_reactor, declaration.reactor_name);
@@ -608,7 +630,6 @@ fn python_graph_document_equals_the_in_process_read_of(fixture: &str) {
         "{fixture}: the graph's accumulators are its reactor's"
     );
     assert_eq!(graph.accumulators[0].accumulator_type, kind);
-    assert!(doc.constructors.is_empty());
     let declared: Vec<&str> = declaration
         .accumulators
         .iter()

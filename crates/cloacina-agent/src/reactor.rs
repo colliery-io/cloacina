@@ -197,10 +197,107 @@ fn load_failure(message: String) -> AgentOutcome {
     }
 }
 
+/// The state store of a reactor's worker: the checkpoint of the job when it
+/// has one (base64 of a state snapshot), else an empty store.
+fn restore_store(checkpoint: Option<&str>) -> Result<Arc<MemoryStateStore>, String> {
+    match checkpoint {
+        Some(text) => BASE64
+            .decode(text)
+            .map_err(|e| format!("the checkpoint is not base64: {e}"))
+            .and_then(|bytes| StateSnapshot::from_bytes(&bytes))
+            .map(MemoryStateStore::restored),
+        None => Ok(MemoryStateStore::new()),
+    }
+}
+
+/// Loads each package of the job into the scheduler, in order. The error
+/// names the reactor and the package.
+async fn load_parts(job: &ReactorJob, scheduler: &ComputationGraphScheduler) -> Result<(), String> {
+    let packet = &job.packet;
+    if packet.packages.len() != job.packages.len() {
+        return Err("the reactor job does not have the files of each package".into());
+    }
+    for (part, package) in packet.packages.iter().zip(&job.packages) {
+        if let Err(e) = load_part(job, part, package, scheduler).await {
+            return Err(format!(
+                "reactor '{}': package '{}': {e}",
+                packet.reactor_name, part.package_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the control lines on a thread and applies them in order. Gives
+/// the notice that the function sends after each line.
+fn apply_control_lines(
+    control: std::sync::mpsc::Receiver<String>,
+    registry: EndpointRegistry,
+    tenant: Option<String>,
+    reactor_name: String,
+    handed: Arc<Mutex<Handed>>,
+) -> Arc<tokio::sync::Notify> {
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        while let Ok(line) = control.recv() {
+            if control_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let kick = Arc::new(tokio::sync::Notify::new());
+    let notice = kick.clone();
+    tokio::spawn(async move {
+        while let Some(line) = control_rx.recv().await {
+            apply_control(&registry, tenant.as_deref(), &reactor_name, &line, &handed).await;
+            notice.notify_one();
+        }
+    });
+    kick
+}
+
+/// Logs that the reactor of `packet` runs, and if it has a restored state.
+fn log_runs(packet: &ReactorStartPacket, restored: bool) {
+    info!(
+        reactor = %packet.reactor_name,
+        epoch = packet.epoch,
+        restored,
+        "the reactor runs"
+    );
+}
+
+/// Asks the reactors to persist with the boundaries of the events taken so
+/// far. Gives false, and logs it, when they did not: then the checkpoint
+/// covers no injected event.
+async fn persist_barrier(scheduler: &ComputationGraphScheduler, reactor_name: &str) -> bool {
+    match scheduler.persist_barrier(BARRIER_WAIT).await {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(reactor = %reactor_name, "no injected event is covered by this checkpoint: {e}");
+            false
+        }
+    }
+}
+
+/// The bytes of a checkpoint, when the limits allow it. A checkpoint that
+/// does not serialize goes to the log.
+fn checkpoint_bytes(
+    snapshot: &StateSnapshot,
+    watch: &mut CheckpointWatch,
+    reactor_name: &str,
+) -> Option<Vec<u8>> {
+    match snapshot.to_bytes() {
+        Ok(bytes) if watch.allows(snapshot, bytes.len()) => Some(bytes),
+        Ok(_) => None,
+        Err(e) => {
+            warn!(reactor = %reactor_name, "{e}");
+            None
+        }
+    }
+}
+
 /// Loads the reactor of the job and runs it. Returns only when the worker
 /// cannot load the reactor. Else the agent ends this process.
-// Cognitive complexity 48 (limit 25): CLOACINA-T-1554 splits this function.
-#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_reactor_job(
     job: ReactorJob,
     write_event: &dyn Fn(&WorkerEvent),
@@ -214,18 +311,9 @@ pub(crate) async fn run_reactor_job(
         Ok(relay) => relay,
         Err(e) => return load_failure(e),
     };
-    let store = match job.checkpoint.as_deref() {
-        Some(text) => {
-            let snapshot = BASE64
-                .decode(text)
-                .map_err(|e| format!("the checkpoint is not base64: {e}"))
-                .and_then(|bytes| StateSnapshot::from_bytes(&bytes));
-            match snapshot {
-                Ok(snapshot) => MemoryStateStore::restored(snapshot),
-                Err(e) => return load_failure(e),
-            }
-        }
-        None => MemoryStateStore::new(),
+    let store = match restore_store(job.checkpoint.as_deref()) {
+        Ok(store) => store,
+        Err(e) => return load_failure(e),
     };
     // What the store held before the reactor ran: a write since then (the
     // firing of a restored reactor, at its start) is in the first checkpoint.
@@ -236,49 +324,20 @@ pub(crate) async fn run_reactor_job(
         .with_state_store(store.clone().into(), tenant.as_deref())
         .with_limits(packet.limits);
 
-    if packet.packages.len() != job.packages.len() {
-        return load_failure("the reactor job does not have the files of each package".into());
+    if let Err(e) = load_parts(&job, &scheduler).await {
+        return load_failure(e);
     }
-    for (part, package) in packet.packages.iter().zip(&job.packages) {
-        if let Err(e) = load_part(&job, part, package, &scheduler).await {
-            return load_failure(format!(
-                "reactor '{}': package '{}': {e}",
-                packet.reactor_name, part.package_name
-            ));
-        }
-    }
-    info!(
-        reactor = %packet.reactor_name,
-        epoch = packet.epoch,
-        restored = job.checkpoint.is_some(),
-        "the reactor runs"
-    );
+    log_runs(packet, job.checkpoint.is_some());
     write_event(&WorkerEvent::Started);
 
-    // The control lines, read on a thread and applied in order.
-    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<String>();
-    std::thread::spawn(move || {
-        while let Ok(line) = control.recv() {
-            if control_tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
     let handed = Arc::new(Mutex::new(Handed::default()));
-    let kick = Arc::new(tokio::sync::Notify::new());
-    {
-        let reactor_name = packet.reactor_name.clone();
-        let registry = registry.clone();
-        let tenant = tenant.clone();
-        let handed = handed.clone();
-        let kick = kick.clone();
-        tokio::spawn(async move {
-            while let Some(line) = control_rx.recv().await {
-                apply_control(&registry, tenant.as_deref(), &reactor_name, &line, &handed).await;
-                kick.notify_one();
-            }
-        });
-    }
+    let kick = apply_control_lines(
+        control,
+        registry.clone(),
+        tenant.clone(),
+        packet.reactor_name.clone(),
+        handed.clone(),
+    );
 
     // The checkpoints: after a write of the state or an injected event, all
     // the state at once, and no sooner than the interval after the one
@@ -336,14 +395,11 @@ pub(crate) async fn run_reactor_job(
         // events, and the snapshot after it covers them.
         let consumed = store.consumed();
         let sources = store.sources();
-        let persisted = scheduler.persist_barrier(BARRIER_WAIT).await;
-        if let Err(e) = &persisted {
-            warn!(reactor = %packet.reactor_name, "no injected event is covered by this checkpoint: {e}");
-        }
+        let persisted = persist_barrier(&scheduler, &packet.reactor_name).await;
         let (version, snapshot) = store.snapshot();
         written += 1;
         let mark = run | (written & u64::from(u32::MAX));
-        let newly_covered = if persisted.is_ok() {
+        let newly_covered = if persisted {
             handed.lock().expect("handed lock").take_covered(&consumed)
         } else {
             Vec::new()
@@ -354,28 +410,24 @@ pub(crate) async fn run_reactor_job(
             continue;
         }
         covered.extend(newly_covered);
-        match snapshot.to_bytes() {
-            // CLOACINA-T-1327: a checkpoint over the maximum is not sent.
-            // The events it covers and the firings wait for one that is.
-            Ok(bytes) if watch.allows(&snapshot, bytes.len()) => {
-                // The stream sources are told when this checkpoint is stored.
-                if persisted.is_ok() && !sources.is_empty() {
-                    handed
-                        .lock()
-                        .expect("handed lock")
-                        .sources
-                        .push_back((mark, sources));
-                }
-                write_event(&WorkerEvent::Checkpoint {
-                    version,
-                    state: BASE64.encode(bytes),
-                    firings: store.take_firings(),
-                    covered: std::mem::take(&mut covered),
-                    mark,
-                });
+        // CLOACINA-T-1327: a checkpoint over the maximum is not sent.
+        // The events it covers and the firings wait for one that is.
+        if let Some(bytes) = checkpoint_bytes(&snapshot, &mut watch, &packet.reactor_name) {
+            // The stream sources are told when this checkpoint is stored.
+            if persisted && !sources.is_empty() {
+                handed
+                    .lock()
+                    .expect("handed lock")
+                    .sources
+                    .push_back((mark, sources));
             }
-            Ok(_) => {}
-            Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
+            write_event(&WorkerEvent::Checkpoint {
+                version,
+                state: BASE64.encode(bytes),
+                firings: store.take_firings(),
+                covered: std::mem::take(&mut covered),
+                mark,
+            });
         }
         sent_version = version;
         last_sent = Some(Instant::now());
@@ -692,7 +744,8 @@ async fn load_python_part(
         .await
 }
 
-// Cognitive complexity 37 (limit 25): CLOACINA-T-1554 splits this function.
+// Cognitive complexity 37 (limit 25), 16 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn apply_control(
     registry: &EndpointRegistry,
@@ -1248,7 +1301,8 @@ impl PackageSource {
 
 /// Runs a reactor until a stop comes. Starts its worker, and starts a new
 /// one from the last checkpoint when it exits. `cancel` is the stop.
-// Cognitive complexity 26 (limit 25): CLOACINA-T-1554 splits this function.
+// Cognitive complexity 26 (limit 25), 12 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_reactor(
     packet: &ReactorStartPacket,

@@ -1758,7 +1758,8 @@ async fn warn_keys_with_unknown_role(state: &AppState) {
 /// second run is safe: the code ignores a duplicate hash at restart. When the
 /// variable has no value, it does nothing, so production deployments do not
 /// change.
-// Cognitive complexity 34 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 34 (limit 25), 6 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn bootstrap_demo_tenant_keys(state: &AppState) -> Result<()> {
     let spec = std::env::var("CLOACINA_DEMO_TENANT_KEYS").unwrap_or_default();
