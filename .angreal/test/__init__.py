@@ -20,6 +20,7 @@ from .e2e import fleet_workers as e2e_fleet_workers  # noqa: F401
 from .e2e import graph_runner as e2e_graph_runner  # noqa: F401
 from .e2e import graph_runner_kafka as e2e_graph_runner_kafka  # noqa: F401
 from .e2e import measure_cache as e2e_measure_cache  # noqa: F401
+from .e2e import service_tutorial as e2e_service_tutorial  # noqa: F401
 from .e2e import signed_publish as e2e_signed_publish  # noqa: F401
 from .soak import daemon, server  # noqa: F401
 from .soak import fleet as soak_fleet  # noqa: F401
