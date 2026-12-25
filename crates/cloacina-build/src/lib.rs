@@ -14,15 +14,20 @@
  *  limitations under the License.
  */
 
-//! Build-time helper for binaries that depend on cloacina.
+//! Build-time helper for binaries that embed Python through `cloacina-python`.
 //!
-//! A binary crate that links against `cloacina` needs the rpath of the Python
-//! shared library at link time, because `cloacina` embeds Python through PyO3.
-//! Without it, a binary on a macOS framework build of Python stops at launch with:
+//! A binary crate that links `cloacina-python` needs the rpath of the Python
+//! shared library at link time, because `cloacina-python` embeds Python
+//! through PyO3. Without it, a binary on a macOS framework build of Python
+//! stops at launch with:
 //!
 //! ```text
 //! dyld: Library not loaded: @rpath/Python3.framework/Versions/3.x/Python3
 //! ```
+//!
+//! A crate that depends only on `cloacina` links no Python and does not need
+//! this crate. A package does not need it: the compiler adds the build
+//! settings of a package.
 //!
 //! # Usage
 //!

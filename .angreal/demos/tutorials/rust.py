@@ -73,7 +73,7 @@ def _run_pages(max_attempts=1):
 @rust()
 @angreal.command(
     name="pages",
-    about="build the Rust code of each embed tutorial page of the docs",
+    about="build the Rust code of each embed tutorial page of the docs, and the build.rs of the cloacina-build page",
     when_to_use=["after a change of a tutorial page", "after a change of the macros or the runner API"],
     when_not_to_use=["running the example crates (use `all` or a numbered command)"],
 )

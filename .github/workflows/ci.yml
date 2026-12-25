@@ -150,6 +150,8 @@ jobs:
               # CLOACINA-T-1603: `Rust Tutorial Tests` builds the Rust code
               # of these pages.
               - 'docs/src/content/docs/tutorials/embed/**'
+              # CLOACINA-T-1621: and the `build.rs` of this page.
+              - 'docs/src/content/docs/reference/cloacina-build.md'
             charts:
               - 'charts/**'
               # Dockerfile is the basis for the helm e2e image — touch it,

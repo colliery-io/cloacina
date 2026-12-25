@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   images of the server and of the compiler run on PostgreSQL only. Use
   `deploy/docker-compose/cloacina.yml`. The CLI reference no longer says that
   the server runs on SQLite.
+- **The docs say which Rust crates need `cloacina-build` and a `build.rs`**
+  (CLOACINA-T-1621). The new reference page "`cloacina-build` and `build.rs`"
+  says what `cloacina_build::configure()` does, shows the `build.rs`, and
+  gives the error of a binary without it. Only a binary that links
+  `cloacina-python` needs the build script. The crate documentation of
+  `cloacina-build` said that each binary that links `cloacina` needs it; a
+  crate that depends only on `cloacina`, and a package, do not.
 - **A pending package says that no compiler builds it** (CLOACINA-T-1604).
   A package of a tenant with no compiler stayed `pending` with no message.
   The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now

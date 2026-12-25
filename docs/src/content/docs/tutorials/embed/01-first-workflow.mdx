@@ -46,6 +46,8 @@ serde_json = "1"
 The `#[workflow]` and `#[task]` macros generate code that uses `cloacina-workflow`
 directly, so add it as a dependency.
 Cloacina selects the database backend from the database URL at runtime. You do not set a feature flag.
+The crate needs no `build.rs`. The example crates of the repository have one: see
+[`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 </TabItem>
 <TabItem label="Python">
 ```bash
