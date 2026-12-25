@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-import check_package_links as check  # noqa: E402
+import check_package_links as check
 
 LIVE = "https://docs.example.dev/cloacina/"
 DEAD = "https://dead.example.dev/how-to/deploy"
@@ -66,7 +66,7 @@ class PackageLinks(unittest.TestCase):
             "charts/app/values.yaml": f"# See {DEAD}\n",
             "charts/app/templates/NOTES.txt": f"Docs: {DEAD}\n",
             "crates/cloacina-python/pyproject.toml": f'Documentation = "{DEAD}"\n',
-            ".github/pypi-description.md": f"- [Tutorial]({DEAD})\n",
+            "crates/cloacina-python/README.md": f"- [Tutorial]({DEAD})\n",
         }
         for path, text in files.items():
             self.write(path, text)
