@@ -55,6 +55,15 @@ gets no schedule from that runner. If the runner cannot register the
 schedule (for example, cron scheduling is off in its configuration), it logs
 a warning and starts without it.
 
+There are two ways to put a workflow on a cron schedule:
+
+- A cron trigger, when the schedule is part of the workflow. The declaration
+  stays with the code. It is the only way in a package.
+- [`register_cron_workflow`](../runner/#cron-scheduling) on a runner, when
+  the program decides the schedule while it runs, for example from its
+  configuration. It gives the ID of the new schedule.
+  [Tutorial 05](../../../tutorials/embed/05-cron-scheduling/) uses it.
+
 :::note[Make a cron package]
 `cloacinactl package new <name> --lang python --kind cron` makes a
 package with one `@cloaca.task` and one `@cloaca.trigger(on=..., cron=...)`
@@ -134,3 +143,4 @@ To list, enable, disable and read the history of triggers, use the
 - **[Context](../context/)**: the data that a trigger gives to a workflow
 - **[WorkflowBuilder](../workflow-builder/)**: define the workflows that triggers fire
 - **[Tutorial: Event Triggers](../../../tutorials/embed/07-event-triggers/)**: a step-by-step trigger guide
+- **[Tutorial: Cron scheduling](../../../tutorials/embed/05-cron-scheduling/)**: a schedule that the program registers on the runner
