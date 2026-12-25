@@ -13,6 +13,14 @@ Then you examine the execution through the HTTP API, the metrics and the logs.
 
 - The `cloacinactl`, `cloacina-server` and `cloacina-compiler` binaries on your `PATH`.
   `cloacinactl server start` and `cloacinactl compiler start` run these binaries.
+  - `cloacinactl`: install the binary of the release. See [Installing `cloacinactl`](../../../how-to/install/).
+  - `cloacina-server` and `cloacina-compiler`: a release has no archive of these binaries.
+    Build them from crates.io with the version of your `cloacinactl`:
+    `cargo install cloacina-server@X.Y.Z cloacina-compiler@X.Y.Z`.
+    The build needs Rust 1.100 or later, libpq and Python: see
+    [Prerequisites](../../../how-to/install/#prerequisites).
+    Each release also has container images of the server and the compiler: see
+    [Container images](../../../how-to/install/#container-images).
 - A PostgreSQL server that the Cloacina server can connect to.
   The `cloacina-server` binary of a release supports only PostgreSQL.
 - `curl` and `jq`, for HTTP calls and to read JSON fields.

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The install command of `cloacinactl` works** (CLOACINA-T-1601). The
+  install page, the README and `scripts/install.sh` gave the address
+  `https://get.cloacina.dev/install.sh`, which does not resolve. The address is
+  now
+  `https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh`.
+  With no `--version`, the script took the release that GitHub marks as the
+  latest, which can be a provider wave with no `cloacinactl` archive. It now
+  takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
+  name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
+  where `cloacina-server` and `cloacina-compiler` come from.
+
 ### Changed (breaking)
 
 ### Fixed
