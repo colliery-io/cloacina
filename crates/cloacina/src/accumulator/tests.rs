@@ -1080,3 +1080,156 @@ async fn test_boundary_sender_refuses_a_value_over_its_limit() {
     unlimited.send(&vec![0u8; 100_000]).await.unwrap();
     assert!(rx.try_recv().is_ok());
 }
+
+// --- Checkpoint and socket paths of the polling and state runtimes ---
+
+/// A context fed by its socket, with a checkpoint in a memory store.
+fn make_stored_ctx(
+    name: &str,
+) -> (
+    StateCtx,
+    std::sync::Arc<crate::reactor::state_store::MemoryStateStore>,
+) {
+    use crate::reactor::state_store::MemoryStateStore;
+    let store = MemoryStateStore::new();
+    let (mut ctx, boundary_rx, shutdown_tx) = make_state_ctx(name);
+    ctx.checkpoint = Some(CheckpointHandle::new(
+        store.clone(),
+        "graph".to_string(),
+        name.to_string(),
+    ));
+    ((ctx, boundary_rx, shutdown_tx), store)
+}
+
+async fn next_boundary(rx: &mut mpsc::Receiver<(SourceName, Vec<u8>)>) -> Vec<u8> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("boundary should arrive within 2s")
+        .expect("boundary channel open")
+        .1
+}
+
+/// CLOACINA-T-1548: the polling runtime sends its checkpoint at start, passes
+/// the JSON events of its socket through, drops an event that does not
+/// decode, and saves each poll output as its checkpoint.
+#[tokio::test]
+async fn test_polling_accumulator_restores_passes_socket_events_and_checkpoints_polls() {
+    let ((ctx, mut boundary_rx, shutdown_tx), _store) = make_stored_ctx("poll_store");
+    let handle_copy = ctx.checkpoint.clone().unwrap();
+    handle_copy
+        .save(&TestBoundary { result: 7.0 })
+        .await
+        .unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel(10);
+    let poller = CountingPoller { count: 0, max: 1 };
+    let handle = tokio::spawn(polling_accumulator_runtime(poller, ctx, socket_rx));
+
+    let restored: TestBoundary =
+        types::deserialize(&next_boundary(&mut boundary_rx).await).unwrap();
+    assert_eq!(restored, TestBoundary { result: 7.0 });
+
+    socket_tx.send(b"not json".to_vec()).await.unwrap();
+    socket_tx
+        .send(serde_json::to_vec(&TestBoundary { result: 9.0 }).unwrap())
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let b: TestBoundary = types::deserialize(&next_boundary(&mut boundary_rx).await).unwrap();
+        seen.push(b.result);
+    }
+    seen.sort_by(f64::total_cmp);
+    assert_eq!(seen, vec![1.0, 9.0], "one poll output and one socket event");
+
+    // The runtime saves the checkpoint after it sends the boundary.
+    let mut checkpoint: Option<TestBoundary> = None;
+    for _ in 0..200 {
+        checkpoint = handle_copy.load().await.unwrap();
+        if checkpoint == Some(TestBoundary { result: 1.0 }) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(checkpoint, Some(TestBoundary { result: 1.0 }));
+
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+        .await
+        .expect("polling runtime should shut down within 2 seconds")
+        .unwrap();
+}
+
+/// CLOACINA-T-1548: the state runtime restores its buffer and sends it at
+/// start, stores the buffer after each write, and drops an event that does
+/// not decode.
+#[tokio::test]
+async fn test_state_accumulator_restores_its_buffer_and_stores_each_write() {
+    use crate::reactor::state_store::StateStore;
+    let ((ctx, mut boundary_rx, shutdown_tx), store) = make_stored_ctx("state_store");
+    store
+        .save_state_buffer(
+            "graph",
+            "state_store",
+            serde_json::to_vec(&serde_json::json!([1, 2])).unwrap(),
+            3,
+        )
+        .await
+        .unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(10);
+    let acc = StateAccumulator::<serde_json::Value>::new(3);
+    let handle = tokio::spawn(state_accumulator_runtime(acc, ctx, socket_rx));
+
+    let window = |bytes: Vec<u8>| -> Vec<i64> {
+        let json_bytes: Vec<u8> = types::deserialize(&bytes).unwrap();
+        serde_json::from_slice(&json_bytes).unwrap()
+    };
+    assert_eq!(window(next_boundary(&mut boundary_rx).await), vec![1, 2]);
+
+    socket_tx.send(b"not json".to_vec()).await.unwrap();
+    for v in [3_i64, 4] {
+        socket_tx
+            .send(serde_json::to_vec(&serde_json::json!(v)).unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(window(next_boundary(&mut boundary_rx).await), vec![1, 2, 3]);
+    assert_eq!(window(next_boundary(&mut boundary_rx).await), vec![2, 3, 4]);
+
+    let (data, capacity) = store
+        .load_state_buffer("graph", "state_store")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(capacity, 3);
+    let stored: Vec<i64> = serde_json::from_slice(&data).unwrap();
+    assert_eq!(stored, vec![2, 3, 4]);
+
+    shutdown_tx.send(true).unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}
+
+/// CLOACINA-T-1548: a stored buffer that decodes as neither JSON nor bincode
+/// is lost: the state runtime sends nothing at start and starts empty.
+#[tokio::test]
+async fn test_state_accumulator_starts_empty_on_a_buffer_that_does_not_decode() {
+    use crate::reactor::state_store::StateStore;
+    let ((ctx, mut boundary_rx, shutdown_tx), store) = make_stored_ctx("state_bad");
+    store
+        .save_state_buffer("graph", "state_bad", vec![0xff, 0x00, 0x13], 3)
+        .await
+        .unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(10);
+    let acc = StateAccumulator::<serde_json::Value>::new(3);
+    let handle = tokio::spawn(state_accumulator_runtime(acc, ctx, socket_rx));
+
+    socket_tx
+        .send(serde_json::to_vec(&serde_json::json!(5)).unwrap())
+        .await
+        .unwrap();
+    let json_bytes: Vec<u8> = types::deserialize(&next_boundary(&mut boundary_rx).await).unwrap();
+    let list: Vec<i64> = serde_json::from_slice(&json_bytes).unwrap();
+    assert_eq!(list, vec![5]);
+
+    shutdown_tx.send(true).unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}
