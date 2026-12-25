@@ -43,6 +43,8 @@ pub mod invoked_graph_outputs;
 pub mod logging;
 pub mod models;
 pub mod packaged_async_tasks;
+#[cfg(feature = "sqlite")]
+pub mod packaged_new_version_schedules;
 pub mod packaged_polling_accumulator;
 #[cfg(feature = "sqlite")]
 pub mod packaged_priority;

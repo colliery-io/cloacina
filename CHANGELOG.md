@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A new version of a Python package keeps its cron schedule**
+  (CLOACINA-T-1631). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a new version of a Python package with a cron
+  trigger removed the schedule and made no new one, with no error. The workflow did
+  not run on its schedule again until the process restarted. The cause: the
+  unload of the old version left the cron trigger in the runtime, so the
+  load of the new version did not see the trigger as new. The unload now
+  removes each trigger of a Python package. A Python version whose load
+  fails after its import also leaves no trigger behind, so the version
+  after it gets its schedules. Rust packages, poll triggers, and a server
+  that runs tasks on agents did not have the fault.
 - **A provider wave no longer takes the "Latest" mark of the repository**
   (CLOACINA-T-1615). The provider wave workflow made its GitHub release
   with no `--latest=false`, so `releases/latest` went to a wave, which has no
