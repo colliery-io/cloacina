@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A provider wave no longer takes the "Latest" mark of the repository**
+  (CLOACINA-T-1615). The provider wave workflow made its GitHub release
+  with no `--latest=false`, so `releases/latest` went to a wave, which has no
+  `cloacinactl` archive. A wave release is now not the latest, and the
+  nightly run fails when the latest release is not a `vX.Y.Z` release.
 - **The install command of `cloacinactl` works** (CLOACINA-T-1601). The
   install page, the README and `scripts/install.sh` gave the address
   `https://get.cloacina.dev/install.sh`, which does not resolve. The address is
