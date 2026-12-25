@@ -324,6 +324,10 @@ jobs:
               # CLOACINA-T-1604: the lane also runs service tutorial 01.
               - '.angreal/test/e2e/service_tutorial.py'
               - 'docs/src/content/docs/tutorials/service/01-deploy-a-server.md'
+              # CLOACINA-T-1605: the lane also starts the compose files.
+              - '.angreal/test/e2e/compose.py'
+              - 'deploy/docker-compose/**'
+              - 'docs/src/content/docs/how-to/service/run-with-docker-compose.md'
               - '.angreal/docker-compose.yaml'
               - '.github/workflows/cli-e2e.yml'
             signing:

@@ -45,7 +45,9 @@ loads each package from what the compiler stored in the database.
    ```
 
 With Docker Compose, `deploy/docker-compose/cloacina.yml` starts PostgreSQL,
-the server and the compiler. `deploy/docker-compose/cloacina-sqlite.yml`
+the server and the compiler: see
+[Run Cloacina with Docker Compose](../run-with-docker-compose/).
+`deploy/docker-compose/cloacina-sqlite.yml`
 uses one SQLite file, for a demonstration on one machine only. On Kubernetes,
 see [Deploying to Kubernetes](../deploying-to-kubernetes/).
 
