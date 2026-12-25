@@ -955,6 +955,8 @@ fn registered_routes(
         .post("/auth/ws-ticket", crate::routes::keys::create_ws_ticket)
         // CLOACINA-T-0794: login-session lifecycle (authenticated — caller's own key).
         .post("/auth/refresh", crate::routes::session::refresh)
+        // CLOACINA-T-1598: the keys of each tenant of the caller's OIDC login.
+        .post("/auth/memberships", crate::routes::session::memberships)
         .post("/auth/logout", crate::routes::session::logout)
         // CLOACINA-T-0803: the caller's own role, so the UI can gate write/admin controls.
         .get("/auth/whoami", crate::routes::session::whoami)

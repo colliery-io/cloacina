@@ -63,7 +63,7 @@ async fn open_login_session(
     (plaintext, info.id, login_id, subject)
 }
 
-fn with_map(state: &AppState, map: &str) -> AppState {
+pub(super) fn with_map(state: &AppState, map: &str) -> AppState {
     let mut state = state.clone();
     state.oidc_policy = Arc::new(crate::oidc::MappingPolicy::parse(map));
     state
@@ -97,21 +97,21 @@ async fn a_changed_map_applies_at_the_next_refresh() {
 
 /// A mock IdP. It answers each group check with the next answer, and counts
 /// the calls and the tokens that it got.
-struct MockIdp {
+pub(super) struct MockIdp {
     answer: std::sync::Mutex<Option<crate::oidc::ClaimsCheck>>,
     calls: std::sync::atomic::AtomicUsize,
     tokens: std::sync::Mutex<Vec<String>>,
 }
 
 impl MockIdp {
-    fn new(answer: crate::oidc::ClaimsCheck) -> Self {
+    pub(super) fn new(answer: crate::oidc::ClaimsCheck) -> Self {
         Self {
             answer: std::sync::Mutex::new(Some(answer)),
             calls: std::sync::atomic::AtomicUsize::new(0),
             tokens: std::sync::Mutex::new(Vec::new()),
         }
     }
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -131,7 +131,11 @@ impl crate::oidc::IdpClaimsCheck for MockIdp {
     }
 }
 
-fn current(subject: &str, groups: &[&str], token: Option<&str>) -> crate::oidc::ClaimsCheck {
+pub(super) fn current(
+    subject: &str,
+    groups: &[&str],
+    token: Option<&str>,
+) -> crate::oidc::ClaimsCheck {
     crate::oidc::ClaimsCheck::Current {
         claims: crate::oidc::IdentityClaims {
             subject: subject.to_string(),
@@ -163,9 +167,16 @@ async fn session_due_for_a_check(
     state: &AppState,
     groups: &[&str],
 ) -> (String, uuid::Uuid, String) {
+    let (key, _, login_id, subject) = open_login_session(state, "write", groups, None).await;
+    make_due_for_a_check(state, login_id).await;
+    (key, login_id, subject)
+}
+
+/// Gives the rows of a login a stored refresh token (`rt-1`), and a last
+/// check of two hours ago.
+pub(super) async fn make_due_for_a_check(state: &AppState, login_id: uuid::Uuid) {
     use diesel::RunQueryDsl;
     set_test_kek();
-    let (key, _, login_id, subject) = open_login_session(state, "write", groups, None).await;
     let sealed =
         crate::routes::session::seal_refresh_token(Some("rt-1"), login_id).expect("seal the token");
     let conn = state
@@ -185,7 +196,6 @@ async fn session_due_for_a_check(
     .await
     .expect("interact")
     .expect("update");
-    (key, login_id, subject)
 }
 
 async fn refresh_with_idp(

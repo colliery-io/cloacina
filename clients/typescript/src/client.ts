@@ -282,7 +282,12 @@ export class CloacinaClient {
     return unwrap(await this.api.POST("/v1/auth/refresh"));
   }
 
-  /** Revoke the current key + forget any refresh session. */
+  /** Re-mint the keys of the caller's OIDC login: one for each tenant it maps to now. */
+  async memberships(): Promise<schemas["OidcMembership"][]> {
+    return unwrap(await this.api.POST("/v1/auth/memberships"));
+  }
+
+  /** Revoke the current key and end its login (each tenant's key of an OIDC login). */
   async logout(): Promise<schemas["LogoutResponse"]> {
     return unwrap(await this.api.POST("/v1/auth/logout"));
   }

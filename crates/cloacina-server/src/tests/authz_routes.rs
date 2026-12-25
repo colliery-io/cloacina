@@ -135,6 +135,7 @@ async fn test_an_agent_key_reaches_the_agent_routes_and_nothing_else() {
         ("POST", "/v1/health/accumulators/x/inject"),
         ("GET", "/v1/auth/whoami"),
         ("POST", "/v1/auth/refresh"),
+        ("POST", "/v1/auth/memberships"),
         ("GET", "/v1/agents"),
         ("GET", "/v1/tenants"),
         ("GET", "/v1/ws/reactor/x"),

@@ -30,6 +30,7 @@ from ._generated.api.auth import (
     list_accounts,
     local_login,
     logout,
+    memberships,
     refresh,
     reset_password,
     whoami,
@@ -360,8 +361,12 @@ class Client(_Base):
         """Silently re-mint the current short-TTL key before it expires."""
         return _unwrap(refresh.sync_detailed(client=self._gen))
 
+    def memberships(self):
+        """Re-mint the keys of the caller's OIDC login: one for each tenant it maps to now."""
+        return _unwrap(memberships.sync_detailed(client=self._gen))
+
     def logout(self):
-        """Revoke the current key + forget any refresh session."""
+        """Revoke the current key and end its login (each tenant's key of an OIDC login)."""
         return _unwrap(logout.sync_detailed(client=self._gen))
 
     def whoami(self):

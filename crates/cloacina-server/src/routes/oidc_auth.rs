@@ -41,15 +41,16 @@ use crate::routes::error::ApiError;
 use crate::routes::session::oidc_session_max_age;
 
 /// One tenant membership of an OIDC login: a key for one tenant that the
-/// identity maps to.
+/// identity maps to. The callback and `/v1/auth/memberships` answer a list
+/// of them.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct OidcMembership {
     /// The plaintext key. The server shows it only this once.
-    key: String,
+    pub(crate) key: String,
     /// The tenant of the key.
-    tenant: String,
+    pub(crate) tenant: String,
     /// The role of the key.
-    role: String,
+    pub(crate) role: String,
 }
 
 fn oidc_disabled() -> axum::response::Response {

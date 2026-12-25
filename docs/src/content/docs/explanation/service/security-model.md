@@ -111,7 +111,8 @@ In every case the result is an ordinary key, and the matcher does not see how it
 Minted keys carry an `expires_at` and their origin (`local:<account_id>` or `oidc:<issuer>:<sub>`).
 
 - **Refresh** (`POST /v1/auth/refresh`) mints a fresh key and revokes the old one. The UI calls it on a timer before the key lapses, so a session survives without a long-lived credential in the browser. Refresh presents the current, still-valid key: a lapsed key cannot be refreshed, and the user signs in again.
-- **Logout** revokes the caller's key, deletes the server-side login session, and sends the revocation notice.
+- **Memberships** (`POST /v1/auth/memberships`) does the same for a whole OIDC login. It takes any live key of the login, runs the current allowlist on the stored login claims, and mints a fresh key for each tenant the identity maps to now. Every key the login held before is revoked. A tenant added after the sign-in gets a key, and a tenant that was removed gets none. The audit record gets an `auth.login` row for each tenant the login enters this way.
+- **Logout** ends the login: it revokes the caller's key and, for an OIDC login, the key of each other tenant of that login. It deletes the server-side login session and sends the revocation notice.
 
 A refreshed key keeps the tenant of the key it replaces, and its role comes from the server's own records, never from the caller: the stored account for a local login, the current allowlist run on the stored login claims for OIDC. The mint path takes no `is_admin` argument, so no login flow can make a platform admin key.
 
@@ -152,7 +153,7 @@ A locked attempt is refused with `429` before the password is checked, so a corr
 
 ### Multi-tenant individuals
 
-A bearer key is always scoped to exactly one tenant: there is no multi-tenant subject. A person in several tenants holds one key per tenant and switches in the UI. With local accounts they have a separate account per tenant; with OIDC one sign-in mints a key for each membership the allowlist grants.
+A bearer key is always scoped to exactly one tenant: there is no multi-tenant subject. A person in several tenants holds one key per tenant and switches in the UI. With local accounts they have a separate account per tenant; with OIDC one sign-in mints a key for each membership the allowlist grants. A tenant can stand for a team, or for a service whose workflows one service defines; the server does not tell them apart. `POST /v1/auth/memberships` re-mints the keys of every tenant of an OIDC sign-in from one live key, so a switch works for the whole login session and follows the current allowlist.
 
 Authorization on one object or workflow inside a tenant is a deliberate non-goal: to isolate a sensitive set of work, make a separate tenant. That choice keeps authorization a single, coarse route table rather than a per-row policy engine.
 

@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The memberships of a sign-in** (CLOACINA-T-1598).
+  `POST /v1/auth/memberships` takes one live key of an OIDC sign-in and gives
+  a new key for each tenant that the allowlist maps the identity to now. Each
+  key that the sign-in had before stops. A tenant added after the sign-in gets
+  a key, and a removed tenant gets none. The time limit of the session does
+  not change. The audit record gets an `auth.login` row for each tenant that
+  the sign-in enters in the call. Two requests at the same time can get
+  `409 login_changed`. The Rust, TypeScript and Python clients have
+  `memberships`.
+
 ### Changed (breaking)
+
+- **Logout ends the whole sign-in** (CLOACINA-T-1598). `POST /v1/auth/logout`
+  with a key of an OIDC sign-in revokes the key of each tenant of that
+  sign-in, not only the caller's key. The audit record gets one `auth.logout`
+  row for each tenant. A key of a local account, and a key that no sign-in
+  made, are as before.
 
 ### Upgrade notes
 

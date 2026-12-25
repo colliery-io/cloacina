@@ -641,8 +641,9 @@ fn the_table_is_sound_and_every_permission_has_a_route() {
     // three package source routes of CLOACINA-T-1483; the run context
     // route of CLOACINA-T-1507; `GET /v1/tenants-file` of
     // CLOACINA-T-1515; the public sign-in methods route of
-    // CLOACINA-T-1522; the version detail of CLOACINA-T-1576.
-    assert_eq!(table.len(), 110);
+    // CLOACINA-T-1522; the version detail of CLOACINA-T-1576; the
+    // memberships route of CLOACINA-T-1598.
+    assert_eq!(table.len(), 111);
     for permission in Permission::ALL {
         let by_row = table
             .rows()
@@ -835,8 +836,9 @@ fn every_route_that_changes_state_names_its_audit_row() {
     // logins and logout; the add and the revoke of a trusted key
     // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
     // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372); the
-    // set and the removal of a package source (CLOACINA-T-1483).
-    assert_eq!(audited, 47);
+    // set and the removal of a package source (CLOACINA-T-1483); the
+    // memberships of a login (CLOACINA-T-1598).
+    assert_eq!(audited, 48);
     unaudited.sort();
     assert_eq!(
         unaudited,
