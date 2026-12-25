@@ -279,6 +279,23 @@ async fn persist_barrier(scheduler: &ComputationGraphScheduler, reactor_name: &s
     }
 }
 
+/// The bytes of a checkpoint, when the limits allow it. A checkpoint that
+/// does not serialize goes to the log.
+fn checkpoint_bytes(
+    snapshot: &StateSnapshot,
+    watch: &mut CheckpointWatch,
+    reactor_name: &str,
+) -> Option<Vec<u8>> {
+    match snapshot.to_bytes() {
+        Ok(bytes) if watch.allows(snapshot, bytes.len()) => Some(bytes),
+        Ok(_) => None,
+        Err(e) => {
+            warn!(reactor = %reactor_name, "{e}");
+            None
+        }
+    }
+}
+
 /// Loads the reactor of the job and runs it. Returns only when the worker
 /// cannot load the reactor. Else the agent ends this process.
 pub(crate) async fn run_reactor_job(
@@ -393,28 +410,24 @@ pub(crate) async fn run_reactor_job(
             continue;
         }
         covered.extend(newly_covered);
-        match snapshot.to_bytes() {
-            // CLOACINA-T-1327: a checkpoint over the maximum is not sent.
-            // The events it covers and the firings wait for one that is.
-            Ok(bytes) if watch.allows(&snapshot, bytes.len()) => {
-                // The stream sources are told when this checkpoint is stored.
-                if persisted && !sources.is_empty() {
-                    handed
-                        .lock()
-                        .expect("handed lock")
-                        .sources
-                        .push_back((mark, sources));
-                }
-                write_event(&WorkerEvent::Checkpoint {
-                    version,
-                    state: BASE64.encode(bytes),
-                    firings: store.take_firings(),
-                    covered: std::mem::take(&mut covered),
-                    mark,
-                });
+        // CLOACINA-T-1327: a checkpoint over the maximum is not sent.
+        // The events it covers and the firings wait for one that is.
+        if let Some(bytes) = checkpoint_bytes(&snapshot, &mut watch, &packet.reactor_name) {
+            // The stream sources are told when this checkpoint is stored.
+            if persisted && !sources.is_empty() {
+                handed
+                    .lock()
+                    .expect("handed lock")
+                    .sources
+                    .push_back((mark, sources));
             }
-            Ok(_) => {}
-            Err(e) => warn!(reactor = %packet.reactor_name, "{e}"),
+            write_event(&WorkerEvent::Checkpoint {
+                version,
+                state: BASE64.encode(bytes),
+                firings: store.take_firings(),
+                covered: std::mem::take(&mut covered),
+                mark,
+            });
         }
         sent_version = version;
         last_sent = Some(Instant::now());

@@ -1012,37 +1012,12 @@ mod spawn {
                 status = worker.child.wait() => {
                     break RunnerEnd::Exited(exit_message(status));
                 }
-                event = worker.events.recv(), if events_open => match event {
-                    Some(WorkerEvent::Started) => {
-                        started = true;
-                        on_event(RunnerEvent::Started);
+                event = worker.events.recv(), if events_open => match event.map(runner_event) {
+                    Some(Ok(event)) => {
+                        started |= matches!(event, RunnerEvent::Started);
+                        on_event(event);
                     }
-                    Some(WorkerEvent::Status { report }) => {
-                        on_event(RunnerEvent::Status(report));
-                    }
-                    Some(WorkerEvent::Metrics { delta }) => {
-                        on_event(RunnerEvent::Metrics(delta));
-                    }
-                    Some(WorkerEvent::Checkpoint {
-                        version,
-                        state,
-                        firings,
-                        covered,
-                        mark,
-                    }) => {
-                        on_event(RunnerEvent::Checkpoint {
-                            version,
-                            state,
-                            firings,
-                            covered,
-                            mark,
-                        });
-                    }
-                    // A reactor's worker gives a result only when it cannot
-                    // load or run the reactor.
-                    Some(WorkerEvent::Done { outcome, .. }) => {
-                        break RunnerEnd::Exited(done_message(outcome));
-                    }
+                    Some(Err(message)) => break RunnerEnd::Exited(message),
                     None => events_open = false,
                 },
                 line = control.recv(), if control_open => match line {
@@ -1050,7 +1025,7 @@ mod spawn {
                     None => control_open = false,
                 },
                 Some(reason) = stop_rx.recv() => {
-                    info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
+                    log_reactor_stop(pid, &info, &reason);
                     break RunnerEnd::Exited(stop_message(reason));
                 }
                 () = &mut load_deadline, if !started => {
@@ -1064,6 +1039,37 @@ mod spawn {
         };
         retire(worker).await;
         end
+    }
+
+    /// What a reactor's worker said, as an event for the runner. A reactor's
+    /// worker gives a result only when it cannot load or run the reactor:
+    /// then the message of the result.
+    fn runner_event(event: WorkerEvent) -> Result<crate::reactor::RunnerEvent, String> {
+        use crate::reactor::RunnerEvent;
+        match event {
+            WorkerEvent::Started => Ok(RunnerEvent::Started),
+            WorkerEvent::Status { report } => Ok(RunnerEvent::Status(report)),
+            WorkerEvent::Metrics { delta } => Ok(RunnerEvent::Metrics(delta)),
+            WorkerEvent::Checkpoint {
+                version,
+                state,
+                firings,
+                covered,
+                mark,
+            } => Ok(RunnerEvent::Checkpoint {
+                version,
+                state,
+                firings,
+                covered,
+                mark,
+            }),
+            WorkerEvent::Done { outcome, .. } => Err(done_message(outcome)),
+        }
+    }
+
+    /// Logs that the agent stops the worker of a reactor, for `reason`.
+    fn log_reactor_stop(pid: u32, info: &JobInfo, reason: &StopReason) {
+        info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
     }
 
     /// Writes one control line to the stdin of a reactor's worker. When the
@@ -1782,8 +1788,11 @@ mod spawn {
             settings.log_format.to_string(),
             settings.max_unpacked_bytes,
         );
-        let mut line = match serde_json::to_vec(&*input) {
-            Ok(line) => line,
+        let line = match serde_json::to_vec(&*input) {
+            Ok(mut line) => {
+                line.push(b'\n');
+                line
+            }
             Err(e) => {
                 return JobEnd::Ended(failure(
                     FailureClassification::Validation,
@@ -1791,7 +1800,6 @@ mod spawn {
                 ));
             }
         };
-        line.push(b'\n');
 
         // The idle watch ends; the job's watch, with its limit, starts.
         worker.idle_watch = None;
@@ -1799,19 +1807,7 @@ mod spawn {
         let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<StopReason>();
         let _watch = settings.watchdog.watch(pid, memory_limit, stop_tx);
 
-        let taken = match worker.stdin.as_mut() {
-            Some(pipe) => match pipe.write_all(&line).await {
-                Ok(()) => pipe.flush().await.is_ok(),
-                Err(e) => {
-                    debug!(pid, error = %e, "the worker did not take its job");
-                    false
-                }
-            },
-            None => false,
-        };
-        // The line holds the secrets: do not keep it.
-        line.iter_mut().for_each(|b| *b = 0);
-        drop(line);
+        let taken = write_job_line(worker, line).await;
         if !taken && (worker.jobs > 0 || worker.loaded) {
             return JobEnd::NotTaken;
         }
@@ -1854,24 +1850,12 @@ mod spawn {
                     None => events_open = false,
                 },
                 Some(reason) = stop_rx.recv(), if stop.is_none() => {
-                    info!(
-                        pid,
-                        job = %info.name,
-                        kind = noun,
-                        reason = ?reason,
-                        "stopping the worker"
-                    );
+                    log_stop(pid, info, &reason);
                     stop = Some(reason);
                     kill_child_group(pid);
                 }
                 _ = tokio::time::sleep_until(deadline.into()), if stop.is_none() => {
-                    info!(
-                        pid,
-                        job = %info.name,
-                        kind = noun,
-                        limit_s = info.timeout_seconds,
-                        "past its time limit; stopping the worker"
-                    );
+                    log_past_limit(pid, info);
                     stop = Some(StopReason::TimeLimit);
                     kill_child_group(pid);
                 }
@@ -1880,13 +1864,7 @@ mod spawn {
                 {
                     *cancel = None;
                     if cancelled.is_ok() {
-                        info!(
-                            pid,
-                            job = %info.name,
-                            kind = noun,
-                            dispatch_id = ?info.stop_id,
-                            "the server cancelled the dispatch; stopping its worker"
-                        );
+                        log_cancelled(pid, info);
                         stop = Some(StopReason::Cancelled);
                         kill_child_group(pid);
                     }
@@ -1914,6 +1892,61 @@ mod spawn {
             Some(reason) => JobEnd::Ended(stopped_end(reason, started, info, time_limit)),
             None => ended_with_no_result(status, oom_kills_before, pid, info),
         }
+    }
+
+    /// Writes the job line to the stdin of the worker, then zeroes the line:
+    /// it holds the secrets. Gives true when the worker took it.
+    async fn write_job_line(worker: &mut Worker, mut line: Vec<u8>) -> bool {
+        let pid = worker.pid;
+        let taken = match worker.stdin.as_mut() {
+            Some(pipe) => match pipe.write_all(&line).await {
+                Ok(()) => pipe.flush().await.is_ok(),
+                Err(e) => {
+                    debug!(pid, error = %e, "the worker did not take its job");
+                    false
+                }
+            },
+            None => false,
+        };
+        // The line holds the secrets: do not keep it.
+        line.iter_mut().for_each(|b| *b = 0);
+        drop(line);
+        taken
+    }
+
+    /// Logs that the agent stops the worker of a job, for `reason`.
+    fn log_stop(pid: u32, info: &JobInfo, reason: &StopReason) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            reason = ?reason,
+            "stopping the worker"
+        );
+    }
+
+    /// Logs that a job is past its time limit, and that the agent stops its
+    /// worker.
+    fn log_past_limit(pid: u32, info: &JobInfo) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            limit_s = info.timeout_seconds,
+            "past its time limit; stopping the worker"
+        );
+    }
+
+    /// Logs that the server cancelled the dispatch of a job, and that the
+    /// agent stops its worker.
+    fn log_cancelled(pid: u32, info: &JobInfo) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            dispatch_id = ?info.stop_id,
+            "the server cancelled the dispatch; stopping its worker"
+        );
     }
 
     /// The end of a job that the agent stopped, for `reason`. `started`
