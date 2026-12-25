@@ -518,7 +518,8 @@ def _build_and_install_cloaca_unified(venv_name, cargo_features=None):
 
     # Base dependencies for all backends
     print("[DEBUG] Step 3: Installing dependencies...", flush=True)
-    deps = ["maturin", "pytest", "pytest-asyncio", "pytest-timeout", "psycopg2-binary"]
+    # mypy: scenario 35 checks the type stubs (CLOACINA-T-1584).
+    deps = ["maturin", "pytest", "pytest-asyncio", "pytest-timeout", "psycopg2-binary", "mypy"]
     subprocess.run([str(pip_exe), "install"] + deps, check=True, capture_output=True)
     print("[DEBUG] Step 3 complete", flush=True)
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Type stubs for the `cloaca` wheel** (CLOACINA-T-1584). The wheel has
+  `cloaca/__init__.pyi` and `cloaca/py.typed`, so type checkers and editors
+  see the types of its public names. The Python test suite compares the
+  stubs with the built module (mypy `stubtest`) and checks an example with
+  `mypy --strict`.
+
 ### Changed (breaking)
 
 - **The server no longer rewrites stored secrets of the old form**
