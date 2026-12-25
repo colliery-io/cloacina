@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
   name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
   where `cloacina-server` and `cloacina-compiler` come from.
+- **A pending package says that no compiler builds it** (CLOACINA-T-1604).
+  A package of a tenant with no compiler stayed `pending` with no message.
+  The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
+  has `pending_reason` for a package that is `pending` for more than one
+  minute: how long it has waited, and the compiler to start
+  (`--tenant-schema <tenant>`). `cloacinactl package inspect` prints it on a
+  `Pending` line. A server that starts the builds itself gives no reason.
+  The first service tutorial now starts the compiler for the tenant it
+  creates; before, its package never built.
 
 ### Changed (breaking)
 

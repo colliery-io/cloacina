@@ -271,9 +271,11 @@ See [The database schema](../../../reference/compatibility-promise/#the-database
 
 A compiler serves one schema. Each tenant, `public` included, needs a
 compiler for its builds. The server can start the builds for you, or you can
-deploy a compiler for each schema with `--tenant-schema`. A package published
-to a tenant with no compiler stays `pending`, for a Rust package and for a
-Python package.
+deploy a compiler for each schema with `--tenant-schema`. A compiler with no
+`--tenant-schema` serves `public`. A package published to a tenant with no
+compiler stays `pending`, for a Rust package and for a Python package. After
+one minute, `cloacinactl package inspect <id>` shows a `Pending` line that
+names the tenant.
 
 ### Compilers the server makes
 

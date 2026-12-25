@@ -63,19 +63,7 @@ you must run agents for each tenant. See
 
 The server runs in the foreground. Open a second terminal for the next steps.
 
-## Step 3: Start the compiler
-
-The server does not build packages. A `cloacina-compiler` reads new packages from the database and builds them.
-The reconciler of the server loads a package only after the compiler builds it. This applies to Python packages too.
-In the second terminal, start the compiler:
-
-```bash
-cloacinactl compiler start --database-url "$DATABASE_URL"
-```
-
-The compiler runs in the foreground. Open a third terminal for the next steps, and set `DATABASE_URL` in it again.
-
-## Step 4: Get the bootstrap admin API key
+## Step 3: Get the bootstrap admin API key
 
 At the first start, the server finds no live platform admin API key. Thus it makes an admin API key
 and writes it to `~/.cloacina/bootstrap-key` with mode `0600`.
@@ -102,7 +90,7 @@ curl -s http://127.0.0.1:8080/ready | jq .
 # {"status": "ready"}
 ```
 
-## Step 5: Create a tenant
+## Step 4: Create a tenant
 
 Each tenant is a PostgreSQL schema with its own database user.
 
@@ -113,6 +101,21 @@ cloacinactl tenant create acme \
 ```
 
 The response does **not** contain the password of the database user. To make sure that `acme` exists, run `cloacinactl tenant list` with the same flags.
+
+## Step 5: Start the compiler for the tenant
+
+The server does not build packages. A `cloacina-compiler` reads new packages from the database and builds them.
+The reconciler of the server loads a package only after the compiler builds it. This applies to Python packages too.
+
+A compiler builds the packages of one tenant. `--tenant-schema` names the tenant.
+Without the flag, the compiler builds only the packages of the tenant `public`, and a package of `acme` stays `pending`.
+Open a third terminal, set `DATABASE_URL` in it again, and start the compiler of `acme`:
+
+```bash
+cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema acme
+```
+
+The compiler runs in the foreground. Go back to the second terminal for the next steps.
 
 ## Step 6: Create an API key for the tenant
 
@@ -181,7 +184,14 @@ wait some seconds for the compiler and the reconciler:
 cloacinactl workflow list --tenant acme
 ```
 
-The list shows `hello_world`.
+The list shows `hello_world`. If the list stays empty, read the build status of the package:
+
+```bash
+cloacinactl package inspect <package_id> --tenant acme
+```
+
+A `Build status` of `pending` after one minute means that no compiler builds the packages of `acme`.
+The `Pending` line of the output says so. Make sure that the compiler of step 5 runs with `--tenant-schema acme`.
 
 ## Step 9: Run an execution
 

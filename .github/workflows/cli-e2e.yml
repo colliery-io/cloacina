@@ -80,3 +80,8 @@ jobs:
       # The task starts its own Postgres with docker compose.
       - name: CLI e2e (cloacinactl against a live server)
         run: angreal test e2e cli
+
+      # CLOACINA-T-1604: the commands of service tutorial 01, against the
+      # Postgres that the step above started.
+      - name: Service tutorial 01 (server, compiler of a tenant, package load)
+        run: angreal test e2e service-tutorial

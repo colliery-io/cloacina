@@ -318,6 +318,9 @@ jobs:
               - 'crates/cloacina-server/src/routes/**'
               - 'crates/cloacina-server/src/lib.rs'
               - '.angreal/test/e2e/cli.py'
+              # CLOACINA-T-1604: the lane also runs service tutorial 01.
+              - '.angreal/test/e2e/service_tutorial.py'
+              - 'docs/src/content/docs/tutorials/service/01-deploy-a-server.md'
               - '.angreal/docker-compose.yaml'
               - '.github/workflows/cli-e2e.yml'
             signing:

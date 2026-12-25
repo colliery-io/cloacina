@@ -241,6 +241,13 @@ pub struct WorkflowDetail {
     /// The error of the last build, when the build failed or the server refused
     /// the package.
     pub build_error: Option<String>,
+    /// Why a `pending` package has no build yet: how long it has waited for a
+    /// compiler, and which compiler builds it. A compiler builds the packages
+    /// of one tenant. Absent in the first minute after the upload, and for a
+    /// package that is not `pending`. Also absent for a version that a newer
+    /// one replaced, and on a server that starts the builds itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_reason: Option<String>,
     /// Why the compiler could not write the metadata document of this built
     /// package. A package has it when its build is older than the document
     /// and the compiler cannot describe it from its stored build. Absent when
