@@ -19,7 +19,7 @@ Usage:
     python python_tutorial_06_multi_tenancy.py
 
 Prerequisites:
-    pip install cloaca[postgres]
+    pip install cloaca
     PostgreSQL database running (see docker-compose.yaml in project root)
 """
 
@@ -467,7 +467,7 @@ if __name__ == "__main__":
         print("Common issues:")
         print("- PostgreSQL not running (try: docker-compose up -d)")
         print("- Wrong connection URL (check postgres_url variable)")
-        print("- Missing cloaca[postgres] installation")
+        print("- cloaca is not installed (try: pip install cloaca)")
         print("- Database permissions issues")
         sys.exit(1)
 

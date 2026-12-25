@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Python tutorials give the install line `pip install cloaca`**
+  (CLOACINA-T-1647). Five tutorial files said `pip install cloaca[sqlite]`
+  or `pip install cloaca[postgres]`. The package has no extras: one wheel
+  holds the two backends, and the database URL chooses one. A check now
+  fails when a file names an extra that the manifest of the package does not
+  declare.
 - **The `cloaca` package has a description on PyPI** (CLOACINA-T-1628). The
   page of the package was empty: the manifest named no readme. The
   description is now `crates/cloacina-python/README.md`, and the wheel and
