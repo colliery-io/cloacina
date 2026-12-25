@@ -2240,7 +2240,8 @@ impl KubeBuilds {
     /// For a package whose `[metadata.build]` is over a cap now, the start
     /// makes nothing and returns [`ActuatorError::BuildRefused`]
     /// (CLOACINA-T-1485).
-    // Cognitive complexity 32 (limit 25): CLOACINA-T-1563 splits this function.
+    // Cognitive complexity 32 (limit 25), 18 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
         let build = match &start.run {

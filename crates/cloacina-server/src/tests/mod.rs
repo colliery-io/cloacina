@@ -258,9 +258,17 @@ mod oidc_group_changes;
 /// (CLOACINA-T-1134).
 mod secret_binding_routes;
 
+/// The checks of the execute route before a run starts: a paused
+/// workflow, and a workflow that the tenant did not install (CLOACINA-T-1561).
+mod execute_gates;
+
 /// The reactor and accumulator routes read the declared slots from the
 /// caller's tenant (CLOACINA-T-1247).
 mod surface_tenant;
+
+/// The refresh of a local login key and of a key that no login minted
+/// (CLOACINA-T-1559).
+mod session_refresh;
 
 /// A tenant admin lists and revokes the keys of its tenant (CLOACINA-T-1199).
 mod tenant_key_self_service;

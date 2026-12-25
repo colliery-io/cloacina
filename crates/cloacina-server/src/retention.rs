@@ -329,7 +329,8 @@ pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receive
 
 /// One pass: the admin schema, then each tenant schema.
 #[cfg(feature = "postgres")]
-// Cognitive complexity 61 (limit 25): CLOACINA-T-1563 splits this function.
+// Cognitive complexity 61 (limit 25), 12 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
     let now = chrono::Utc::now();

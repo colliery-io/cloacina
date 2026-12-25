@@ -260,7 +260,8 @@ pub(crate) async fn report_outcome<R: PacketReport>(
     .await
 }
 
-// Cognitive complexity 32 (limit 25): CLOACINA-T-1554 splits this function.
+// Cognitive complexity 32 (limit 25), 4 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn report_with_policy<R: PacketReport>(
     http: &reqwest::Client,

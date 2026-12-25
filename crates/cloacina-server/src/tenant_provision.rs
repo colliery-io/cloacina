@@ -64,7 +64,8 @@ pub enum ProvisionError {
 ///
 /// Returns the credentials of the new tenant. See the module doc for the
 /// steps.
-// Cognitive complexity 36 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 36 (limit 25), 8 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn provision_tenant(
     state: &AppState,

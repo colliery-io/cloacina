@@ -982,9 +982,28 @@ fn agent_deployment_takes_the_tenant_env_secret_as_optional_env() {
     }
 }
 
+/// The pod spec `pod` and its first container have the security context of
+/// the restricted Pod Security admission.
+fn assert_restricted_security_context(pod: &serde_json::Value) {
+    // Pod securityContext (restricted admission).
+    let psc = &pod["securityContext"];
+    assert_eq!(psc["runAsNonRoot"], serde_json::json!(true));
+    assert_eq!(psc["runAsUser"], serde_json::json!(10001));
+    assert_eq!(psc["runAsGroup"], serde_json::json!(10001));
+    assert_eq!(psc["fsGroup"], serde_json::json!(10001));
+    assert_eq!(
+        psc["seccompProfile"]["type"],
+        serde_json::json!("RuntimeDefault")
+    );
+
+    // Container securityContext.
+    let csc = &pod["containers"][0]["securityContext"];
+    assert_eq!(csc["allowPrivilegeEscalation"], serde_json::json!(false));
+    assert_eq!(csc["readOnlyRootFilesystem"], serde_json::json!(true));
+    assert_eq!(csc["capabilities"]["drop"], serde_json::json!(["ALL"]));
+}
+
 #[test]
-// Cognitive complexity 26 (limit 25): CLOACINA-T-1565 splits this function.
-#[allow(clippy::cognitive_complexity)]
 fn agent_deployment_manifest_is_pod_security_restricted() {
     let spec = AgentDeployment {
         namespace: "cloacina-tenant-acme".to_string(),
@@ -1048,24 +1067,9 @@ fn agent_deployment_manifest_is_pod_security_restricted() {
     assert!(container.get("command").is_none(), "{container}");
     assert!(container.get("args").is_none(), "{container}");
 
-    // Pod securityContext (restricted admission).
-    let psc = &pod["securityContext"];
-    assert_eq!(psc["runAsNonRoot"], serde_json::json!(true));
-    assert_eq!(psc["runAsUser"], serde_json::json!(10001));
-    assert_eq!(psc["runAsGroup"], serde_json::json!(10001));
-    assert_eq!(psc["fsGroup"], serde_json::json!(10001));
-    assert_eq!(
-        psc["seccompProfile"]["type"],
-        serde_json::json!("RuntimeDefault")
-    );
+    assert_restricted_security_context(pod);
 
-    // Container securityContext.
     let c = &pod["containers"][0];
-    let csc = &c["securityContext"];
-    assert_eq!(csc["allowPrivilegeEscalation"], serde_json::json!(false));
-    assert_eq!(csc["readOnlyRootFilesystem"], serde_json::json!(true));
-    assert_eq!(csc["capabilities"]["drop"], serde_json::json!(["ALL"]));
-
     // Resources from AgentResources defaults.
     assert_eq!(c["resources"]["requests"]["cpu"], serde_json::json!("250m"));
     assert_eq!(

@@ -594,7 +594,8 @@ impl ReactorAssigner {
 
     /// Makes the owner of `row` agree with its spec and the live agents. Returns
     /// whether this call gave the reactor to an agent.
-    // Cognitive complexity 77 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 77 (limit 25), 21 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn place(&self, row: &ReactorAssignment, live: &[FleetAgent]) -> bool {
         let reactor = row.reactor_name.as_str();

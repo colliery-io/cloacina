@@ -817,6 +817,33 @@ async fn a_task_past_its_time_limit_is_killed_before_its_slot_is_free() {
     assert!(gone, "the task's child {grandchild} outlived the kill");
 }
 
+/// CLOACINA-T-1554: the agent stops a task whose worker has not written
+/// `Started` by its time limit and the load allowance. The message says
+/// that the task did not start.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_task_that_does_not_start_in_time_says_so() {
+    let settings = test_settings("no-start", fast_watchdog(AgentMemory::Unknown));
+    let mut stuck = job(
+        "stuck",
+        TestAction::Load {
+            bytes: 0,
+            hold_ms: 60_000,
+        },
+    );
+    stuck.packet.timeout_seconds = 1;
+    let (class, message) = failure(run_here_or_in_worker(stuck, &settings).await);
+    assert_eq!(class, FailureClassification::Timeout);
+    assert_eq!(
+        message,
+        format!(
+            "task did not start within {}s (its time limit of 1s and {}s to load the package)",
+            1 + LOAD_ALLOWANCE.as_secs(),
+            LOAD_ALLOWANCE.as_secs()
+        )
+    );
+}
+
 // ── Cancel ────────────────────────────────────────────────────────────
 
 #[cfg(unix)]

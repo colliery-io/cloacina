@@ -159,7 +159,8 @@ pub(crate) enum OidcScope {
 /// allowlist on the claims of the login, after the hourly IdP group check when
 /// that check is due (CLOACINA-T-1082). A row with no claims keeps the role of
 /// its key.
-// Cognitive complexity 49 (limit 25): CLOACINA-T-1559 splits this function.
+// Cognitive complexity 49 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn oidc_scope_at_refresh(
     state: &AppState,
@@ -325,8 +326,6 @@ pub async fn refresh(
 
 /// The refresh, with the IdP group check as a parameter (CLOACINA-T-1082):
 /// the configured provider in the route, a mock in tests.
-// Cognitive complexity 85 (limit 25): CLOACINA-T-1559 splits this function.
-#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn refresh_with(
     state: &AppState,
     auth: AuthenticatedKey,
@@ -357,136 +356,12 @@ pub(crate) async fn refresh_with(
 
     // ---- local provider: re-check the account is still active ----
     if let Some(account_id) = provenance.strip_prefix("local:") {
-        let account_id = match uuid::Uuid::parse_str(account_id) {
-            Ok(i) => i,
-            Err(_) => return ApiError::internal("malformed key provenance").into_response(),
-        };
-        let active = matches!(
-            dal.local_accounts().get_by_id(account_id).await,
-            Ok(Some(ref a)) if a.is_active()
-        );
-        if !active {
-            // Deprovisioned mid-session: kill the current key and deny.
-            let _ = dal.api_keys().revoke_key(auth.key_id).await;
-            crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-            return ApiError::unauthorized("account is no longer active").into_response();
-        }
-        let principal = ResolvedPrincipal {
-            tenant: info.tenant_id.clone(),
-            role: info.permissions.clone(),
-            provenance: provenance.clone(),
-            max_priority: info.max_priority,
-        };
-        return match mint_for_principal(&state, &principal, DEFAULT_MINTED_KEY_TTL).await {
-            Ok((plaintext, new_info)) => {
-                // Revoke the old key so only the fresh one is valid.
-                let _ = dal.api_keys().revoke_key(auth.key_id).await;
-                crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-                info!(account_id = %account_id, "refresh: re-minted local session key");
-                Json(LocalLoginResponse {
-                    key: plaintext,
-                    tenant_id: new_info.tenant_id,
-                    role: new_info.permissions,
-                    expires_at: new_info.expires_at.map(|t| t.to_rfc3339()),
-                })
-                .into_response()
-            }
-            Err(e) => e.into_response(),
-        };
+        return refresh_local(&state, &dal, &auth, &info, &provenance, account_id).await;
     }
 
     // ---- oidc provider: re-mint inside the server-side login session --------
     if provenance.starts_with("oidc:") {
-        // The session row is the authority on "is this login still alive".
-        // Absent (never opened, or logged out) or past its absolute deadline →
-        // the user must go through the IdP again.
-        let session = match dal.oidc_sessions().get_login_session(auth.key_id).await {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("refresh: oidc session lookup failed: {}", e);
-                return ApiError::internal("refresh failed").into_response();
-            }
-        };
-        let now = chrono::Utc::now();
-        let session = match session {
-            Some(s) if s.expires_at.is_some_and(|deadline| deadline > now) => s,
-            _ => {
-                // Session over: kill the key so the browser cannot keep using it
-                // for the remainder of its TTL, and force a full re-auth.
-                let _ = dal.api_keys().revoke_key(auth.key_id).await;
-                let _ = dal.oidc_sessions().delete(auth.key_id).await;
-                crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-                return ApiError::unauthorized("login session has expired — sign in again")
-                    .into_response();
-            }
-        };
-
-        // The tenant comes from the persisted key row; the role from the
-        // current allowlist run on the login's claims (CLOACINA-T-1082), never
-        // from the request. `is_admin` is not a parameter of the mint path.
-        let (role, max_priority) =
-            match oidc_scope_at_refresh(&state, checker, &session, &info, now).await {
-                Ok(OidcScope::Role(role, max_priority)) => (role, max_priority),
-                Ok(OidcScope::EndRow(reason)) => {
-                    let _ = dal.api_keys().revoke_key(auth.key_id).await;
-                    let _ = dal.oidc_sessions().delete(auth.key_id).await;
-                    crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-                    info!(provenance = %provenance, "refresh: OIDC session ended: {reason}");
-                    return ApiError::unauthorized(reason).into_response();
-                }
-                Ok(OidcScope::EndLogin(reason)) => {
-                    let mut keys = vec![auth.key_id];
-                    if let Some(login_id) = session.login_id {
-                        keys.extend(
-                            dal.oidc_sessions()
-                                .delete_login(login_id)
-                                .await
-                                .unwrap_or_default(),
-                        );
-                    }
-                    let _ = dal.oidc_sessions().delete(auth.key_id).await;
-                    for key in keys {
-                        let _ = dal.api_keys().revoke_key(key).await;
-                    }
-                    crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-                    info!(provenance = %provenance, "refresh: OIDC login ended: {reason}");
-                    return ApiError::unauthorized(reason).into_response();
-                }
-                Err(e) => return e.into_response(),
-            };
-        let principal = ResolvedPrincipal {
-            tenant: info.tenant_id.clone(),
-            role,
-            provenance: provenance.clone(),
-            max_priority,
-        };
-        return match mint_for_principal(&state, &principal, DEFAULT_MINTED_KEY_TTL).await {
-            Ok((plaintext, new_info)) => {
-                // Rotate the session onto the new key BEFORE revoking the old
-                // one: if the rotation fails, the caller still holds a valid
-                // key and can retry, rather than being logged out by our bug.
-                // The session's absolute deadline is deliberately not extended.
-                match dal.oidc_sessions().rotate(auth.key_id, new_info.id).await {
-                    Ok(true) => {}
-                    Ok(false) | Err(_) => {
-                        warn!("refresh: oidc session rotation failed — leaving old key valid");
-                        let _ = dal.api_keys().revoke_key(new_info.id).await;
-                        return ApiError::internal("refresh failed").into_response();
-                    }
-                }
-                let _ = dal.api_keys().revoke_key(auth.key_id).await;
-                crate::routes::auth::announce_key_revocation_or_warn(&state).await;
-                info!(provenance = %provenance, "refresh: re-minted OIDC session key");
-                Json(LocalLoginResponse {
-                    key: plaintext,
-                    tenant_id: new_info.tenant_id,
-                    role: new_info.permissions,
-                    expires_at: new_info.expires_at.map(|t| t.to_rfc3339()),
-                })
-                .into_response()
-            }
-            Err(e) => e.into_response(),
-        };
+        return refresh_oidc(&state, &dal, &auth, &info, &provenance, checker).await;
     }
 
     // ---- unknown provenance prefix — not a refreshable login key ----
@@ -495,6 +370,219 @@ pub(crate) async fn refresh_with(
         "refresh_unsupported",
         "refresh for this provider is not yet supported",
     )
+    .into_response()
+}
+
+/// The refresh of a local login key: the account must still be active.
+/// Else the function revokes the key and refuses it. The new key replaces
+/// the old key, which the function revokes.
+async fn refresh_local(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+    info: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    provenance: &str,
+    account_id: &str,
+) -> axum::response::Response {
+    let account_id = match uuid::Uuid::parse_str(account_id) {
+        Ok(i) => i,
+        Err(_) => return ApiError::internal("malformed key provenance").into_response(),
+    };
+    let active = matches!(
+        dal.local_accounts().get_by_id(account_id).await,
+        Ok(Some(ref a)) if a.is_active()
+    );
+    if !active {
+        // Deprovisioned mid-session: kill the current key and deny.
+        let _ = dal.api_keys().revoke_key(auth.key_id).await;
+        crate::routes::auth::announce_key_revocation_or_warn(state).await;
+        return ApiError::unauthorized("account is no longer active").into_response();
+    }
+    let principal = ResolvedPrincipal {
+        tenant: info.tenant_id.clone(),
+        role: info.permissions.clone(),
+        provenance: provenance.to_string(),
+        max_priority: info.max_priority,
+    };
+    match mint_for_principal(state, &principal, DEFAULT_MINTED_KEY_TTL).await {
+        Ok((plaintext, new_info)) => {
+            // Revoke the old key so only the fresh one is valid.
+            let _ = dal.api_keys().revoke_key(auth.key_id).await;
+            crate::routes::auth::announce_key_revocation_or_warn(state).await;
+            info!(account_id = %account_id, "refresh: re-minted local session key");
+            Json(LocalLoginResponse {
+                key: plaintext,
+                tenant_id: new_info.tenant_id,
+                role: new_info.permissions,
+                expires_at: new_info.expires_at.map(|t| t.to_rfc3339()),
+            })
+            .into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The refresh of an OIDC login key, inside its login session on the
+/// server. The session must be alive, and the IdP check must keep a role.
+/// Else the function ends the session or the login and refuses the key.
+/// The session moves to the new key before the function revokes the old
+/// key.
+async fn refresh_oidc(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+    info: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    provenance: &str,
+    checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
+) -> axum::response::Response {
+    let (session, now) = match live_login_session(state, dal, auth).await {
+        Ok(alive) => alive,
+        Err(refused) => return *refused,
+    };
+
+    // The tenant comes from the persisted key row; the role from the
+    // current allowlist run on the login's claims (CLOACINA-T-1082), never
+    // from the request. `is_admin` is not a parameter of the mint path.
+    let (role, max_priority) =
+        match oidc_scope_at_refresh(state, checker, &session, info, now).await {
+            Ok(OidcScope::Role(role, max_priority)) => (role, max_priority),
+            Ok(OidcScope::EndRow(reason)) => {
+                return end_oidc_row(state, dal, auth, provenance, reason).await;
+            }
+            Ok(OidcScope::EndLogin(reason)) => {
+                return end_oidc_login(state, dal, auth, &session, provenance, reason).await;
+            }
+            Err(e) => return e.into_response(),
+        };
+    let principal = ResolvedPrincipal {
+        tenant: info.tenant_id.clone(),
+        role,
+        provenance: provenance.to_string(),
+        max_priority,
+    };
+    match mint_for_principal(state, &principal, DEFAULT_MINTED_KEY_TTL).await {
+        Ok((plaintext, new_info)) => {
+            rotate_to_new_key(state, dal, auth, provenance, plaintext, new_info).await
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The login session of the key of `auth`, while it is alive, and the time
+/// of the check.
+/// The session row is the authority on "is this login still alive". The
+/// row can be absent (never opened, or logged out) or past its absolute
+/// deadline. Then the function revokes the key, removes the session and
+/// refuses the refresh: the user must go through the IdP again.
+async fn live_login_session(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+) -> Result<
+    (
+        cloacina::dal::unified::oidc_sessions::LoginSession,
+        chrono::DateTime<chrono::Utc>,
+    ),
+    Box<axum::response::Response>,
+> {
+    let session = match dal.oidc_sessions().get_login_session(auth.key_id).await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("refresh: oidc session lookup failed: {}", e);
+            return Err(Box::new(
+                ApiError::internal("refresh failed").into_response(),
+            ));
+        }
+    };
+    let now = chrono::Utc::now();
+    match session {
+        Some(s) if s.expires_at.is_some_and(|deadline| deadline > now) => Ok((s, now)),
+        _ => {
+            // Session over: kill the key so the browser cannot keep using it
+            // for the remainder of its TTL, and force a full re-auth.
+            let _ = dal.api_keys().revoke_key(auth.key_id).await;
+            let _ = dal.oidc_sessions().delete(auth.key_id).await;
+            crate::routes::auth::announce_key_revocation_or_warn(state).await;
+            Err(Box::new(
+                ApiError::unauthorized("login session has expired — sign in again").into_response(),
+            ))
+        }
+    }
+}
+
+/// Ends the session row of the key of `auth` for `reason`: the allowlist no
+/// longer maps the tenant. It revokes the key and refuses the refresh.
+async fn end_oidc_row(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+    provenance: &str,
+    reason: &'static str,
+) -> axum::response::Response {
+    let _ = dal.api_keys().revoke_key(auth.key_id).await;
+    let _ = dal.oidc_sessions().delete(auth.key_id).await;
+    crate::routes::auth::announce_key_revocation_or_warn(state).await;
+    info!(provenance = %provenance, "refresh: OIDC session ended: {reason}");
+    ApiError::unauthorized(reason).into_response()
+}
+
+/// Ends each row of the login of `session` for `reason`: the IdP ended the
+/// login. It revokes each key of the login and refuses the refresh.
+async fn end_oidc_login(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+    session: &cloacina::dal::unified::oidc_sessions::LoginSession,
+    provenance: &str,
+    reason: &'static str,
+) -> axum::response::Response {
+    let mut keys = vec![auth.key_id];
+    if let Some(login_id) = session.login_id {
+        keys.extend(
+            dal.oidc_sessions()
+                .delete_login(login_id)
+                .await
+                .unwrap_or_default(),
+        );
+    }
+    let _ = dal.oidc_sessions().delete(auth.key_id).await;
+    for key in keys {
+        let _ = dal.api_keys().revoke_key(key).await;
+    }
+    crate::routes::auth::announce_key_revocation_or_warn(state).await;
+    info!(provenance = %provenance, "refresh: OIDC login ended: {reason}");
+    ApiError::unauthorized(reason).into_response()
+}
+
+/// Moves the login session of the key of `auth` to the new key, then
+/// revokes the old key. When the move fails, the old key stays valid and
+/// the function revokes the new key: the caller can retry, and stays
+/// logged in. The absolute deadline of the session does not change.
+async fn rotate_to_new_key(
+    state: &AppState,
+    dal: &cloacina::dal::DAL,
+    auth: &AuthenticatedKey,
+    provenance: &str,
+    plaintext: String,
+    new_info: cloacina::dal::unified::api_keys::ApiKeyInfo,
+) -> axum::response::Response {
+    match dal.oidc_sessions().rotate(auth.key_id, new_info.id).await {
+        Ok(true) => {}
+        Ok(false) | Err(_) => {
+            warn!("refresh: oidc session rotation failed — leaving old key valid");
+            let _ = dal.api_keys().revoke_key(new_info.id).await;
+            return ApiError::internal("refresh failed").into_response();
+        }
+    }
+    let _ = dal.api_keys().revoke_key(auth.key_id).await;
+    crate::routes::auth::announce_key_revocation_or_warn(state).await;
+    info!(provenance = %provenance, "refresh: re-minted OIDC session key");
+    Json(LocalLoginResponse {
+        key: plaintext,
+        tenant_id: new_info.tenant_id,
+        role: new_info.permissions,
+        expires_at: new_info.expires_at.map(|t| t.to_rfc3339()),
+    })
     .into_response()
 }
 

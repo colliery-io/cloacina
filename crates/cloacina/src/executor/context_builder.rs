@@ -124,7 +124,8 @@ impl TaskContextBuilder {
     ///
     /// The function measures the context. A context over the hard size limit gives
     /// [`ExecutorError::ContextTooLarge`] (CLOACINA-T-1047).
-    // Cognitive complexity 30 (limit 25): CLOACINA-T-1553 splits this function.
+    // Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn build(
         &self,
@@ -197,7 +198,8 @@ impl TaskContextBuilder {
     /// key. A dependency with no saved context adds nothing. A dependency
     /// context that does not parse gives [`ExecutorError::ContextLoadFailed`]
     /// (COR-11), never a partial context.
-    // Cognitive complexity 28 (limit 25): CLOACINA-T-1553 splits this function.
+    // Cognitive complexity 28 (limit 25), 7 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn merge_dependency_contexts(
         dal: &DAL,

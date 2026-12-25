@@ -132,7 +132,8 @@ pub(crate) fn init_logging(
 
 /// Writes the first lines of a start: the bind address, the database with
 /// no password, the home, and the TLS warning.
-// Cognitive complexity 36 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 36 (limit 25), 1 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) fn log_start(config: &ServerRunConfig) {
     info!(target: LOG_TARGET, "Starting API server");

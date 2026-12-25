@@ -70,8 +70,6 @@ use crate::routes::json_body::ApiJson;
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 91 (limit 25): CLOACINA-T-1561 splits this function.
-#[allow(clippy::cognitive_complexity)]
 pub async fn execute_workflow(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedKey>,
@@ -79,145 +77,26 @@ pub async fn execute_workflow(
     Path((tenant_id, name)): Path<(String, String)>,
     ApiJson(body): ApiJson<ExecuteRequest>,
 ) -> impl IntoResponse {
-    let mut context = Context::new();
-
-    // CLOACINA-T-1045: a priority outside the scale is a bad request. One
-    // inside the scale is never refused: below, it is held to the highest
-    // priority this principal may set.
-    if let Some(asked) = body.priority
-        && let Err(message) = cloacina_api_types::validate_priority(i64::from(asked))
-    {
-        return ApiError::bad_request("invalid_priority", message).into_response();
-    }
+    let (context, provided_ctx) = match run_context_of(body.priority, body.context) {
+        Ok(read) => read,
+        Err(refused) => return *refused,
+    };
     let run_priority = run_priority_for(body.priority, grant.limits);
-
-    // CLOACINA-T-0757: capture the provided context object for declared-param
-    // validation before it's merged/consumed below.
-    let provided_ctx: Option<serde_json::Map<String, serde_json::Value>> =
-        body.context.as_ref().and_then(|v| v.as_object()).cloned();
-
-    // CLOACINA-T-1020: a manual run sets the interval of the run in the same
-    // keys as a scheduled run. They are checked here: two timestamps, the
-    // end after the start.
-    if let Some(ctx) = provided_ctx.as_ref()
-        && let Err(message) = cloacina::workflow_instance::validate_interval_keys(ctx)
-    {
-        return ApiError::bad_request("invalid_interval", message).into_response();
-    }
-
-    // Merge provided context if any. Route through the SAME merge the
-    // instance fire path uses (CLOACINA-T-0859): a `{"$secret": "name"}` value
-    // is routed AWAY from the plaintext context into the reserved alias map
-    // (names only — the resolved value never enters the durable context), so
-    // a direct `workflow run` can bind declared secrets exactly like a
-    // scheduled instance does. Reserved scheduler keys are protected too.
-    if let Some(ctx_value) = body.context
-        && ctx_value.as_object().is_some()
-    {
-        let params_json = ctx_value.to_string();
-        if let Err(e) =
-            cloacina::workflow_instance::merge_instance_params(&mut context, &params_json)
-        {
-            return ApiError::bad_request(
-                "workflow_input_invalid",
-                format!("invalid execution context: {}", e),
-            )
-            .into_response();
-        }
-    }
 
     // CLOACINA-T-0580: resolve the tenant-scoped Database, then look up
     // (or construct) the per-tenant DefaultRunner from the LRU cache.
-    let tenant_db = match state
-        .tenant_databases
-        .resolve(&tenant_id, &state.database)
-        .await
-    {
+    let tenant_db = match tenant_database_for(&state, &tenant_id).await {
         Ok(db) => db,
-        Err(e) => {
-            warn!(
-                "Failed to resolve tenant database for '{}': {}",
-                tenant_id, e
-            );
-            return ApiError::internal_logged("tenant database unavailable", &e).into_response();
-        }
+        Err(refused) => return *refused,
     };
     // CLOACINA-T-0749: refuse to start a new execution for a paused workflow.
     // Pause is a deliberate operator hold; in-flight runs are unaffected, only
     // new ones are blocked. Registry-init / lookup failures fail open (proceed)
     // so a transient registry error never wedges execution.
+    if let Some(refused) =
+        refuse_before_the_run(&tenant_db, &tenant_id, &name, provided_ctx.as_ref()).await
     {
-        let storage = UnifiedRegistryStorage::new(tenant_db.clone());
-        if let Ok(registry) = WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
-            // CLOACINA-T-0901: a non-public tenant may only execute workflows in
-            // its OWN registry. `execute_async` resolves the name against the
-            // process-shared `Runtime` (populated by every tenant's reconciler),
-            // so without this gate a tenant could run a workflow it never
-            // installed — a cross-tenant isolation leak. A definitive "not
-            // found" fails CLOSED (404); a registry ERROR fails open (proceed)
-            // so a transient DB fault never wedges execution. `public` maps to
-            // the admin/global catalog and is intentionally exempt (it may serve
-            // inventory/global workflows not tracked as tenant packages).
-            if tenant_id != "public" {
-                match registry.workflow_exists(&name).await {
-                    Ok(false) => {
-                        return ApiError::new(
-                            StatusCode::NOT_FOUND,
-                            "workflow_not_found",
-                            format!(
-                                "workflow '{}' is not registered for tenant '{}'",
-                                name, tenant_id
-                            ),
-                        )
-                        .into_response();
-                    }
-                    Ok(true) => {}
-                    Err(e) => {
-                        warn!("existence-check failed for workflow '{}': {}", name, e)
-                    }
-                }
-            }
-
-            match registry.is_workflow_paused(&name).await {
-                Ok(true) => {
-                    return ApiError::new(
-                        StatusCode::CONFLICT,
-                        "workflow_paused",
-                        format!("workflow '{}' is paused; resume it before executing", name),
-                    )
-                    .into_response();
-                }
-                Ok(false) => {}
-                Err(e) => warn!("paused-check failed for workflow '{}': {}", name, e),
-            }
-
-            // CLOACINA-T-0757: validate the provided context against the workflow's
-            // declared params (COLLIERY-I-0127). Undeclared workflows accept free-form
-            // context (empty params → no validation). Registry errors fail open.
-            match registry.get_workflow_declared_params(&name).await {
-                Ok(params) if !params.is_empty() => {
-                    let errors = validate_declared_params(&params, provided_ctx.as_ref());
-                    if !errors.is_empty() {
-                        return ApiError::bad_request(
-                            "workflow_input_invalid",
-                            format!("invalid execution context: {}", errors.join("; ")),
-                        )
-                        .into_response();
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => warn!("declared-params lookup failed for '{}': {}", name, e),
-            }
-
-            // CLOACINA-T-1134: a binding of a secret the package does not
-            // declare is refused here, before a run is made.
-            if let Some(refused) =
-                refuse_undeclared_bindings(&tenant_db, &registry, &name, provided_ctx.as_ref())
-                    .await
-            {
-                return refused;
-            }
-        }
+        return refused;
     }
 
     // "public" maps to the admin DB/schema, which the GLOBAL runner already
@@ -227,20 +106,9 @@ pub async fn execute_workflow(
     // public-schema rows and double-dispatching every task (deduped by the
     // executor claim since CLOACINA-T-0639, but wasteful). Non-public tenants get their
     // own schema-scoped runner from the cache. CLOACINA-T-0639 follow-up.
-    let tenant_runner = if tenant_id == "public" {
-        state.runner.clone()
-    } else {
-        match state
-            .tenant_runners
-            .get_or_create(&tenant_id, tenant_db)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("Failed to acquire tenant runner for '{}': {}", tenant_id, e);
-                return ApiError::internal_logged("tenant runner unavailable", &e).into_response();
-            }
-        }
+    let tenant_runner = match tenant_runner_for(&state, &tenant_id, tenant_db).await {
+        Ok(runner) => runner,
+        Err(refused) => return *refused,
     };
 
     // CLOACINA-T-1312: this replica may not have loaded a version that is in
@@ -257,75 +125,16 @@ pub async fn execute_workflow(
         .await
     {
         Ok((execution, priority)) => {
-            info!(
-                "Executed workflow '{}' for tenant '{}': {}",
-                name, tenant_id, execution.execution_id
-            );
-            // CLOACINA-T-1045: a run that asked for more than its principal
-            // may set is lowered, and that is said loudly: here in the log
-            // and the audit record, and in the answer.
-            let priority_notice = if body.priority.is_some() {
-                priority.notice()
-            } else {
-                None
-            };
-            if let Some(notice) = &priority_notice {
-                warn!(
-                    tenant = %tenant_id,
-                    workflow = %name,
-                    key_id = %auth.key_id,
-                    key_name = %auth.name,
-                    priority_asked = priority.asked,
-                    priority_given = priority.given,
-                    "priority lowered: {notice}"
-                );
-            }
-            let mut detail = serde_json::json!({
-                "execution_id": execution.execution_id.to_string(),
-                "priority_asked": priority.asked,
-                "priority_given": priority.given,
-            });
-            if priority_notice.is_some() {
-                detail["priority_lowered"] = serde_json::Value::Bool(true);
-            }
-            audit_record::note(
-                Some(&tenant_id),
-                AuditEvent::ok(audit_record::actions::WORKFLOW_RUN, name.as_str()).detail(detail),
-            );
-            // CLOACINA-T-0776: mark this as a manual operator run so the UI can
-            // distinguish it from cron/trigger/reactor-driven runs. Best-effort —
-            // a tagging failure must not fail the (already-started) execution.
-            if let Ok(db) = state
-                .tenant_databases
-                .resolve(&tenant_id, &state.database)
-                .await
-                && let Err(e) = cloacina::dal::DAL::new(db)
-                    .workflow_execution()
-                    .set_trigger_origin(
-                        cloacina::database::universal_types::UniversalUuid::from(
-                            execution.execution_id,
-                        ),
-                        "manual",
-                    )
-                    .await
-            {
-                warn!(
-                    "failed to mark execution {} as manual: {}",
-                    execution.execution_id, e
-                );
-            }
-            (
-                StatusCode::ACCEPTED,
-                Json(ExecuteResponse {
-                    execution_id: execution.execution_id.to_string(),
-                    workflow_name: name,
-                    tenant_id,
-                    status: "scheduled".to_string(),
-                    priority: Some(priority),
-                    priority_notice,
-                }),
+            scheduled(
+                &state,
+                &auth,
+                body.priority,
+                tenant_id,
+                name,
+                execution,
+                priority,
             )
-                .into_response()
+            .await
         }
         Err(e) => {
             warn!(
@@ -335,6 +144,346 @@ pub async fn execute_workflow(
             ApiError::bad_request("execution_failed", format!("{}", e)).into_response()
         }
     }
+}
+
+/// The context of a run, and the context object as the request sent it.
+type RunContext = (
+    Context<serde_json::Value>,
+    Option<serde_json::Map<String, serde_json::Value>>,
+);
+
+/// Checks the priority and the context of an execute request, and makes
+/// the context of the run. Gives the context and the context object as the
+/// request sent it.
+fn run_context_of(
+    priority: Option<u8>,
+    body_context: Option<serde_json::Value>,
+) -> Result<RunContext, Box<axum::response::Response>> {
+    let mut context = Context::new();
+
+    // CLOACINA-T-1045: a priority outside the scale is a bad request. One
+    // inside the scale is never refused: below, it is held to the highest
+    // priority this principal may set.
+    if let Some(asked) = priority
+        && let Err(message) = cloacina_api_types::validate_priority(i64::from(asked))
+    {
+        return Err(Box::new(
+            ApiError::bad_request("invalid_priority", message).into_response(),
+        ));
+    }
+
+    // CLOACINA-T-0757: capture the provided context object for declared-param
+    // validation before it's merged/consumed below.
+    let provided_ctx: Option<serde_json::Map<String, serde_json::Value>> =
+        body_context.as_ref().and_then(|v| v.as_object()).cloned();
+
+    // CLOACINA-T-1020: a manual run sets the interval of the run in the same
+    // keys as a scheduled run. They are checked here: two timestamps, the
+    // end after the start.
+    if let Some(ctx) = provided_ctx.as_ref()
+        && let Err(message) = cloacina::workflow_instance::validate_interval_keys(ctx)
+    {
+        return Err(Box::new(
+            ApiError::bad_request("invalid_interval", message).into_response(),
+        ));
+    }
+
+    // Merge provided context if any. Route through the SAME merge the
+    // instance fire path uses (CLOACINA-T-0859): a `{"$secret": "name"}` value
+    // is routed AWAY from the plaintext context into the reserved alias map
+    // (names only — the resolved value never enters the durable context), so
+    // a direct `workflow run` can bind declared secrets exactly like a
+    // scheduled instance does. Reserved scheduler keys are protected too.
+    if let Some(ctx_value) = body_context
+        && ctx_value.as_object().is_some()
+    {
+        let params_json = ctx_value.to_string();
+        if let Err(e) =
+            cloacina::workflow_instance::merge_instance_params(&mut context, &params_json)
+        {
+            return Err(Box::new(
+                ApiError::bad_request(
+                    "workflow_input_invalid",
+                    format!("invalid execution context: {}", e),
+                )
+                .into_response(),
+            ));
+        }
+    }
+    Ok((context, provided_ctx))
+}
+
+/// The checks of an execute request against the registry of the tenant,
+/// before a run starts. Gives the answer of a refusal, or `None` to go on.
+/// A registry that does not open, and a lookup that fails, let the request
+/// go on.
+async fn refuse_before_the_run(
+    tenant_db: &cloacina::Database,
+    tenant_id: &str,
+    name: &str,
+    provided_ctx: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<axum::response::Response> {
+    let storage = UnifiedRegistryStorage::new(tenant_db.clone());
+    let registry = WorkflowRegistryImpl::new(storage, tenant_db.clone()).ok()?;
+    if let Some(refused) = refuse_not_installed(&registry, tenant_id, name).await {
+        return Some(refused);
+    }
+    if let Some(refused) = refuse_paused(&registry, name).await {
+        return Some(refused);
+    }
+    if let Some(refused) = refuse_undeclared_params(&registry, name, provided_ctx).await {
+        return Some(refused);
+    }
+    // CLOACINA-T-1134: a binding of a secret the package does not
+    // declare is refused here, before a run is made.
+    refuse_undeclared_bindings(tenant_db, &registry, name, provided_ctx).await
+}
+
+/// Refuses a workflow that the registry of the tenant does not hold.
+async fn refuse_not_installed(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    tenant_id: &str,
+    name: &str,
+) -> Option<axum::response::Response> {
+    // CLOACINA-T-0901: a non-public tenant may only execute workflows in
+    // its OWN registry. `execute_async` resolves the name against the
+    // process-shared `Runtime` (populated by every tenant's reconciler),
+    // so without this gate a tenant could run a workflow it never
+    // installed — a cross-tenant isolation leak. A definitive "not
+    // found" fails CLOSED (404); a registry ERROR fails open (proceed)
+    // so a transient DB fault never wedges execution. `public` maps to
+    // the admin/global catalog and is intentionally exempt (it may serve
+    // inventory/global workflows not tracked as tenant packages).
+    if tenant_id != "public" {
+        match registry.workflow_exists(name).await {
+            Ok(false) => {
+                return Some(
+                    ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "workflow_not_found",
+                        format!(
+                            "workflow '{}' is not registered for tenant '{}'",
+                            name, tenant_id
+                        ),
+                    )
+                    .into_response(),
+                );
+            }
+            Ok(true) => {}
+            Err(e) => {
+                warn!("existence-check failed for workflow '{}': {}", name, e)
+            }
+        }
+    }
+    None
+}
+
+/// Refuses a paused workflow. A lookup that fails lets the request go on.
+async fn refuse_paused(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    name: &str,
+) -> Option<axum::response::Response> {
+    match registry.is_workflow_paused(name).await {
+        Ok(true) => {
+            return Some(
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "workflow_paused",
+                    format!("workflow '{}' is paused; resume it before executing", name),
+                )
+                .into_response(),
+            );
+        }
+        Ok(false) => {}
+        Err(e) => warn!("paused-check failed for workflow '{}': {}", name, e),
+    }
+    None
+}
+
+/// Refuses a context that does not agree with the declared params of the
+/// workflow.
+async fn refuse_undeclared_params(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    name: &str,
+    provided_ctx: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<axum::response::Response> {
+    // CLOACINA-T-0757: validate the provided context against the workflow's
+    // declared params (COLLIERY-I-0127). Undeclared workflows accept free-form
+    // context (empty params → no validation). Registry errors fail open.
+    match registry.get_workflow_declared_params(name).await {
+        Ok(params) if !params.is_empty() => {
+            let errors = validate_declared_params(&params, provided_ctx);
+            if !errors.is_empty() {
+                return Some(
+                    ApiError::bad_request(
+                        "workflow_input_invalid",
+                        format!("invalid execution context: {}", errors.join("; ")),
+                    )
+                    .into_response(),
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(e) => warn!("declared-params lookup failed for '{}': {}", name, e),
+    }
+    None
+}
+
+/// The database of `tenant_id`.
+async fn tenant_database_for(
+    state: &AppState,
+    tenant_id: &str,
+) -> Result<cloacina::Database, Box<axum::response::Response>> {
+    match state
+        .tenant_databases
+        .resolve(tenant_id, &state.database)
+        .await
+    {
+        Ok(db) => Ok(db),
+        Err(e) => {
+            warn!(
+                "Failed to resolve tenant database for '{}': {}",
+                tenant_id, e
+            );
+            Err(Box::new(
+                ApiError::internal_logged("tenant database unavailable", &e).into_response(),
+            ))
+        }
+    }
+}
+
+/// The runner of `tenant_id`. The tenant `public` uses the global runner;
+/// another tenant gets its runner from the cache.
+async fn tenant_runner_for(
+    state: &AppState,
+    tenant_id: &str,
+    tenant_db: cloacina::Database,
+) -> Result<std::sync::Arc<cloacina::DefaultRunner>, Box<axum::response::Response>> {
+    if tenant_id == "public" {
+        Ok(state.runner.clone())
+    } else {
+        match state
+            .tenant_runners
+            .get_or_create(tenant_id, tenant_db)
+            .await
+        {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                warn!("Failed to acquire tenant runner for '{}': {}", tenant_id, e);
+                Err(Box::new(
+                    ApiError::internal_logged("tenant runner unavailable", &e).into_response(),
+                ))
+            }
+        }
+    }
+}
+
+/// Writes the audit record of a run that started. `lowered` tells that
+/// the runner lowered the priority that the run asked for.
+fn audit_run(
+    tenant_id: &str,
+    name: &str,
+    execution: &cloacina::executor::WorkflowExecution,
+    priority: &cloacina_api_types::PriorityGrant,
+    lowered: bool,
+) {
+    let mut detail = serde_json::json!({
+        "execution_id": execution.execution_id.to_string(),
+        "priority_asked": priority.asked,
+        "priority_given": priority.given,
+    });
+    if lowered {
+        detail["priority_lowered"] = serde_json::Value::Bool(true);
+    }
+    audit_record::note(
+        Some(tenant_id),
+        AuditEvent::ok(audit_record::actions::WORKFLOW_RUN, name).detail(detail),
+    );
+}
+
+/// Marks a run as a manual run of an operator.
+async fn mark_manual(
+    state: &AppState,
+    tenant_id: &str,
+    execution: &cloacina::executor::WorkflowExecution,
+) {
+    // CLOACINA-T-0776: mark this as a manual operator run so the UI can
+    // distinguish it from cron/trigger/reactor-driven runs. Best-effort —
+    // a tagging failure must not fail the (already-started) execution.
+    if let Ok(db) = state
+        .tenant_databases
+        .resolve(tenant_id, &state.database)
+        .await
+        && let Err(e) = cloacina::dal::DAL::new(db)
+            .workflow_execution()
+            .set_trigger_origin(
+                cloacina::database::universal_types::UniversalUuid::from(execution.execution_id),
+                "manual",
+            )
+            .await
+    {
+        warn!(
+            "failed to mark execution {} as manual: {}",
+            execution.execution_id, e
+        );
+    }
+}
+
+/// The answer to an execute request whose run started. It logs the run,
+/// writes the audit record and marks the run as manual. When the runner
+/// lowered the priority from `asked`, the log and the answer say so.
+async fn scheduled(
+    state: &AppState,
+    auth: &AuthenticatedKey,
+    asked: Option<u8>,
+    tenant_id: String,
+    name: String,
+    execution: cloacina::executor::WorkflowExecution,
+    priority: cloacina_api_types::PriorityGrant,
+) -> axum::response::Response {
+    info!(
+        "Executed workflow '{}' for tenant '{}': {}",
+        name, tenant_id, execution.execution_id
+    );
+    // CLOACINA-T-1045: a run that asked for more than its principal
+    // may set is lowered, and that is said loudly: here in the log
+    // and the audit record, and in the answer.
+    let priority_notice = if asked.is_some() {
+        priority.notice()
+    } else {
+        None
+    };
+    if let Some(notice) = &priority_notice {
+        warn!(
+            tenant = %tenant_id,
+            workflow = %name,
+            key_id = %auth.key_id,
+            key_name = %auth.name,
+            priority_asked = priority.asked,
+            priority_given = priority.given,
+            "priority lowered: {notice}"
+        );
+    }
+    audit_run(
+        &tenant_id,
+        &name,
+        &execution,
+        &priority,
+        priority_notice.is_some(),
+    );
+    mark_manual(state, &tenant_id, &execution).await;
+    (
+        StatusCode::ACCEPTED,
+        Json(ExecuteResponse {
+            execution_id: execution.execution_id.to_string(),
+            workflow_name: name,
+            tenant_id,
+            status: "scheduled".to_string(),
+            priority: Some(priority),
+            priority_notice,
+        }),
+    )
+        .into_response()
 }
 
 /// The answer to a run request for a workflow that this replica has not

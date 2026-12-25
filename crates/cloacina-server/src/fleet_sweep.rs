@@ -119,7 +119,8 @@ async fn close_unregistered_sockets(
 
 /// Moves the open work of the agents that the sweep just evicted to a live
 /// agent of the same tenant (CLOACINA-T-0634).
-// Cognitive complexity 44 (limit 25): CLOACINA-T-1562 splits this function.
+// Cognitive complexity 44 (limit 25), 9 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn reclaim(
     registry: &AgentRegistry,

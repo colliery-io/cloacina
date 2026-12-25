@@ -123,6 +123,23 @@ pub trait AccumulatorFactory: Send + Sync {
 /// from the host (CLOACINA-T-1381).
 pub(crate) const COMMIT_MODE_AUTO: &str = "auto";
 
+/// Refuses the first accumulator whose stream source commits by itself,
+/// where the store keeps an event only at a later checkpoint (a graph
+/// runner, CLOACINA-T-1381).
+fn refuse_auto_commit(
+    state_dal: Option<&crate::reactor::state_store::StateHandle>,
+    accumulators: &[AccumulatorDeclaration],
+) -> Result<(), String> {
+    if state_dal.is_some_and(|store| store.stores_at_a_checkpoint())
+        && let Some(refused) = accumulators
+            .iter()
+            .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
+    {
+        return Err(auto_commit_refusal(&refused.name));
+    }
+    Ok(())
+}
+
 /// Why a graph runner refuses the accumulator `name`, whose stream source
 /// declares `commit = "auto"` (CLOACINA-T-1381).
 pub(crate) fn auto_commit_refusal(name: &str) -> String {
@@ -1124,8 +1141,6 @@ impl ComputationGraphScheduler {
     /// only takes one off. Then the replica still owns the reactor, but
     /// believes that it released it.
     #[allow(clippy::too_many_arguments)]
-    // Cognitive complexity 37 (limit 25): CLOACINA-T-1549 splits this function.
-    #[allow(clippy::cognitive_complexity)]
     async fn spawn_reactor_claimed(
         &self,
         reactor_name: String,
@@ -1148,15 +1163,7 @@ impl ComputationGraphScheduler {
         // CLOACINA-T-1381: where an event is stored only at a later
         // checkpoint (a graph runner), a stream source that commits by
         // itself is refused before anything starts.
-        if state_dal
-            .as_ref()
-            .is_some_and(|store| store.stores_at_a_checkpoint())
-            && let Some(refused) = accumulators
-                .iter()
-                .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
-        {
-            return Err(auto_commit_refusal(&refused.name));
-        }
+        refuse_auto_commit(state_dal.as_ref(), &accumulators)?;
 
         // CLOACINA-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref
@@ -1223,10 +1230,8 @@ impl ComputationGraphScheduler {
                 .register_accumulator(&owner, acc_decl.name.clone(), socket_tx)
                 .await
             {
-                let _ = shutdown_tx.send(true);
-                for (spawned, _) in &accumulator_handles {
-                    self.registry.deregister_accumulator(&owner, spawned).await;
-                }
+                self.unwind_refused_load(&owner, &shutdown_tx, &[], &accumulator_handles)
+                    .await;
                 return Err(format!(
                     "reactor '{}' cannot be loaded: {}",
                     reactor_name, e
@@ -1298,50 +1303,25 @@ impl ComputationGraphScheduler {
 
         // Register reactor under its name + any aliases. Both keys point at
         // the same manual channel + handle.
-        let mut endpoint_registry_keys = vec![reactor_name.clone()];
-        let mut registration_failure: Option<String> = None;
-        if let Err(e) = self
-            .registry
-            .register_reactor(
+        let (endpoint_registry_keys, registration_failure) = self
+            .register_reactor_names(
                 &owner,
-                reactor_name.clone(),
-                manual_tx.clone(),
-                reactor_shared.clone(),
+                &reactor_name,
+                &register_aliases,
+                &manual_tx,
+                &reactor_shared,
             )
-            .await
-        {
-            registration_failure = Some(e.to_string());
-        }
-        if registration_failure.is_none() {
-            for alias in &register_aliases {
-                if alias != &reactor_name {
-                    if let Err(e) = self
-                        .registry
-                        .register_reactor(
-                            &owner,
-                            alias.clone(),
-                            manual_tx.clone(),
-                            reactor_shared.clone(),
-                        )
-                        .await
-                    {
-                        registration_failure = Some(e.to_string());
-                        break;
-                    }
-                    endpoint_registry_keys.push(alias.clone());
-                }
-            }
-        }
+            .await;
         // CLOACINA-T-0921: unwind the whole load if any endpoint name was
         // already claimed by another owner in this tenant.
         if let Some(e) = registration_failure {
-            let _ = shutdown_tx.send(true);
-            for key in &endpoint_registry_keys {
-                self.registry.deregister_reactor(&owner, key).await;
-            }
-            for (spawned, _) in &accumulator_handles {
-                self.registry.deregister_accumulator(&owner, spawned).await;
-            }
+            self.unwind_refused_load(
+                &owner,
+                &shutdown_tx,
+                &endpoint_registry_keys,
+                &accumulator_handles,
+            )
+            .await;
             return Err(format!(
                 "reactor '{}' cannot be loaded: {}",
                 reactor_name, e
@@ -1349,24 +1329,13 @@ impl ComputationGraphScheduler {
         }
 
         // Set auth policies based on package tenant ownership.
-        let acc_policy = match &tenant_id {
-            Some(tid) => AccumulatorAuthPolicy::for_tenant(tid),
-            None => AccumulatorAuthPolicy::allow_all(),
-        };
-        let reactor_policy = match &tenant_id {
-            Some(tid) => ReactorAuthPolicy::for_tenant(tid),
-            None => ReactorAuthPolicy::allow_all(),
-        };
-        for acc_decl in &accumulators {
-            self.registry
-                .set_accumulator_policy(&owner, acc_decl.name.clone(), acc_policy.clone())
-                .await;
-        }
-        for key in &endpoint_registry_keys {
-            self.registry
-                .set_reactor_policy(&owner, key.clone(), reactor_policy.clone())
-                .await;
-        }
+        self.set_endpoint_policies(
+            &owner,
+            tenant_id.as_deref(),
+            &accumulators,
+            &endpoint_registry_keys,
+        )
+        .await;
 
         let reactor_handle = tokio::spawn(reactor.run());
 
@@ -1414,6 +1383,103 @@ impl ComputationGraphScheduler {
 
         self.reactors.write().await.insert(reactor_key, running);
         Ok(())
+    }
+
+    /// Undoes a load that another owner refused (CLOACINA-T-0921). It stops
+    /// what the load spawned, and removes the reactor keys and the
+    /// accumulators that the load registered.
+    async fn unwind_refused_load(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        shutdown_tx: &watch::Sender<bool>,
+        reactor_keys: &[String],
+        accumulator_handles: &[(String, JoinHandle<()>)],
+    ) {
+        let _ = shutdown_tx.send(true);
+        for key in reactor_keys {
+            self.registry.deregister_reactor(owner, key).await;
+        }
+        for (spawned, _) in accumulator_handles {
+            self.registry.deregister_accumulator(owner, spawned).await;
+        }
+    }
+
+    /// Registers the reactor under its name and each alias that differs
+    /// from the name. All the keys point at the same manual channel and
+    /// handle.
+    ///
+    /// It returns the keys that it registered, and the error of the first
+    /// name that another owner holds. It registers no alias after a
+    /// failure: the caller removes the keys and refuses the load
+    /// (CLOACINA-T-0921).
+    async fn register_reactor_names(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        reactor_name: &str,
+        register_aliases: &[String],
+        manual_tx: &mpsc::Sender<crate::reactor::runtime::ManualCommand>,
+        reactor_shared: &ReactorHandle,
+    ) -> (Vec<String>, Option<String>) {
+        let mut endpoint_registry_keys = vec![reactor_name.to_string()];
+        if let Err(e) = self
+            .registry
+            .register_reactor(
+                owner,
+                reactor_name.to_string(),
+                manual_tx.clone(),
+                reactor_shared.clone(),
+            )
+            .await
+        {
+            return (endpoint_registry_keys, Some(e.to_string()));
+        }
+        for alias in register_aliases {
+            if alias != reactor_name {
+                if let Err(e) = self
+                    .registry
+                    .register_reactor(
+                        owner,
+                        alias.clone(),
+                        manual_tx.clone(),
+                        reactor_shared.clone(),
+                    )
+                    .await
+                {
+                    return (endpoint_registry_keys, Some(e.to_string()));
+                }
+                endpoint_registry_keys.push(alias.clone());
+            }
+        }
+        (endpoint_registry_keys, None)
+    }
+
+    /// Sets the auth policies of the endpoints of a reactor: the policy of
+    /// its tenant, or allow-all with no tenant.
+    async fn set_endpoint_policies(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        tenant_id: Option<&str>,
+        accumulators: &[AccumulatorDeclaration],
+        endpoint_registry_keys: &[String],
+    ) {
+        let acc_policy = match tenant_id {
+            Some(tid) => AccumulatorAuthPolicy::for_tenant(tid),
+            None => AccumulatorAuthPolicy::allow_all(),
+        };
+        let reactor_policy = match tenant_id {
+            Some(tid) => ReactorAuthPolicy::for_tenant(tid),
+            None => ReactorAuthPolicy::allow_all(),
+        };
+        for acc_decl in accumulators {
+            self.registry
+                .set_accumulator_policy(owner, acc_decl.name.clone(), acc_policy.clone())
+                .await;
+        }
+        for key in endpoint_registry_keys {
+            self.registry
+                .set_reactor_policy(owner, key.clone(), reactor_policy.clone())
+                .await;
+        }
     }
 
     /// Binds a graph as one more subscriber of a loaded reactor.
@@ -1871,7 +1937,8 @@ impl ComputationGraphScheduler {
 
     /// Tries to claim each reactor that this replica recorded as foreign. For
     /// each claim that it wins, it COMPLETES the stored load.
-    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 44 (limit 25), 16 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn try_takeover_foreign_reactors(&self) {
         let Some(ownership) = self.ownership.as_ref() else {
@@ -2216,7 +2283,8 @@ impl ComputationGraphScheduler {
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 49 (limit 25), 21 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
@@ -2418,7 +2486,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the reactor. Or it can put a live task in its place (for
     /// example, an unload and a new load). Gives whether a restart occurred.
-    // Cognitive complexity 55 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 55 (limit 25), 20 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn restart_reactor_after_backoff(
         &self,
@@ -2631,7 +2700,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the graph, or a restart of the full graph can replace the
     /// slot. Gives whether a restart occurred.
-    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 44 (limit 25), 9 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn restart_accumulator_after_backoff(
         &self,
