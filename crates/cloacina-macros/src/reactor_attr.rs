@@ -868,6 +868,38 @@ mod tests {
         );
     }
 
+    /// CLOACINA-T-1556: the grants and the runtime pin go into the reference
+    /// of both submissions, and each submission takes its own `serde_json`.
+    #[test]
+    fn impl_emits_the_grants_and_the_runtime_pin_in_both_submissions() {
+        let args = quote! {
+            name = "gate",
+            accumulators = [x],
+            criteria = when_any(x),
+            from = "acme/gate@0.1",
+            constructor = "gate",
+            config = { gate = 5.0 },
+            grants = { http = ["api.example.com"] },
+            runtime = "wasm",
+        };
+        let input = quote! { pub struct Gate; };
+        let out = reactor_impl(args, input).unwrap().to_string();
+        let packaged = out
+            .find("# [cfg (feature = \"packaged\")]")
+            .expect("a packaged submission");
+        let (lib, pkg) = out.split_at(packaged);
+        for part in [lib, pkg] {
+            assert!(part.contains("\"http\" . to_string ()"), "{out}");
+            assert!(part.contains("\"api.example.com\" . to_string ()"), "{out}");
+            assert!(part.contains("Some (\"wasm\" . to_string ())"), "{out}");
+        }
+        assert!(lib.contains(":: cloacina :: serde_json :: json !"), "{out}");
+        assert!(
+            pkg.contains(":: cloacina_workflow_plugin :: serde_json :: json !"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn rejects_non_unit_struct() {
         let args = quote! {

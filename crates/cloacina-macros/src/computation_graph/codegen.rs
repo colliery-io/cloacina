@@ -1124,3 +1124,106 @@ mod topology_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod check_tests {
+    //! The checks of `generate` on the graph and the functions of the module
+    //! (CLOACINA-T-1556).
+    use super::super::graph_ir::IncomingEdge;
+    use super::{GraphIR, IrEdge, IrNode, TriggerSpec, generate};
+    use std::collections::HashMap;
+    use syn::ItemMod;
+
+    /// The graph `compute(alpha) -> output`.
+    fn linear(trigger: TriggerSpec, compute_inputs: &[&str]) -> GraphIR {
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            "compute".to_string(),
+            IrNode {
+                name: "compute".to_string(),
+                cache_inputs: compute_inputs.iter().map(|s| s.to_string()).collect(),
+                edges_out: vec![IrEdge::Linear {
+                    target: "output".to_string(),
+                }],
+                edges_in: vec![],
+                is_terminal: false,
+            },
+        );
+        nodes.insert(
+            "output".to_string(),
+            IrNode {
+                name: "output".to_string(),
+                cache_inputs: vec![],
+                edges_out: vec![],
+                edges_in: vec![IncomingEdge {
+                    from: "compute".to_string(),
+                    variant: None,
+                }],
+                is_terminal: true,
+            },
+        );
+        GraphIR {
+            trigger,
+            sorted_nodes: vec!["compute".to_string(), "output".to_string()],
+            nodes,
+        }
+    }
+
+    fn module(src: &str) -> ItemMod {
+        syn::parse_str(src).unwrap()
+    }
+
+    const BOTH: &str = "mod graph {
+        pub async fn compute(alpha: Option<&f64>) -> f64 { alpha.copied().unwrap_or(0.0) }
+        pub async fn output(value: &f64) -> f64 { *value }
+    }";
+
+    fn error(ir: &GraphIR, module: &ItemMod) -> String {
+        generate(ir, module).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_node_with_no_function_is_refused() {
+        let ir = linear(TriggerSpec::ByReactor("rx".to_string()), &["alpha"]);
+        let only_compute =
+            module("mod graph { pub async fn compute(alpha: Option<&f64>) -> f64 { 0.0 } }");
+        assert!(
+            error(&ir, &only_compute).contains(
+                "node 'output' is referenced in the graph topology but no function with that name exists"
+            )
+        );
+    }
+
+    #[test]
+    fn a_function_that_is_no_node_is_refused() {
+        let ir = linear(TriggerSpec::ByReactor("rx".to_string()), &["alpha"]);
+        let extra = module(
+            "mod graph {
+                pub async fn compute(alpha: Option<&f64>) -> f64 { 0.0 }
+                pub async fn output(value: &f64) -> f64 { *value }
+                pub async fn spare(value: &f64) -> f64 { *value }
+            }",
+        );
+        assert!(
+            error(&ir, &extra)
+                .contains("function 'spare' exists in the module but is not referenced")
+        );
+    }
+
+    #[test]
+    fn a_trigger_less_graph_with_a_cache_input_is_refused() {
+        let ir = linear(TriggerSpec::None, &["alpha"]);
+        assert!(
+            error(&ir, &module(BOTH))
+                .contains("trigger-less computation graphs cannot declare cache inputs")
+        );
+    }
+
+    #[test]
+    fn a_graph_that_passes_the_checks_compiles() {
+        let ir = linear(TriggerSpec::ByReactor("rx".to_string()), &["alpha"]);
+        let out = generate(&ir, &module(BOTH)).unwrap().to_string();
+        assert!(out.contains("graph_compiled"), "{out}");
+        assert!(out.contains("__CGHandle_graph"), "{out}");
+    }
+}
