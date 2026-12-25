@@ -479,6 +479,12 @@ jobs:
       - name: Docs coverage check
         run: python3 scripts/check_docs_coverage.py
 
+      # CLOACINA-T-1601: the address of the install command (install page,
+      # README, scripts/install.sh) answers with the install script. This
+      # job also runs each night and before a release (nightly.yml).
+      - name: Install address check
+        run: python3 scripts/check_install_address.py
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

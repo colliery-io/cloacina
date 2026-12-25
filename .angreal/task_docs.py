@@ -324,6 +324,20 @@ def coverage():
 
 @docs()
 @angreal.command(
+    name="install-address",
+    about="check that the address of the install command answers with the install script",
+    when_to_use=["CI", "after a change of the install command in the README or the docs"],
+    when_not_to_use=["working with no network"],
+)
+def install_address():
+    """Run scripts/check_install_address.py (CLOACINA-T-1601). It fails when
+    the install address does not answer, or a file gives a different one."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_install_address.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],

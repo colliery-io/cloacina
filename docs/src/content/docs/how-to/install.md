@@ -12,13 +12,40 @@ To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or
 
 The release workflow builds the tarball without the `python` feature. So it needs no Python library, and its daemon runs no packages. The daemon runs Python workflow packages in a build with the feature, which is on by default: `cargo install cloacinactl`. See [Running the Daemon](../embed/running-the-daemon/).
 
+## Prerequisites
+
+`cloacinactl` uses the PostgreSQL client library, libpq, also when you use only SQLite.
+
+To run the binary of a release, you need libpq on the machine:
+
+| System | Install libpq |
+|--------|---------------|
+| macOS | `brew install libpq`. The binary loads `/opt/homebrew/opt/libpq/lib/libpq.5.dylib`, the path of Homebrew on Apple silicon. |
+| Debian, Ubuntu | `sudo apt-get install libpq5` |
+| Fedora, RHEL | `sudo dnf install libpq` |
+
+To build from source, or to build a program that has the `cloacina` crate as a dependency, you need:
+
+- Rust 1.100 or later.
+- libpq with its development files, for the link step. The default features of the crates include `postgres`, so the build links libpq also when the program uses only SQLite.
+
+| System | Install libpq for a build |
+|--------|---------------------------|
+| macOS | `brew install libpq`, then `export PQ_LIB_DIR="$(brew --prefix libpq)/lib"` |
+| Debian, Ubuntu | `sudo apt-get install libpq-dev` |
+| Fedora, RHEL | `sudo dnf install libpq-devel` |
+
+A build of `cloacinactl`, `cloacina-server` or `cloacina-compiler` also links the Python library. Install Python 3.9 or later with its development files (`python3-dev` on Debian and Ubuntu).
+
+The Python package `cloaca` needs no Rust. Its macOS wheel loads libpq from the same Homebrew path as the binary.
+
 ## Install with the script
 
 ```sh
-curl -fsSL https://get.cloacina.dev/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash
 ```
 
-The script downloads the release archive for your operating system and CPU from [GitHub Releases](https://github.com/colliery-io/cloacina/releases). It checks the SHA-256 checksum of the archive and installs the binary in `~/.cloacina/bin`. If that directory is not on your `PATH`, the script prints the line to add.
+The script finds the newest release of `cloacinactl`. It downloads the release archive for your operating system and CPU from [GitHub Releases](https://github.com/colliery-io/cloacina/releases). It checks the SHA-256 checksum of the archive and installs the binary in `~/.cloacina/bin`. If that directory is not on your `PATH`, the script prints the line to add.
 
 The script needs `curl` or `wget`, and `sha256sum` or `shasum`. Give options after `bash -s --`:
 
@@ -28,7 +55,7 @@ The script needs `curl` or `wget`, and `sha256sum` or `shasum`. Give options aft
 | `--prefix DIR` | `$HOME/.cloacina` | Install the binary in `DIR/bin`. If you cannot write to `DIR`, the script uses `sudo`. |
 | `--quiet` | off | Write no information messages. |
 
-For example, `curl -fsSL https://get.cloacina.dev/install.sh | bash -s -- --prefix /usr/local` installs in `/usr/local/bin`. To install from a fork, set `CLOACINA_REPO=owner/repo`.
+For example, `curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash -s -- --prefix /usr/local` installs in `/usr/local/bin`. To install from a fork, set `CLOACINA_REPO=owner/repo`.
 
 To upgrade, run the script again. It replaces the binary. To uninstall, delete `cloacinactl` from the `bin` directory, and remove the `PATH` line from your shell configuration.
 
@@ -48,7 +75,7 @@ On other platforms, for example Intel macOS or Windows, the script stops with an
 cargo install cloacinactl
 ```
 
-The crate is on crates.io. To build from the repository, use `cargo install --git https://github.com/colliery-io/cloacina cloacinactl`. Add `--tag vX.Y.Z` to build a release.
+The crate is on crates.io. The build needs Rust 1.100 or later, libpq and Python: see [Prerequisites](#prerequisites). To build from the repository, use `cargo install --git https://github.com/colliery-io/cloacina cloacinactl`. Add `--tag vX.Y.Z` to build a release.
 
 ## Make sure that the install is correct
 
@@ -70,6 +97,16 @@ Each release publishes three images for `linux/amd64` and `linux/arm64`. Each im
 | `ghcr.io/colliery-io/cloacina-compiler` | The compiler of uploaded packages |
 
 The agent and compiler images start with the first release after 0.12.0. See [Running the server image](../service/deploying-the-api-server/).
+
+## The server and compiler binaries
+
+A release has no archive of the `cloacina-server` and `cloacina-compiler` binaries. `cloacinactl server start` and `cloacinactl compiler start` run these binaries from your `PATH`. To get them, build the crates from crates.io with the version of your `cloacinactl`:
+
+```sh
+cargo install cloacina-server@X.Y.Z cloacina-compiler@X.Y.Z
+```
+
+The build has the same needs as a build of `cloacinactl`: see [Prerequisites](#prerequisites). If you do not want to build, use the container images.
 
 ## Helm charts
 
