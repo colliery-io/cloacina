@@ -44,6 +44,11 @@ impl<'a> TaskExecutionDAL<'a> {
     /// (another runner owns the task), or if the task is `Cancelled`. When
     /// `runner_id` is `None`, the update has no claim guard (for callers that
     /// do not claim).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     pub async fn mark_completed(
         &self,
         task_id: UniversalUuid,
@@ -125,6 +130,11 @@ impl<'a> TaskExecutionDAL<'a> {
     /// (another runner owns the task), or if the task is `Cancelled`. When
     /// `runner_id` is `None`, the update has no claim guard (for callers that
     /// do not claim).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     pub async fn mark_failed(
         &self,
         task_id: UniversalUuid,
@@ -242,6 +252,11 @@ impl<'a> TaskExecutionDAL<'a> {
     /// of the other pass changes nothing. Without the guard, the task goes back
     /// to Ready, a second dispatch claims it and its body runs again. A task of
     /// a cancelled run stays cancelled (CLOACINA-T-1166).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn mark_ready(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
@@ -307,6 +322,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Clears `waiting_since`: the wait for capacity is over
     /// (CLOACINA-T-1036). Clears the wait reason (CLOACINA-T-1148).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::ConnectionPool` when it cannot get a database connection, or when the update fails.
     pub async fn mark_started(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
         crate::interact_on_backend!(self.dal, |conn| {
             let now = UniversalTimestamp::now();
@@ -336,6 +355,11 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// This operation is transactional: the status update and the execution
     /// event commit together. A task of a cancelled run stays cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     pub async fn mark_skipped(
         &self,
         task_id: UniversalUuid,
@@ -405,6 +429,11 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// This operation is transactional: the status update and the execution
     /// event commit together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     pub async fn mark_abandoned(
         &self,
         task_id: UniversalUuid,
@@ -465,6 +494,11 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// This operation is transactional. It writes an execution event only when
     /// the task goes into or out of `Deferred`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn set_sub_status(
         &self,

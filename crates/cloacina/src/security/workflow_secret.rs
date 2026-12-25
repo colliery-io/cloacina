@@ -66,12 +66,20 @@ pub enum WorkflowSecretReadError {
         "workflow secret '{name}' is not available: no directory {path} (the Secret of the \
          tenants file is not mounted in this pod or process)"
     )]
-    Missing { name: String, path: String },
+    Missing {
+        /// The name of the secret.
+        name: String,
+        /// The path of the directory that is not there.
+        path: String,
+    },
     /// The read of a file of the secret failed.
     #[error("workflow secret '{name}' is not available: {path} could not be read: {reason}")]
     Unreadable {
+        /// The name of the secret.
         name: String,
+        /// The path of the directory or the file that does not read.
         path: String,
+        /// The kind of the I/O error, as text.
         reason: String,
     },
     /// A file of the secret is not UTF-8 text.
@@ -79,7 +87,12 @@ pub enum WorkflowSecretReadError {
         "workflow secret '{name}' is not available: the key '{key}' is not UTF-8 text \
          (ctx.secret gives text fields)"
     )]
-    NotText { name: String, key: String },
+    NotText {
+        /// The name of the secret.
+        name: String,
+        /// The key: the name of the file that is not UTF-8.
+        key: String,
+    },
 }
 
 /// Whether `name` is safe as one directory name below the root: not empty,
@@ -95,6 +108,11 @@ fn safe_name(name: &str) -> bool {
 }
 
 /// The directory of the workflow secret `name` below `root`.
+///
+/// # Errors
+///
+/// Returns `WorkflowSecretReadError::BadName` when `name` is not a safe
+/// directory name.
 pub(crate) fn workflow_secret_dir(
     root: &Path,
     name: &str,
@@ -107,6 +125,14 @@ pub(crate) fn workflow_secret_dir(
 
 /// Read the workflow secret `name` from `<root>/<name>/`: one field per
 /// file. See the module doc for the rules.
+///
+/// # Errors
+///
+/// Returns `WorkflowSecretReadError::BadName` when `name` is not a safe
+/// directory name. Returns `WorkflowSecretReadError::Missing` when the directory
+/// is not there. Returns `WorkflowSecretReadError::Unreadable` when a read of
+/// the directory or a file fails. Returns `WorkflowSecretReadError::NotText`
+/// when a file is not UTF-8 text.
 pub fn read_workflow_secret(
     root: &Path,
     name: &str,

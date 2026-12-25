@@ -36,6 +36,7 @@ pub struct PollRequest {
     pub tenant_id: String,
     /// The package that declares the trigger, and its version.
     pub package_name: String,
+    /// The version of the package.
     pub package_version: String,
     /// The trigger's name in the package.
     pub trigger_name: String,
@@ -111,6 +112,8 @@ pub struct DispatchedTrigger {
 }
 
 impl DispatchedTrigger {
+    /// Makes a trigger from its poll request, poll interval and concurrency flag.
+    /// It runs each poll through the dispatcher in `dispatcher`.
     pub fn new(
         request: PollRequest,
         poll_interval: Duration,

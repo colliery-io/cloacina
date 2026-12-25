@@ -56,6 +56,14 @@ impl FfiTriggerImpl {
     /// agent (CLOACINA-T-1292). A trigger that a provider member runs loads
     /// from `provider_root`, the staged providers of the package. For any
     /// other trigger, the poll goes through the library, as in `open`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when the library does not load, or exposes no plugin.
+    /// It also returns one when the interface version does not match, or the
+    /// trigger metadata call fails. A provider member trigger also fails when the
+    /// package has no bundled providers, or when its load fails. Without the
+    /// `constructors-wasm` feature, a provider member trigger always fails.
     pub fn open_poll_trigger(
         path: &std::path::Path,
         name: &str,
@@ -107,6 +115,9 @@ impl FfiTriggerImpl {
         )))
     }
 
+    /// Make a trigger from an open plugin `handle` and the metadata of the
+    /// caller. The function keeps each value as it is and does not cross the
+    /// FFI boundary.
     pub fn new(
         handle: Arc<fidius_host::PluginHandle>,
         name: String,
@@ -134,6 +145,11 @@ impl FfiTriggerImpl {
     /// The function binds the log interface of the engine, as the package
     /// loader does (CLOACINA-T-1144). So this process writes the `tracing`
     /// and `log` lines of the trigger to its own log.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when the library does not load, or exposes no plugin.
+    /// It also returns one when the interface version does not match.
     pub fn open(
         path: &std::path::Path,
         name: &str,

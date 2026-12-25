@@ -75,8 +75,10 @@ pub enum FleetSecretError {
     /// The server could not resolve a secret before the wrap.
     #[error("resolve failed for '{name}': {source}")]
     Resolve {
+        /// The name of the secret.
         name: String,
         #[source]
+        /// The error of the resolver.
         source: SecretResolverError,
     },
 
@@ -109,6 +111,11 @@ pub fn secret_aad(execution_id: &str, name: &str) -> Vec<u8> {
 /// resolver. The function returns one [`WrappedSecret`] for each name. The
 /// plaintext exists here only for a short time, on the stack. The function
 /// never logs it and never writes it to storage (NFR-001).
+///
+/// # Errors
+///
+/// Returns `FleetSecretError::Resolve` when the resolver fails for a name.
+/// Returns the errors of [`wrap_field_map`] when a wrap fails.
 pub async fn resolve_and_wrap_secrets(
     resolver: &dyn SecretResolver,
     names: &[String],
@@ -138,6 +145,11 @@ pub async fn resolve_and_wrap_secrets(
 ///
 /// It is separate from [`resolve_and_wrap_secrets`], so that a caller (or a
 /// test) that already has the values can wrap them directly.
+///
+/// # Errors
+///
+/// Returns `FleetSecretError::Payload` when the field map does not serialize
+/// as JSON. Returns `FleetSecretError::Envelope` when the HPKE wrap fails.
 pub fn wrap_field_map(
     name: &str,
     fields: &BTreeMap<String, String>,
@@ -213,6 +225,12 @@ impl InMemorySecretResolver {
     /// `execution_id` MUST be the value that the server used for the wrap: the
     /// `task_execution_id` of the work packet. Then the AAD of each message
     /// matches. If it does not match, the AEAD open fails closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `FleetSecretError::Encoding` when a base64 field does not decode.
+    /// Returns `FleetSecretError::Envelope` when the HPKE unwrap fails. Returns
+    /// `FleetSecretError::Payload` when the unwrapped bytes are not a JSON field map.
     pub fn from_wrapped(
         private_key: &EphemeralPrivateKey,
         wrapped: &[WrappedSecret],
@@ -296,6 +314,11 @@ pub fn secret_ref_names(context: &serde_json::Value) -> Vec<String> {
 }
 
 /// Decodes the base64 public key of an [`EphemeralKeyEntry`] into raw X25519 bytes.
+///
+/// # Errors
+///
+/// Returns `FleetSecretError::Encoding` with the `key_id` of the entry when the
+/// public key is not valid base64.
 pub fn decode_pool_public_key(entry: &EphemeralKeyEntry) -> Result<Vec<u8>, FleetSecretError> {
     base64::engine::general_purpose::STANDARD
         .decode(&entry.public_key_b64)

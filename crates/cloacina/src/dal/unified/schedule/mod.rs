@@ -92,6 +92,12 @@ impl<'a> ScheduleDAL<'a> {
     /// with the same three is a unique violation (index
     /// `idx_schedules_cron_identity`, CLOACINA-T-1042). To register such a
     /// schedule again, use `upsert_cron`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the insert fails.
+    /// The insert fails, for example, on a unique violation of `idx_schedules_cron_identity`.
+    /// It also returns an error when the read of the new row fails.
     pub async fn create(&self, new_schedule: NewSchedule) -> Result<Schedule, ValidationError> {
         let id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
@@ -133,6 +139,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Look up a NAMED instance schedule by `(workflow_name, instance_name)`
     /// (COLLIERY-I-0115). `Ok(None)` when no such instance exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn find_by_instance_name(
         &self,
         workflow_name: &str,
@@ -151,6 +161,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Retrieves a schedule by its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no schedule has this id.
     pub async fn get_by_id(&self, id: UniversalUuid) -> Result<Schedule, ValidationError> {
         let result: UnifiedSchedule =
             crate::interact_on_backend!(self.dal, |conn| schedules::table.find(id).first(conn))?;
@@ -162,6 +176,10 @@ impl<'a> ScheduleDAL<'a> {
     /// With no type, the list holds the cron and trigger schedules. A
     /// backfill (CLOACINA-T-1020) is not a live schedule: ask for the type
     /// `"backfill"`, or use `list_backfills`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list(
         &self,
         schedule_type: Option<&str>,
@@ -194,6 +212,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Enables a schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn enable(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let enabled_true = UniversalBool::from(true);
@@ -211,6 +233,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Disables a schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn disable(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let enabled_false = UniversalBool::from(false);
@@ -230,6 +256,10 @@ impl<'a> ScheduleDAL<'a> {
     /// Pauses a schedule (CLOACINA-T-0749). The scheduler does not fire it until
     /// an operator resumes it. This is not `disable`: a pause is a transient
     /// operator state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn pause(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let paused_true = UniversalBool::from(true);
@@ -252,6 +282,10 @@ impl<'a> ScheduleDAL<'a> {
     /// `next_run_at`. The catch-up policy of the schedule controls the fires
     /// missed during the pause. With `skip` (the default), the scheduler fires
     /// once and drops the other missed fires.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         let paused_false = UniversalBool::from(false);
@@ -270,6 +304,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Deletes a schedule from the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         crate::interact_on_backend!(self.dal, |conn| diesel::delete(schedules::table.find(id))
             .execute(conn))?;
@@ -279,6 +317,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Retrieves all enabled, not paused cron schedules that are due for
     /// execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_due_cron_schedules(
         &self,
         now: DateTime<Utc>,
@@ -303,6 +345,10 @@ impl<'a> ScheduleDAL<'a> {
     /// `None` when there are none. The timer-driven scheduler uses it in its
     /// sleep-until-next-due loop (CLOACINA-T-0743). The scheduler sleeps until
     /// this instant, and does not poll on a fixed interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn next_cron_due_time(&self) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
@@ -323,6 +369,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Atomically claims and updates a cron schedule's timing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update transaction fails.
     pub async fn claim_and_update_cron(
         &self,
         id: UniversalUuid,
@@ -365,6 +415,10 @@ impl<'a> ScheduleDAL<'a> {
     /// (`completed_at IS NULL`) and has no link to a workflow execution in a
     /// terminal state. A row with no link counts: its handoff is in flight,
     /// or it waits for the cron recovery sweep.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn claim_cron_fires(
         &self,
         id: UniversalUuid,
@@ -477,6 +531,10 @@ impl<'a> ScheduleDAL<'a> {
     /// excludes the schedules that it holds at their limit on active runs.
     /// They stay due, and their due time must not hide the next fire of the
     /// others.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn next_cron_due_time_excluding(
         &self,
         excluded: Vec<UniversalUuid>,
@@ -505,6 +563,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Updates the last run and next run times for a schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_schedule_times(
         &self,
         id: UniversalUuid,
@@ -529,6 +591,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Retrieves all enabled, not paused trigger schedules.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_enabled_triggers(&self) -> Result<Vec<Schedule>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
@@ -545,6 +611,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Updates the last poll time for a trigger schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_last_poll(
         &self,
         id: UniversalUuid,
@@ -578,6 +648,10 @@ impl<'a> ScheduleDAL<'a> {
     /// database (server replicas). Then one of them wins each interval. The
     /// compare on the read value makes the update a compare-and-set on both
     /// backends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn claim_trigger_poll(
         &self,
         id: UniversalUuid,
@@ -625,6 +699,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Record why the last poll of a trigger gave no answer, or clear it
     /// with `None` after a poll that answered (CLOACINA-T-1077).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn set_last_poll_error(
         &self,
         id: UniversalUuid,
@@ -642,6 +720,10 @@ impl<'a> ScheduleDAL<'a> {
     /// (CLOACINA-T-1307). `None` clears it. A fire does not use this: it saves
     /// the cursor in the transaction that creates the run (see
     /// [`CursorSave`](crate::trigger::CursorSave)).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn set_trigger_cursor(
         &self,
         id: UniversalUuid,
@@ -658,6 +740,10 @@ impl<'a> ScheduleDAL<'a> {
     /// Whether this schema has an enabled, unpaused poll trigger
     /// (CLOACINA-T-1077). The fleet control loop keeps one agent for a
     /// tenant that has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn has_active_poll_triggers(&self) -> Result<bool, ValidationError> {
         let enabled_true = UniversalBool::from(true);
         let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
@@ -672,6 +758,11 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Upserts a trigger schedule by trigger_name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::DatabaseQuery` when `new_schedule` has no `trigger_name`.
+    /// Also returns an error when it cannot get a database connection, or when a query, insert or update fails.
     pub async fn upsert_trigger(
         &self,
         new_schedule: NewSchedule,
@@ -777,6 +868,12 @@ impl<'a> ScheduleDAL<'a> {
     /// `ON CONFLICT DO NOTHING` on the unique index
     /// `idx_schedules_cron_identity`. The caller whose insert wrote nothing
     /// reads the row of the other.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::DatabaseQuery` when `new_schedule` has no `cron_expression`.
+    /// It also returns `ValidationError::DatabaseQuery` when the read finds no row after the insert of another caller.
+    /// Also returns an error when it cannot get a database connection, or when a query, insert or update fails.
     pub async fn upsert_cron_declared(
         &self,
         mut new_schedule: NewSchedule,
@@ -947,6 +1044,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Retrieves a schedule by its trigger name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_by_trigger_name(
         &self,
         name: &str,
@@ -964,6 +1065,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Finds schedules by workflow name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn find_by_workflow(
         &self,
         workflow_name: &str,
@@ -980,6 +1085,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Updates the cron expression and timezone for a cron schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_cron_expression_and_timezone(
         &self,
         id: UniversalUuid,
@@ -1015,6 +1124,10 @@ impl<'a> ScheduleDAL<'a> {
     /// exists, with its `next_run_at` and `last_run_at`. An example is each
     /// reconcile re-load. It does not insert a duplicate. Returns the
     /// resulting schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `upsert_cron_declared`.
     pub async fn upsert_cron(
         &self,
         new_schedule: NewSchedule,

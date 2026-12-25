@@ -48,6 +48,10 @@ pub enum ReactorStateFormat {
 }
 
 impl ReactorStateFormat {
+    /// Encodes `value` in this format.
+    ///
+    /// # Errors
+    /// Returns the text of the serializer error when `value` does not encode.
     pub fn encode<T: Serialize>(self, value: &T) -> Result<Vec<u8>, String> {
         match self {
             Self::Json => serde_json::to_vec(value).map_err(|e| e.to_string()),
@@ -55,6 +59,10 @@ impl ReactorStateFormat {
         }
     }
 
+    /// Decodes a value from `bytes` in this format.
+    ///
+    /// # Errors
+    /// Returns the text of the deserializer error when `bytes` does not decode to `T`.
     pub fn decode<T: serde::de::DeserializeOwned>(self, bytes: &[u8]) -> Result<T, String> {
         match self {
             Self::Json => serde_json::from_slice(bytes).map_err(|e| e.to_string()),
@@ -67,6 +75,7 @@ impl ReactorStateFormat {
 /// (`graph`) and of the accumulator.
 #[async_trait]
 pub trait StateStore: Send + Sync + 'static {
+    /// Saves the checkpoint bytes of an accumulator of `graph`.
     async fn save_checkpoint(
         &self,
         graph: &str,
@@ -74,12 +83,14 @@ pub trait StateStore: Send + Sync + 'static {
         data: Vec<u8>,
     ) -> Result<(), String>;
 
+    /// Loads the checkpoint bytes of an accumulator of `graph`, or `None` if it has none.
     async fn load_checkpoint(
         &self,
         graph: &str,
         accumulator: &str,
     ) -> Result<Option<Vec<u8>>, String>;
 
+    /// Saves the last boundary of an accumulator, with its sequence number.
     async fn save_boundary(
         &self,
         graph: &str,
@@ -88,6 +99,7 @@ pub trait StateStore: Send + Sync + 'static {
         sequence_number: i64,
     ) -> Result<(), String>;
 
+    /// Saves the state buffer of an accumulator, with its capacity.
     async fn save_state_buffer(
         &self,
         graph: &str,
@@ -96,12 +108,14 @@ pub trait StateStore: Send + Sync + 'static {
         capacity: i32,
     ) -> Result<(), String>;
 
+    /// Loads the state buffer of an accumulator and its capacity, or `None` if it has none.
     async fn load_state_buffer(
         &self,
         graph: &str,
         accumulator: &str,
     ) -> Result<Option<(Vec<u8>, i32)>, String>;
 
+    /// Saves the cache, the dirty flags and the sequential queue of the reactor `graph`.
     async fn save_reactor_state(
         &self,
         graph: &str,
@@ -110,6 +124,7 @@ pub trait StateStore: Send + Sync + 'static {
         sequential_queue: Option<Vec<u8>>,
     ) -> Result<(), String>;
 
+    /// Loads the saved state of the reactor `graph`, or `None` if it has none.
     async fn load_reactor_state(&self, graph: &str) -> Result<Option<ReactorStateRow>, String>;
 
     /// An accumulator has taken one event from its socket channel all the
@@ -177,6 +192,7 @@ pub trait StateStore: Send + Sync + 'static {
 pub struct StateHandle(Arc<dyn StateStore>);
 
 impl StateHandle {
+    /// Wraps a store as a shared handle.
     pub fn new(store: Arc<dyn StateStore>) -> Self {
         Self(store)
     }
@@ -668,8 +684,11 @@ impl StateStore for LimitedStateStore {
 /// The rows of one accumulator in a [`StateSnapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccumulatorState {
+    /// The checkpoint bytes of the accumulator.
     pub checkpoint: Option<Vec<u8>>,
+    /// The last boundary bytes and their sequence number.
     pub boundary: Option<(Vec<u8>, i64)>,
+    /// The state buffer bytes and their capacity.
     pub state_buffer: Option<(Vec<u8>, i32)>,
 }
 
@@ -685,8 +704,11 @@ impl AccumulatorState {
 /// One firing a [`MemoryStateStore`] holds until its runner sends it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FiringRecord {
+    /// The name of the reactor that fired.
     pub reactor: String,
+    /// The tenant of the reactor.
     pub tenant: String,
+    /// The bytes of the firing, if any.
     pub payload: Option<Vec<u8>>,
     /// When the reactor fired (Unix milliseconds).
     pub fired_at_unix_ms: i64,
@@ -704,10 +726,18 @@ pub struct StateSnapshot {
 }
 
 impl StateSnapshot {
+    /// Encodes the snapshot as bincode bytes.
+    ///
+    /// # Errors
+    /// Returns an error text when bincode cannot serialize the snapshot.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         bincode::serialize(self).map_err(|e| format!("checkpoint serialization failed: {e}"))
     }
 
+    /// Decodes a snapshot from bincode bytes.
+    ///
+    /// # Errors
+    /// Returns an error text when `bytes` is not a readable snapshot.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         bincode::deserialize(bytes).map_err(|e| format!("checkpoint is not readable: {e}"))
     }
@@ -754,7 +784,9 @@ struct MemoryState {
 /// starts again counts from zero and has another `ack`.
 #[derive(Clone)]
 pub struct SourceTaken {
+    /// The handle that tells the source what the host stored.
     pub ack: Arc<dyn crate::accumulator::SourceAck>,
+    /// How many events of the source the accumulator took all the way.
     pub taken: u64,
 }
 
@@ -776,6 +808,7 @@ pub struct MemoryStateStore {
 }
 
 impl MemoryStateStore {
+    /// Makes an empty store.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -794,6 +827,7 @@ impl MemoryStateStore {
         (self.version.load(Ordering::SeqCst), state.snapshot.clone())
     }
 
+    /// The version of the state now. It goes up by one on each write.
     pub fn version(&self) -> u64 {
         self.version.load(Ordering::SeqCst)
     }

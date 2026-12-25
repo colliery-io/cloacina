@@ -383,6 +383,9 @@ pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, libra
 pub(crate) type PluginHandleCache =
     std::sync::Arc<std::sync::Mutex<Vec<fidius_host::PluginHandle>>>;
 
+/// Reads the metadata of compiled workflow libraries through fidius. It
+/// writes each library to a file in its own temporary directory, and then
+/// opens that file.
 pub struct PackageLoader {
     temp_dir: TempDir,
     /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
@@ -393,11 +396,21 @@ pub struct PackageLoader {
 
 impl PackageLoader {
     /// Create a package loader with its own temporary directory and handle cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::TempDirectory` when the function cannot make the
+    /// temporary directory.
     pub fn new() -> Result<Self, LoaderError> {
         Self::with_handle_cache(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
     }
 
     /// Create a package loader with a shared handle cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::TempDirectory` when the function cannot make the
+    /// temporary directory.
     pub fn with_handle_cache(cache: PluginHandleCache) -> Result<Self, LoaderError> {
         let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
             error: e.to_string(),
@@ -485,6 +498,14 @@ impl PackageLoader {
     ///
     /// * `Ok(PackageMetadata)` - The metadata of the package
     /// * `Err(LoaderError)` - If the read fails
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the `get_task_metadata` call fails. The function also fails when the plugin
+    /// interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_metadata(
         &self,
@@ -676,6 +697,14 @@ impl PackageLoader {
     /// The function calls `get_graph_metadata()` (method index 2) on the fidius
     /// plugin. It returns `None` when the package has no graph
     /// (`graph_metadata_of`), for example a package of workflows only.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the graph call fails for a reason other than "no graph". The function also
+    /// fails when the plugin interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_graph_metadata(
         &self,
@@ -730,6 +759,14 @@ impl PackageLoader {
     /// older than trait v2, and a per-macro `_ffi` block that emits the empty
     /// stub. Real reactor entries come from packages that build against the
     /// unified `cloacina::package!()` shell.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the reactor metadata call fails. The function also fails when the plugin
+    /// interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_reactor_metadata(
         &self,
@@ -778,6 +815,14 @@ impl PackageLoader {
     /// [`cloacina_workflow_plugin::ConstructorPackageMetadata`] with
     /// `load_constructor_node`, which applies the capability grants of the
     /// tenant. Then it puts the node into the rebuilt workflow DAG.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the constructor metadata call fails. The function also fails when the plugin
+    /// interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_constructor_metadata(
         &self,
@@ -789,6 +834,11 @@ impl PackageLoader {
 
     /// `extract_constructor_metadata` of the library file at
     /// `library`, with no copy of its bytes in memory (CLOACINA-T-1505).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `extract_constructor_metadata`. The
+    /// `LoaderError::FileSystem` case is a failed copy of `library`.
     pub async fn extract_constructor_metadata_from_file(
         &self,
         library: &Path,
@@ -837,6 +887,14 @@ impl PackageLoader {
     /// The function calls `get_trigger_metadata()` (method index 5) on the
     /// fidius plugin. The reconciler reads the `cron_expression` field of each
     /// entry, and sends a cron trigger and a custom trigger on different paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the trigger metadata call fails. The function also fails when the plugin
+    /// interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_trigger_metadata(
         &self,
@@ -886,6 +944,14 @@ impl PackageLoader {
     /// reconciler puts each into the runtime with a host-side adapter. The
     /// adapter sends `graph_fn` through `invoke_triggerless_graph` (FFI method
     /// index 8). A plugin that does not implement the call gives an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the bytes do not write to a temporary
+    /// file. Returns `LoaderError::LibraryLoad` when the library does not load.
+    /// Returns `LoaderError::MetadataExtraction` when the library has no plugin, or
+    /// the call fails for a reason other than "not implemented". The function also
+    /// fails when the plugin interface version does not match.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn extract_triggerless_graph_metadata(
         &self,
@@ -958,6 +1024,13 @@ impl PackageLoader {
     ///
     /// The function never closes the library: the caller is a process that ends
     /// after the read.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::LibraryLoad` when the library does not load. Returns
+    /// `LoaderError::MetadataExtraction` when the library has no plugin, or a
+    /// metadata call fails. The function also fails when the plugin interface
+    /// version does not match.
     pub fn describe_library(
         library_path: &Path,
     ) -> Result<crate::registry::package_description::PackageDescription, LoaderError> {

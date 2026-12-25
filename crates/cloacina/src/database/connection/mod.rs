@@ -112,7 +112,9 @@ pub enum DatabaseError {
     /// The connection pool could not start.
     #[error("Failed to create {backend} connection pool: {source}")]
     PoolCreation {
+        /// The name of the backend: `PostgreSQL` or `SQLite`.
         backend: &'static str,
+        /// The cause of the failure.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -744,6 +746,11 @@ impl Database {
     /// Only a pool that sets a `search_path` takes the role: one with a
     /// tenant schema, or one with [`Self::with_search_path_head`]. Any other
     /// pool gets an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DatabaseError::InvalidRole` when `role` is not a valid role name.
+    /// It also returns `DatabaseError::InvalidRole` when the pool has no tenant schema and no search path head.
     pub fn with_session_role(mut self, role: &str) -> Result<Self, DatabaseError> {
         let role = validate_role_name(role)?.to_string();
         if self.schema.is_none() && self.path_head.is_none() {
@@ -762,6 +769,11 @@ impl Database {
     /// server's admin pool takes `cloacina_global`, so Postgres finds the
     /// global tables there before `public`. The server's pool of `public`
     /// takes `public`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DatabaseError::Schema` when `head` is not `public` and not a valid schema name.
+    /// It also returns `DatabaseError::Schema` when the pool has a tenant schema.
     pub fn with_search_path_head(mut self, head: &str) -> Result<Self, DatabaseError> {
         if head != "public" {
             validate_schema_name(head)?;
@@ -974,6 +986,11 @@ impl Database {
     ///
     /// PostgreSQL migrations run under the migration lock. SQLite migrations
     /// run with the release guard, after the method sets busy_timeout and WAL.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when it cannot get a connection from the pool.
+    /// It also returns an error text when a pragma statement or a migration fails.
     pub async fn run_migrations(&self) -> Result<(), String> {
         #[cfg(all(feature = "postgres", feature = "sqlite"))]
         match &self.pool {
@@ -1063,6 +1080,12 @@ impl Database {
     /// # Security
     /// The method validates the schema name before it uses the name in SQL.
     /// The name can hold only ASCII letters, digits and underscores.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when `schema` is not a valid schema name, or when the backend is SQLite.
+    /// It also returns an error text when it cannot get a connection.
+    /// It also returns an error text when a statement or a migration fails.
     #[cfg(feature = "postgres")]
     pub async fn setup_schema(&self, schema: &str) -> Result<(), String> {
         use diesel::prelude::*;

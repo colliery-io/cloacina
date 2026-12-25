@@ -150,6 +150,9 @@ impl DependencyGraph {
     }
 
     /// Get tasks in topological order
+    ///
+    /// # Errors
+    /// Returns `CyclicDependency` when the graph has a cycle.
     pub fn topological_sort(&self) -> Result<Vec<TaskNamespace>, ValidationError> {
         if self.has_cycles() {
             return Err(ValidationError::CyclicDependency {

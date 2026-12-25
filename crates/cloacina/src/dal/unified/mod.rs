@@ -43,17 +43,39 @@
 use crate::database::{AnyPool, BackendType, Database};
 
 // Sub-modules for each entity type
+// The modules that are `pub` only with `server-internal` have no doc lint:
+// that feature is for the server only and has no API promise
+// (CLOACINA-T-1635).
+#[cfg_attr(
+    feature = "server-internal",
+    allow(missing_docs, clippy::missing_errors_doc)
+)]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod audit_events;
 pub mod checkpoint;
 pub mod context;
+#[cfg_attr(
+    feature = "server-internal",
+    allow(missing_docs, clippy::missing_errors_doc)
+)]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod delivery_outbox;
 pub mod execution_event;
+// The row structs copy the Diesel tables column by column, so the doc lint
+// is off here (CLOACINA-T-1458 note n-2, CLOACINA-T-1635).
+#[allow(missing_docs)]
 pub mod models;
+#[cfg_attr(
+    feature = "server-internal",
+    allow(missing_docs, clippy::missing_errors_doc)
+)]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod priority_grants;
 #[cfg(any(feature = "postgres", feature = "server-internal"))]
+#[cfg_attr(
+    feature = "server-internal",
+    allow(missing_docs, clippy::missing_errors_doc)
+)]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod reactor_owner_addresses;
 pub mod reactor_subscriptions;

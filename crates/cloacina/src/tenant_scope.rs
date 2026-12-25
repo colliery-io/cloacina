@@ -60,11 +60,14 @@ use std::fmt;
 /// never has two spellings of the same scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TenantKey {
+    /// The tenant, or `None` for the untenanted entry.
     pub tenant_id: Option<String>,
+    /// The bare name of the entry.
     pub name: String,
 }
 
 impl TenantKey {
+    /// Makes a key from a tenant and a name.
     pub fn new(tenant_id: Option<&str>, name: &str) -> Self {
         Self {
             tenant_id: tenant_id.map(|t| t.to_string()),
@@ -98,6 +101,7 @@ impl fmt::Display for TenantKey {
 /// caller works exactly as before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TenantOwner {
+    /// The package that claimed the name, or `None` when the provenance is unknown.
     pub package: Option<String>,
 }
 
@@ -141,7 +145,9 @@ impl TenantOwner {
 /// from the tenant of their runner/reconciler.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TenantScope<'a> {
+    /// The tenant of the caller, or `None` for an untenanted caller.
     pub tenant_id: Option<&'a str>,
+    /// Whether the caller is an admin.
     pub is_admin: bool,
 }
 
@@ -182,6 +188,7 @@ impl<'a> TenantScope<'a> {
 /// Why a scoped lookup failed to land on exactly one key.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TenantResolveMiss {
+    /// No key in the scope has this name.
     NotFound,
     /// The name exists in more than one tenant and the caller is an admin.
     /// Report all of them; do not guess.
@@ -211,6 +218,10 @@ impl fmt::Display for TenantResolveMiss {
 ///    name, the result is [`TenantResolveMiss::Ambiguous`], never a guess.
 ///
 /// A non-admin caller can therefore never resolve another tenant's entry.
+///
+/// # Errors
+/// Returns `NotFound` when no visible key has this name.
+/// Returns `Ambiguous` when the caller is an admin and more than one tenant has the name.
 pub fn resolve_tenant_key<V>(
     map: &HashMap<TenantKey, V>,
     scope: TenantScope<'_>,

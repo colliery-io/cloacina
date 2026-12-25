@@ -88,10 +88,12 @@ pub struct DbBinary;
 pub struct UniversalUuid(pub Uuid);
 
 impl UniversalUuid {
+    /// Makes a new random (version 4) UUID.
     pub fn new_v4() -> Self {
         Self(Uuid::new_v4())
     }
 
+    /// Returns the inner `Uuid`.
     pub fn as_uuid(&self) -> Uuid {
         self.0
     }
@@ -102,6 +104,10 @@ impl UniversalUuid {
     }
 
     /// Makes the wrapper from bytes (SQLite BLOB).
+    ///
+    /// # Errors
+    ///
+    /// Returns `uuid::Error` when `bytes` is not 16 bytes long.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, uuid::Error> {
         Uuid::from_slice(bytes).map(UniversalUuid)
     }
@@ -182,14 +188,17 @@ impl ToSql<DbUuid, diesel::sqlite::Sqlite> for UniversalUuid {
 pub struct UniversalTimestamp(pub DateTime<Utc>);
 
 impl UniversalTimestamp {
+    /// Makes a timestamp of the current UTC time.
     pub fn now() -> Self {
         Self(Utc::now())
     }
 
+    /// Returns a reference to the inner `DateTime<Utc>`.
     pub fn as_datetime(&self) -> &DateTime<Utc> {
         &self.0
     }
 
+    /// Returns the inner `DateTime<Utc>`.
     pub fn into_inner(self) -> DateTime<Utc> {
         self.0
     }
@@ -200,6 +209,10 @@ impl UniversalTimestamp {
     }
 
     /// Makes the wrapper from an RFC 3339 string (SQLite TEXT).
+    ///
+    /// # Errors
+    ///
+    /// Returns `chrono::ParseError` when `s` is not a valid RFC 3339 string.
     pub fn from_rfc3339(s: &str) -> Result<Self, chrono::ParseError> {
         DateTime::parse_from_rfc3339(s).map(|dt| UniversalTimestamp(dt.with_timezone(&Utc)))
     }
@@ -306,14 +319,17 @@ pub(crate) fn current_timestamp() -> UniversalTimestamp {
 pub struct UniversalBool(pub bool);
 
 impl UniversalBool {
+    /// Makes the wrapper from `value`.
     pub fn new(value: bool) -> Self {
         Self(value)
     }
 
+    /// Returns `true` when the inner value is `true`.
     pub fn is_true(&self) -> bool {
         self.0
     }
 
+    /// Returns `true` when the inner value is `false`.
     pub fn is_false(&self) -> bool {
         !self.0
     }
@@ -395,14 +411,17 @@ impl ToSql<DbBool, diesel::sqlite::Sqlite> for UniversalBool {
 pub struct UniversalBinary(pub Vec<u8>);
 
 impl UniversalBinary {
+    /// Makes the wrapper from `data`.
     pub fn new(data: Vec<u8>) -> Self {
         Self(data)
     }
 
+    /// Returns the bytes as a slice.
     pub fn as_slice(&self) -> &[u8] {
         &self.0
     }
 
+    /// Returns the inner `Vec<u8>`.
     pub fn into_inner(self) -> Vec<u8> {
         self.0
     }

@@ -110,6 +110,11 @@ impl<'a> TaskExecutionDAL<'a> {
     /// `error` is the failure text of the failed attempt (CLOACINA-T-1100).
     /// When it has a value, a row of `task_attempt_errors` keeps it for that
     /// attempt (`new_attempt - 1`), in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an insert or the update of the transaction fails.
     pub async fn schedule_retry(
         &self,
         task_id: UniversalUuid,
@@ -210,6 +215,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// The function changes only a `Ready` task. Returns `false` when the task
     /// is in another state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -225,6 +234,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A `no_capacity` or `no_agent` put-off keeps a `pool_at_max` or
     /// `tenant_agent_limit` the autoscaler wrote (CLOACINA-T-1167): the max
     /// is why there is no room.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch_because(
         &self,
         task_id: UniversalUuid,
@@ -291,6 +304,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// `runner_id` holds (CLOACINA-A-0017: state changes only under the claim).
     /// Returns `false` for any other task. The caller releases its claim after
     /// this call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch_after_start(
         &self,
         task_id: UniversalUuid,
@@ -305,6 +322,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// [`defer_dispatch_after_start`](Self::defer_dispatch_after_start), and
     /// the row records why the task waits (CLOACINA-T-1148), in the same
     /// write.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch_after_start_because(
         &self,
         task_id: UniversalUuid,
@@ -335,6 +356,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// replica. The caller reads the column before the dispatch and stops
     /// the wait at its limit. [`schedule_retry`](Self::schedule_retry) clears
     /// it for the next attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch_after_fetch_refusal(
         &self,
         task_id: UniversalUuid,
@@ -357,6 +382,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// [`defer_dispatch_after_fetch_refusal`](Self::defer_dispatch_after_fetch_refusal),
     /// and the row records why the task waits (CLOACINA-T-1148), in the same
     /// write. `None` clears it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn defer_dispatch_after_fetch_refusal_because(
         &self,
         task_id: UniversalUuid,
@@ -457,6 +486,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// dispatch can reach its claim after another runner claimed, ran and
     /// completed the task, and released the claim. The function claims only a
     /// Ready task, so that late dispatch does not run the task again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn claim_for_runner(
         &self,
         task_id: UniversalUuid,
@@ -491,6 +524,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Only succeeds if `claimed_by` matches the given `runner_id`.
     /// Returns `ClaimLost` if another runner has taken over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn heartbeat(
         &self,
         task_id: UniversalUuid,
@@ -529,6 +566,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A takeover or a sweep can move the claim to another runner. Then the
     /// first runner leaves the new claim and its dispatch as they are.
     /// Returns `true` when this call released the claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn release_runner_claim(
         &self,
         task_id: UniversalUuid,
@@ -572,6 +613,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// The function changes only a row whose claim `runner_id` holds. Returns
     /// `false` for any other row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn mark_started_in_fleet_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -617,6 +662,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// ([`take_over_stale_claim`](Self::take_over_stale_claim)). Or it gives a
     /// lost dispatch back to the stale claim sweeper
     /// ([`hand_back_lost_fleet_dispatch`](Self::hand_back_lost_fleet_dispatch)).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn find_stale_fleet_dispatches(
         &self,
         threshold: std::time::Duration,
@@ -648,6 +697,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// The compare and set is the guard between replicas: of two that try,
     /// one moves the claim. A runner that heartbeats again in the meantime
     /// keeps its claim. Returns `true` when this call moved it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn take_over_stale_claim(
         &self,
         task_id: UniversalUuid,
@@ -682,6 +735,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// `old_runner` still holds the claim and the claim is still stale. The
     /// sweeper then recovers the row as any stale claim, with its recovery
     /// count and cap. Returns `true` when this call cleared them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn hand_back_lost_fleet_dispatch(
         &self,
         task_id: UniversalUuid,
@@ -717,6 +774,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A fleet dispatch whose executor stopped can still be in flight on an
     /// agent. To make it `Ready` would send the task a second time. The fleet
     /// executor gives the lost ones back: it clears the columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn find_stale_claims_outside_fleet_dispatches(
         &self,
         threshold: std::time::Duration,
@@ -740,6 +801,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// A terminal row can also keep a claim: a crash after the terminal write,
     /// before the release. Such a row must NOT go back to `Ready`. Thus the
     /// query uses a status list, not only the presence of a claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn find_stale_claims(
         &self,
@@ -780,6 +845,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Retrieves the `Ready` tasks that are due: `retry_at` is NULL or has
     /// passed. It leaves out claimed tasks and the tasks of cancelled
     /// executions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_ready_for_retry(&self) -> Result<Vec<TaskExecution>, ValidationError> {
         let now = UniversalTimestamp::now();
         let ready_tasks: Vec<UnifiedTaskExecution> =
@@ -820,6 +889,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// priority, task priority, time waited. The scheduler loop applies
     /// ageing and decides which of them to dispatch
     /// (`execution_planner::priority::dispatch_order`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_waiting_for_dispatch(&self) -> Result<Vec<TaskExecution>, ValidationError> {
         let now = UniversalTimestamp::now();
         let waiting: Vec<UnifiedTaskExecution> = crate::interact_on_backend!(self.dal, |conn| {

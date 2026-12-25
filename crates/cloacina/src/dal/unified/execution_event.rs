@@ -85,6 +85,12 @@ impl<'a> ExecutionEventDAL<'a> {
     /// Events are append-only: no code updates an event after it exists. The
     /// database gives each event a sequence number that only goes up, for the
     /// order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::ConnectionPool` when it cannot serialize the outbox payload or get a database connection.
+    /// Also returns an error when one of the inserts fails.
+    /// On SQLite, it also returns an error when the read of the new row fails.
     pub async fn create(
         &self,
         new_event: NewExecutionEvent,
@@ -203,6 +209,10 @@ impl<'a> ExecutionEventDAL<'a> {
     }
 
     /// Gets all execution events for a specific workflow execution, ordered by sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_by_workflow(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -221,6 +231,10 @@ impl<'a> ExecutionEventDAL<'a> {
     ///
     /// The retention policy uses it, so that the table does not grow without
     /// limit. Returns the number of deleted events.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     pub async fn delete_older_than(
         &self,
         cutoff: UniversalTimestamp,
@@ -236,6 +250,10 @@ impl<'a> ExecutionEventDAL<'a> {
     /// Counts execution events older than the specified timestamp.
     ///
     /// A dry run uses it to show how many events a delete would remove.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn count_older_than(
         &self,
         cutoff: UniversalTimestamp,

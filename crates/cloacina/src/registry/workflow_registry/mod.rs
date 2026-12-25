@@ -102,6 +102,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// * `Ok(WorkflowRegistryImpl)` - The new registry
     /// * `Err(RegistryError)` - The creation failed
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Loader` when the task registrar cannot make its
+    /// temporary directory.
     pub fn new(storage: S, database: Database) -> Result<Self, RegistryError> {
         let registrar = TaskRegistrar::new().map_err(RegistryError::Loader)?;
 
@@ -127,6 +132,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// is `Some(triple)` for the rebuild of a compiler for one target. The
     /// rows of a triple sit beside the primary rows. Thus a compile for a
     /// second architecture never writes over the primary.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the write of a provider row fails.
     pub async fn store_package_providers(
         &self,
         package_name: &str,
@@ -162,6 +171,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// sets of the version. `python_platforms` names the platforms where the
     /// package can run. The registry writes it to the metadata of the row,
     /// for dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the write of the vendored sets or of the
+    /// platforms fails.
     pub async fn store_python_vendor(
         &self,
         package_id: Uuid,
@@ -193,6 +207,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// own `vendor/`, or no dependencies. A set of an earlier upload of the
     /// same version must not reach a loader. The metadata of the row does not
     /// change.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the write of the vendored sets fails.
     pub async fn clear_python_vendor(
         &self,
         package_name: &str,
@@ -206,6 +224,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// CLOACINA-T-1073: the platforms of the vendored sets that a compiler
     /// stored for a Python package version.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the database query fails.
     pub async fn python_vendor_platforms(
         &self,
         package_name: &str,
@@ -223,6 +245,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Registers a workflow package. It is an alias of the trait method
     /// `register_workflow`, and does the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `register_workflow`.
     pub async fn register_workflow_package(
         &mut self,
         package_data: Vec<u8>,
@@ -236,6 +262,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// `get_workflow_package_by_id` does. The compiler must read the source
     /// of rows in the `building` state, and the filter of the reconciler
     /// hides them. The method still leaves out superseded rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read of the row or of the storage
+    /// fails. Returns `RegistryError::Internal` when the row exists but the
+    /// storage has no archive.
     pub async fn get_source_for_build(
         &self,
         package_id: Uuid,
@@ -267,6 +299,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// text file: the path from the source root, and the contents. It skips
     /// binary files and files larger than `MAX_SOURCE_FILE_BYTES`. Returns
     /// `None` when no package for `package_id` exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_source_for_build`. Returns
+    /// `RegistryError::Internal` when the extraction task panics, or when the
+    /// function cannot make the temporary files. Returns `RegistryError::ValidationError`
+    /// when the archive does not unpack.
     pub async fn get_workflow_source(
         &self,
         package_id: Uuid,
@@ -292,6 +331,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// (CLOACINA-T-0749). An unknown workflow counts as not paused. The executor
     /// then finds the name or reports "not found". The execute chokepoint uses
     /// it to refuse new executions.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn is_workflow_paused(&self, name: &str) -> Result<bool, RegistryError> {
         let workflows = self.list_workflows().await?;
         Ok(workflows
@@ -305,6 +348,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// `workflow_name` or its `package_name`). Empty when the workflow is
     /// unknown or declares none (COLLIERY-I-0127). The execute chokepoint
     /// validates the given context against these params.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn get_workflow_declared_params(
         &self,
         name: &str,
@@ -323,6 +370,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// A tenant must not run a workflow that it never installed. Another
     /// tenant can load the same name into the shared `Runtime` of the
     /// process, and that must not be enough.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn workflow_exists(&self, name: &str) -> Result<bool, RegistryError> {
         let workflows = self.list_workflows().await?;
         Ok(workflows
@@ -333,6 +384,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The package of the workflow with the name `name` (its `workflow_name`
     /// or its `package_name`). `None` when this registry does not hold it
     /// (CLOACINA-T-1134).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn package_of_workflow(&self, name: &str) -> Result<Option<String>, RegistryError> {
         let workflows = self.list_workflows().await?;
         Ok(workflows
@@ -346,6 +401,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// trigger fires all of them. The schedules table holds only the primary
     /// `on` workflow of the trigger. A subscription can be in another package,
     /// so this method reads the subscriptions from the package metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn find_trigger_subscribers(
         &self,
         trigger_name: &str,
@@ -366,6 +425,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// surface is unknown or declares no typed interface (COLLIERY-I-0127
     /// CLOACINA-T-0758). The fire and inject endpoints of the operator validate
     /// payloads against these slots (Task E).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn find_surface_input_slots(
         &self,
         kind: &str,
@@ -390,6 +453,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// fetch away. `None` when no package declares the surface (e.g. a graph
     /// with no typed interface). A match on the reactor or on any accumulator
     /// gives the package.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn find_package_for_surface(
         &self,
         kind: &str,
@@ -412,6 +479,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// scans the slots of all surfaces for a matching name. `None` when the
     /// accumulator is unknown or has no type. The accumulator inject endpoint
     /// validates the pushed event against this slot (Task E).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows fails.
     pub async fn find_accumulator_input_slot(
         &self,
         name: &str,
@@ -431,6 +502,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// It finds `name` in the list of active packages (by `workflow_name` or
     /// `package_name`) and sets its `paused` flag. Returns the ID of the
     /// package, or `None` when no active workflow matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the workflows or the update of
+    /// the flag fails.
     pub async fn set_workflow_paused(
         &self,
         name: &str,
@@ -451,6 +527,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// Returns the package metadata and the binary data, when the package
     /// exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read of the row or of the storage
+    /// fails. Returns `RegistryError::Internal` when the row exists but the
+    /// storage has no archive.
     pub async fn get_workflow_package_by_id(
         &self,
         package_id: Uuid,
@@ -479,6 +561,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// Returns the package metadata and the binary data, when the package
     /// exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_workflow`.
     pub async fn get_workflow_package_by_name(
         &self,
         package_name: &str,
@@ -492,11 +578,19 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Tells if a package with this ID exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read of the row fails.
     pub async fn exists_by_id(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         Ok(self.get_package_metadata_by_id(package_id).await?.is_some())
     }
 
     /// Tells if a package with this name and version exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read of the row fails.
     pub async fn exists_by_name(
         &self,
         package_name: &str,
@@ -511,11 +605,22 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Lists all packages of the registry.
     ///
     /// Returns the metadata of each registered package.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the packages fails.
     pub async fn list_packages(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         self.list_all_packages().await
     }
 
     /// Unregisters a workflow package by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read or the delete of the row fails.
+    /// The delete fails, for example, while an execution has a pin on the version.
+    /// Returns `RegistryError::Loader` when the unregister of the tasks fails. The
+    /// function also fails when the delete of the stored archive fails.
     pub async fn unregister_workflow_package_by_id(
         &mut self,
         package_id: Uuid,
@@ -546,6 +651,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Unregisters a workflow package by name and version.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the read of the row fails. It also returns
+    /// the errors of `unregister_workflow`.
     pub async fn unregister_workflow_package_by_name(
         &mut self,
         package_name: &str,
@@ -568,6 +678,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// route uses this rule (CLOACINA-T-1122). See [`PackageVersionDelete`]
     /// for the outcomes. On `Removed`, the method also deletes the stored
     /// archive of each removed row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::PackageInUse` while an execution that has not
+    /// finished has a pin on the version. Returns a [`RegistryError`] when the
+    /// delete of the rows or of a stored archive fails.
     pub async fn delete_package_version(
         &mut self,
         package_name: &str,

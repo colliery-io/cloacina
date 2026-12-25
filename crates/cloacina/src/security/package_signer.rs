@@ -38,27 +38,41 @@ use thiserror::Error;
 /// The errors of the package signature operations.
 #[derive(Debug, Error)]
 pub enum PackageSignError {
+    /// A file read or a file write fails. The field holds the I/O error.
     #[error("Failed to read package file: {0}")]
     FileReadError(#[from] std::io::Error),
 
+    /// The signature step fails, or the key manager gives an error other than
+    /// `NotFound` or `Revoked`. The field holds the cause as text.
     #[error("Signing failed: {0}")]
     SigningFailed(String),
 
+    /// The key manager has no signing key with this id for the owner. The field
+    /// holds the key id.
     #[error("Key not found: {0}")]
     KeyNotFound(UniversalUuid),
 
+    /// The signing key has a revoke.
     #[error("Key has been revoked")]
     KeyRevoked,
 
+    /// A database operation fails. The field holds the error as text.
     #[error("Database error: {0}")]
     Database(String),
 
+    /// The database has no signature for the package hash. The field holds the
+    /// hash.
     #[error("Signature not found for package hash: {0}")]
     SignatureNotFound(String),
 
+    /// The verification fails. Examples are no valid signature from a trusted key,
+    /// and a hash or a fingerprint that does not match. The field holds the reason.
     #[error("Verification failed: {0}")]
     VerificationFailed(String),
 
+    /// The detached signature is not valid. Examples are JSON that does not parse,
+    /// an unknown version or algorithm, and a signature that is not base64. The
+    /// field holds the reason.
     #[error("Invalid signature file format: {0}")]
     InvalidSignatureFile(String),
 }
@@ -118,6 +132,11 @@ impl DetachedSignature {
     /// Signs package bytes with a raw Ed25519 private key (the 32-byte seed),
     /// and returns the detached signature. It uses no database. The machine of
     /// a publisher does this (`cloacinactl package pack --sign`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::SigningFailed` when `private_key` does not have
+    /// 32 bytes, or when the signature step fails.
     pub fn sign(package_data: &[u8], private_key: &[u8]) -> Result<Self, PackageSignError> {
         let public_key = crate::crypto::public_key_of(private_key)
             .map_err(|e| PackageSignError::SigningFailed(e.to_string()))?;
@@ -146,6 +165,11 @@ impl DetachedSignature {
     /// format that this build does not know, or for a signature that is not
     /// base64. The `signed_at` of the result is the time of this call. The
     /// signature does not cover the time in the file, so the function drops it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::InvalidSignatureFile` when this code does not know
+    /// the version or the algorithm, or when the signature is not base64.
     pub fn to_signature_info(&self) -> Result<PackageSignatureInfo, PackageSignError> {
         if self.version != Self::VERSION {
             return Err(PackageSignError::InvalidSignatureFile(format!(
@@ -168,18 +192,33 @@ impl DetachedSignature {
     }
 
     /// Parses a detached signature from JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::InvalidSignatureFile` when `json` does not parse
+    /// as a `DetachedSignature`.
     pub fn from_json(json: &str) -> Result<Self, PackageSignError> {
         serde_json::from_str(json)
             .map_err(|e| PackageSignError::InvalidSignatureFile(e.to_string()))
     }
 
     /// Serializes the signature to JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::InvalidSignatureFile` when the serialization
+    /// fails.
     pub fn to_json(&self) -> Result<String, PackageSignError> {
         serde_json::to_string_pretty(self)
             .map_err(|e| PackageSignError::InvalidSignatureFile(e.to_string()))
     }
 
     /// Returns the raw signature bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::InvalidSignatureFile` when the signature is not
+    /// base64.
     pub fn signature_bytes(&self) -> Result<Vec<u8>, PackageSignError> {
         BASE64
             .decode(&self.signature)
@@ -187,6 +226,11 @@ impl DetachedSignature {
     }
 
     /// Writes the detached signature to a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::InvalidSignatureFile` when the serialization
+    /// fails. Returns `PackageSignError::FileReadError` when the write fails.
     pub fn write_to_file(&self, path: &Path) -> Result<(), PackageSignError> {
         let json = self.to_json()?;
         std::fs::write(path, json)?;
@@ -194,6 +238,11 @@ impl DetachedSignature {
     }
 
     /// Reads a detached signature from a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::FileReadError` when the read fails. Returns
+    /// `PackageSignError::InvalidSignatureFile` when the file does not parse.
     pub fn read_from_file(path: &Path) -> Result<Self, PackageSignError> {
         let json = std::fs::read_to_string(path)?;
         Self::from_json(&json)
@@ -238,6 +287,12 @@ pub trait PackageSigner: Send + Sync {
     /// # Returns
     ///
     /// The signature information.
+    ///
+    /// # Errors
+    ///
+    /// In `DbPackageSigner`: returns `PackageSignError::FileReadError` when the
+    /// read of the file fails. Returns `PackageSignError::SigningFailed` when the
+    /// signature step fails.
     fn sign_package_with_raw_key(
         &self,
         package_path: &Path,
@@ -246,6 +301,11 @@ pub trait PackageSigner: Send + Sync {
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
     /// Signs package data that is already in memory.
+    ///
+    /// # Errors
+    ///
+    /// In `DbPackageSigner`: returns `PackageSignError::SigningFailed` when the
+    /// signature step fails, for example with a private key that is not valid.
     fn sign_package_data(
         &self,
         package_data: &[u8],
@@ -289,6 +349,14 @@ pub trait PackageSigner: Send + Sync {
     ) -> Result<PackageSignatureInfo, PackageSignError>;
 
     /// Verifies a package against a detached signature.
+    ///
+    /// # Errors
+    ///
+    /// In `DbPackageSigner`: returns `PackageSignError::InvalidSignatureFile` when
+    /// the algorithm is not `ed25519`, or when the signature is not base64. Returns
+    /// `PackageSignError::FileReadError` when the read of the file fails. Returns
+    /// `PackageSignError::VerificationFailed` when the hash or the fingerprint does
+    /// not match, or when the signature is not valid.
     fn verify_package_with_detached_signature(
         &self,
         package_path: &Path,
@@ -339,6 +407,10 @@ impl DbPackageSigner {
     /// replaces a row that already exists for the two. Thus a second upload of
     /// the same bytes by the same key leaves one row, with the owner of the
     /// last check.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::Database` when the delete or the insert fails.
     pub async fn store_signature_for_org(
         &self,
         org_id: UniversalUuid,
@@ -375,6 +447,10 @@ impl DbPackageSigner {
     /// Returns the signatures of a package hash that the database keeps for
     /// one of `org_ids`, each with its owner. The result has no row without an
     /// owner, because no check accepted such a row for an owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PackageSignError::Database` when the query fails.
     pub async fn find_signatures_for_orgs(
         &self,
         package_hash: &str,

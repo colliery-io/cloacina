@@ -26,6 +26,10 @@ use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {
     /// Gets all pending tasks for multiple workflow executions in a single query.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_pending_tasks_batch(
         &self,
         workflow_execution_ids: Vec<UniversalUuid>,
@@ -48,6 +52,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// workflows. The scheduler tick uses it to set `cloacina_active_tasks`
     /// again from SQL. This replaces the increment and decrement pattern that
     /// let the gauge leak (CLOACINA-T-0589, mirrors CLOACINA-T-0534).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn count_running_tasks(&self) -> Result<i64, ValidationError> {
         let n: i64 = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
@@ -80,6 +88,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Reads no task rows: one count, and a one-column `ORDER BY … LIMIT 1`
     /// read for the earliest `waiting_since`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the queries fails.
     pub async fn waiting_task_stats(&self) -> Result<WaitingTasks, ValidationError> {
         let now = UniversalTimestamp::now();
         let (count, oldest): (i64, Option<UniversalTimestamp>) =
@@ -118,6 +130,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Checks if all tasks in a workflow execution have reached a terminal state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn check_workflow_completion(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -139,6 +155,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Gets the current status of a specific task in a workflow execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the execution has no task of this name.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn get_task_status(
         &self,
@@ -165,6 +185,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// `get_by_id` and a status query for each task, and a
     /// `check_workflow_completion` for each execution. Those round trips
     /// stalled the loop under load.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_all_task_statuses_for_executions(
         &self,
         workflow_execution_ids: Vec<UniversalUuid>,

@@ -54,8 +54,11 @@ pub const KIND: &str = "workflow_execution_finished";
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunOutcome {
+    /// The run failed.
     Failed,
+    /// The run completed.
     Completed,
+    /// The run ended with a cancel.
     Cancelled,
 }
 
@@ -123,12 +126,14 @@ pub fn is_enabled(outcome: RunOutcome) -> bool {
 /// rest from the run's own rows when it sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunFinishedNotice {
+    /// The id of the workflow execution that ended.
     pub execution_id: uuid::Uuid,
     /// `failed`, `completed` or `cancelled`.
     pub outcome: String,
 }
 
 impl RunFinishedNotice {
+    /// Makes a notice for `execution_id` with the name of `outcome`.
     pub fn new(execution_id: uuid::Uuid, outcome: RunOutcome) -> Self {
         Self {
             execution_id,
@@ -200,6 +205,9 @@ type ScheduleColumns = (String, String, Option<String>, Option<String>);
 
 /// The schedule that started this run. `None` when no schedule did (a manual
 /// run, or a run started from code), and after a delete of the schedule.
+///
+/// # Errors
+/// Returns a `ValidationError` when the database connection or a query fails.
 #[cfg(feature = "server-internal")]
 pub async fn schedule_of_run(
     dal: &DAL,

@@ -306,6 +306,9 @@ impl TaskScheduler {
     /// # Returns
     ///
     /// A new `TaskScheduler` that can schedule and manage workflow executions.
+    ///
+    /// # Errors
+    /// The current code returns no error.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn with_poll_interval(
         database: Database,
@@ -464,6 +467,11 @@ impl TaskScheduler {
     /// Each task row gets the priority of the workflow, and its own priority.
     /// Its own priority is what the task declares, under the same package limit.
     /// A task that declares none takes the priority of the workflow.
+    ///
+    /// # Errors
+    /// Returns an error when
+    /// [`schedule_workflow_execution_saving_cursor`](Self::schedule_workflow_execution_saving_cursor)
+    /// fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn schedule_workflow_execution_with_priority(
         &self,
@@ -480,6 +488,11 @@ impl TaskScheduler {
     /// `cursor`, when the caller gives one, on the schedule row of the trigger. It
     /// writes it in the transaction that creates the execution. When the method does
     /// not create the execution, the old cursor stays.
+    ///
+    /// # Errors
+    /// Returns `WorkflowNotFound` when the runtime has no workflow of this name.
+    /// Returns the error of the topological sort when the workflow is not valid.
+    /// Returns a `ValidationError` when a database read or write fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     // Cognitive complexity 52 (limit 25), 17 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
@@ -1038,6 +1051,9 @@ impl TaskScheduler {
     }
 
     /// Processes all active workflow executions to update task readiness.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the scheduler loop fails to process the executions.
     pub async fn process_active_executions(&self) -> Result<(), ValidationError> {
         let scheduler_loop = SchedulerLoop::with_dispatcher(
             &self.dal,

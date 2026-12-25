@@ -363,6 +363,9 @@ impl Workflow {
     /// assert!(workflow.get_task("my_task").is_some());
     /// # Ok::<(), WorkflowError>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns `DuplicateTask` when the workflow has a task with the same namespace.
     pub fn add_task(&mut self, task: Arc<dyn Task>) -> Result<(), WorkflowError> {
         let task_namespace = TaskNamespace::new(&self.tenant, &self.package, &self.name, task.id());
 
@@ -468,6 +471,13 @@ impl Workflow {
     ///     Err(e) => println!("Validation error: {:?}", e),
     /// }
     /// ```
+    ///
+    /// # Errors
+    /// Returns `EmptyWorkflow` when the workflow has no task.
+    /// Returns `MissingDependency` when a dependency is not a task of the workflow.
+    /// Returns `UnknownTriggerRuleTask` when a trigger rule names a task that is not in the
+    /// workflow.
+    /// Returns `CyclicDependency` when the dependencies form a cycle.
     pub fn validate(&self) -> Result<(), ValidationError> {
         // Check for empty Workflow
         if self.tasks.is_empty() {
@@ -543,6 +553,10 @@ impl Workflow {
     /// println!("Execute tasks in order: {:?}", execution_order);
     /// # Ok::<(), ValidationError>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns the error of [`validate`](Self::validate) when the workflow is not valid.
+    /// Returns `CyclicDependency` when the sort finds a cycle.
     pub fn topological_sort(&self) -> Result<Vec<TaskNamespace>, ValidationError> {
         self.validate()?;
         self.dependency_graph.topological_sort()
@@ -558,6 +572,9 @@ impl Workflow {
     ///
     /// * `Ok(Arc<dyn Task>)` - If the task exists
     /// * `Err(WorkflowError)` - If no task with that namespace exists
+    ///
+    /// # Errors
+    /// Returns `TaskNotFound` when no task has this namespace.
     pub fn get_task(&self, namespace: &TaskNamespace) -> Result<Arc<dyn Task>, WorkflowError> {
         self.tasks
             .get(namespace)
@@ -575,6 +592,9 @@ impl Workflow {
     ///
     /// * `Ok(&[TaskNamespace])` - Array of dependency task namespaces
     /// * `Err(WorkflowError)` - If the task doesn't exist
+    ///
+    /// # Errors
+    /// Returns `TaskNotFound` when no task has this namespace.
     pub fn get_dependencies(
         &self,
         namespace: &TaskNamespace,
@@ -608,6 +628,9 @@ impl Workflow {
     /// println!("Tasks depending on extract_data: {:?}", dependents);
     /// # Ok::<(), WorkflowError>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns `TaskNotFound` when no task has this namespace.
     pub fn get_dependents(
         &self,
         namespace: &TaskNamespace,
@@ -631,6 +654,10 @@ impl Workflow {
     ///
     /// * `Ok(Workflow)` - New workflow containing only specified tasks
     /// * `Err(SubgraphError)` - If any tasks don't exist or other errors
+    ///
+    /// # Errors
+    /// Returns `TaskNotFound` when a namespace in `task_namespaces` is not a task of the
+    /// workflow.
     pub fn subgraph(&self, task_namespaces: &[&TaskNamespace]) -> Result<Workflow, SubgraphError> {
         let mut subgraph_tasks = HashSet::new();
 
@@ -710,6 +737,10 @@ impl Workflow {
     /// }
     /// # Ok::<(), ValidationError>(())
     /// ```
+    ///
+    /// # Errors
+    /// Returns the error of [`topological_sort`](Self::topological_sort) when the workflow is
+    /// not valid.
     pub fn get_execution_levels(&self) -> Result<Vec<Vec<TaskNamespace>>, ValidationError> {
         let sorted = self.topological_sort()?;
         let mut levels = Vec::new();

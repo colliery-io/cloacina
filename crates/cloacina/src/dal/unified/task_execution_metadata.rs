@@ -41,6 +41,11 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Creates a new task execution metadata record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection.
+    /// Also returns an error when the insert fails, or when the read of the new row fails.
     pub async fn create(
         &self,
         new_metadata: NewTaskExecutionMetadata,
@@ -73,6 +78,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Retrieves task execution metadata for a specific workflow and task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no row matches the workflow and the task.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn get_by_workflow_and_task(
         &self,
@@ -91,6 +100,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Retrieves task execution metadata by task execution ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no row has this task execution id.
     pub async fn get_by_task_execution(
         &self,
         task_execution_id: UniversalUuid,
@@ -105,6 +118,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Updates the context ID for a specific task execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_context_id(
         &self,
         task_execution_id: UniversalUuid,
@@ -125,6 +142,11 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Creates or updates task execution metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection.
+    /// Also returns an error when the write fails, or when the read of the row fails.
     pub async fn upsert_task_execution_metadata(
         &self,
         new_metadata: NewTaskExecutionMetadata,
@@ -288,6 +310,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     /// The size in bytes of the context that each task of a workflow execution
     /// returns, by task execution id (CLOACINA-T-1047). A task with no saved
     /// context has no entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn context_sizes_for_workflow(
         &self,
         workflow_id: UniversalUuid,
@@ -311,6 +337,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
 
     /// The metadata row of each task of a workflow execution, in task name
     /// order (CLOACINA-T-1507). A task that has not ended has no row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_for_workflow(
         &self,
         workflow_id: UniversalUuid,
@@ -327,6 +357,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     }
 
     /// Retrieves metadata for multiple dependency tasks within a workflow execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_dependency_metadata(
         &self,
         workflow_id: UniversalUuid,
@@ -350,6 +384,10 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
     /// declared order of the dependencies (CLOACINA-T-1196). The context
     /// merge reads them in this order. Thus the row order of the database
     /// does not decide which value of a shared key wins.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_dependency_metadata_with_contexts(
         &self,
         workflow_id: UniversalUuid,

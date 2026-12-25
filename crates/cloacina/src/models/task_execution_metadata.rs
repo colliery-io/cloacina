@@ -26,24 +26,35 @@ use serde::{Deserialize, Serialize};
 /// Represents a task execution metadata record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskExecutionMetadata {
+    /// The id of the metadata row.
     pub id: UniversalUuid,
+    /// The id of the task execution of this row.
     pub task_execution_id: UniversalUuid,
+    /// The id of the workflow execution of the task.
     pub workflow_execution_id: UniversalUuid,
+    /// The full name of the task.
     pub task_name: String,
+    /// The id of the context row of the task, when it has one.
     pub context_id: Option<UniversalUuid>,
     /// The serialized size in bytes of the context the task returned
     /// (CLOACINA-T-1047). `None` for a row written before the column existed.
     pub context_size_bytes: Option<i64>,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
 }
 
 /// Structure for creating new task execution metadata (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTaskExecutionMetadata {
+    /// The id of the task execution of this row.
     pub task_execution_id: UniversalUuid,
+    /// The id of the workflow execution of the task.
     pub workflow_execution_id: UniversalUuid,
+    /// The full name of the task.
     pub task_name: String,
+    /// The id of the context row of the task, when it has one.
     pub context_id: Option<UniversalUuid>,
     /// The serialized size in bytes of the context (CLOACINA-T-1047).
     pub context_size_bytes: Option<i64>,

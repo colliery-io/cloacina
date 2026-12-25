@@ -34,15 +34,24 @@ use thiserror::Error;
 /// Errors of an encryption or a decryption.
 #[derive(Debug, Error)]
 pub enum KeyEncryptionError {
+    /// The AES-256-GCM cipher cannot start or cannot encrypt. The field holds the
+    /// cause as text.
     #[error("Encryption failed: {0}")]
     EncryptionFailed(String),
 
+    /// The AES-256-GCM cipher cannot start or cannot decrypt. A wrong key, changed
+    /// data or other associated data gives this variant. The field holds the cause
+    /// as text.
     #[error("Decryption failed: {0}")]
     DecryptionFailed(String),
 
+    /// The key does not have 32 bytes. The field holds the length that the caller
+    /// gave.
     #[error("Invalid key length: expected 32 bytes, got {0}")]
     InvalidKeyLength(usize),
 
+    /// The encrypted data has fewer than 29 bytes: the nonce, the tag and one
+    /// byte of ciphertext.
     #[error("Invalid encrypted data: too short")]
     InvalidEncryptedData,
 }
@@ -145,11 +154,21 @@ pub fn decrypt_private_key(
 /// the AEAD accepts any plaintext. The output format is
 /// `nonce (12 bytes) || ciphertext || tag (16 bytes)`. The secret store uses
 /// [`encrypt_bytes_bound`] (CLOACINA-T-1071).
+///
+/// # Errors
+///
+/// Returns `KeyEncryptionError` when `key` does not have 32 bytes, or when the
+/// encryption fails.
 pub fn encrypt_bytes(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>, KeyEncryptionError> {
     encrypt_private_key(plaintext, key)
 }
 
 /// Decrypts the bytes that [`encrypt_bytes`] or [`encrypt_private_key`] made.
+///
+/// # Errors
+///
+/// Returns `KeyEncryptionError` when `key` does not have 32 bytes, when the data
+/// has fewer than 29 bytes, or when the decryption fails.
 pub fn decrypt_bytes(encrypted_data: &[u8], key: &[u8]) -> Result<Vec<u8>, KeyEncryptionError> {
     decrypt_private_key(encrypted_data, key)
 }
@@ -161,6 +180,11 @@ pub fn decrypt_bytes(encrypted_data: &[u8], key: &[u8]) -> Result<Vec<u8>, KeyEn
 /// ciphertext that moves to a place with other associated data does not decrypt
 /// there. The output does not hold the associated data. The output format is
 /// `nonce (12 bytes) || ciphertext || tag (16 bytes)`, as for [`encrypt_bytes`].
+///
+/// # Errors
+///
+/// Returns `KeyEncryptionError` when `key` does not have 32 bytes, or when the
+/// encryption fails.
 #[allow(deprecated)]
 pub fn encrypt_bytes_bound(
     plaintext: &[u8],
@@ -196,6 +220,11 @@ pub fn encrypt_bytes_bound(
 /// Decrypts the bytes that [`encrypt_bytes_bound`] made, with the same
 /// associated data. Other associated data gives
 /// [`KeyEncryptionError::DecryptionFailed`].
+///
+/// # Errors
+///
+/// Returns `KeyEncryptionError` when `key` does not have 32 bytes, when the data
+/// has fewer than 29 bytes, or when the decryption fails.
 #[allow(deprecated)]
 pub fn decrypt_bytes_bound(
     encrypted_data: &[u8],

@@ -179,9 +179,13 @@ pub struct ReactorDeclaration {
 /// The status of a computation graph that the scheduler runs.
 #[derive(Debug, Clone)]
 pub struct GraphStatus {
+    /// The name of the graph.
     pub name: String,
+    /// The names of the accumulators of the reactor of the graph.
     pub accumulators: Vec<String>,
+    /// Whether the paused flag of the reactor of the graph is on.
     pub paused: bool,
+    /// Whether the task of the reactor still runs.
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
@@ -228,7 +232,9 @@ pub struct ReactorStatus {
     /// The graphs that this reactor fires (empty when the reactor has no graph
     /// yet).
     pub bound_graphs: Vec<String>,
+    /// Whether the paused flag of the reactor is on.
     pub paused: bool,
+    /// Whether the task of the reactor still runs.
     pub running: bool,
     /// The health state of the reactor. `None` when nothing tracks the
     /// health.
@@ -689,6 +695,7 @@ pub trait TenantDals: Send + Sync {
 }
 
 impl ComputationGraphScheduler {
+    /// Makes a scheduler that adds its endpoints to `registry`.
     pub fn new(registry: EndpointRegistry) -> Self {
         Self {
             registry,
@@ -912,6 +919,10 @@ impl ComputationGraphScheduler {
     ///
     /// [`bind_graph_to_reactor`](Self::bind_graph_to_reactor) binds the
     /// subscribers, in a separate call.
+    ///
+    /// # Errors
+    /// Returns an error text when
+    /// [`load_reactor_with_criteria`](Self::load_reactor_with_criteria) fails.
     // A public method: a parameter struct would change its signature.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor(
@@ -945,6 +956,10 @@ impl ComputationGraphScheduler {
     /// reference of the reactor in an EXPLICIT provider tree. `provider_root`
     /// is where the reconciler put the providers of the package. `None` keeps
     /// the ambient behaviour, for embedded use and tests.
+    ///
+    /// # Errors
+    /// Returns an error text when
+    /// [`load_reactor_with_criteria`](Self::load_reactor_with_criteria) fails.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor_in(
         &self,
@@ -975,6 +990,18 @@ impl ComputationGraphScheduler {
     /// `criteria_sources` (CLOACINA-T-1189). An example is `#[reactor(criteria
     /// = when_all(a))]` on a reactor of `a` and `b`. Each name must be one of
     /// `accumulators`. Empty means each accumulator.
+    ///
+    /// # Errors
+    /// Returns an error text when the scheduler requires a tenant and `tenant_id` is `None`.
+    /// Returns an error text when `criteria_sources` names an accumulator that is not in
+    /// `accumulators`.
+    /// Returns an error text when a reactor of this name runs with a different contract.
+    ///
+    /// Returns an error text when the ownership claim fails.
+    /// Returns an error text when a stream source commits by itself and the store keeps events
+    /// only at a checkpoint.
+    /// Returns an error text when the constructor reference does not resolve.
+    /// Returns an error text when an endpoint name has a different owner in the tenant.
     #[allow(clippy::too_many_arguments)]
     pub async fn load_reactor_with_criteria(
         &self,
@@ -1494,6 +1521,11 @@ impl ComputationGraphScheduler {
     /// own tenant first, then the reactor with no tenant (embedded use, or
     /// from before tenants). So a tenant can subscribe to an upstream with no
     /// tenant, but never to the upstream of another tenant.
+    ///
+    /// # Errors
+    /// Returns an error text when the scheduler requires a tenant and `scope` has none.
+    /// Returns an error text when the graph has a bind already, in this tenant or another.
+    /// Returns an error text when no reactor of this name runs in `scope`.
     pub async fn bind_graph_to_reactor(
         &self,
         graph_name: String,
@@ -1557,6 +1589,9 @@ impl ComputationGraphScheduler {
     /// packages from before packages with only a reactor. One call loads the
     /// reactor and binds the graph. Callers with reactors of their own, such
     /// as the reconciler, call the two functions.
+    ///
+    /// # Errors
+    /// Returns an error text when [`load_graph_in`](Self::load_graph_in) fails.
     pub async fn load_graph(&self, decl: ComputationGraphDeclaration) -> Result<(), String> {
         self.load_graph_in(decl, None).await
     }
@@ -1564,6 +1599,11 @@ impl ComputationGraphScheduler {
     /// [`load_graph`](Self::load_graph) that resolves the reactor constructor
     /// of the declaration in an EXPLICIT provider tree. The tree is the
     /// directory that the reconciler made for the package of the graph.
+    ///
+    /// # Errors
+    /// Returns an error text when the scheduler requires a tenant and the declaration has none.
+    /// Returns an error text when the scheduler has a graph of this name already.
+    /// Returns an error text when the load of the reactor or the bind of the graph fails.
     pub async fn load_graph_in(
         &self,
         decl: ComputationGraphDeclaration,
@@ -1685,6 +1725,10 @@ impl ComputationGraphScheduler {
     /// The call resolves `name` in `scope` (its own tenant, then the entry
     /// with no tenant). So a caller can only unbind a graph that it can see.
     /// Gives the full [`TenantKey`] of the reactor of the graph.
+    ///
+    /// # Errors
+    /// Returns an error text when `scope` has no graph of this name.
+    /// Returns an error text when the scheduler does not have the reactor of the graph.
     pub async fn unbind_graph_from_reactor(
         &self,
         name: &str,
@@ -1738,6 +1782,10 @@ impl ComputationGraphScheduler {
     /// The call resolves `reactor_name` in `scope`. A tenant can only stop its
     /// own reactor, or a reactor with no tenant that it can reach. For it, the
     /// reactor of the same name of another tenant is "not loaded".
+    ///
+    /// # Errors
+    /// Returns an error text when `scope` has no reactor of this name.
+    /// Returns an error text when graphs are still bound to the reactor.
     pub async fn unload_reactor(
         &self,
         reactor_name: &str,
@@ -1789,6 +1837,11 @@ impl ComputationGraphScheduler {
     /// A reactor whose boundary channel stays full for `wait` gets no barrier
     /// (CLOACINA-T-1327). A `sequential` reactor at its queue cap takes no
     /// boundary, and the caller must not wait for it for ever.
+    ///
+    /// # Errors
+    /// Returns an error text when a reactor takes no boundaries, or its channel has no room
+    /// within `wait`.
+    /// Returns an error text when a reactor does not store its state within `wait`.
     pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
         let mut waits = Vec::new();
         {
@@ -2133,6 +2186,9 @@ impl ComputationGraphScheduler {
     /// `load_graph` brought in. For reactors with a life of their own, use
     /// [`unbind_graph_from_reactor`](Self::unbind_graph_from_reactor) and
     /// [`unload_reactor`](Self::unload_reactor).
+    ///
+    /// # Errors
+    /// Returns an error text when the unbind of the graph or the unload of its reactor fails.
     pub async fn unload_graph(&self, name: &str, scope: TenantScope<'_>) -> Result<(), String> {
         let reactor_key = self.unbind_graph_from_reactor(name, scope).await?;
 
@@ -3010,6 +3066,11 @@ impl ComputationGraphScheduler {
     /// split form in `crates/cloacina/tests/integration/computation_graph.rs`.
     ///
     /// The input strategy is [`InputStrategy::Latest`].
+    ///
+    /// # Errors
+    /// Returns an error text when `reactor` names an accumulator that `accumulators` does not
+    /// have.
+    /// Returns an error text when [`load_graph`](Self::load_graph) fails.
     pub async fn load_graph_split(
         &self,
         graph_name: String,

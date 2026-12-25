@@ -92,6 +92,7 @@ impl DeliverySweeper {
         Self::with_config(dal, wake, SweeperConfig::default())
     }
 
+    /// Makes a sweeper with `config`.
     pub fn with_config(dal: DAL, wake: WakeHandle, config: SweeperConfig) -> Self {
         Self { dal, wake, config }
     }
@@ -127,6 +128,10 @@ impl DeliverySweeper {
     /// Does one sweep. Returns the number of rows that it sets back from
     /// `delivered` to `pending`. It does not change a stuck `pending` row.
     /// Instead, a wake at the end of the sweep makes the relay drain it again.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the read of the stuck rows fails. A failed reset of one
+    /// row does not return an error.
     pub async fn sweep_once(&self) -> Result<usize, ValidationError> {
         let cutoff_chrono = chrono::Utc::now()
             - chrono::Duration::from_std(self.config.stuck_threshold)

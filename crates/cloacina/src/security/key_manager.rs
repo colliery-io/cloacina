@@ -26,33 +26,49 @@ use thiserror::Error;
 /// The errors of the key manager operations.
 #[derive(Debug, Error)]
 pub enum KeyError {
+    /// The key manager has no key with this id for the owner, or a revoke
+    /// changes no row. The field holds the key id.
     #[error("Key not found: {0}")]
     NotFound(UniversalUuid),
 
+    /// The signing key has a revoke, so the key manager does not give its private
+    /// key. The field holds the key id.
     #[error("Key has been revoked: {0}")]
     Revoked(UniversalUuid),
 
+    /// The owner already has a signing key with this name. The field holds the
+    /// name.
     #[error("Key name already exists for this organization: {0}")]
     DuplicateName(String),
 
+    /// The public key does not have 32 bytes. The field holds the reason.
     #[error("Invalid key format: {0}")]
     InvalidFormat(String),
 
+    /// The PEM text is not valid, has the wrong tag, or has the wrong DER length
+    /// or prefix. The field holds the reason.
     #[error("Invalid PEM format: {0}")]
     InvalidPem(String),
 
+    /// The encryption of a new private key fails. The field holds the cause as
+    /// text.
     #[error("Encryption error: {0}")]
     Encryption(String),
 
+    /// The decryption of a stored private key fails. The field holds the cause
+    /// as text.
     #[error("Decryption error: {0}")]
     Decryption(String),
 
+    /// A trust ACL with this parent and child is already there.
     #[error("Trust relationship already exists")]
     TrustAlreadyExists,
 
+    /// The revoke of a trust ACL finds no live ACL of this parent and child.
     #[error("Trust relationship not found")]
     TrustNotFound,
 
+    /// A database operation fails. The field holds the error as text.
     #[error("Database error: {0}")]
     Database(String),
 }
@@ -60,14 +76,19 @@ pub enum KeyError {
 /// Information about a signing key. It holds no private key data.
 #[derive(Debug, Clone)]
 pub struct SigningKeyInfo {
+    /// The id of the signing key.
     pub id: UniversalUuid,
+    /// The id of the owner of the key.
     pub org_id: UniversalUuid,
+    /// The name of the key, unique for each owner.
     pub key_name: String,
     /// The SHA-256 fingerprint of the public key, as hex.
     pub fingerprint: String,
     /// The 32-byte Ed25519 public key.
     pub public_key: Vec<u8>,
+    /// The time of the creation of the key.
     pub created_at: UniversalTimestamp,
+    /// The time of the revoke, or `None` when the key is active.
     pub revoked_at: Option<UniversalTimestamp>,
 }
 
@@ -81,7 +102,9 @@ impl SigningKeyInfo {
 /// Information about a trusted public key that verification uses.
 #[derive(Debug, Clone)]
 pub struct TrustedKeyInfo {
+    /// The id of the trusted key row.
     pub id: UniversalUuid,
+    /// The id of the owner that trusts the key.
     pub org_id: UniversalUuid,
     /// The SHA-256 fingerprint of the public key, as hex.
     pub fingerprint: String,
@@ -89,7 +112,9 @@ pub struct TrustedKeyInfo {
     pub public_key: Vec<u8>,
     /// An optional name for people to read.
     pub key_name: Option<String>,
+    /// The time at which the owner added the trust.
     pub trusted_at: UniversalTimestamp,
+    /// The time of the revoke, or `None` when the key has trust.
     pub revoked_at: Option<UniversalTimestamp>,
 }
 

@@ -82,6 +82,11 @@ impl DefaultRunner {
     ///     Some("payload.price > 100 && payload.region == 'us-east'"),
     /// ).await?;
     /// ```
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when `predicate` does not compile or names an unknown
+    /// variable.
+    /// Returns `ExecutionFailed` when the database write fails.
     pub async fn subscribe_workflow_to_reactor(
         &self,
         reactor: &str,
@@ -104,6 +109,9 @@ impl DefaultRunner {
 
     /// Removes a workflow-to-reactor subscription. Returns true if it
     /// deleted a row, false if no subscription matched.
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when the database delete fails.
     pub async fn unsubscribe_workflow_from_reactor(
         &self,
         reactor: &str,
@@ -126,6 +134,9 @@ impl DefaultRunner {
     /// Lists the enabled reactor subscriptions of a tenant. The `source` of
     /// a row says who made it: `package` (the declaration of a workflow,
     /// which the reconciler writes) or `api` (this API).
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when the database query fails.
     pub async fn list_reactor_subscriptions(
         &self,
         tenant: Option<&str>,
@@ -152,6 +163,7 @@ pub struct DalReactorSubscriptionRegistrar {
 }
 
 impl DalReactorSubscriptionRegistrar {
+    /// Makes a registrar that writes to `database`.
     pub fn new(database: crate::database::Database) -> Self {
         Self { database }
     }

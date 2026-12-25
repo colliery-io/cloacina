@@ -37,8 +37,11 @@ use serde::{Deserialize, Serialize};
 /// What one package version gives to one reactor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostedReactorPart {
+    /// The name of the reactor.
     pub reactor_name: String,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub package_version: String,
     /// The declaration of the reactor, when this package declares it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +77,7 @@ impl HostedReactorPart {
 /// builds of the packages: the parts of each package, by package name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReactorSpec {
+    /// The parts of the packages, sorted by package name.
     pub parts: Vec<HostedReactorPart>,
     /// The memory limit of the reactor's worker. Absent: the agent's default
     /// share.
@@ -97,6 +101,7 @@ impl ReactorSpec {
         self
     }
 
+    /// Whether the spec has a part of `package_name`.
     pub fn has_package(&self, package_name: &str) -> bool {
         self.parts.iter().any(|p| p.package_name == package_name)
     }
@@ -132,11 +137,18 @@ impl ReactorSpec {
 
     /// The spec as JSON with the keys of each object in order, so two equal
     /// specs give the same text.
+    ///
+    /// # Errors
+    /// Returns the serde error text when the spec does not serialize to JSON.
     pub fn to_canonical_json(&self) -> Result<String, String> {
         let value = serde_json::to_value(self).map_err(|e| e.to_string())?;
         Ok(canonical(&value).to_string())
     }
 
+    /// Reads a spec from JSON text.
+    ///
+    /// # Errors
+    /// Returns an error text when `text` does not parse as a reactor spec.
     pub fn from_json(text: &str) -> Result<Self, String> {
         serde_json::from_str(text).map_err(|e| format!("the reactor spec does not parse: {e}"))
     }

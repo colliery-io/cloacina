@@ -113,33 +113,49 @@ fn dek_not_bound_error() -> SecretError {
 #[derive(Debug, Error)]
 pub enum SecretError {
     #[error("Secret not found: {0}")]
+    /// The tenant has no secret with this name. The field holds the name.
     NotFound(String),
 
     #[error("Secret name already exists for this tenant: {0}")]
+    /// The tenant already has a secret with this name. The field holds the name.
+    /// The insert of a data key also gives it internally, when another call
+    /// inserts the key first.
     DuplicateName(String),
 
     #[error("Encryption error: {0}")]
+    /// The encryption of the fields or of the data key fails. The field holds the
+    /// cause as text.
     Encryption(String),
 
     #[error("Decryption error: {0}")]
+    /// The data key or the secret does not decrypt for this tenant and name. The
+    /// field holds the reason.
     Decryption(String),
 
     #[error("Serialization error: {0}")]
+    /// A JSON serialization or deserialization of the fields or the field names
+    /// fails. The field holds the cause as text.
     Serialization(String),
 
     #[error("Database error: {0}")]
+    /// A database operation fails. The field holds the error as text.
     Database(String),
 }
 
 /// The metadata of a secret. It **never** holds a plaintext or ciphertext value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretMetadata {
+    /// The id of the secret row.
     pub id: UniversalUuid,
+    /// The id of the tenant owner of the secret.
     pub org_id: UniversalUuid,
+    /// The name of the secret, unique in the tenant.
     pub name: String,
     /// The declared field names (plaintext metadata). It does NOT hold the values.
     pub field_names: Vec<String>,
+    /// The time of the creation of the secret.
     pub created_at: UniversalTimestamp,
+    /// The time of the last rotate of the secret.
     pub updated_at: UniversalTimestamp,
 }
 
@@ -265,6 +281,16 @@ impl SecretStore {
     ///
     /// It returns metadata only. It returns [`SecretError::DuplicateName`] if the
     /// tenant already has a secret with that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::DuplicateName` when the tenant already has a secret
+    /// with that name. Returns `SecretError::Encryption` or
+    /// `SecretError::Serialization` when the code cannot encrypt the fields or a
+    /// new data key.
+    /// Returns `SecretError::Decryption` when the data key of the tenant does not
+    /// unwrap with `kek`. Returns `SecretError::Database` when a database operation
+    /// fails.
     pub async fn create_secret(
         &self,
         org_id: UniversalUuid,
@@ -297,6 +323,15 @@ impl SecretStore {
     ///
     /// It replaces the encrypted field map with a new one, and sets `updated_at`
     /// to now. The next resolve sees the new value. It returns metadata only.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Encryption` or `SecretError::Serialization` when the
+    /// code cannot encrypt the fields or a new data key.
+    /// Returns `SecretError::Decryption` when the data key of the tenant does not
+    /// unwrap with `kek`. Returns `SecretError::Database` when a database operation
+    /// fails.
     pub async fn rotate_secret(
         &self,
         org_id: UniversalUuid,
@@ -327,6 +362,11 @@ impl SecretStore {
     }
 
     /// Lists the metadata of all secrets of a tenant. **No plaintext, no ciphertext.**
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::Database` when the query fails. Returns
+    /// `SecretError::Serialization` when the field names of a row do not parse.
     pub async fn list_secrets_metadata(
         &self,
         org_id: UniversalUuid,
@@ -336,6 +376,12 @@ impl SecretStore {
     }
 
     /// Gets the metadata of one secret by name. **No plaintext, no ciphertext.**
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Database` when the query fails. Returns
+    /// `SecretError::Serialization` when the field names of the row do not parse.
     pub async fn get_secret_metadata(
         &self,
         org_id: UniversalUuid,
@@ -354,6 +400,13 @@ impl SecretStore {
     /// (D-1), the grants (D-3) and the fleet envelope wrap (D-2) call it. Its
     /// result must never go into the `Context` data, `schedules.params`, logs,
     /// the audit log, or the fires log (NFR-001).
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Decryption` when the data key or the secret does not
+    /// decrypt. Returns `SecretError::Serialization` when the plaintext is not a JSON
+    /// field map. Returns `SecretError::Database` when a database operation fails.
     pub async fn resolve_secret(
         &self,
         org_id: UniversalUuid,
@@ -384,6 +437,10 @@ impl SecretStore {
     /// Tells if the DEK of the tenant unwraps in the bound form
     /// (CLOACINA-T-1139). It reads one row and changes nothing. It does not
     /// try the old form. The server calls it at start for each schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::Database` when the read of the data key row fails.
     pub async fn check_data_key(
         &self,
         org_id: UniversalUuid,
@@ -401,6 +458,11 @@ impl SecretStore {
     }
 
     /// Deletes a secret by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Database` when the delete fails.
     pub async fn delete_secret(
         &self,
         org_id: UniversalUuid,
