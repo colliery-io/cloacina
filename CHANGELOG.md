@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails after its import also leaves no trigger behind, so the version
   after it gets its schedules. Rust packages, poll triggers, and a server
   that runs tasks on agents did not have the fault.
+- **The label `full-ci` starts the full CI plan, for each base branch**
+  (CLOACINA-T-1627). The label started no run when it was added to an open
+  pull request, and a pull request into a branch that is not `main` ran no
+  Quick Checks and no Rust job, with the label or without it. Now the label
+  runs the CI run of the head commit again, and that run has the plan of a
+  pull request into `main`. The tenants file page showed an agent image at
+  0.13.2; the version check now reads the tags of the agent and compiler
+  images in the docs, as it reads the server tags.
 - **A provider wave no longer takes the "Latest" mark of the repository**
   (CLOACINA-T-1615). The provider wave workflow made its GitHub release
   with no `--latest=false`, so `releases/latest` went to a wave, which has no
@@ -63,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Pending` line. A server that starts the builds itself gives no reason.
   The first service tutorial now starts the compiler for the tenant it
   creates; before, its package never built.
+- **The web UI says why a package is still pending** (CLOACINA-T-1617). The
+  workflow page did not show `pending_reason`. It now shows it as a "Pending"
+  notice under the header.
 - **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
