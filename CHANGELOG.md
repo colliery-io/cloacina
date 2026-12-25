@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Pending` line. A server that starts the builds itself gives no reason.
   The first service tutorial now starts the compiler for the tenant it
   creates; before, its package never built.
+- **The web UI says why a package is still pending** (CLOACINA-T-1617). The
+  workflow page did not show `pending_reason`. It now shows it as a "Pending"
+  notice under the header.
 - **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
