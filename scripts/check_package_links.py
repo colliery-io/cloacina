@@ -11,7 +11,7 @@ The check opens each http(s) link in:
 - `charts/*/Chart.yaml`, `README.md`, `README.md.gotmpl`, `values.yaml` and
   `templates/NOTES.txt`;
 - `crates/cloacina-python/pyproject.toml`;
-- `.github/pypi-description.md`.
+- `crates/cloacina-python/README.md`, the description of the package on PyPI.
 
 It fails when a link does not answer. A link to an example host is not
 opened: `localhost`, a host with no dot (a service name), a host under
@@ -28,14 +28,14 @@ from __future__ import annotations
 import re
 import sys
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 CHART_FILES = ("Chart.yaml", "README.md", "README.md.gotmpl", "values.yaml",
                "templates/NOTES.txt")
-FILES = ("crates/cloacina-python/pyproject.toml", ".github/pypi-description.md")
+FILES = ("crates/cloacina-python/pyproject.toml", "crates/cloacina-python/README.md")
 LINK = re.compile(r"https?://[^\s\"'`<>()\[\]|,]+")
 EXAMPLE_HOSTS = ("example.com", "example.org", "example.net", "example",
                  "invalid", "test", "localhost")

@@ -6,6 +6,9 @@ build-backend = "maturin"
 name = "cloaca"
 dynamic = ["version"]
 description = "Python bindings for Cloacina workflow orchestration engine"
+# The long description on PyPI (CLOACINA-T-1628). scripts/check_wheel_description.py
+# reads this key, and checks a built wheel or sdist for the text.
+readme = "README.md"
 authors = [
     {name = "Cloacina Team"}
 ]

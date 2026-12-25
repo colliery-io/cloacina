@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `cloaca` package has a description on PyPI** (CLOACINA-T-1628). The
+  page of the package was empty: the manifest named no readme. The
+  description is now `crates/cloacina-python/README.md`, and the wheel and
+  the source distribution carry it. The release workflow stops when a built
+  file has no description. PyPI shows the text from the next release of the
+  package.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
