@@ -24,8 +24,9 @@ script checks the rules that a program can check. It reads two sets of text:
   are the doc comments of crates/cloacina-python/src/, so this set has them.
 
 It compares the count of findings of each file with its baseline, and fails
-when a file has more findings than its baseline. A file that is not in the
-baseline has a baseline of zero.
+when a file has more findings than its baseline, or fewer. A file that is not
+in the baseline has a baseline of zero. A baseline that is too high lets new
+findings in, so `--update` lowers it when findings go away.
 
 Standard library only, so that CI can run it with any Python 3.9 or later:
 
@@ -291,26 +292,29 @@ def selected(base, rel, wanted):
 
 def compare(name, baseline_path, results):
     """Print the result of one set against its baseline. Return True when
-    no file is over its baseline."""
+    each file has the count of findings that its baseline gives."""
     counts = {rel: len(found) for rel, found in results.items() if found}
     baseline = (json.loads(baseline_path.read_text(encoding="utf-8"))
                 if baseline_path.exists() else {})
+    shown = baseline_path.relative_to(ROOT)
     worse = [(rel, n, baseline.get(rel, 0)) for rel, n in counts.items()
              if n > baseline.get(rel, 0)]
-    better = [rel for rel, n in baseline.items() if counts.get(rel, 0) < n]
-    for rel, n, base in sorted(worse):
+    better = [(rel, counts.get(rel, 0), n) for rel, n in baseline.items()
+              if counts.get(rel, 0) < n]
+    for rel, n, base in sorted(worse + better):
         print(f"{rel}: {n} findings, baseline {base}", file=sys.stderr)
     if worse:
-        print(f"\nThese {name} have more STE findings than "
-              f"{baseline_path.relative_to(ROOT)} (CLOACINA-D-0020).\n"
+        print(f"\nThese {name} have more STE findings than {shown} (CLOACINA-D-0020).\n"
               "List them with: python3 .angreal/ste_check.py --report <file>\n",
               file=sys.stderr)
+    if better:
+        print(f"\nThese {name} have fewer STE findings than {shown}.\n"
+              "Lower the baseline with: python3 .angreal/ste_check.py --update\n",
+              file=sys.stderr)
+    if worse or better:
         return False
     print(f"STE check: {sum(counts.values())} findings in {len(counts)} {name}, "
-          f"none over the baseline.")
-    if better:
-        print(f"{len(better)} {name} are under their baseline. "
-              "Lower it with: python3 .angreal/ste_check.py --update")
+          f"each one equal to the baseline.")
     return True
 
 

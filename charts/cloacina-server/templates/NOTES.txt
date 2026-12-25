@@ -88,4 +88,4 @@ development use. Its password is in the Secret {{ .Release.Name }}-postgresql
 `postgresql.auth.password` was set.
 {{- end }}
 
-Docs:    https://cloacina.dev/platform/how-to-guides/deploying-to-kubernetes
+Docs:    https://colliery-io.github.io/cloacina/how-to/service/deploying-to-kubernetes/

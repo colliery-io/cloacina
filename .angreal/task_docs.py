@@ -299,7 +299,8 @@ def ste(report=None, update=False):
     CLOACINA-D-0020. The check fails when a page has more findings than its
     count in docs/ste-baseline.json, or a Rust file of crates/*/src/ has more
     findings in its doc comments than its count in
-    docs/ste-baseline-source.json."""
+    docs/ste-baseline-source.json. It also fails when a file has fewer
+    findings than its count: lower the count with --update."""
     args = [sys.executable, str(PROJECT_ROOT / ".angreal" / "ste_check.py")]
     if report:
         args += ["--report", report]
@@ -333,6 +334,20 @@ def install_address():
     """Run scripts/check_install_address.py (CLOACINA-T-1601). It fails when
     the install address does not answer, or a file gives a different one."""
     args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_install_address.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
+    name="package-links",
+    about="check that each link in the Helm chart files and the Python package files answers",
+    when_to_use=["CI", "after a change of a link in a chart, pyproject.toml or the PyPI description"],
+    when_not_to_use=["working with no network"],
+)
+def package_links():
+    """Run scripts/check_package_links.py (CLOACINA-T-1616). It fails when a
+    link in the chart files or the Python package files does not answer."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_package_links.py")]
     return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
 
 

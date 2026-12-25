@@ -24,9 +24,9 @@ ROOT = os.path.dirname(SCRIPTS)
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(ROOT, ".angreal"))
 
-import check_release_compat as gate  # noqa: E402
-import flag_reference  # noqa: E402
-import version_lockstep  # noqa: E402
+import check_release_compat as gate
+import flag_reference
+import version_lockstep
 
 FIXTURES = os.path.join(HERE, "fixtures", "release_compat")
 
@@ -405,6 +405,40 @@ class ChangelogBumpTests(unittest.TestCase):
     def test_a_second_bump_changes_nothing(self):
         once = version_lockstep.release_changelog(self.TEXT, "0.14.0", "2026-12-09")
         self.assertEqual(version_lockstep.release_changelog(once, "0.14.0", "2026-12-10"), once)
+
+
+class ComposeImageTagTests(unittest.TestCase):
+    """The compose files are version touchpoints (CLOACINA-T-1605)."""
+
+    def tags(self, text):
+        return [tag for _, tag in version_lockstep._COMPOSE_IMAGE_TAG.findall(text)]
+
+    def test_a_tag_that_is_not_a_version_is_found(self):
+        text = (
+            "    image: ghcr.io/colliery-io/cloacina-server:latest\n"
+            "    image: ghcr.io/colliery-io/cloacina-compiler:0.15.0\n"
+            "    image: ghcr.io/colliery-io/cloacina-agent:0.15\n"
+            "    image: postgres:16\n"
+        )
+        self.assertEqual(self.tags(text), ["latest", "0.15.0", "0.15"])
+
+    def test_a_full_stop_after_the_tag_is_not_part_of_it(self):
+        self.assertEqual(self.tags("Use `ghcr.io/colliery-io/cloacina-agent:0.15.0`."), ["0.15.0"])
+        self.assertEqual(self.tags("the image ghcr.io/colliery-io/cloacina-agent:0.15.0."), ["0.15.0"])
+
+    def test_each_compose_file_is_a_touchpoint_at_the_workspace_version(self):
+        source = version_lockstep.source_version()
+        found = version_lockstep.found_versions(source)
+        for rel in version_lockstep._COMPOSE_FILES:
+            mine = [(got, exp) for label, got, exp in found if label == f"compose image tag · {rel}"]
+            self.assertTrue(mine, rel)
+            self.assertEqual(mine, [(source, source)] * len(mine), rel)
+
+    def test_each_file_of_the_compose_folder_is_a_touchpoint(self):
+        """A compose file outside the list keeps its tags at each bump (CLOACINA-T-1624)."""
+        folder = "deploy/docker-compose"
+        in_folder = {f"{folder}/{name}" for name in os.listdir(os.path.join(ROOT, folder))}
+        self.assertEqual(in_folder - set(version_lockstep._COMPOSE_FILES), set())
 
 
 if __name__ == "__main__":

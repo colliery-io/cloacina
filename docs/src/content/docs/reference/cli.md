@@ -175,7 +175,7 @@ supervisor checks.
 
 ## `server`
 
-The HTTP API server (`cloacina-server`), on PostgreSQL or SQLite. It serves
+The HTTP API server (`cloacina-server`), on PostgreSQL. It serves
 the [HTTP API](../http-api/) under the `/v1/` prefix, and the probes
 `/health`, `/ready` and `/metrics` with no authentication. The name of
 `server start` was `serve` in an earlier release.

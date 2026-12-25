@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
   name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
   where `cloacina-server` and `cloacina-compiler` come from.
+- **The links of the Helm charts and of the Python package open a page**
+  (CLOACINA-T-1616). The chart READMEs, `Chart.yaml` (`home`), the chart
+  notes after an install, and the `Documentation` link of the `cloaca`
+  package went to `cloacina.dev`, which does not resolve. They now go to the
+  docs site, `https://colliery-io.github.io/cloacina/`. The package no longer
+  names an author email at that domain. PyPI shows the new link from the
+  next release of the package.
+- **The SQLite compose file is removed** (CLOACINA-T-1624).
+  `deploy/docker-compose/cloacina-sqlite.yml` could not start: the release
+  images of the server and of the compiler run on PostgreSQL only. Use
+  `deploy/docker-compose/cloacina.yml`. The CLI reference no longer says that
+  the server runs on SQLite.
 - **A pending package says that no compiler builds it** (CLOACINA-T-1604).
   A package of a tenant with no compiler stayed `pending` with no message.
   The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
@@ -77,6 +89,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Service tutorial 01 shows how to read a retry in the event table, the
     context that each task wrote (`execution context`) and the origin of a
     run. The environment variables page has `CLOACINA_HOME`.
+- **The compose file runs a package, and the docs show it**
+  (CLOACINA-T-1605). `deploy/docker-compose/cloacina.yml` started a server
+  with no `--single-trust` and no agent, so a run stayed `Pending`, and a
+  compiler with the flags `--frozen --offline` and no vendor folder, so each
+  Rust build failed. The file now pins the images to the release, starts the
+  server with `--single-trust`, lets a build get crates from crates.io, sets
+  `--build-rlimit-mem 8G`, keeps the bootstrap key on a volume, and publishes
+  only the server and the compiler status port, on `127.0.0.1`
+  (`CLOACINA_PORT`, `CLOACINA_COMPILER_PORT`). It does not publish
+  PostgreSQL. The new file `cloacina-agent.yml` adds an agent. The new page
+  "Run Cloacina with Docker Compose" shows the two files, a workflow with a
+  provider member on the agent, and the compiler of a named tenant. The
+  version lockstep check covers the image tags of the files.
 
 ### Changed (breaking)
 
