@@ -434,6 +434,12 @@ class ComposeImageTagTests(unittest.TestCase):
             self.assertTrue(mine, rel)
             self.assertEqual(mine, [(source, source)] * len(mine), rel)
 
+    def test_each_file_of_the_compose_folder_is_a_touchpoint(self):
+        """A compose file outside the list keeps its tags at each bump (CLOACINA-T-1624)."""
+        folder = "deploy/docker-compose"
+        in_folder = {f"{folder}/{name}" for name in os.listdir(os.path.join(ROOT, folder))}
+        self.assertEqual(in_folder - set(version_lockstep._COMPOSE_FILES), set())
+
 
 if __name__ == "__main__":
     unittest.main()

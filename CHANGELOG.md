@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   docs site, `https://colliery-io.github.io/cloacina/`. The package no longer
   names an author email at that domain. PyPI shows the new link from the
   next release of the package.
+- **The SQLite compose file is removed** (CLOACINA-T-1624).
+  `deploy/docker-compose/cloacina-sqlite.yml` could not start: the release
+  images of the server and of the compiler run on PostgreSQL only. Use
+  `deploy/docker-compose/cloacina.yml`. The CLI reference no longer says that
+  the server runs on SQLite.
 - **A pending package says that no compiler builds it** (CLOACINA-T-1604).
   A package of a tenant with no compiler stayed `pending` with no message.
   The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
