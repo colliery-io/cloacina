@@ -613,6 +613,14 @@ jobs:
           python3 -I scripts/tests/test_install_sh.py
           python3 -I scripts/tests/test_check_install_address.py
 
+      # CLOACINA-T-1615: the provider wave release does not take the mark
+      # "Latest" of the repository. No network: the nightly run and the wave
+      # workflow read the latest release (`--live`).
+      - name: Latest release check and tests
+        run: |
+          python3 -I scripts/tests/test_check_latest_release.py
+          python3 scripts/check_latest_release.py
+
       # CLOACINA-T-1622: the STE check fails on a baseline count that is
       # higher than the findings of the file, and the baselines of the
       # repository are equal to the findings.
