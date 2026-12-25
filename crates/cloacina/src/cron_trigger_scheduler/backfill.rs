@@ -482,7 +482,9 @@ mod tests {
         use super::at;
         use crate::context::Context;
         use crate::cron_evaluator::CronEvaluator;
-        use crate::models::backfill::{BackfillCounts, BackfillSpec, BackfillStatus, NewBackfill};
+        use crate::models::backfill::{
+            BackfillCounts, BackfillFailedInterval, BackfillSpec, BackfillStatus, NewBackfill,
+        };
         use crate::models::schedule::Schedule;
         use crate::retry::RetryPolicy;
         use crate::runner::{DefaultRunner, DefaultRunnerConfig};
@@ -695,8 +697,6 @@ mod tests {
             run_backfill_and_retry(5_520).await;
         }
 
-        // Cognitive complexity 40 (limit 25): CLOACINA-T-1550 splits this function.
-        #[allow(clippy::cognitive_complexity)]
         async fn run_backfill_and_retry(total: i64) {
             const LIMIT: u32 = 25;
             let failures = (total as usize - 8) / 50 + 1;
@@ -728,24 +728,7 @@ mod tests {
             let backfill = dal.schedule().create_backfill(new).await.expect("row");
             runner.notify_cron_change();
 
-            // Progress is readable while it runs.
-            assert!(
-                wait_until(Duration::from_secs(120), || async {
-                    counts(&dal, backfill.id).await.taken >= 100
-                })
-                .await,
-                "the first batch was not taken"
-            );
-            let midway = counts(&dal, backfill.id).await;
-            let row = dal.schedule().get_by_id(backfill.id).await.expect("row");
-            assert!(midway.taken <= total as u64);
-            assert_eq!(
-                midway.taken,
-                midway.completed + midway.failed + midway.running
-            );
-            if midway.taken < total as u64 {
-                assert_eq!(status(&row, &midway), BackfillStatus::Running);
-            }
+            assert_progress_is_readable(&dal, backfill.id, total).await;
 
             let (done, most_active) =
                 wait_disabled(&dal, backfill.id, Duration::from_secs(900)).await;
@@ -772,20 +755,7 @@ mod tests {
             assert_eq!(status(&row, &end), BackfillStatus::Completed);
             assert_eq!(row.last_run_at.map(|t| t.0), Some(fire(total - 1)));
 
-            // Each interval ran once, with its keys.
-            let id_text = backfill.id.to_string();
-            let expected: HashSet<SeenRun> = (0..total)
-                .map(|n| SeenRun {
-                    scheduled_time: fire(n).to_rfc3339(),
-                    interval_start: fire(n - 1).to_rfc3339(),
-                    interval_end: fire(n).to_rfc3339(),
-                    backfill_id: id_text.clone(),
-                    region: "eu".to_string(),
-                })
-                .collect();
-            let seen = workflow.seen.lock().clone();
-            assert_eq!(seen.len(), total as usize, "each interval ran once");
-            assert_eq!(seen.iter().cloned().collect::<HashSet<_>>(), expected);
+            assert_each_interval_ran_once(&workflow, backfill.id, total, fire);
 
             // The failed intervals are reported, oldest first.
             let failed = dal
@@ -809,6 +779,69 @@ mod tests {
                     .is_empty()
             );
 
+            retry_the_failed_intervals(&runner, &workflow, &row, &failed, &failing).await;
+
+            runner.shutdown().await.expect("shutdown");
+        }
+
+        /// Progress is readable while a backfill of `total` intervals runs:
+        /// the counts add up, and the status is running until the last
+        /// interval is taken.
+        async fn assert_progress_is_readable(dal: &DAL, id: UniversalUuid, total: i64) {
+            assert!(
+                wait_until(Duration::from_secs(120), || async {
+                    counts(dal, id).await.taken >= 100
+                })
+                .await,
+                "the first batch was not taken"
+            );
+            let midway = counts(dal, id).await;
+            let row = dal.schedule().get_by_id(id).await.expect("row");
+            assert!(midway.taken <= total as u64);
+            assert_eq!(
+                midway.taken,
+                midway.completed + midway.failed + midway.running
+            );
+            if midway.taken < total as u64 {
+                assert_eq!(status(&row, &midway), BackfillStatus::Running);
+            }
+        }
+
+        /// Each of the `total` intervals of the backfill ran once, with its
+        /// interval keys, the id of the backfill and the params.
+        fn assert_each_interval_ran_once(
+            workflow: &Registered,
+            backfill_id: UniversalUuid,
+            total: i64,
+            fire: impl Fn(i64) -> DateTime<Utc>,
+        ) {
+            // Each interval ran once, with its keys.
+            let id_text = backfill_id.to_string();
+            let expected: HashSet<SeenRun> = (0..total)
+                .map(|n| SeenRun {
+                    scheduled_time: fire(n).to_rfc3339(),
+                    interval_start: fire(n - 1).to_rfc3339(),
+                    interval_end: fire(n).to_rfc3339(),
+                    backfill_id: id_text.clone(),
+                    region: "eu".to_string(),
+                })
+                .collect();
+            let seen = workflow.seen.lock().clone();
+            assert_eq!(seen.len(), total as usize, "each interval ran once");
+            assert_eq!(seen.iter().cloned().collect::<HashSet<_>>(), expected);
+        }
+
+        /// Retries the `failed` intervals of the backfill `source` with a new
+        /// backfill, with a limit of 5 active runs. The retry runs those
+        /// intervals only, each once, and the source keeps its record.
+        async fn retry_the_failed_intervals(
+            runner: &DefaultRunner,
+            workflow: &Registered,
+            source: &Schedule,
+            failed: &[BackfillFailedInterval],
+            failing: &[DateTime<Utc>],
+        ) {
+            let dal = runner.dal();
             // Retry: a new backfill of the failed intervals only.
             workflow.fail_on.lock().clear();
             let retry = NewBackfill::for_fire_times(
@@ -817,8 +850,8 @@ mod tests {
                 "UTC",
                 failed.iter().map(|f| f.scheduled_time).collect(),
                 Some(5),
-                row.params.clone(),
-                Some(backfill.id),
+                source.params.clone(),
+                Some(source.id),
             )
             .expect("retry");
             let retry = dal.schedule().create_backfill(retry).await.expect("row");
@@ -830,8 +863,8 @@ mod tests {
             assert_eq!(
                 end,
                 BackfillCounts {
-                    taken: failures as u64,
-                    completed: failures as u64,
+                    taken: failing.len() as u64,
+                    completed: failing.len() as u64,
                     failed: 0,
                     running: 0,
                 }
@@ -858,9 +891,7 @@ mod tests {
             );
             assert!(reruns.iter().all(|r| r.region == "eu"));
             // The source keeps its record.
-            assert_eq!(counts(&dal, backfill.id).await.failed, failures as u64);
-
-            runner.shutdown().await.expect("shutdown");
+            assert_eq!(counts(&dal, source.id).await.failed, failing.len() as u64);
         }
 
         /// With the default limit of one active run, the intervals run
