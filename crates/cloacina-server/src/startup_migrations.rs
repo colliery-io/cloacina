@@ -53,6 +53,7 @@ pub enum TenantSchemas<'a> {
     All,
     /// These schemas only. For tests: the tests share the test database, and a
     /// test migrates the tenants that it made and no other.
+    // Only the tests build this variant: the server migrates all schemas.
     #[cfg_attr(not(test), allow(dead_code))]
     Named(&'a [String]),
 }
