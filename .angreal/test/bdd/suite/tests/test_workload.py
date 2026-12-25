@@ -112,7 +112,7 @@ class DescriptionTest(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(folder, "workflow", module, f"{entry}.py")))
                 self.assertTrue(os.path.exists(os.path.join(folder, "workflow", module, "__init__.py")))
             else:
-                for rel in ("Cargo.toml", "build.rs", os.path.join("src", "lib.rs")):
+                for rel in ("Cargo.toml", os.path.join("src", "lib.rs")):
                     self.assertTrue(os.path.exists(os.path.join(folder, rel)), rel)
 
     def test_the_python_fixtures_are_valid_python(self):
@@ -219,7 +219,7 @@ class DriverFixtureTest(unittest.TestCase):
     def test_the_rust_target_and_its_broken_version(self):
         good = self.driver.target_files("rust", "0.1.2")
         bad = self.driver.target_files("rust", "0.1.3", broken=True)
-        self.assertEqual(sorted(good), ["Cargo.toml", "build.rs", "package.toml", "src/lib.rs"])
+        self.assertEqual(sorted(good), ["Cargo.toml", "package.toml", "src/lib.rs"])
         self.assertIn('version = "0.1.2"', good["Cargo.toml"])
         self.assertIn('name = "standing_target_rust"', good["src/lib.rs"])
         self.assertNotIn(self.driver.BROKEN_MARK, good["src/lib.rs"])
@@ -234,7 +234,7 @@ class DriverFixtureTest(unittest.TestCase):
         with open(os.path.join(FIXTURES, "standing-rollup-rust", "Cargo.toml"), encoding="utf-8") as handle:
             pinned = [line.strip() for line in handle
                       if line.startswith(("cloacina-", "serde_json", "edition", "rust-version"))]
-        self.assertEqual(len(pinned), 7, pinned)
+        self.assertEqual(len(pinned), 6, pinned)
         for line in pinned:
             self.assertIn(line, good["Cargo.toml"])
 

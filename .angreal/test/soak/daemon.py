@@ -150,9 +150,6 @@ cloacina-workflow-plugin = {{ path = "../../../crates/cloacina-workflow-plugin" 
 serde_json = "1.0"
 async-trait = "0.1"
 chrono = "0.4"
-
-[build-dependencies]
-cloacina-build = {{ path = "../../../crates/cloacina-build" }}
 """
 
     lib_rs = f"""use cloacina_workflow::{{task, workflow, Context, TaskError}};
@@ -171,11 +168,6 @@ pub mod {safe_name} {{
 }}
 """
 
-    build_rs = """fn main() {
-    cloacina_build::configure();
-}
-"""
-
     # Build bzip2 tar archive matching fidius pack_package format
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
@@ -183,7 +175,6 @@ pub mod {safe_name} {{
             ("package.toml", package_toml),
             ("Cargo.toml", cargo_toml),
             ("src/lib.rs", lib_rs),
-            ("build.rs", build_rs),
         ]:
             data = content.encode()
             archive_path = f"{prefix}/{rel_path}"

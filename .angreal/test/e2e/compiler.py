@@ -257,7 +257,7 @@ def _stage_fixture(
     (dst / "src").mkdir(parents=True)
 
     ws = str(REPO_ROOT)
-    for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
         raw = (src / rel).read_text()
         # version_deps: author the Cargo.toml with crates.io version deps (the
         # manifest shape users get from `cloacinactl package new`) instead of

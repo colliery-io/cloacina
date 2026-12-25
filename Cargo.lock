@@ -841,6 +841,7 @@ dependencies = [
  "chrono",
  "clap",
  "cloacina",
+ "cloacina-build",
  "cloacina-fleet-protocol",
  "cloacina-python",
  "fidius-core",

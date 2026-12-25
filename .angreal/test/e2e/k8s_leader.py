@@ -307,7 +307,7 @@ def _pack_fixture(tmpdir, example_rel, pkg_dir, out_name):
     src = Path(angreal.get_root()).parent / example_rel
     out = Path(tmpdir) / out_name
     with tarfile.open(out, "w:bz2") as tf:
-        for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+        for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
             tf.add(src / rel, arcname=f"{pkg_dir}/{rel}")
     return out
 
@@ -332,7 +332,7 @@ def _pack_rx_fixture(tmpdir):
     src = Path(angreal.get_root()).parent / RX_EXAMPLE
     out = Path(tmpdir) / "packaged-graph.cloacina"
     with tarfile.open(out, "w:bz2") as tf:
-        for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+        for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
             tf.add(src / rel, arcname=f"{RX_PKG_DIR}/{rel}")
     return out
 

@@ -14,16 +14,8 @@
  *  limitations under the License.
  */
 
-/*
- *  Copyright 2026 Colliery Software
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- */
-
+// CLOACINA-T-1630: the agent links cloacina-python, so the binary embeds the
+// interpreter. Same link settings as the server and the compiler.
 fn main() {
     cloacina_build::configure();
 }
