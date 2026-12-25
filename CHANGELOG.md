@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A Python package whose load fails leaves nothing in the runtime**
+  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a version whose load failed left its tasks and
+  its workflow in the runtime. A run of the workflow started and ran the code
+  of the version that did not load, and the next good version got each task
+  that only the failed version declared. A failed load now removes each
+  task, workflow, trigger and reactor that the import registered. A trigger
+  of an import that raised, or of a computation graph module, also no longer
+  becomes a trigger of the Python package that loads next.
 - **A new version of a Python package keeps its cron schedule**
   (CLOACINA-T-1631). On a server with `--single-trust`, and on a daemon
   that runs Python packages, a new version of a Python package with a cron

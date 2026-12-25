@@ -18,6 +18,8 @@
 //! its triggers. The reconciler unloads the old version and imports the new
 //! one in the same runtime. Each version here goes through the registry and
 //! one `reconcile()`, as an upload does. SQLite, in memory.
+//!
+//! CLOACINA-T-1642: a version whose load fails leaves nothing in the runtime.
 
 #![cfg(feature = "sqlite")]
 
@@ -111,32 +113,52 @@ impl CronWorkflowRegistrar for Schedules {
 
 /// Packs a Python package of this version whose module is `module`.
 fn pack(tmp: &Path, version: &str, module: &str) -> Vec<u8> {
-    let source = tmp.join(format!("t1631-py-{version}"));
-    let module_dir = source.join("workflow").join(WORKFLOW);
+    pack_package(
+        tmp,
+        "t1631-py",
+        version,
+        &format!("workflow_name = \"{WORKFLOW}\""),
+        WORKFLOW,
+        module,
+    )
+}
+
+/// Packs a Python package. `subject` is the manifest line that names its
+/// workflow or its graph. The entry module is `<top_level>.tasks`.
+fn pack_package(
+    tmp: &Path,
+    name: &str,
+    version: &str,
+    subject: &str,
+    top_level: &str,
+    module: &str,
+) -> Vec<u8> {
+    let source = tmp.join(format!("{name}-{version}"));
+    let module_dir = source.join("workflow").join(top_level);
     std::fs::create_dir_all(&module_dir).unwrap();
     std::fs::create_dir_all(source.join("vendor")).unwrap();
     std::fs::write(
         source.join("package.toml"),
         format!(
             r#"[package]
-name = "t1631-py"
+name = "{name}"
 version = "{version}"
 interface = "cloacina-workflow-plugin"
 interface_version = 1
 extension = "cloacina"
 
 [metadata]
-workflow_name = "{WORKFLOW}"
+{subject}
 language = "python"
-description = "A workflow with a cron trigger and a poll trigger"
-entry_module = "{WORKFLOW}.tasks"
+description = "A package of the new version tests"
+entry_module = "{top_level}.tasks"
 "#
         ),
     )
     .unwrap();
     std::fs::write(module_dir.join("__init__.py"), "").unwrap();
     std::fs::write(module_dir.join("tasks.py"), module).unwrap();
-    let archive = tmp.join(format!("t1631-py-{version}.cloacina"));
+    let archive = tmp.join(format!("{name}-{version}.cloacina"));
     fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
     std::fs::read(&archive).unwrap()
 }
@@ -220,6 +242,80 @@ impl Server {
         let mut names = self.runtime.trigger_names();
         names.sort();
         names
+    }
+
+    /// The id of each task in the runtime, in order.
+    fn task_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .runtime
+            .task_namespaces()
+            .into_iter()
+            .map(|ns| ns.task_id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// The id of each task of the workflow `name`, in order. `None` when the
+    /// runtime has no such workflow: a run of it cannot start.
+    fn workflow_tasks(&self, name: &str) -> Option<Vec<String>> {
+        let workflow = self.runtime.get_workflow(name)?;
+        let mut ids: Vec<String> = workflow
+            .topological_sort()
+            .expect("the workflow has an order")
+            .into_iter()
+            .map(|ns| ns.task_id)
+            .collect();
+        ids.sort();
+        Some(ids)
+    }
+
+    /// Runs the task `count` of the runtime. Returns the version it writes.
+    async fn count_version(&self) -> Option<serde_json::Value> {
+        let ns = self
+            .runtime
+            .task_namespaces()
+            .into_iter()
+            .find(|ns| ns.task_id == "count")?;
+        let out = self
+            .runtime
+            .get_task(&ns)?
+            .execute(cloacina::Context::new())
+            .await
+            .expect("the task runs");
+        out.get("version").cloned()
+    }
+
+    /// The loaded packages, as `name version`.
+    async fn loaded(&self) -> Vec<String> {
+        let status = self.reconciler.get_status().await;
+        status
+            .package_details
+            .iter()
+            .map(|d| format!("{} {}", d.package_name, d.version))
+            .collect()
+    }
+
+    /// Asserts that the runtime holds no task, no workflow, no trigger and no
+    /// schedule, and that no package is loaded.
+    async fn assert_empty(&self, when: &str) {
+        assert_eq!(self.task_ids(), Vec::<String>::new(), "tasks {when}");
+        assert_eq!(
+            self.runtime.workflow_names(),
+            Vec::<String>::new(),
+            "workflows {when}"
+        );
+        assert_eq!(
+            self.trigger_names(),
+            Vec::<String>::new(),
+            "triggers {when}"
+        );
+        assert_eq!(
+            self.schedules.now(),
+            Vec::<String>::new(),
+            "schedules {when}"
+        );
+        assert_eq!(self.loaded().await, Vec::<String>::new(), "packages {when}");
     }
 }
 
@@ -308,4 +404,185 @@ async fn a_version_that_fails_to_load_does_not_take_the_schedules_of_the_next() 
             "poll t1631_py t1631_poll".to_string()
         ]
     );
+}
+
+/// The module text of a task `count` that writes `version` into the context.
+fn count_task(version: &str) -> String {
+    format!(
+        "import cloaca\n\n@cloaca.task(id=\"count\", dependencies=[])\ndef count(context):\n    context.set(\"version\", \"{version}\")\n    return context\n"
+    )
+}
+
+/// The module text of one more task, `id`.
+fn more_task(id: &str) -> String {
+    format!(
+        "\n@cloaca.task(id=\"{id}\", dependencies=[])\ndef {id}(context):\n    return context\n"
+    )
+}
+
+/// CLOACINA-T-1642: a failed load between two good versions. The failed
+/// version leaves no task, workflow or trigger, so no run starts on its code
+/// and the next good version does not take in its tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_load_between_two_good_versions_leaves_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+    let triggers = format!("{}{POLL_TRIGGER}", cron_trigger("0 * * * *"));
+    let schedules = vec![
+        "cron t1631_py 0 * * * *".to_string(),
+        "poll t1631_py t1631_poll".to_string(),
+    ];
+    let good = |version: &str| format!("{}{triggers}", count_task(version));
+
+    assert_eq!(
+        server
+            .upload(pack(tmp.path(), "1.0.0", &good("1.0.0")))
+            .await,
+        None
+    );
+    assert_eq!(server.loaded().await, vec!["t1631-py 1.0.0".to_string()]);
+    assert_eq!(server.count_version().await, Some("1.0.0".into()));
+
+    // The load fails after the import: the write of the subscription fails.
+    // The registry retired 1.0.0 when 1.1.0 was built, so the pass unloaded
+    // 1.0.0 first. Nothing of the package stays.
+    let after_import = format!(
+        "{}{triggers}{}\ncloaca.workflow(triggers=[cloaca.reactor(\"pricing\", when=\"payload.price >\")])\n",
+        count_task("1.1.0"),
+        more_task("extra")
+    );
+    let reason = server
+        .upload(pack(tmp.path(), "1.1.0", &after_import))
+        .await;
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|r| r.contains("the reactor subscriptions")),
+        "the load of version 1.1.0 fails: {reason:?}"
+    );
+    server.assert_empty("after the failed load of 1.1.0").await;
+
+    // The import raises after its decorators ran.
+    let raises = format!(
+        "{}{triggers}{}\nraise RuntimeError(\"no\")\n",
+        count_task("1.2.0"),
+        more_task("late")
+    );
+    let reason = server.upload(pack(tmp.path(), "1.2.0", &raises)).await;
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|r| r.contains("RuntimeError: no")),
+        "the import of version 1.2.0 fails: {reason:?}"
+    );
+    server
+        .assert_empty("after the failed import of 1.2.0")
+        .await;
+
+    // The next good version loads, with its own task only, and runs its code.
+    assert_eq!(
+        server
+            .upload(pack(tmp.path(), "1.3.0", &good("1.3.0")))
+            .await,
+        None
+    );
+    assert_eq!(server.loaded().await, vec!["t1631-py 1.3.0".to_string()]);
+    assert_eq!(
+        server.workflow_tasks(WORKFLOW),
+        Some(vec!["count".to_string()])
+    );
+    assert_eq!(server.task_ids(), vec!["count".to_string()]);
+    assert_eq!(server.count_version().await, Some("1.3.0".into()));
+    assert_eq!(server.schedules.now(), schedules);
+}
+
+/// CLOACINA-T-1642: a trigger that an import declared before it raised does
+/// not become a trigger of the package that loads next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_trigger_of_a_failed_import_does_not_go_to_the_next_package() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+
+    let raises = format!(
+        "{TASK}{}\nraise RuntimeError(\"no\")\n",
+        cron_trigger("0 * * * *")
+    );
+    let reason = server.upload(pack(tmp.path(), "1.0.0", &raises)).await;
+    assert!(reason.is_some(), "the import of t1631-py fails");
+    server.assert_empty("after the failed import").await;
+
+    // Another package, with no trigger.
+    let other = pack_package(
+        tmp.path(),
+        "t1642-other",
+        "1.0.0",
+        "workflow_name = \"t1642_other\"",
+        "t1642_other",
+        TASK,
+    );
+    assert_eq!(server.upload(other).await, None);
+    assert_eq!(server.trigger_names(), Vec::<String>::new());
+    assert_eq!(server.schedules.now(), Vec::<String>::new());
+}
+
+/// The module of a Python computation graph with one `@cloaca.trigger`.
+const GRAPH_WITH_TRIGGER: &str = r#"import cloaca
+
+@cloaca.passthrough_accumulator
+def ticks(event):
+    return event
+
+@cloaca.reactor(name="t1642_reactor", accumulators=["ticks"], mode="when_any")
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder("t1642_graph", reactor=TickReactor, graph={
+    "entry": {"inputs": ["ticks"]},
+}) as builder:
+
+    @cloaca.node
+    def entry(ticks):
+        return {"seen": True}
+
+@cloaca.trigger(on="t1642_other", cron="0 * * * *")
+def graph_cron():
+    pass
+"#;
+
+/// CLOACINA-T-1642: `@cloaca.trigger` in the module of a computation graph
+/// package registers nothing: the load of a graph takes no trigger from its
+/// import. The trigger does not go to the package that loads next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_trigger_in_a_graph_module_registers_nothing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+
+    let graph = pack_package(
+        tmp.path(),
+        "t1642-graph",
+        "1.0.0",
+        "graph_name = \"t1642_graph\"",
+        "t1642_graph",
+        GRAPH_WITH_TRIGGER,
+    );
+    assert_eq!(server.upload(graph).await, None);
+    assert_eq!(server.loaded().await, vec!["t1642-graph 1.0.0".to_string()]);
+    assert_eq!(server.trigger_names(), Vec::<String>::new());
+    assert_eq!(server.schedules.now(), Vec::<String>::new());
+
+    // The workflow that the trigger names, in another package.
+    let other = pack_package(
+        tmp.path(),
+        "t1642-other",
+        "1.0.0",
+        "workflow_name = \"t1642_other\"",
+        "t1642_other",
+        TASK,
+    );
+    assert_eq!(server.upload(other).await, None);
+    assert_eq!(server.trigger_names(), Vec::<String>::new());
+    assert_eq!(server.schedules.now(), Vec::<String>::new());
 }
