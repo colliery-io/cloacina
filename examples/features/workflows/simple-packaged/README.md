@@ -22,7 +22,7 @@ collect_data → process_data → generate_report
 | `package.toml` | Package manifest — name, version, and the workflow it exposes (`data_processing`) |
 | `Cargo.toml` | Ordinary crate manifest; cloacina deps are crates.io version deps |
 | `src/lib.rs` | The workflow: `#[workflow]` module with three `#[task]` functions |
-| `build.rs` | `cloacina-build` boilerplate (emits the plugin interface) |
+| `build.rs` | Calls `cloacina_build::configure()`. A package does not need this file |
 
 This is exactly the shape `cloacinactl package new <name>` scaffolds — start
 new packages from there rather than copying this directory.

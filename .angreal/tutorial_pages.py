@@ -7,6 +7,9 @@ each page, in page order, as a reader does, and builds it against the crates
 of this checkout. `angreal demos tutorials rust pages` runs it, and
 `angreal demos tutorials rust all` includes it.
 
+A page in `BUILD_SCRIPT_PAGES` shows a `build.rs`. For it, the module makes a
+crate with that file as its build script (CLOACINA-T-1621).
+
 Stdlib only.
 """
 
@@ -41,6 +44,13 @@ RUN_PAGES = {
     ],
 }
 
+# Pages that show the `build.rs` of a crate, with the path of each page. The
+# harness builds a crate that has the `build.rs` block of the page as its
+# build script, against `cloacina-build` of this checkout.
+BUILD_SCRIPT_PAGES = {
+    "cloacina-build": Path("docs/src/content/docs/reference/cloacina-build.md"),
+}
+
 # The crates of this checkout that a page can name.
 LOCAL_CRATES = [
     "cloacina",
@@ -60,6 +70,9 @@ tracing-subscriber = "0.3"
 """
 
 _RUST_BLOCK = re.compile(r"^```rust[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+_BUILD_SCRIPT_BLOCK = re.compile(
+    r'^```rust title="build\.rs"\n(.*?)^```', re.MULTILINE | re.DOTALL
+)
 
 
 def rust_blocks(text):
@@ -81,14 +94,22 @@ def program_of(text):
     return source
 
 
+def build_script_of(text):
+    """The `build.rs` block of a page, or `None` when the page does not have one block of it."""
+    blocks = _BUILD_SCRIPT_BLOCK.findall(text)
+    return blocks[0] if len(blocks) == 1 else None
+
+
 def pages(project_root):
-    """`(name, path)` of each embed tutorial page that has Rust code to build."""
+    """`(name, path)` of each page that has Rust code to build: the embed
+    tutorial pages, then the pages of `BUILD_SCRIPT_PAGES`."""
     found = []
     for path in sorted((Path(project_root) / PAGES_DIR).iterdir()):
         if path.suffix not in (".md", ".mdx") or path.stem in EXCERPT_PAGES:
             continue
         if rust_blocks(path.read_text(encoding="utf-8")):
             found.append((path.stem, path))
+    found.extend((name, Path(project_root) / rel) for name, rel in BUILD_SCRIPT_PAGES.items())
     return found
 
 
@@ -109,13 +130,41 @@ def write_crate(project_root, name, source):
     return crate
 
 
+def write_build_script_crate(project_root, name, script):
+    """Write a binary crate with `script` as its `build.rs`. Returns its folder."""
+    root = Path(project_root).resolve()
+    crate = root / OUT_DIR / name
+    (crate / "src").mkdir(parents=True, exist_ok=True)
+    helper = (root / "crates" / "cloacina-build").as_posix()
+    (crate / "Cargo.toml").write_text(
+        f'[package]\nname = "page-{name}"\nversion = "0.0.0"\nedition = "2024"\n'
+        f"publish = false\n\n[workspace]\n\n[build-dependencies]\n"
+        f'cloacina-build = {{ path = "{helper}" }}\n',
+        encoding="utf-8",
+    )
+    (crate / "build.rs").write_text(script, encoding="utf-8")
+    (crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+    return crate
+
+
 def check_page(project_root, name, path):
     """Build the program of one page, and run it when `RUN_PAGES` names it.
 
     Returns 0 when the page passes.
     """
     root = Path(project_root).resolve()
-    crate = write_crate(root, name, program_of(path.read_text(encoding="utf-8")))
+    text = path.read_text(encoding="utf-8")
+    if name in BUILD_SCRIPT_PAGES:
+        script = build_script_of(text)
+        if script is None:
+            print(
+                f'FAILED: {path.relative_to(root)} does not have one ```rust title="build.rs" block',
+                flush=True,
+            )
+            return 1
+        crate = write_build_script_crate(root, name, script)
+    else:
+        crate = write_crate(root, name, program_of(text))
     env = os.environ.copy()
     # One build folder for all pages: they have the same dependencies.
     env.setdefault("CARGO_TARGET_DIR", str(root / OUT_DIR / "target"))
