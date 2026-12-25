@@ -15386,6 +15386,13 @@
             "type": "boolean",
             "description": "True when an operator paused this workflow. A paused workflow refuses\nnew executions until an operator resumes it."
           },
+          "pending_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a `pending` package has no build yet: how long it has waited for a\ncompiler, and which compiler builds it. A compiler builds the packages\nof one tenant. Absent in the first minute after the upload, and for a\npackage that is not `pending`. Also absent for a version that a newer\none replaced, and on a server that starts the builds itself."
+          },
           "plugin_interface_version": {
             "type": [
               "integer",

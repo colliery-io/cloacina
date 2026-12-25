@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+### Fixed
+
+- **A pending package says that no compiler builds it** (CLOACINA-T-1604).
+  A package of a tenant with no compiler stayed `pending` with no message.
+  The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
+  has `pending_reason` for a package that is `pending` for more than one
+  minute: how long it has waited, and the compiler to start
+  (`--tenant-schema <tenant>`). `cloacinactl package inspect` prints it on a
+  `Pending` line. A server that starts the builds itself gives no reason.
+  The first service tutorial now starts the compiler for the tenant it
+  creates; before, its package never built.
+
 ### Upgrade notes
 
 ## [0.15.0] - 2026-12-23

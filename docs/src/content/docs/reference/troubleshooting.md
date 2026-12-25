@@ -410,15 +410,23 @@ and the package row stays at `build_status = 'pending'`.
 
 **Cause:** a compiler (`cloacina-compiler`) must build a new package: it
 compiles a Rust package and vendors the dependencies of a Python package. It
-polls the database for `pending` rows. With no compiler, the row does not
-change, and the server gives no warning. An upload with the content of a
-package that the compiler built before starts as `success`.
+polls the database for `pending` rows. A compiler builds the packages of one
+tenant: the tenant of `--tenant-schema`, or `public` without the flag. With
+no compiler for the tenant of the package, the row does not change. The logs
+of the server and of the other compilers say nothing. An upload with the
+content of a package that the compiler built before starts as `success`.
 
-**Fix:** run a compiler on the same database
-(`cloacinactl compiler start --database-url "$DATABASE_URL"`). In the Helm
-chart, `compiler.enabled` is `false` by default: set it to `true`.
-`cloacinactl compiler status` (it reads `[compiler].local_addr`) or
-`GET /v1/compiler/status` (admin) shows its health and queue.
+After one minute, `cloacinactl package inspect <package_id>` shows a
+`Pending` line (`pending_reason` in the JSON output) that names the tenant.
+
+**Fix:** run a compiler for the tenant of the package on the same database
+(`cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema <tenant>`).
+Each tenant needs its own compiler, `public` too: see
+[How many compilers a deployment runs](../../how-to/service/running-the-compiler/#how-many-compilers-a-deployment-runs).
+In the Helm chart, `compiler.enabled` is `false` by default: set it to `true`.
+`cloacinactl compiler status` (it reads `[compiler].local_addr`) shows the
+health and the queue of one compiler. `GET /v1/compiler/status` (admin)
+counts the packages of `public` only.
 
 ### The fleet executor runs nothing
 

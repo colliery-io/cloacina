@@ -5266,6 +5266,14 @@ export interface components {
              */
             paused?: boolean;
             /**
+             * @description Why a `pending` package has no build yet: how long it has waited for a
+             *     compiler, and which compiler builds it. A compiler builds the packages
+             *     of one tenant. Absent in the first minute after the upload, and for a
+             *     package that is not `pending`. Also absent for a version that a newer
+             *     one replaced, and on a server that starts the builds itself.
+             */
+            pending_reason?: string | null;
+            /**
              * Format: int32
              * @description As in [`WorkflowSummary::plugin_interface_version`].
              */
