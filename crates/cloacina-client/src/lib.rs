@@ -45,6 +45,11 @@
 //! # }
 //! ```
 
+// CLOACINA-T-1585: CI fails on a public item with no doc, and on a
+// function that returns `Result` with no `# Errors` section.
+#![warn(missing_docs)]
+#![warn(clippy::missing_errors_doc)]
+
 mod error;
 mod profile;
 mod ws;
@@ -125,6 +130,15 @@ impl ClientBuilder {
     /// Reads the options from a `cloacinactl` profile in
     /// `~/.cloacina/config.toml`, or in `home`/config.toml when you give
     /// `home`. Resolves the `env:` and `file:` API key schemes as the CLI does.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Config` when it cannot find the home folder, or
+    /// when it cannot read or parse `config.toml`.
+    /// It also returns it when the call names no profile and the file has no
+    /// `default_profile`, or when the file does not have the profile.
+    /// An API key scheme that does not resolve gives the errors of
+    /// `resolve_api_key_scheme`.
     pub fn from_cloacinactl_profile(
         home: Option<&std::path::Path>,
         profile: Option<&str>,
@@ -174,6 +188,13 @@ impl ClientBuilder {
         self
     }
 
+    /// Makes the `Client` from these options. The options must have an API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Config` when the options have no API key.
+    /// Returns `ClientError::Transport` when `reqwest` cannot build the HTTP
+    /// client.
     pub fn build(self) -> Result<Client, ClientError> {
         let api_key = self
             .api_key
@@ -293,6 +314,13 @@ impl Client {
     // bleeding-edge routes) ----
 
     /// Typed GET of any path.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         let response = self
             .request(Method::GET, path)
@@ -304,6 +332,13 @@ impl Client {
     }
 
     /// Typed POST of a JSON body to any path.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn post_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -320,6 +355,13 @@ impl Client {
     }
 
     /// Typed PUT of a JSON body to any path.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn put_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -336,6 +378,13 @@ impl Client {
     }
 
     /// Typed PATCH of a JSON body to any path (CLOACINA-T-1123).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn patch_json<B: serde::Serialize + ?Sized, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -352,6 +401,12 @@ impl Client {
     }
 
     /// DELETE of any path. The client ignores the body of a success response.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_path(&self, path: &str) -> Result<(), ClientError> {
         let response = self
             .request(Method::DELETE, path)
@@ -398,12 +453,25 @@ impl Client {
 
     // ---- operational ----
 
+    /// Calls `GET /health` and gives the JSON body as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn health(&self) -> Result<Value, ClientError> {
         self.get_json("/health").await
     }
 
     /// The raw readiness response. A 503 is a state of the server, not an
     /// error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` only when the request fails.
+    /// Each status, 503 included, comes back in the `Ok` value.
     pub async fn ready(&self) -> Result<(u16, Value), ClientError> {
         let response = self
             .request(Method::GET, "/ready")
@@ -418,6 +486,15 @@ impl Client {
 
     // ---- keys ----
 
+    /// Makes an API key with this name and role (`POST /v1/auth/keys`).
+    /// It sends no expiry, no priority limit, and no platform admin flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_key(
         &self,
         name: &str,
@@ -438,6 +515,13 @@ impl Client {
 
     /// Makes a platform admin key: no tenant, role `admin`, the platform
     /// admin flag. Needs a platform admin key (CLOACINA-T-1065).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_platform_admin_key(
         &self,
         name: &str,
@@ -455,14 +539,40 @@ impl Client {
         .await
     }
 
+    /// Lists the API keys (`GET /v1/auth/keys`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_keys(&self) -> Result<ListResponse<KeyInfo>, ClientError> {
         self.get_json("/v1/auth/keys").await
     }
 
+    /// Revokes the API key with this id (`DELETE /v1/auth/keys/{key_id}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn revoke_key(&self, key_id: &str) -> Result<KeyRevokedResponse, ClientError> {
         self.delete_json(&format!("/v1/auth/keys/{key_id}")).await
     }
 
+    /// Makes an API key of one tenant with this name and role.
+    /// It calls `create_tenant_key_limited` with no priority limit.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_tenant_key(
         &self,
         name: &str,
@@ -475,6 +585,13 @@ impl Client {
 
     /// [`Self::create_tenant_key`] with the highest priority that the key may
     /// set (CLOACINA-T-1123). `None`: the default of its role.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_tenant_key_limited(
         &self,
         name: &str,
@@ -498,6 +615,13 @@ impl Client {
 
     /// Sets or clears (`None`) the highest priority that a key of one tenant
     /// may set (CLOACINA-T-1123).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn update_tenant_key(
         &self,
         key_id: &str,
@@ -514,6 +638,13 @@ impl Client {
 
     /// Lists the keys of one tenant. A tenant admin key can do this
     /// (CLOACINA-T-0784).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_tenant_keys(
         &self,
         tenant: Option<&str>,
@@ -525,6 +656,13 @@ impl Client {
     /// Revokes a key of one tenant. A tenant admin key can do this
     /// (CLOACINA-T-0784). For the id of a key of a different tenant, or an
     /// unknown id, the server answers not found.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn revoke_tenant_key(
         &self,
         key_id: &str,
@@ -537,6 +675,13 @@ impl Client {
 
     /// Makes a WebSocket ticket. The ticket works one time, for a short
     /// period.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_ws_ticket(&self) -> Result<WsTicketResponse, ClientError> {
         self.post_json("/v1/auth/ws-ticket", &Value::Null).await
     }
@@ -550,6 +695,13 @@ impl Client {
 
     /// Logs in with a username and a password, and returns a new bearer key.
     /// The JSON body has `key`, `tenant_id`, `role` and `expires_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn local_login(
         &self,
         username: &str,
@@ -567,6 +719,13 @@ impl Client {
     /// The sign-in methods that the connect page of the UI shows, in the
     /// order of its tabs, and the tab that it opens on (CLOACINA-T-1522).
     /// Needs no key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn auth_methods(
         &self,
     ) -> Result<cloacina_api_types::AuthMethodsResponse, ClientError> {
@@ -574,6 +733,13 @@ impl Client {
     }
 
     /// Gets a new short-TTL key for the caller before the current key expires.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn refresh(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/refresh", &Value::Null).await
     }
@@ -581,17 +747,38 @@ impl Client {
     /// Gets a new short-TTL key for each tenant of the caller's OIDC login:
     /// a list of `{key, tenant, role}`. The keys that the login held before
     /// stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn memberships(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/memberships", &Value::Null).await
     }
 
     /// Revokes the caller's key and ends its login. For an OIDC login, the
     /// key of each other tenant of the login stops too.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn logout(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/logout", &Value::Null).await
     }
 
     /// The tenant, the role and the admin flag of the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn whoami(&self) -> Result<Value, ClientError> {
         self.get_json("/v1/auth/whoami").await
     }
@@ -600,12 +787,26 @@ impl Client {
 
     /// Lists the local accounts of a tenant. The list never has the password
     /// hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_accounts(&self, tenant: Option<&str>) -> Result<Value, ClientError> {
         let t = self.tenant_of(tenant);
         self.get_json(&format!("/v1/tenants/{t}/accounts")).await
     }
 
     /// Create a local account in a tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_account(
         &self,
         username: &str,
@@ -625,6 +826,13 @@ impl Client {
 
     /// Disables a local account. The server keeps the account and its
     /// history.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn disable_account(
         &self,
         account_id: &str,
@@ -636,6 +844,13 @@ impl Client {
     }
 
     /// Sets a new password on a local account, as an admin.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn reset_password(
         &self,
         account_id: &str,
@@ -653,6 +868,14 @@ impl Client {
 
     // ---- tenants ----
 
+    /// Creates a tenant (`POST /v1/tenants`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_tenant(
         &self,
         request: &CreateTenantRequest,
@@ -660,10 +883,27 @@ impl Client {
         self.post_json("/v1/tenants", request).await
     }
 
+    /// Lists the tenants (`GET /v1/tenants`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_tenants(&self) -> Result<ListResponse<TenantSummary>, ClientError> {
         self.get_json("/v1/tenants").await
     }
 
+    /// Removes the tenant with this schema name (`DELETE
+    /// /v1/tenants/{schema_name}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn remove_tenant(
         &self,
         schema_name: &str,
@@ -677,6 +917,13 @@ impl Client {
     /// Audit rows of every tenant and of platform actions, newest first
     /// (platform admin key). `query.tenant` narrows to one tenant. Pass a
     /// page's `next_cursor` as `query.cursor` to read the next page.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_audit(
         &self,
         query: &cloacina_api_types::ListAuditQuery,
@@ -688,6 +935,13 @@ impl Client {
 
     /// Audit rows of one tenant, newest first (tenant admin key). The path
     /// names the tenant, so the client does not send `query.tenant`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_tenant_audit(
         &self,
         query: &cloacina_api_types::ListAuditQuery,
@@ -734,6 +988,13 @@ impl Client {
 
     /// Lists the metadata of the tenant's secrets: names and timestamps, no
     /// values.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_secrets(
         &self,
         tenant: Option<&str>,
@@ -743,6 +1004,13 @@ impl Client {
     }
 
     /// Creates a secret from a `{field: value}` map. Returns the metadata only.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_secret(
         &self,
         request: &CreateSecretRequest,
@@ -754,6 +1022,13 @@ impl Client {
     }
 
     /// One secret's metadata. Never returns a value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_secret(
         &self,
         name: &str,
@@ -765,6 +1040,13 @@ impl Client {
     }
 
     /// Replaces the field map of a secret. Returns the metadata only.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn rotate_secret(
         &self,
         name: &str,
@@ -777,6 +1059,13 @@ impl Client {
     }
 
     /// Deletes a secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_secret(
         &self,
         name: &str,
@@ -793,6 +1082,13 @@ impl Client {
     // a platform admin names the tenant.
 
     /// Lists the tenant's trusted keys. A revoked key stays in the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_trusted_keys(
         &self,
         tenant: Option<&str>,
@@ -804,6 +1100,13 @@ impl Client {
 
     /// Adds an Ed25519 public key (PEM, or the raw key as hex) to the tenant's
     /// trusted keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn add_trusted_key(
         &self,
         request: &AddTrustedKeyRequest,
@@ -815,6 +1118,13 @@ impl Client {
     }
 
     /// Revokes a trusted key of the tenant, by its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn revoke_trusted_key(
         &self,
         key_id: &str,
@@ -830,6 +1140,13 @@ impl Client {
     /// Uploads a `.cloacina` package (multipart), with no signature. A server
     /// that requires signed packages refuses it (`signature_required`). For
     /// that server, use [`Self::upload_workflow_signed`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn upload_workflow(
         &self,
         package: Vec<u8>,
@@ -843,6 +1160,13 @@ impl Client {
     /// `cloacinactl package pack --sign` writes: Ed25519 over the SHA-256 of
     /// the package. It goes to the server as the `signature` field of the
     /// upload. The private key is not part of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn upload_workflow_signed(
         &self,
         package: Vec<u8>,
@@ -878,6 +1202,15 @@ impl Client {
         Self::parse(response).await
     }
 
+    /// Lists the workflows of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_workflows(
         &self,
         tenant: Option<&str>,
@@ -886,6 +1219,15 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/workflows")).await
     }
 
+    /// Gets one workflow of a tenant by name.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_workflow(
         &self,
         name: &str,
@@ -896,6 +1238,15 @@ impl Client {
             .await
     }
 
+    /// Deletes one version of a workflow of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_workflow(
         &self,
         name: &str,
@@ -910,6 +1261,13 @@ impl Client {
     /// Every stored version of a package, newest upload first
     /// (CLOACINA-T-1018). `name` is the package name. `NotFound` when the
     /// package has no version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_workflow_versions(
         &self,
         name: &str,
@@ -922,6 +1280,13 @@ impl Client {
 
     /// The workflow detail of one version of a package, in service or not
     /// (CLOACINA-T-1576). `NotFound` when the package has no such version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_workflow_version(
         &self,
         name: &str,
@@ -938,6 +1303,13 @@ impl Client {
     /// Makes an earlier built version of a package the active one, with no
     /// new build (CLOACINA-T-1018). `NotFound` for an unknown version,
     /// `Server` with status 409 for a version with no successful build.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn activate_workflow_version(
         &self,
         name: &str,
@@ -954,6 +1326,16 @@ impl Client {
 
     // ---- triggers ----
 
+    /// Lists one page of the trigger schedules of a tenant.
+    /// The query has `limit` and `offset` only when you give them.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_triggers(
         &self,
         limit: Option<i64>,
@@ -971,6 +1353,13 @@ impl Client {
 
     /// One schedule and its recent executions. `name` is a schedule id, which
     /// no other schedule shares, or a trigger name or workflow name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_trigger(
         &self,
         name: &str,
@@ -985,6 +1374,13 @@ impl Client {
 
     /// Creates a named instance of a workflow, with bound params. To create
     /// an instance with no schedule, omit `cron` on the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_instance(
         &self,
         workflow: &str,
@@ -999,6 +1395,16 @@ impl Client {
         .await
     }
 
+    /// Lists one page of the instances of a workflow of a tenant.
+    /// The query has `limit` and `offset` only when you give them.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_instances(
         &self,
         workflow: &str,
@@ -1015,6 +1421,15 @@ impl Client {
         .await
     }
 
+    /// Gets one instance of a workflow of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_instance(
         &self,
         workflow: &str,
@@ -1028,6 +1443,15 @@ impl Client {
         .await
     }
 
+    /// Deletes one instance of a workflow of a tenant.
+    /// The client ignores the body of a success response.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_instance(
         &self,
         workflow: &str,
@@ -1045,6 +1469,13 @@ impl Client {
 
     /// Creates a backfill of a workflow: one execution for each fire time of
     /// the cron expression from `start` to `end`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn create_backfill(
         &self,
         workflow: &str,
@@ -1060,6 +1491,13 @@ impl Client {
     }
 
     /// The backfills of a workflow, newest first, each with its progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_backfills(
         &self,
         workflow: &str,
@@ -1077,6 +1515,13 @@ impl Client {
     }
 
     /// One backfill, with its progress and its failed intervals.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_backfill(
         &self,
         workflow: &str,
@@ -1092,6 +1537,13 @@ impl Client {
 
     /// Stops a backfill. No new interval gets an execution. The active
     /// executions continue until they end.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn cancel_backfill(
         &self,
         workflow: &str,
@@ -1107,6 +1559,13 @@ impl Client {
     }
 
     /// Creates a new backfill from the failed intervals of backfill `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn retry_backfill(
         &self,
         workflow: &str,
@@ -1124,6 +1583,16 @@ impl Client {
 
     // ---- executions ----
 
+    /// Starts an execution of the workflow `name` with this context, in the
+    /// default tenant.
+    /// It asks for no priority.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn execute_workflow(
         &self,
         name: &str,
@@ -1137,6 +1606,13 @@ impl Client {
     /// asks for a workflow priority: 0 (the highest) to 10. The server lowers
     /// a priority above the limit of the key and does not refuse it. Read
     /// `priority` and `priority_notice` of the answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn execute_workflow_with_priority(
         &self,
         name: &str,
@@ -1154,6 +1630,16 @@ impl Client {
         .await
     }
 
+    /// Lists the executions of a tenant.
+    /// Each field of `query` that has a value goes into the query string.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_executions(
         &self,
         query: &cloacina_api_types::ListExecutionsQuery,
@@ -1193,6 +1679,15 @@ impl Client {
         self.get_json(&path).await
     }
 
+    /// Gets one execution of a tenant by id.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_execution(
         &self,
         exec_id: &str,
@@ -1207,6 +1702,13 @@ impl Client {
     /// start, and the server tells its tasks that run to stop. The server
     /// does not change an execution that has ended: the answer has
     /// `cancelled: false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn cancel_execution(
         &self,
         exec_id: &str,
@@ -1220,6 +1722,15 @@ impl Client {
         .await
     }
 
+    /// Gets the events of one execution of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_execution_events(
         &self,
         exec_id: &str,
@@ -1230,6 +1741,14 @@ impl Client {
             .await
     }
 
+    /// Gets the tasks of one execution. `tenant_id` is the tenant of the route.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_execution_tasks(
         &self,
         tenant_id: &str,
@@ -1244,6 +1763,13 @@ impl Client {
     /// The end of what each attempt of a task wrote on stdout and stderr
     /// (CLOACINA-T-1091), in attempt order; with `attempt`, of that attempt
     /// only. Empty when the server did not keep the output of the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_task_output(
         &self,
         exec_id: &str,
@@ -1262,6 +1788,13 @@ impl Client {
     /// The context values of an execution and the context that each task
     /// returned (CLOACINA-T-1507). The server redacts secret values and
     /// gives no values for a context over its cap.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_execution_context(
         &self,
         exec_id: &str,
@@ -1274,24 +1807,64 @@ impl Client {
 
     // ---- computation-graph health ----
 
+    /// Lists the status of each accumulator (`GET /v1/health/accumulators`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_accumulators(&self) -> Result<ListResponse<AccumulatorStatus>, ClientError> {
         self.get_json("/v1/health/accumulators").await
     }
 
+    /// Lists the status of each graph (`GET /v1/health/graphs`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_graphs(&self) -> Result<ListResponse<GraphStatus>, ClientError> {
         self.get_json("/v1/health/graphs").await
     }
 
+    /// Gets the status of the graph `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_graph(&self, name: &str) -> Result<GraphStatus, ClientError> {
         self.get_json(&format!("/v1/health/graphs/{name}")).await
     }
 
+    /// Lists the status of each reactor (`GET /v1/health/reactors`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_reactors(&self) -> Result<ListResponse<ReactorStatus>, ClientError> {
         self.get_json("/v1/health/reactors").await
     }
 
     // ---- reactor operator controls (CLOACINA-T-0772) ----
 
+    /// Fires the reactor `name` by hand with this request.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn fire_reactor(
         &self,
         name: &str,
@@ -1301,6 +1874,14 @@ impl Client {
             .await
     }
 
+    /// Lists the fires of the reactor `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_reactor_fires(
         &self,
         name: &str,
@@ -1309,6 +1890,14 @@ impl Client {
             .await
     }
 
+    /// Gets the time series of the fires of the reactor `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn reactor_fire_timeseries(
         &self,
         name: &str,
@@ -1317,16 +1906,40 @@ impl Client {
             .await
     }
 
+    /// Gets the declared interface of the reactor `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn reactor_interface(&self, name: &str) -> Result<DeclaredSurface, ClientError> {
         self.get_json(&format!("/v1/health/reactors/{name}/interface"))
             .await
     }
 
+    /// Gets the declared interface of the accumulator `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn accumulator_interface(&self, name: &str) -> Result<DeclaredSurface, ClientError> {
         self.get_json(&format!("/v1/health/accumulators/{name}/interface"))
             .await
     }
 
+    /// Sends this request to the inject route of the accumulator `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn inject_accumulator(
         &self,
         name: &str,
@@ -1338,6 +1951,15 @@ impl Client {
 
     // ---- workflow & trigger pause/resume + source (CLOACINA-T-0772) ----
 
+    /// Pauses the workflow `name` of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn pause_workflow(
         &self,
         name: &str,
@@ -1351,6 +1973,15 @@ impl Client {
         .await
     }
 
+    /// Resumes the workflow `name` of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn resume_workflow(
         &self,
         name: &str,
@@ -1364,6 +1995,15 @@ impl Client {
         .await
     }
 
+    /// Gets the source of the workflow `name` of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_workflow_source(
         &self,
         name: &str,
@@ -1374,6 +2014,15 @@ impl Client {
             .await
     }
 
+    /// Pauses the trigger `name` of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn pause_trigger(
         &self,
         name: &str,
@@ -1389,6 +2038,13 @@ impl Client {
 
     /// Fires a trigger by hand. Each workflow that subscribes to the trigger
     /// gets an execution (CLOACINA-T-0777).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn fire_trigger(
         &self,
         name: &str,
@@ -1402,6 +2058,13 @@ impl Client {
 
     /// The declared pass-through interface of a trigger: the union of the
     /// declared params of its subscribers (CLOACINA-T-0777).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn trigger_interface(
         &self,
         name: &str,
@@ -1412,6 +2075,15 @@ impl Client {
             .await
     }
 
+    /// Resumes the trigger `name` of a tenant.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn resume_trigger(
         &self,
         name: &str,
@@ -1427,16 +2099,39 @@ impl Client {
 
     // ---- fleet / compiler ----
 
+    /// Lists the agents of the fleet (`GET /v1/agents`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_agents(&self) -> Result<ListResponse<AgentInfo>, ClientError> {
         self.get_json("/v1/agents").await
     }
 
+    /// Gets the status of the compiler (`GET /v1/compiler/status`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn compiler_status(&self) -> Result<CompilerStatus, ClientError> {
         self.get_json("/v1/compiler/status").await
     }
 
     /// The state of the tenants file of the server, and each tenant and
     /// pool it declares (platform admin key, CLOACINA-T-1515).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn tenants_file_status(
         &self,
     ) -> Result<cloacina_api_types::TenantsFileStatus, ClientError> {
@@ -1445,6 +2140,13 @@ impl Client {
 
     /// The packages of every tenant that need a new publish after a plugin
     /// interface change (platform admin key).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_packages_needing_new_build(
         &self,
     ) -> Result<ListResponse<cloacina_api_types::PackageNeedingNewBuild>, ClientError> {
@@ -1454,6 +2156,13 @@ impl Client {
     // ---- agent pools ----
 
     /// Lists the tenant's agent pools. Every tenant has `default`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_pools(
         &self,
         tenant: Option<&str>,
@@ -1463,6 +2172,13 @@ impl Client {
     }
 
     /// Gets one agent pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_pool(
         &self,
         pool: &str,
@@ -1475,6 +2191,13 @@ impl Client {
 
     /// Creates an agent pool, or replaces all its settings. Needs a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn put_pool(
         &self,
         pool: &str,
@@ -1488,6 +2211,12 @@ impl Client {
 
     /// Removes an agent pool. For `default`, clears its settings. The server
     /// answers 409 while the pool has agents. Needs a platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_pool(&self, pool: &str, tenant: Option<&str>) -> Result<(), ClientError> {
         let t = self.tenant_of(tenant);
         self.delete_path(&format!("/v1/tenants/{t}/pools/{pool}"))
@@ -1498,6 +2227,13 @@ impl Client {
 
     /// The tenant's fleet size: the desired count, the live count and the
     /// limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_fleet(&self, tenant: Option<&str>) -> Result<FleetScaleInfo, ClientError> {
         let t = self.tenant_of(tenant);
         self.get_json(&format!("/v1/tenants/{t}/fleet")).await
@@ -1506,6 +2242,13 @@ impl Client {
     /// Raises the tenant's desired agent count by one. `Server` with status
     /// 409 (`at_capacity`) when the count is at the limit. Needs a tenant
     /// admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn provision_agent(
         &self,
         tenant: Option<&str>,
@@ -1517,6 +2260,13 @@ impl Client {
 
     /// Lowers the tenant's desired agent count by one. The count does not go
     /// below zero. Needs a tenant admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn deprovision_agent(
         &self,
         tenant: Option<&str>,
@@ -1528,6 +2278,13 @@ impl Client {
 
     /// The tenant's agent limit: the default, the tenant's exception if it
     /// has one, and the limit that applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_tenant_limit(
         &self,
         tenant: Option<&str>,
@@ -1538,6 +2295,13 @@ impl Client {
 
     /// Sets the tenant's agent limit, an exception to the default. Needs a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn set_tenant_limit(
         &self,
         max_agents: u32,
@@ -1553,6 +2317,13 @@ impl Client {
 
     /// Clears the tenant's agent limit, so the default applies again. Needs a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn clear_tenant_limit(
         &self,
         tenant: Option<&str>,
@@ -1565,6 +2336,13 @@ impl Client {
 
     /// The settings of the tenant. Needs the tenant's admin key or a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn get_tenant_settings(
         &self,
         tenant: Option<&str>,
@@ -1576,6 +2354,13 @@ impl Client {
     /// Sets the settings that `update` gives. The other settings keep their
     /// value.
     /// Needs the tenant's admin key or a platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn update_tenant_settings(
         &self,
         update: &UpdateTenantSettingsRequest,
@@ -1592,6 +2377,13 @@ impl Client {
 
     /// The package sources of the tenant. Needs the tenant's admin key or a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn list_package_sources(
         &self,
         tenant: Option<&str>,
@@ -1603,6 +2395,13 @@ impl Client {
 
     /// Sets the package source `name`, or replaces it. Needs the tenant's
     /// admin key or a platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn set_package_source(
         &self,
         name: &str,
@@ -1616,6 +2415,13 @@ impl Client {
 
     /// Removes the package source `name`. Needs the tenant's admin key or a
     /// platform admin key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
     pub async fn delete_package_source(
         &self,
         name: &str,

@@ -23,7 +23,7 @@
 //!
 //! A credential is write-only: no answer, log, error or audit row holds it.
 //! The builds get the sources at their next start (see
-//! [`crate::package_sources`]).
+//! `crate::package_sources`).
 
 use axum::{
     Extension, Json,

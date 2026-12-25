@@ -27,6 +27,7 @@ use cloacina::{AdminError, Database, DatabaseAdmin, TenantConfig, TenantCredenti
 /// The Python wrapper of `TenantConfig`.
 #[pyclass(name = "TenantConfig")]
 pub struct PyTenantConfig {
+    /// The wrapped Rust `TenantConfig`.
     pub inner: TenantConfig,
 }
 
@@ -45,21 +46,26 @@ impl PyTenantConfig {
         }
     }
 
+    /// The name of the database schema of the tenant.
     #[getter]
     pub fn schema_name(&self) -> String {
         self.inner.schema_name.clone()
     }
 
+    /// The database user name of the tenant.
     #[getter]
     pub fn username(&self) -> String {
         self.inner.username.clone()
     }
 
+    /// The password of the tenant user. An empty string means that `create_tenant` makes a
+    /// password.
     #[getter]
     pub fn password(&self) -> String {
         self.inner.password.clone()
     }
 
+    /// Gives the string form of the configuration. The password shows as `***`.
     pub fn __repr__(&self) -> String {
         format!(
             "TenantConfig(schema_name='{}', username='{}', password='***')",
@@ -71,31 +77,38 @@ impl PyTenantConfig {
 /// The Python wrapper of `TenantCredentials`.
 #[pyclass(name = "TenantCredentials")]
 pub struct PyTenantCredentials {
+    /// The wrapped Rust `TenantCredentials`.
     pub inner: TenantCredentials,
 }
 
 #[pymethods]
 impl PyTenantCredentials {
+    /// The database user name of the tenant.
     #[getter]
     pub fn username(&self) -> String {
         self.inner.username.clone()
     }
 
+    /// The password of the tenant user.
     #[getter]
     pub fn password(&self) -> String {
         self.inner.password.clone()
     }
 
+    /// The name of the database schema of the tenant.
     #[getter]
     pub fn schema_name(&self) -> String {
         self.inner.schema_name.clone()
     }
 
+    /// The connection string that the tenant uses to connect to the database.
     #[getter]
     pub fn connection_string(&self) -> String {
         self.inner.connection_string.clone()
     }
 
+    /// Gives the string form of the credentials. The password and the connection string show as
+    /// `***`.
     pub fn __repr__(&self) -> String {
         format!(
             "TenantCredentials(username='{}', schema_name='{}', password='***', connection_string='***')",
@@ -115,11 +128,21 @@ fn is_postgres_url(url: &str) -> bool {
 /// schemas and no user management.
 #[pyclass(name = "DatabaseAdmin")]
 pub struct PyDatabaseAdmin {
+    /// The wrapped Rust `DatabaseAdmin`.
     pub inner: DatabaseAdmin,
 }
 
 #[pymethods]
 impl PyDatabaseAdmin {
+    /// Creates a `DatabaseAdmin` from a PostgreSQL URL.
+    ///
+    /// The URL must name the database in its path. The pool has 10 connections.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RuntimeError` when the URL does not start with `postgres://` or `postgresql://`.
+    /// Returns a `RuntimeError` when the URL does not parse, or when its path has no database name.
+    /// Returns a `RuntimeError` when `Database::try_new_with_schema` fails.
     #[new]
     pub fn new(database_url: String) -> PyResult<Self> {
         // Runtime check for PostgreSQL
@@ -168,6 +191,11 @@ impl PyDatabaseAdmin {
         Ok(Self { inner: admin })
     }
 
+    /// Creates a tenant from `config`, and gives its credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RuntimeError` when `DatabaseAdmin::create_tenant` fails.
     pub fn create_tenant(
         &self,
         py: Python<'_>,
@@ -191,6 +219,11 @@ impl PyDatabaseAdmin {
         Ok(PyTenantCredentials { inner: credentials })
     }
 
+    /// Removes the tenant that has the schema `schema_name` and the user `username`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RuntimeError` when `DatabaseAdmin::remove_tenant` fails.
     pub fn remove_tenant(
         &self,
         py: Python<'_>,
@@ -208,6 +241,7 @@ impl PyDatabaseAdmin {
         Ok(())
     }
 
+    /// Gives the string form of the admin object: `DatabaseAdmin()`.
     pub fn __repr__(&self) -> String {
         "DatabaseAdmin()".to_string()
     }

@@ -1926,14 +1926,20 @@ export interface components {
     schemas: {
         /** @description The outcome of a disable or a reset. */
         AccountActionResponse: {
+            /** @description The id of the account, a UUID. */
             id: string;
+            /** @description What the action did: `disabled` or `password_reset`. */
             status: string;
         };
         /** @description The public view of a local account (never the password hash). */
         AccountInfo: {
+            /** @description The id of the account, a UUID. */
             id: string;
+            /** @description The role of the account in the tenant. */
             role: string;
+            /** @description The status of the account. A new account is `active`. */
             status: string;
+            /** @description The username of the account. */
             username: string;
         };
         /** @description One row in `GET /v1/health/accumulators`. */
@@ -2360,6 +2366,10 @@ export interface components {
         };
         /** @description The constructor providers of a package, for an agent. */
         AgentProvidersResponse: {
+            /**
+             * @description The constructor providers of the package for the `target_triple` of the
+             *     agent. The list is empty when the package uses no constructors.
+             */
             providers: components["schemas"]["AgentProviderEntry"][];
         };
         /** @description One audit row: who did what, when, in which tenant. */
@@ -2597,8 +2607,11 @@ export interface components {
         };
         /** @description Makes a local account in a tenant. */
         CreateAccountRequest: {
+            /** @description The password of the new account, in plain text. */
             password: string;
+            /** @description The role of the account in the tenant: `read`, `write` or `admin`. */
             role: string;
+            /** @description The username of the new account. */
             username: string;
         };
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills`. */
@@ -3362,9 +3375,13 @@ export interface components {
         ListResponse_AccountInfo: {
             /** @description The rows of this page. */
             items: {
+                /** @description The id of the account, a UUID. */
                 id: string;
+                /** @description The role of the account in the tenant. */
                 role: string;
+                /** @description The status of the account. A new account is `active`. */
                 status: string;
+                /** @description The username of the account. */
                 username: string;
             }[];
             /**
@@ -3945,8 +3962,11 @@ export interface components {
          *     (`None` = a global account).
          */
         LocalLoginRequest: {
+            /** @description The password of the account, in plain text. */
             password: string;
+            /** @description The tenant of the account. `None` selects a global account. */
             tenant?: string | null;
+            /** @description The username of the account. */
             username: string;
         };
         /**
@@ -3954,9 +3974,16 @@ export interface components {
          *     exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
          */
         LocalLoginResponse: {
+            /**
+             * @description The expiry of the key, an RFC 3339 timestamp. `None` when the key has no
+             *     expiry.
+             */
             expires_at?: string | null;
+            /** @description The new bearer key, in plain text. The server shows it once only. */
             key: string;
+            /** @description The role of the key, such as `read` or `admin`. */
             role: string;
+            /** @description The tenant of the key. `None` for a key with no tenant. */
             tenant_id?: string | null;
         };
         /**
@@ -3964,7 +3991,9 @@ export interface components {
          * @enum {string}
          */
         LoginMethod: "sso" | "password" | "key";
+        /** @description The answer of `POST /v1/auth/logout`. */
         LogoutResponse: {
+            /** @description The outcome of the logout: `logged_out`. */
             status: string;
         };
         /**
@@ -4234,6 +4263,7 @@ export interface components {
         };
         /** @description Resets the password of a local account. Only an admin resets a password. */
         ResetPasswordRequest: {
+            /** @description The new password, in plain text. */
             password: string;
         };
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry`. */

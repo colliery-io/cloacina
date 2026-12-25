@@ -59,6 +59,10 @@ async fn settings_info(state: &AppState, tenant_id: &str) -> Result<TenantSettin
 
 /// Whether the upload of `tenant_id` refuses a dirty package. The upload calls
 /// it. When the read fails, the server refuses the upload.
+///
+/// # Errors
+///
+/// Returns `ApiError` 500 when the read of the tenant settings fails.
 pub async fn refuses_dirty_packages(state: &AppState, tenant_id: &str) -> Result<bool, ApiError> {
     settings_info(state, tenant_id)
         .await

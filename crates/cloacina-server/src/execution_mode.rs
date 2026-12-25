@@ -53,6 +53,11 @@ impl ExecutionMode {
     ///   server does not start.
     /// - Single trust on: packages load in process, as before this setting.
     ///   The executor is `default`, unless the operator sets one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when single trust is off and `default_executor` names
+    /// an executor other than `fleet`.
     pub fn resolve(single_trust: bool, default_executor: Option<&str>) -> Result<Self, String> {
         let executor = default_executor
             .map(str::trim)

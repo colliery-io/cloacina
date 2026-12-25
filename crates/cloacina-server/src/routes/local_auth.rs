@@ -19,7 +19,7 @@
 //! `POST /v1/auth/local/login` is **public**: the caller has no bearer key yet.
 //! The route checks a password against `local_accounts`. On success, it
 //! makes a bearer key with a short TTL, tagged `issued_via =
-//! local:<account_id>`. It uses [`crate::identity::mint_for_principal`], which
+//! local:<account_id>`. It uses `crate::identity::mint_for_principal`, which
 //! works for each provider. The key goes through the `guard` middleware and
 //! the authorization matcher, as each other key does.
 //!
@@ -199,8 +199,11 @@ fn throttled_response(retry_after_secs: i64) -> Response {
 /// (`None` = a global account).
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LocalLoginRequest {
+    /// The username of the account.
     pub username: String,
+    /// The password of the account, in plain text.
     pub password: String,
+    /// The tenant of the account. `None` selects a global account.
     #[serde(default)]
     pub tenant: Option<String>,
 }
@@ -209,9 +212,14 @@ pub struct LocalLoginRequest {
 /// exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LocalLoginResponse {
+    /// The new bearer key, in plain text. The server shows it once only.
     pub key: String,
+    /// The tenant of the key. `None` for a key with no tenant.
     pub tenant_id: Option<String>,
+    /// The role of the key, such as `read` or `admin`.
     pub role: String,
+    /// The expiry of the key, an RFC 3339 timestamp. `None` when the key has no
+    /// expiry.
     pub expires_at: Option<String>,
 }
 
@@ -404,30 +412,40 @@ pub async fn local_login(
 /// Makes a local account in a tenant.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAccountRequest {
+    /// The username of the new account.
     pub username: String,
+    /// The password of the new account, in plain text.
     pub password: String,
+    /// The role of the account in the tenant: `read`, `write` or `admin`.
     pub role: String,
 }
 
 /// Resets the password of a local account. Only an admin resets a password.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResetPasswordRequest {
+    /// The new password, in plain text.
     pub password: String,
 }
 
 /// The public view of a local account (never the password hash).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountInfo {
+    /// The id of the account, a UUID.
     pub id: String,
+    /// The username of the account.
     pub username: String,
+    /// The role of the account in the tenant.
     pub role: String,
+    /// The status of the account. A new account is `active`.
     pub status: String,
 }
 
 /// The outcome of a disable or a reset.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountActionResponse {
+    /// What the action did: `disabled` or `password_reset`.
     pub status: String,
+    /// The id of the account, a UUID.
     pub id: String,
 }
 

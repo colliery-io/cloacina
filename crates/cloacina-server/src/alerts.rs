@@ -110,6 +110,11 @@ impl std::fmt::Debug for AlertWebhookConfig {
 impl AlertWebhookConfig {
     /// Checks the settings. `events` holds `failed`, `completed`, `cancelled`
     /// or `all`. An empty list means `failed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the URL is not an http or https URL, the timeout
+    /// is zero, `max_attempts` is zero, or an event is unknown.
     pub fn new(
         url: &str,
         events: &[String],
@@ -149,6 +154,11 @@ impl AlertWebhookConfig {
 }
 
 /// Reads the list of outcomes that send an alert.
+///
+/// # Errors
+///
+/// Returns a message when an event is not `failed`, `completed`, `cancelled`
+/// or `all`.
 pub fn parse_outcomes(events: &[String]) -> Result<Vec<RunOutcome>, String> {
     let mut outcomes = Vec::new();
     for raw in events {
@@ -224,11 +234,15 @@ pub fn describe_metrics() {
 /// The JSON body of an alert.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AlertPayload {
+    /// The version of the payload shape: [`PAYLOAD_SCHEMA_VERSION`].
     pub schema_version: u32,
     /// `workflow_execution.failed`, `.completed` or `.cancelled`.
     pub event: String,
+    /// The tenant of the execution.
     pub tenant: String,
+    /// The name of the workflow.
     pub workflow: String,
+    /// The version of the workflow.
     pub workflow_version: String,
     /// The package of the workflow. `null` for a workflow compiled into the
     /// binary, and when the execution has no task to read it from.
@@ -236,6 +250,7 @@ pub struct AlertPayload {
     /// The package version of the pin of the execution. `null` when the
     /// execution has no pin: no package, or the server dispatched no task of it.
     pub package_version: Option<String>,
+    /// The id of the execution, as a UUID string.
     pub execution_id: String,
     /// The status of the execution in the database: `Failed`, `Completed`, `Cancelled`.
     pub status: String,
@@ -243,21 +258,28 @@ pub struct AlertPayload {
     pub trigger_origin: Option<String>,
     /// The time a cron schedule asked for. RFC 3339.
     pub scheduled_time: Option<String>,
+    /// The start time of the execution. RFC 3339.
     pub started_at: String,
+    /// The end time of the execution. RFC 3339.
     pub finished_at: Option<String>,
     /// The reason stored on the execution, cut to 500 characters.
     pub error: Option<String>,
     /// The number of failed tasks. `failed_tasks` lists 20 at most.
     pub failed_task_count: usize,
+    /// The failed tasks, sorted by task name.
     pub failed_tasks: Vec<FailedTask>,
+    /// Where to read the execution.
     pub links: Links,
 }
 
 /// One failed task of the execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedTask {
+    /// The task id of the task, or its full task name.
     pub name: String,
+    /// The attempt number of the task.
     pub attempt: i32,
+    /// The maximum number of attempts of the task.
     pub max_attempts: i32,
     /// The last error text, cut to 500 characters.
     pub error: Option<String>,
@@ -266,10 +288,14 @@ pub struct FailedTask {
 /// Where to read the execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Links {
+    /// The API path of the execution: `/v1/tenants/<tenant>/executions/<id>`.
     pub api_path: String,
+    /// The UI path of the execution: `/executions/<id>`.
     pub ui_path: String,
     /// It has a value when the server knows its public base URL.
     pub api_url: Option<String>,
+    /// The public base URL with `ui_path`. It has a value when the server knows
+    /// its public base URL.
     pub ui_url: Option<String>,
 }
 
@@ -409,9 +435,11 @@ pub fn signature_header(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
 /// Why one request failed. Holds no URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendError {
+    /// The request timed out.
     Timeout,
     /// The receiver answered with a status outside 2xx.
     Status(u16),
+    /// The request failed before an answer came. The text holds no URL.
     Transport(String),
 }
 
@@ -438,8 +466,11 @@ impl std::fmt::Display for SendError {
 /// What one pass over a tenant did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PassStats {
+    /// The number of alerts that the receiver took.
     pub sent: usize,
+    /// The number of sends that failed.
     pub failed: usize,
+    /// The number of rows that the pass dropped without a send.
     pub dropped: usize,
 }
 
@@ -468,6 +499,11 @@ pub struct AlertSender {
 }
 
 impl AlertSender {
+    /// Makes the sender and its HTTP client. The client follows no redirect.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the build of the HTTP client fails.
     pub fn new(config: AlertWebhookConfig) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(config.timeout)
@@ -480,6 +516,11 @@ impl AlertSender {
     }
 
     /// One POST of `body`. `Ok` only for a 2xx answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SendError::Status` for an answer outside 2xx,
+    /// `SendError::Timeout` for a timeout, and `SendError::Transport` otherwise.
     pub async fn send(
         &self,
         event: &str,
@@ -759,6 +800,10 @@ pub(crate) async fn tenants_with_open_notices(_admin_db: &Database) -> Vec<Strin
 }
 
 /// Starts the sender. Call it once, and only when the operator set a webhook.
+///
+/// # Errors
+///
+/// Returns a message when the build of the HTTP client of the sender fails.
 pub fn spawn(
     config: AlertWebhookConfig,
     admin_db: Database,

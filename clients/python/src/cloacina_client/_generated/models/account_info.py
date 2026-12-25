@@ -14,10 +14,10 @@ class AccountInfo:
     """The public view of a local account (never the password hash).
 
     Attributes:
-        id (str):
-        role (str):
-        status (str):
-        username (str):
+        id (str): The id of the account, a UUID.
+        role (str): The role of the account in the tenant.
+        status (str): The status of the account. A new account is `active`.
+        username (str): The username of the account.
     """
 
     id: str

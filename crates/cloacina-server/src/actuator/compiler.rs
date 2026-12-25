@@ -145,6 +145,11 @@ pub const DOCKER_LABEL_BUILD_ID: &str = "cloacina.build-id";
 /// of the server (Docker) keeps the password.
 #[async_trait]
 pub trait BuildCredentials: Send + Sync {
+    /// Sets a new password on the build role of `tenant_id` and returns the credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database refuses the new password.
     async fn issue(
         &self,
         tenant_id: &str,
@@ -157,6 +162,7 @@ pub struct AdminBuildCredentials {
 }
 
 impl AdminBuildCredentials {
+    /// Makes the credentials on the admin database `admin`.
     pub fn new(admin: cloacina::database::Database) -> Self {
         Self { admin }
     }
@@ -184,10 +190,15 @@ impl BuildCredentials for AdminBuildCredentials {
 // ---------------------------------------------------------------------------
 
 /// Reads the package sources of a tenant, with their credentials, for the
-/// Secret [`crate::package_sources::PACKAGE_SOURCES_SECRET_NAME`] that the
+/// Secret `crate::package_sources::PACKAGE_SOURCES_SECRET_NAME` that the
 /// build side writes before each build.
 #[async_trait]
 pub trait PackageSourceReader: Send + Sync {
+    /// Returns the package sources of `tenant_id`, with their credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read of the sources fails, or a source does not open.
     async fn sources(
         &self,
         tenant_id: &str,
@@ -201,6 +212,7 @@ pub struct AdminPackageSources {
 }
 
 impl AdminPackageSources {
+    /// Makes the reader on the admin database `admin`.
     pub fn new(admin: cloacina::database::Database) -> Self {
         Self { admin }
     }
@@ -234,6 +246,11 @@ impl PackageSourceReader for AdminPackageSources {
 /// The URL that the builds of a tenant connect with. It is the database URL of
 /// the builds (where they reach the database), with the build role as its
 /// user.
+///
+/// # Errors
+///
+/// Returns `ActuatorError::Substrate` when `database_url` cannot take the
+/// credentials of the build role.
 pub fn build_role_url(
     database_url: &str,
     credential: &cloacina::database::BuildCredential,
@@ -454,6 +471,7 @@ impl CacheAccessMode {
 /// The build cache (CLOACINA-T-1117, CLOACINA-T-1409).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildCacheSettings {
+    /// The kind of the build cache.
     pub kind: CacheKind,
     /// The requested size of the claim
     /// (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE`, default `20Gi`). That is the
@@ -464,6 +482,7 @@ pub struct BuildCacheSettings {
     /// (`CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS`). `None`: no
     /// `storageClassName`, so the cluster uses its default class.
     pub storage_class: Option<String>,
+    /// The access mode of the claim.
     pub access_mode: CacheAccessMode,
     /// The bucket and keys, only with [`CacheKind::Sccache`].
     pub sccache: Option<SccacheSettings>,
@@ -736,6 +755,10 @@ impl CompilerSettings {
     /// (CLOACINA-T-1411). Its one key pair gets to the build code of each tenant.
     /// That code can read the key and write cache entries under the prefix of
     /// another tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the cache is `sccache` and `single_trust` is false.
     pub fn check_trust(&self, single_trust: bool) -> Result<(), String> {
         if self.cache.kind == CacheKind::Sccache && !single_trust {
             return Err(
@@ -769,6 +792,11 @@ impl CompilerSettings {
     /// Returns the default and the cap of the build values (CLOACINA-T-1485).
     /// Returns an error when a default is above its cap. A cap with no value is
     /// the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a value does not parse, or a default is above
+    /// its cap.
     pub fn build_policy(&self) -> Result<BuildPolicy, String> {
         let r = &self.resources;
         let default = BuildValues {
@@ -807,6 +835,11 @@ impl CompilerSettings {
     /// defaults as they are. Returns an error when a declared value is over
     /// its cap now (the cap can go down after the upload). Then the server
     /// refuses the build. It never clamps a value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a declared value is over its cap, or a value does
+    /// not parse.
     pub fn build_resources(&self, declared: &BuildLimits) -> Result<BuildResources, String> {
         if declared.is_empty() {
             return Ok(self.default_build_resources());
@@ -876,6 +909,10 @@ impl CompilerSettings {
     /// default. The function uses `server_database_url` when the builds have no
     /// URL of their own. An unusable value is an error, because the server must
     /// not start with only a part of the settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a setting has an invalid value.
     pub fn from_env(server_database_url: &str) -> Result<Option<Self>, String> {
         Self::from_lookup(server_database_url, |key| std::env::var(key).ok())
     }
@@ -899,6 +936,10 @@ impl CompilerSettings {
     ///
     /// Locking: the function takes no lock. It calls `lookup` one time or
     /// more for each setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message, named after the setting, at the first invalid value.
     pub fn from_lookup(
         server_database_url: &str,
         lookup: impl Fn(&str) -> Option<String>,
@@ -1506,8 +1547,11 @@ pub fn database_port(url: &str) -> u16 {
 /// The kinds of object that the build side applies or deletes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KubeKind {
+    /// A `Namespace`.
     Namespace,
+    /// A `Secret`.
     Secret,
+    /// A `NetworkPolicy`.
     NetworkPolicy,
     /// Only for a delete: the compiler Deployment of an older server.
     Deployment,
@@ -1518,10 +1562,12 @@ pub enum KubeKind {
 pub enum JobStatus {
     /// No `Complete` or `Failed` condition yet.
     Active,
+    /// The Job has a `Complete` condition.
     Complete,
     /// `reason`: the reason of the `Failed` condition (`DeadlineExceeded`,
     /// `PodFailurePolicy`, `BackoffLimitExceeded`).
     Failed {
+        /// The reason of the `Failed` condition, if it has one.
         reason: Option<String>,
     },
 }
@@ -1529,12 +1575,15 @@ pub enum JobStatus {
 /// A build Job, as the build side reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildJob {
+    /// The namespace of the Job.
     pub namespace: String,
+    /// The name of the Job.
     pub name: String,
     /// The `LABEL_TENANT` of the Job.
     pub tenant_id: String,
     /// The [`LABEL_BUILD`] of the Job: the id of the row, or [`MAINTENANCE`].
     pub build: String,
+    /// The state of the Job, from its conditions.
     pub status: JobStatus,
     /// The memory limit of the build container, as the Job spec has it
     /// (CLOACINA-T-1485): the package's own, or the default.
@@ -1548,6 +1597,7 @@ pub struct BuildJob {
 pub struct PodEnd {
     /// `terminated.reason`: `OOMKilled`, `Error`.
     pub reason: Option<String>,
+    /// The exit code of the container.
     pub exit_code: Option<i32>,
 }
 
@@ -2177,6 +2227,7 @@ pub struct KubeBuilds {
 }
 
 impl KubeBuilds {
+    /// Makes the build side from its operations, settings and sources.
     pub fn new(
         ops: Arc<dyn CompilerKubeOps>,
         settings: CompilerSettings,
@@ -2195,11 +2246,16 @@ impl KubeBuilds {
         }
     }
 
+    /// Returns `max_builds` of the settings: the cap of live builds in the cluster.
     pub fn max_builds(&self) -> u32 {
         self.settings.max_builds
     }
 
     /// Each build Job, with the end of each Job that ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the list of the Jobs fails, or a pod end does not read.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
         for job in self.ops.list_jobs().await? {
@@ -2241,6 +2297,11 @@ impl KubeBuilds {
     /// For a package whose `[metadata.build]` is over a cap now, the start
     /// makes nothing and returns [`ActuatorError::BuildRefused`]
     /// (CLOACINA-T-1485).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::BuildRefused` when a declared value is over its cap.
+    /// Returns a different error when a read, an apply or the create of the Job fails.
     // Cognitive complexity 32 (limit 25), 18 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -2355,6 +2416,11 @@ impl KubeBuilds {
             .await
     }
 
+    /// Deletes the Job of `build` in the namespace of its tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the delete of the Job fails.
     pub async fn delete(&self, build: &LiveBuild) -> Result<(), ActuatorError> {
         self.ops
             .delete_job(&tenant_namespace(&build.tenant_id), &build.name)
@@ -2362,6 +2428,10 @@ impl KubeBuilds {
     }
 
     /// Deletes the compiler Deployment of an older server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the delete of the Deployment fails.
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         self.ops
             .delete(
@@ -2376,6 +2446,10 @@ impl KubeBuilds {
     /// NetworkPolicy, the cache claim, and the database URL in the Secret.
     /// The package sources go too.
     /// Idempotent: each call does each step, whatever an earlier call left.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a list, a delete or a patch fails.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let namespace = tenant_namespace(tenant_id);
         for job in self.ops.list_jobs().await? {
@@ -2733,13 +2807,17 @@ mod kube_api {
 /// All that the build side needs to start one build container.
 #[derive(Clone)]
 pub struct CompilerContainer {
+    /// The tenant of the build.
     pub tenant_id: String,
     /// The [`DOCKER_LABEL_BUILD_ID`]: the id of the row, or [`MAINTENANCE`].
     pub build_id: String,
+    /// The image of the container.
     pub image: String,
+    /// The arguments of `cloacina-compiler`.
     pub args: Vec<String>,
     /// `NAME=value` pairs. They hold the database URL, so they never go to a log.
     pub env: Vec<String>,
+    /// The Docker network of the container. `None`: the container gets no network setting.
     pub network: Option<String>,
     /// A named volume and its mount path: the cache of the tenant.
     pub volume: Option<(String, String)>,
@@ -2756,18 +2834,23 @@ pub const DOCKER_BUILD_PIDS_LIMIT: i64 = 4096;
 /// A compiler container, as the build side reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildContainer {
+    /// The id of the container.
     pub id: String,
+    /// The tenant of the container.
     pub tenant_id: String,
     /// The [`DOCKER_LABEL_BUILD_ID`]. `None`: the long-running compiler of an
     /// older server.
     pub build_id: Option<String>,
+    /// `true` when the container runs.
     pub running: bool,
 }
 
 /// How a container that does not run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerEnd {
+    /// The exit code of the container.
     pub exit_code: i64,
+    /// `true` when the container went over its memory limit.
     pub oom_killed: bool,
 }
 
@@ -2808,6 +2891,7 @@ pub struct DockerBuilds {
 }
 
 impl DockerBuilds {
+    /// Makes the build side from its operations, settings and credentials.
     pub fn new(
         ops: Arc<dyn CompilerContainerOps>,
         settings: CompilerSettings,
@@ -2821,6 +2905,7 @@ impl DockerBuilds {
         }
     }
 
+    /// Returns `max_builds` of the settings: the cap of live builds in the cluster.
     pub fn max_builds(&self) -> u32 {
         self.settings.max_builds
     }
@@ -2880,6 +2965,11 @@ impl DockerBuilds {
     }
 
     /// Each build container, with the end of each container that ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the list of the containers fails, or the end of a
+    /// container does not read.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
         for c in self.ops.list_containers().await? {
@@ -2929,6 +3019,11 @@ impl DockerBuilds {
     /// Starts one build container. The build role gets a new password when the
     /// tenant has no live build. It also gets one when this server has no URL for
     /// the tenant, for example after a restart of the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the new password, the URL or the start of the
+    /// container fails.
     pub async fn start(&self, start: &BuildStart) -> Result<(), ActuatorError> {
         let tenant_id = start.tenant_id.as_str();
         let known = self.urls.lock().unwrap().get(tenant_id).cloned();
@@ -2955,12 +3050,21 @@ impl DockerBuilds {
             .await
     }
 
+    /// Stops and removes the container of `build`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the remove of the container fails.
     pub async fn delete(&self, build: &LiveBuild) -> Result<(), ActuatorError> {
         self.ops.remove_container(&build.name).await
     }
 
     /// Stops the long-running compiler containers of an older server: the
     /// containers with no [`DOCKER_LABEL_BUILD_ID`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the list or a remove of the containers fails.
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let old: Vec<String> = self
             .ops
@@ -2980,6 +3084,10 @@ impl DockerBuilds {
     }
 
     /// Stops and removes each compiler container of the tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the list or a remove of the containers fails.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         for c in self.ops.list_containers().await? {
             if c.tenant_id == tenant_id {

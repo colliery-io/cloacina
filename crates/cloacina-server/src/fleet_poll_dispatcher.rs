@@ -26,7 +26,7 @@
 //!    have a free slot, an architecture that can run the build, and the
 //!    capability `job:poll`. An agent of a release before poll packets
 //!    registers no capability, and never gets a poll;
-//! 3. registers a wait for the agent's report on the [`FleetCoordinator`]
+//! 3. registers a wait for the agent's report on the `FleetCoordinator`
 //!    under a new poll id, and adds a [`PollWorkPacket`] to the delivery
 //!    outbox;
 //! 4. reads the report as fire (with the trigger's context) or skip.
@@ -77,6 +77,10 @@ static POLL_TIMEOUT_SECONDS: std::sync::atomic::AtomicU64 =
 /// Sets the time that an agent lets one poll run (`--fleet-poll-timeout-s`).
 /// The server calls it once at start, before it makes the runners. The
 /// function refuses 0.
+///
+/// # Errors
+///
+/// Returns a message when `seconds` is 0 or above `u32::MAX`.
 pub fn set_poll_timeout_seconds(seconds: u64) -> Result<(), String> {
     if seconds == 0 || seconds > u32::MAX as u64 {
         return Err(format!(
@@ -196,6 +200,8 @@ pub(crate) fn poll_work_packet(
 }
 
 impl FleetPollDispatcher {
+    /// Makes the dispatcher on the tenant DAL `dal` and the admin DAL `outbox_dal`.
+    /// `poll_timeout` is the time that an agent lets one poll run.
     pub fn new(
         dal: cloacina::dal::DAL,
         outbox_dal: cloacina::dal::DAL,
@@ -504,6 +510,10 @@ impl FleetPollDispatcher {
 /// Whether one schema has code that polls on the tenant's agents: an
 /// enabled, unpaused poll trigger (CLOACINA-T-1077). Read from the
 /// database, so each replica that leads a tick sees the same answer.
+///
+/// # Errors
+///
+/// Returns the text of the database error when the read fails.
 pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> {
     dal.schedule()
         .has_active_poll_triggers()
@@ -520,6 +530,11 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// code gets a floor of one agent in its pool `default`. Polls go to that
 /// pool. Thus its polls have an agent to run on. A tenant without such code
 /// keeps the configured floor and can scale to zero.
+///
+/// # Errors
+///
+/// Returns the text of the database error when the list of the tenant schemas
+/// fails. Other read failures go to the log, and the function skips them.
 // Cognitive complexity 39 (limit 25), 11 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]

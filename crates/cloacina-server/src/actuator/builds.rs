@@ -79,15 +79,21 @@ pub enum BuildRun {
     /// the `[metadata.build]` of the package (CLOACINA-T-1485). It is empty
     /// when the package declares none.
     Package {
+        /// The id of the row to build.
         id: Uuid,
+        /// The name of the package. It selects the target folder on the cache volume.
         name: String,
+        /// The `[metadata.build]` limits of the package.
         limits: BuildLimits,
     },
     /// Describes and checks the packages of the tenant:
     /// `cloacina-compiler --maintenance`. `limits`: the `[metadata.build]` of
     /// each package that the build can rebuild from kept source
     /// (CLOACINA-T-1485). The build gets the largest of each value.
-    Maintenance { limits: Vec<BuildLimits> },
+    Maintenance {
+        /// The `[metadata.build]` limits of each package that the build can rebuild.
+        limits: Vec<BuildLimits>,
+    },
 }
 
 /// Why a build ended without its result. It is the label of
@@ -111,6 +117,7 @@ pub enum FailureKind {
 }
 
 impl FailureKind {
+    /// Gives the label of the kind for `cloacina_build_jobs_failed_total`.
     pub fn label(self) -> &'static str {
         match self {
             FailureKind::Oom => "oom",
@@ -134,21 +141,29 @@ pub enum BuildState {
     /// `OOMKilled (exit 137), memory limit 6Gi`. When the compiler writes
     /// `failed`, the build ends here with exit 3 (CLOACINA-T-1503). Its row
     /// is not `building`, so the pass writes nothing on it.
-    Failed { kind: FailureKind, detail: String },
+    Failed {
+        /// Why the build ended without its result.
+        kind: FailureKind,
+        /// The reason as text.
+        detail: String,
+    },
 }
 
 /// One build of the actuator: a Job, or a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveBuild {
+    /// The tenant of the build.
     pub tenant_id: String,
     /// The name of the Job, or the id of the container.
     pub name: String,
     /// The row that it builds. `None`: a maintenance build.
     pub package_id: Option<Uuid>,
+    /// The state of the build.
     pub state: BuildState,
 }
 
 impl LiveBuild {
+    /// Returns `true` when the state of the build is `Running`.
     pub fn is_running(&self) -> bool {
         self.state == BuildState::Running
     }
@@ -157,7 +172,9 @@ impl LiveBuild {
 /// What the pass tells the actuator to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildStart {
+    /// The tenant of the build to start.
     pub tenant_id: String,
+    /// What the build does.
     pub run: BuildRun,
     /// The tenant has no live build. The actuator sets a new password on the
     /// build role of the tenant before it starts this build. It never does this
@@ -186,21 +203,27 @@ pub struct BuildQueue {
 /// The two caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildCaps {
+    /// The most live builds that one tenant can have.
     pub per_tenant: u32,
+    /// The most live builds in the cluster, over all tenants.
     pub cluster: u32,
 }
 
 /// The cap that a tenant waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cap {
+    /// The tenant cap: `BuildCaps::per_tenant`.
     Tenant,
+    /// The cluster cap: `BuildCaps::cluster`.
     Cluster,
 }
 
 /// One start of the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedStart {
+    /// The tenant of the build to start.
     pub tenant_id: String,
+    /// `true` for a maintenance build, `false` for a package build.
     pub maintenance: bool,
 }
 
@@ -413,6 +436,7 @@ pub struct DalBuildRows {
 }
 
 impl DalBuildRows {
+    /// Makes the rows from the admin database and the cache of the tenant databases.
     pub fn new(
         admin: cloacina::database::Database,
         tenants: Arc<crate::TenantDatabaseCache>,
@@ -580,6 +604,7 @@ pub struct BuildPass {
 }
 
 impl BuildPass {
+    /// Makes a pass on `rows`, with no retry counts.
     pub fn new(rows: Arc<dyn BuildRows>) -> Self {
         Self {
             rows,

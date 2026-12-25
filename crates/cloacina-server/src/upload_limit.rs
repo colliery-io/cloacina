@@ -34,6 +34,10 @@ static MAX_PACKAGE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_MAX_PACKAGE_BYTES);
 
 /// Sets the limit for this process. Call it at start, before the server
 /// builds the router. The function refuses `0`, because no upload could pass.
+///
+/// # Errors
+///
+/// Returns a message when `bytes` is 0.
 pub fn set_max_package_bytes(bytes: u64) -> Result<(), String> {
     if bytes == 0 {
         return Err(

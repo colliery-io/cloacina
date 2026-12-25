@@ -171,6 +171,8 @@ impl Modify for BodyErrorAddon {
     }
 }
 
+/// The OpenAPI document of the server: its info, its paths, its schemas and
+/// its tags. [`openapi_json`] serializes it.
 #[derive(OpenApi)]
 #[openapi(
     info(

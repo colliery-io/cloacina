@@ -116,6 +116,11 @@ impl DockerPoolSettings {
     /// Takes the part that applies from the settings of a pool. The API checked
     /// the quantities. A quantity that does not parse here is an error, not a
     /// default.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::Settings` when a quantity does not parse, or a
+    /// limit does not fit in an `i64`.
     pub fn from_pool(settings: &AgentPoolSettings) -> Result<Self, ActuatorError> {
         let quantity = |field: &str, raw: &Option<String>| {
             raw.as_deref()
@@ -185,6 +190,8 @@ pub struct DockerConfig {
 }
 
 impl DockerConfig {
+    /// Reads the configuration from the process environment. An unset or empty
+    /// variable keeps its default.
     pub fn from_env() -> Self {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
@@ -210,6 +217,7 @@ impl DockerConfig {
 /// A managed container that the actuator knows.
 #[derive(Debug, Clone)]
 pub struct ContainerRef {
+    /// The Docker id of the container.
     pub id: String,
     /// The pool of the container (`cloacina.pool`; `default` when it has no
     /// label).
@@ -225,9 +233,13 @@ pub struct ContainerRef {
 /// All that the actuator needs to start one agent container of a tenant.
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
+    /// The tenant of the agent.
     pub tenant_id: String,
+    /// The image of the container.
     pub image: String,
+    /// The Docker network of the container. `None`: the container gets no network setting.
     pub network: Option<String>,
+    /// The server URL that the agent gets as `CLOACINA_SERVER`.
     pub server_url: String,
     /// The plaintext agent key of the tenant, given as `CLOACINA_API_KEY`.
     pub api_key: String,
@@ -261,7 +273,9 @@ pub trait ContainerOps: Send + Sync {
 /// A key that the actuator minted: its id, and the plaintext for the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedKey {
+    /// The id of the key.
     pub id: String,
+    /// The plaintext of the key, for the agent.
     pub plaintext: String,
 }
 
@@ -418,6 +432,7 @@ pub struct NotifyingMinter {
 }
 
 impl NotifyingMinter {
+    /// Wraps `inner`, and sends `notice` after each revoke.
     pub fn new(inner: Arc<dyn KeyMinter>, notice: Arc<dyn super::KeyRevocationNotice>) -> Self {
         Self { inner, notice }
     }
@@ -529,6 +544,10 @@ impl DockerActuator {
     /// configured from the environment. The client connects only on first use, so
     /// this makes no call to the daemon. The substrate guard already probed the
     /// socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::Substrate` when the connect of the Docker client fails.
     pub fn from_env(
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
@@ -1002,6 +1021,7 @@ pub struct BollardOps {
 }
 
 impl BollardOps {
+    /// Makes the operations on the client `docker`.
     pub fn new(docker: Docker) -> Self {
         Self { docker }
     }

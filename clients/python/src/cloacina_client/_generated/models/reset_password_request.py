@@ -14,7 +14,7 @@ class ResetPasswordRequest:
     """Resets the password of a local account. Only an admin resets a password.
 
     Attributes:
-        password (str):
+        password (str): The new password, in plain text.
     """
 
     password: str

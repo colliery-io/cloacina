@@ -140,7 +140,9 @@ pub struct DeliveryPush {
     pub id: i64,
     /// The payload kind that the producer sets (e.g. `execution_event`).
     pub kind: String,
+    /// The recipient that the pushed row names, for example `agent:<id>`.
     pub recipient: String,
+    /// The tenant of the pushed row, or `None` for a row of no tenant.
     pub tenant_id: Option<String>,
     /// The decoded payload bytes. The wire carries them as base64.
     pub payload: Vec<u8>,

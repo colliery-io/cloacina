@@ -94,10 +94,14 @@ pub async fn oidc_login(State(state): State<AppState>) -> impl IntoResponse {
     axum::response::Redirect::to(&start.auth_url).into_response()
 }
 
+/// The query parameters of `GET /v1/auth/callback`, from the identity provider.
 #[derive(Debug, Deserialize)]
 pub struct CallbackQuery {
+    /// The authorization code from the identity provider.
     pub code: Option<String>,
+    /// The state of the login that `/v1/auth/oidc/login` started.
     pub state: Option<String>,
+    /// The error from the identity provider, if any.
     pub error: Option<String>,
 }
 

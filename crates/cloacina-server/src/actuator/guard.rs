@@ -128,6 +128,12 @@ pub enum Decision {
 ///   service account token and no `KUBERNETES_SERVICE_HOST`, fail closed);
 ///   else [`Decision::Kubernetes`] (CLOACINA-T-0814).
 /// - each other value → [`GuardError::Unknown`].
+///
+/// # Errors
+///
+/// Returns `GuardError::Refused` when the substrate does not match the kind.
+/// Returns `GuardError::Unavailable` when no Docker socket is reachable.
+/// Returns `GuardError::Unknown` for a kind it does not know.
 pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, GuardError> {
     match kind {
         "none" => Ok(Decision::Noop),
@@ -209,6 +215,11 @@ pub fn docker_single_user_warning(kind: &str, tenants: usize) -> Option<String> 
 /// `agent_log_format` is the log format of the agents that the actuator
 /// starts (CLOACINA-T-1101). The actuator sends `key_notice` after it revokes
 /// agent keys (CLOACINA-T-1083).
+///
+/// # Errors
+///
+/// Returns the `GuardError` of [`evaluate`]. Returns
+/// `GuardError::Unavailable` when the constructor of the actuator fails.
 pub fn build_actuator(
     kind: &str,
     substrate: &dyn Substrate,
@@ -241,6 +252,11 @@ pub fn build_actuator(
 /// constructors. Then they check the *wiring*: a checked `kubernetes` or
 /// `docker` decision goes to the actuator of that kind and returns it. Production
 /// calls [`build_actuator`] with the real constructors.
+///
+/// # Errors
+///
+/// Returns the `GuardError` of [`evaluate`]. Returns
+/// `GuardError::Unavailable` when the constructor of the substrate fails.
 pub fn build_actuator_with<D, K>(
     kind: &str,
     substrate: &dyn Substrate,

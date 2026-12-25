@@ -66,7 +66,7 @@
 //!
 //! The tenant comes from the **stored key row**. The role comes from the stored
 //! key row (local, and OIDC rows with no claims) or from the current allowlist.
-//! It never comes from data that the caller sends. [`mint_for_principal`] has
+//! It never comes from data that the caller sends. `mint_for_principal` has
 //! no `is_admin` parameter. Thus a refreshed key can never get the platform
 //! admin flag, whatever the request.
 
@@ -329,8 +329,10 @@ async fn end_login(
     keys
 }
 
+/// The answer of `POST /v1/auth/logout`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LogoutResponse {
+    /// The outcome of the logout: `logged_out`.
     pub status: String,
 }
 

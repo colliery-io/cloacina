@@ -36,6 +36,10 @@ pub struct PyDefaultRunnerConfig {
 impl PyDefaultRunnerConfig {
     /// Creates a `DefaultRunnerConfig`. Each parameter that you do not give
     /// keeps its default.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the configuration is not valid.
     #[new]
     #[pyo3(signature = (
         max_concurrent_tasks = None,
@@ -133,151 +137,183 @@ impl PyDefaultRunnerConfig {
         }
     }
 
+    /// The maximum number of tasks that run at the same time.
     #[getter]
     pub fn max_concurrent_tasks(&self) -> usize {
         self.inner.max_concurrent_tasks()
     }
 
+    /// The interval of the scheduler poll, in milliseconds.
     #[getter]
     pub fn scheduler_poll_interval_ms(&self) -> u64 {
         self.inner.scheduler_poll_interval().as_millis() as u64
     }
 
+    /// The timeout of one task, in seconds.
     #[getter]
     pub fn task_timeout_seconds(&self) -> u64 {
         self.inner.task_timeout().as_secs()
     }
 
+    /// The timeout of one workflow execution, in seconds. `None` means no timeout.
     #[getter]
     pub fn workflow_timeout_seconds(&self) -> Option<u64> {
         self.inner.workflow_timeout().map(|d| d.as_secs())
     }
 
+    /// The size of the database connection pool.
     #[getter]
     pub fn db_pool_size(&self) -> u32 {
         self.inner.db_pool_size()
     }
 
+    /// True when automatic recovery is on.
     #[getter]
     pub fn enable_recovery(&self) -> bool {
         self.inner.enable_recovery()
     }
 
+    /// True when cron scheduling is on.
     #[getter]
     pub fn enable_cron_scheduling(&self) -> bool {
         self.inner.enable_cron_scheduling()
     }
 
+    /// The interval of the cron poll, in seconds.
     #[getter]
     pub fn cron_poll_interval_seconds(&self) -> u64 {
         self.inner.cron_poll_interval().as_secs()
     }
 
+    /// The maximum number of catch-up executions for missed cron fire times.
     #[getter]
     pub fn cron_max_catchup_executions(&self) -> usize {
         self.inner.cron_max_catchup_executions()
     }
 
+    /// True when cron recovery is on.
     #[getter]
     pub fn cron_enable_recovery(&self) -> bool {
         self.inner.cron_enable_recovery()
     }
 
+    /// The interval of the cron recovery check, in seconds.
     #[getter]
     pub fn cron_recovery_interval_seconds(&self) -> u64 {
         self.inner.cron_recovery_interval().as_secs()
     }
 
+    /// The number of minutes before the runner treats an execution as lost.
     #[getter]
     pub fn cron_lost_threshold_minutes(&self) -> i32 {
         self.inner.cron_lost_threshold_minutes()
     }
 
+    /// The maximum age of the executions to recover, in seconds.
     #[getter]
     pub fn cron_max_recovery_age_seconds(&self) -> u64 {
         self.inner.cron_max_recovery_age().as_secs()
     }
 
+    /// The maximum number of cron recovery attempts.
     #[getter]
     pub fn cron_max_recovery_attempts(&self) -> usize {
         self.inner.cron_max_recovery_attempts()
     }
 
+    /// Sets the maximum number of tasks that run at the same time.
     #[setter]
     pub fn set_max_concurrent_tasks(&mut self, value: usize) {
         self.inner = self.rebuild(|b| b.max_concurrent_tasks(value));
     }
 
+    /// Sets the interval of the scheduler poll, in milliseconds.
     #[setter]
     pub fn set_scheduler_poll_interval_ms(&mut self, value: u64) {
         self.inner =
             self.rebuild(|b| b.scheduler_poll_interval(std::time::Duration::from_millis(value)));
     }
 
+    /// Sets the timeout of one task, in seconds.
     #[setter]
     pub fn set_task_timeout_seconds(&mut self, value: u64) {
         self.inner = self.rebuild(|b| b.task_timeout(std::time::Duration::from_secs(value)));
     }
 
+    /// Sets the timeout of one workflow execution, in seconds. `None` removes the timeout.
     #[setter]
     pub fn set_workflow_timeout_seconds(&mut self, value: Option<u64>) {
         self.inner =
             self.rebuild(|b| b.workflow_timeout(value.map(std::time::Duration::from_secs)));
     }
 
+    /// Sets the size of the database connection pool.
     #[setter]
     pub fn set_db_pool_size(&mut self, value: u32) {
         self.inner = self.rebuild(|b| b.db_pool_size(value));
     }
 
+    /// Turns automatic recovery on or off.
     #[setter]
     pub fn set_enable_recovery(&mut self, value: bool) {
         self.inner = self.rebuild(|b| b.enable_recovery(value));
     }
 
+    /// Turns cron scheduling on or off.
     #[setter]
     pub fn set_enable_cron_scheduling(&mut self, value: bool) {
         self.inner = self.rebuild(|b| b.enable_cron_scheduling(value));
     }
 
+    /// Sets the interval of the cron poll, in seconds.
     #[setter]
     pub fn set_cron_poll_interval_seconds(&mut self, value: u64) {
         self.inner = self.rebuild(|b| b.cron_poll_interval(std::time::Duration::from_secs(value)));
     }
 
+    /// Sets the maximum number of catch-up executions for missed cron fire times.
     #[setter]
     pub fn set_cron_max_catchup_executions(&mut self, value: usize) {
         self.inner = self.rebuild(|b| b.cron_max_catchup_executions(value));
     }
 
+    /// Turns cron recovery on or off.
     #[setter]
     pub fn set_cron_enable_recovery(&mut self, value: bool) {
         self.inner = self.rebuild(|b| b.cron_enable_recovery(value));
     }
 
+    /// Sets the interval of the cron recovery check, in seconds.
     #[setter]
     pub fn set_cron_recovery_interval_seconds(&mut self, value: u64) {
         self.inner =
             self.rebuild(|b| b.cron_recovery_interval(std::time::Duration::from_secs(value)));
     }
 
+    /// Sets the number of minutes before the runner treats an execution as lost.
     #[setter]
     pub fn set_cron_lost_threshold_minutes(&mut self, value: i32) {
         self.inner = self.rebuild(|b| b.cron_lost_threshold_minutes(value));
     }
 
+    /// Sets the maximum age of the executions to recover, in seconds.
     #[setter]
     pub fn set_cron_max_recovery_age_seconds(&mut self, value: u64) {
         self.inner =
             self.rebuild(|b| b.cron_max_recovery_age(std::time::Duration::from_secs(value)));
     }
 
+    /// Sets the maximum number of cron recovery attempts.
     #[setter]
     pub fn set_cron_max_recovery_attempts(&mut self, value: usize) {
         self.inner = self.rebuild(|b| b.cron_max_recovery_attempts(value));
     }
 
     /// Gives the configuration as a dict.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Python cannot set an item of the dict.
     pub fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
 

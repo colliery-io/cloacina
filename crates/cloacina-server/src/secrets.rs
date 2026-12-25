@@ -127,7 +127,8 @@ pub struct RunnerSecretResolver {
 
 impl RunnerSecretResolver {
     /// A resolver over `db` with the stored secrets `stored` and the
-    /// workflow secret files below `root`.
+    /// workflow secret files below `root`. Only the tests use it.
+    #[cfg(test)]
     pub fn new(
         db: Database,
         stored: Option<Arc<dyn SecretResolver>>,

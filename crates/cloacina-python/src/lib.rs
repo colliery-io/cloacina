@@ -22,6 +22,11 @@
 //! `WorkflowBuilder` context manager are in this crate. The `cloaca` Python
 //! wheel exports them through its `#[pymodule]` definition.
 
+// CLOACINA-T-1585: CI fails on a public item with no doc, and on a
+// function that returns `Result` with no `# Errors` section.
+#![warn(missing_docs)]
+#![warn(clippy::missing_errors_doc)]
+
 // Computation graph bindings
 pub mod computation_graph;
 #[cfg(test)]

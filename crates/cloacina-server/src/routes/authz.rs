@@ -58,34 +58,63 @@ use crate::routes::error::ApiError;
 /// One kind of action on one kind of resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Permission {
+    /// `session.self`: refresh, log out and read the role of the caller's own key.
     SessionSelf,
+    /// `ws.ticket`: get a WebSocket ticket.
     WsTicket,
+    /// `workflows.read`: list and read packages, their source, versions, instances and backfills.
     WorkflowsRead,
+    /// `packages.publish`: upload a package, activate a version, delete a version.
     PackagesPublish,
+    /// `workflows.operate`: pause and resume a workflow, create and delete an instance.
     WorkflowsOperate,
+    /// `workflows.run`: run a workflow by hand, create, cancel and retry a backfill.
     WorkflowsRun,
+    /// `triggers.read`: list and read schedules and triggers.
     TriggersRead,
+    /// `triggers.operate`: pause, resume and fire a trigger.
     TriggersOperate,
+    /// `executions.read`: list and read executions, their events and tasks, and the `exec_events:<id>` stream.
     ExecutionsRead,
+    /// `graphs.read`: read graphs, reactors and accumulators, and read the state of a reactor over its WebSocket.
     GraphsRead,
+    /// `reactors.operate`: fire, pause and resume a reactor.
     ReactorsOperate,
+    /// `accumulators.inject`: inject an event into an accumulator.
     AccumulatorsInject,
+    /// `ops.read`: the `ops_metrics:global` stream.
     OpsRead,
+    /// `limits.read`: read the agent limit of the tenant.
     LimitsRead,
+    /// `pools.read`: read the agent pools of the tenant.
     PoolsRead,
+    /// `fleet.read`: read the fleet view of the tenant.
     FleetRead,
+    /// `fleet.scale`: provision and deprovision agents.
     FleetScale,
+    /// `agents.read`: read the agent roster.
     AgentsRead,
+    /// `keys.manage`: create, list and revoke API keys.
     KeysManage,
+    /// `accounts.manage`: create, list and disable local accounts, and reset a password.
     AccountsManage,
+    /// `secrets.manage`: read secret metadata, and create, rotate and delete secrets.
     SecretsManage,
+    /// `trusted_keys.manage`: add, list and revoke the trusted package-signing keys of the tenant.
     TrustedKeysManage,
+    /// `settings.manage`: read and set the settings of the tenant.
     SettingsManage,
+    /// `audit.read`: read the audit record.
     AuditRead,
+    /// `agent.act`: act as an agent. The platform admin flag does not grant it.
     AgentAct,
+    /// `tenants.manage`: create, list and delete tenants.
     TenantsManage,
+    /// `compiler.read`: read the status of the compiler.
     CompilerRead,
+    /// `limits.manage`: set and clear the agent limit of a tenant.
     LimitsManage,
+    /// `pools.manage`: set and delete an agent pool.
     PoolsManage,
 }
 
@@ -281,13 +310,21 @@ const AGENT: &[Permission] = &[Permission::AgentAct, Permission::WsTicket];
 /// A named set of permissions. The code fixes the four roles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
+    /// The role `read`: the read permissions.
     Read,
+    /// The role `write`: the permissions of `read`, and the changes to packages,
+    /// workflows, triggers, reactors and accumulators.
     Write,
+    /// The role `admin`: the permissions of `write`, and the management of keys,
+    /// accounts, secrets, trusted keys and settings. It also scales the fleet, and
+    /// reads the agent roster and the audit record.
     Admin,
+    /// The role `agent`: `agent.act` and `ws.ticket`.
     Agent,
 }
 
 impl Role {
+    /// All roles.
     pub const ALL: [Role; 4] = [Role::Read, Role::Write, Role::Admin, Role::Agent];
 
     /// The role of a stored role string. An unknown string is no role: it
@@ -302,6 +339,7 @@ impl Role {
         }
     }
 
+    /// The stored role string of the role. [`Role::parse`] reads it back.
     pub const fn as_str(self) -> &'static str {
         match self {
             Role::Read => "read",
@@ -321,6 +359,7 @@ impl Role {
         }
     }
 
+    /// True when the role holds `permission`.
     pub fn grants(self, permission: Permission) -> bool {
         self.permissions().contains(&permission)
     }
@@ -358,10 +397,14 @@ pub enum LimitKind {
 /// cannot set the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
+    /// The highest priority that the principal can set. 0 is the highest priority.
+    /// `None` means that the principal cannot set a priority.
     pub max_priority: Option<u8>,
 }
 
 impl Limits {
+    /// The value of the limit `kind`. `None` means that the principal cannot set
+    /// the value.
     pub fn get(&self, kind: LimitKind) -> Option<u8> {
         match kind {
             LimitKind::MaxPriority => self.max_priority,
@@ -374,6 +417,7 @@ impl Limits {
 /// request extensions and holds the request to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grant {
+    /// The limits of the principal.
     pub limits: Limits,
 }
 
@@ -397,6 +441,10 @@ pub struct Principal {
 }
 
 impl Principal {
+    /// The principal of `key`. The role comes from `key.permissions`. The limits
+    /// are the defaults of the role, or the admin defaults for a platform admin.
+    /// A `max_priority` on the key replaces the default when the role can set a
+    /// priority.
     pub fn from_key(key: &AuthenticatedKey) -> Principal {
         let role = Role::parse(&key.permissions);
         let mut limits = if key.is_admin {
@@ -447,8 +495,11 @@ pub enum Scope {
 /// A [`Scope`] with the tenant of the request filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedScope {
+    /// The request needs the platform admin flag.
     Platform,
+    /// The tenant that the path names.
     Tenant(String),
+    /// The caller's own key. The scope has no test of its own.
     Caller,
 }
 
@@ -488,8 +539,12 @@ pub enum Audit {
     /// notes, and no row when it notes none (CLOACINA-A-0027). It is for a
     /// route that changes something worth a row only in some calls.
     Action {
+        /// The audited action of the row.
         action: Action,
+        /// The name of the path parameter that is the target when the handler notes
+        /// none. `None`: no target.
         target: Option<&'static str>,
+        /// True when the middleware writes only the rows that the handler notes.
         noted_only: bool,
     },
     /// A change with no audit row, and why.
@@ -499,9 +554,13 @@ pub enum Audit {
 /// The row of one route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
+    /// Where the row applies.
     pub scope: Scope,
+    /// What the row needs from the principal.
     pub need: Need,
+    /// How the request of the row proves who it is.
     pub credential: Credential,
+    /// The audit row that the route writes.
     pub audit: Audit,
     /// A limit of the principal that the handler holds the request to.
     pub limit: Option<LimitKind>,
@@ -605,11 +664,15 @@ pub const DENY_ROLE: &str = "insufficient_role";
 /// The answer of the matcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// The matcher lets the request through.
     Permit,
+    /// The matcher refuses the request. The text is the deny reason, such as
+    /// [`DENY_ROLE`].
     Deny(&'static str),
 }
 
 impl Decision {
+    /// True for [`Decision::Permit`].
     pub fn is_permit(&self) -> bool {
         matches!(self, Decision::Permit)
     }
@@ -670,9 +733,11 @@ pub fn permission_for_recipient(recipient: &str) -> Option<Permission> {
 /// One route and its row.
 #[derive(Clone, Debug)]
 pub struct RouteRow {
+    /// The HTTP method of the route.
     pub method: Method,
     /// The path as the client calls it, with the `/v1` prefix.
     pub path: &'static str,
+    /// The authorization row of the route.
     pub row: Row,
 }
 
@@ -697,6 +762,8 @@ impl AuthzTable {
         self.rows.push(RouteRow { method, path, row });
     }
 
+    /// The row for `method` on `path`, the path with the `/v1` prefix. `None` when
+    /// the table has no row for it.
     pub fn get(&self, method: &Method, path: &str) -> Option<&Row> {
         self.index
             .get(&(method.clone(), path.to_string()))
@@ -708,10 +775,12 @@ impl AuthzTable {
         &self.rows
     }
 
+    /// The number of rows.
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
+    /// True when the table has no rows.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -1279,6 +1348,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         self
     }
 
+    /// Registers `handler` for `GET` on `path`.
     pub fn get<H, T>(self, path: &str, handler: H) -> Self
     where
         H: Handler<T, S>,
@@ -1287,6 +1357,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         self.add(Method::GET, path, axum::routing::get(handler))
     }
 
+    /// Registers `handler` for `POST` on `path`.
     pub fn post<H, T>(self, path: &str, handler: H) -> Self
     where
         H: Handler<T, S>,
@@ -1295,6 +1366,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         self.add(Method::POST, path, axum::routing::post(handler))
     }
 
+    /// Registers `handler` for `PUT` on `path`.
     pub fn put<H, T>(self, path: &str, handler: H) -> Self
     where
         H: Handler<T, S>,
@@ -1303,6 +1375,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         self.add(Method::PUT, path, axum::routing::put(handler))
     }
 
+    /// Registers `handler` for `DELETE` on `path`.
     pub fn delete<H, T>(self, path: &str, handler: H) -> Self
     where
         H: Handler<T, S>,
@@ -1311,6 +1384,7 @@ impl<S: Clone + Send + Sync + 'static> RouteSet<S> {
         self.add(Method::DELETE, path, axum::routing::delete(handler))
     }
 
+    /// Registers `handler` for `PATCH` on `path`.
     pub fn patch<H, T>(self, path: &str, handler: H) -> Self
     where
         H: Handler<T, S>,
@@ -1364,6 +1438,11 @@ impl std::error::Error for CoverageError {}
 
 /// Compares the routes that the router registered with the table, in both
 /// directions. The server calls it before it listens, and exits on an error.
+///
+/// # Errors
+///
+/// Returns a [`CoverageError`] when a registered route has no row, when a row
+/// has no registered route, or when the table has faults.
 pub fn check_coverage(
     registered: &[(Method, String)],
     table: &AuthzTable,

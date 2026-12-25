@@ -39,6 +39,11 @@ pub struct TaskLogUrlTemplate(String);
 impl TaskLogUrlTemplate {
     /// Checks a template. It must be an `http://` or `https://` URL. The UI
     /// renders it as a link, so the check refuses each other scheme.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the template is not an `http://` or `https://` URL,
+    /// has no host, or holds a space or a control character.
     pub fn parse(template: &str) -> Result<Self, String> {
         let template = template.trim();
         let lower = template.to_ascii_lowercase();

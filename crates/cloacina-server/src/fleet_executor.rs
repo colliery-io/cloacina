@@ -27,7 +27,7 @@
 //! - **Artifact ref**: the executor reads it from `workflow_packages` for the
 //!   task's package, in the agent's tenant. Active means a success that no
 //!   newer build replaces.
-//! - **Agent selection**: [`crate::agent_registry::select_fleet_agent`]
+//! - **Agent selection**: `crate::agent_registry::select_fleet_agent`
 //!   reads the live roster from the database. An agent is eligible when all
 //!   of these are true:
 //!   - it is in the task's tenant and pool;
@@ -127,6 +127,11 @@ impl FleetTaskTimeLimits {
     /// Builds the limits from the server's settings. Fails on a value that the
     /// server cannot run with. Thus a bad setting stops the start, and tasks do
     /// not time out at once later.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a value is zero, the maximum is above `u32::MAX`
+    /// seconds, or the default is above the maximum.
     pub fn from_seconds(default_seconds: u64, max_seconds: u64) -> Result<Self, String> {
         if default_seconds == 0 || max_seconds == 0 {
             return Err("the fleet task time limits must be greater than 0 seconds".to_string());
@@ -457,6 +462,11 @@ impl Takeover {
 /// `Err((name, refusal text))`, and the server refuses the dispatch, as for
 /// a name outside the grant. The same check applies to a run binding to a
 /// workflow secret.
+///
+/// # Errors
+///
+/// Returns `(name, refusal text)` for the first workflow secret that the
+/// task may get but whose package list does not name `package`.
 pub fn split_workflow_secrets(
     package: &str,
     secret_names: &[String],
@@ -525,6 +535,8 @@ fn autoscaled_agents() -> bool {
     AUTOSCALED_AGENTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The `TaskExecutor` of the fleet. It sends each task to a remote agent
+/// through the admin outbox, and writes the result with `TaskResultHandler`.
 pub struct FleetExecutor {
     dal: cloacina::dal::DAL,
     /// CLOACINA-T-0781: the ADMIN (public-schema) DAL. The executor uses it ONLY to
@@ -600,6 +612,8 @@ enum SecretWrapError {
 }
 
 impl FleetExecutor {
+    /// Makes the executor with its name `fleet`, a new instance id, and the
+    /// default time limits.
     pub fn new(
         dal: cloacina::dal::DAL,
         outbox_dal: cloacina::dal::DAL,

@@ -147,6 +147,12 @@ async fn require_agent_owner(
 }
 
 /// `POST /v1/agent/register`
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol version
+/// or the agent release. Returns 403 when the key has no tenant. Returns 409 when another
+/// key holds the agent id. Returns 500 when the registry write fails.
 #[utoipa::path(
     post,
     path = "/v1/agent/register",
@@ -337,6 +343,12 @@ fn retire_reason_label(reason: &str) -> &'static str {
 }
 
 /// `POST /v1/agent/heartbeat`
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol
+/// version. Returns 403 when another key holds the agent. Returns 404 when the
+/// roster has no such agent. Returns 500 when a roster read or write fails.
 #[utoipa::path(
     post,
     path = "/v1/agent/heartbeat",
@@ -433,6 +445,13 @@ pub async fn heartbeat_agent(
 /// The server removes duplicates by `key_id`. It refuses an unknown agent (the
 /// agent must register again). It also refuses a key that does not hold the
 /// agent, because the server wraps the secrets of the agent to these keys.
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol
+/// version. Returns 403 when another key holds the agent. Returns 404 when the
+/// roster has no such agent. Returns 500 when the count or the top-up of the
+/// key pool fails.
 #[utoipa::path(
     post,
     path = "/v1/agent/keys",
@@ -498,6 +517,13 @@ pub async fn replenish_keys(
 /// wait then takes the report only if it comes from the tenant and the agent of
 /// its packet. The report must also carry the dispatch id of the packet
 /// ([`cloacina::security::ownership::DispatchTarget::check_report`]).
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol
+/// version, or when `task_execution_id` is not a UUID. Returns 403 when another
+/// key holds the agent. Returns 404 when the roster has no such agent. Returns 500 when the
+/// server can neither forward nor store the report.
 #[utoipa::path(
     post,
     path = "/v1/agent/result",
@@ -602,12 +628,19 @@ pub async fn report_result(
 /// the push by its delivery-outbox id. The server reads its own row. The
 /// dispatch of that packet ends with a failure that names a probable version
 /// mismatch. The retry policy of the task decides the next run, and a poll ends
-/// with the error ([`crate::fleet_coordinator::fail_undecodable_packet`]).
+/// with the error (`crate::fleet_coordinator::fail_undecodable_packet`).
 ///
 /// The caller key must hold the agent, as for a result. The row must be for
 /// that agent in its tenant, as for an ack. A row of another recipient or
 /// tenant and an unknown row id get the same 404 `delivery_row_not_found`, and
 /// nothing changes. A 5xx makes the agent send the message again.
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol
+/// version, or when the row holds no work packet. Returns 403 when another key
+/// holds the agent. Returns 404 when the roster has no such agent, or when no
+/// row of this agent has the id. Returns 500 when the server cannot record the failure.
 #[utoipa::path(
     post,
     path = "/v1/agent/undecodable",
@@ -705,6 +738,12 @@ async fn caller_package_db(
 /// `content_hash == digest` and `build_status == 'success'`. It reads the
 /// caller's tenant (see `caller_package_db`). A digest of another tenant
 /// gets 404, the same as an unknown digest.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key has no tenant and is not a platform
+/// admin key. Returns 404 when no built package has this digest. Returns 500
+/// when the tenant database or the lookup fails.
 #[utoipa::path(
     get,
     path = "/v1/agent/artifact/{digest}",
@@ -765,6 +804,12 @@ pub async fn fetch_artifact(
 /// it. They have no cdylib (`/artifact/{digest}` is empty). Thus the agent
 /// fetches the archive and imports the `workflow/` + `vendor/` tree through
 /// PyO3. Reads the caller's tenant, as `fetch_artifact` does.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key has no tenant and is not a platform
+/// admin key. Returns 404 when no package has this digest. Returns 500 when
+/// the tenant database or the lookup fails.
 #[utoipa::path(
     get,
     path = "/v1/agent/source/{digest}",
@@ -821,6 +866,13 @@ pub async fn fetch_source(
 /// its own `vendor/` folder, or has no dependencies, or the compiler did not
 /// vendor for this platform. 404: the caller's tenant has no such package.
 /// Reads the caller's tenant, as `fetch_artifact` does.
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the `platform` query parameter is absent or
+/// empty. Returns 403 when the key has no tenant and is not a platform admin
+/// key. Returns 404 when no built package has this digest. Returns 500 when
+/// the tenant database or a lookup fails.
 #[utoipa::path(
     get,
     path = "/v1/agent/python-vendor/{digest}",
@@ -899,6 +951,8 @@ pub struct AgentProviderEntry {
 /// The constructor providers of a package, for an agent.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct AgentProvidersResponse {
+    /// The constructor providers of the package for the `target_triple` of the
+    /// agent. The list is empty when the package uses no constructors.
     pub providers: Vec<AgentProviderEntry>,
 }
 
@@ -909,6 +963,12 @@ pub struct AgentProvidersResponse {
 /// the providers, sets the provider search path, and loads each node. An empty
 /// list means that the package uses no constructors. Reads the caller's tenant,
 /// as `fetch_artifact` does.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key has no tenant and is not a platform
+/// admin key. Returns 404 when no built package has this digest. Returns 500
+/// when the tenant database or a provider lookup fails.
 #[utoipa::path(
     get,
     path = "/v1/agent/providers/{digest}",

@@ -55,6 +55,12 @@ use crate::routes::error::ApiError;
 use cloacina_service_dal::ServiceDal;
 
 /// `GET /v1/ws/delivery/{recipient}`: the substrate delivery subscription.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key may not open `recipient`, or when the key
+/// has no tenant and is not an admin key. Returns 500 when the roster lookup
+/// fails, or when the tenant database of an agent connection does not open.
 #[utoipa::path(
     get,
     path = "/v1/ws/delivery/{recipient}",

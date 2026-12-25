@@ -224,6 +224,10 @@ static ATEXIT_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// The `#[pymodule]` init of the wheel registers this function with the
 /// Python `atexit`. A direct call is also safe: the shutdown of a joined
 /// handle has no effect.
+///
+/// # Errors
+///
+/// This function does not return an error. It logs each shutdown error as a warning.
 #[pyfunction]
 pub fn _shutdown_all_runners(py: Python) -> PyResult<()> {
     let handles: Vec<_> = {
@@ -337,32 +341,39 @@ pub struct PyWorkflowResult {
 
 #[pymethods]
 impl PyWorkflowResult {
+    /// The status of the execution, as the debug form of the Rust status value.
     #[getter]
     pub fn status(&self) -> String {
         format!("{:?}", self.inner.status)
     }
 
+    /// The start time of the execution, as an RFC 3339 string.
     #[getter]
     pub fn start_time(&self) -> String {
         self.inner.start_time.to_rfc3339()
     }
 
+    /// The end time of the execution, as an RFC 3339 string. `None` when the execution has no end
+    /// time.
     #[getter]
     pub fn end_time(&self) -> Option<String> {
         self.inner.end_time.map(|t| t.to_rfc3339())
     }
 
+    /// A copy of the final context of the execution.
     #[getter]
     pub fn final_context(&self) -> PyContext {
         let new_context = self.inner.final_context.clone_data();
         PyContext::from_rust_context(new_context)
     }
 
+    /// The error message of the execution, or `None`.
     #[getter]
     pub fn error_message(&self) -> Option<&str> {
         self.inner.error_message.as_deref()
     }
 
+    /// Gives the string form of the result, with its status and its error message.
     pub fn __repr__(&self) -> String {
         format!(
             "WorkflowResult(status={}, error={})",
@@ -373,6 +384,7 @@ impl PyWorkflowResult {
 }
 
 impl PyWorkflowResult {
+    /// Wraps a Rust `WorkflowExecutionResult`.
     pub fn from_result(result: cloacina::executor::WorkflowExecutionResult) -> Self {
         PyWorkflowResult { inner: result }
     }
@@ -1081,6 +1093,11 @@ impl PyDefaultRunner {
 #[pymethods]
 impl PyDefaultRunner {
     /// Creates a `DefaultRunner` that connects to `database_url`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RuntimeError` when the runner cannot start, or when the runtime thread stops
+    /// during start-up.
     #[new]
     pub fn new(py: Python<'_>, database_url: &str) -> PyResult<Self> {
         let database_url = database_url.to_string();
@@ -1102,6 +1119,11 @@ impl PyDefaultRunner {
     }
 
     /// Creates a `DefaultRunner` with a custom `DefaultRunnerConfig`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RuntimeError` when the runner cannot start, or when the runtime thread stops
+    /// during start-up.
     #[staticmethod]
     pub fn with_config(
         py: Python<'_>,
@@ -1133,6 +1155,13 @@ impl PyDefaultRunner {
     /// * `database_url` - The PostgreSQL connection string.
     /// * `schema` - The schema name of the tenant. Use only letters, digits
     ///   and underscores.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the URL is not PostgreSQL, or when the schema name is empty or
+    /// not valid.
+    /// Returns a `RuntimeError` when the runner cannot start, or when the runtime thread stops
+    /// during start-up.
     #[staticmethod]
     pub fn with_schema(
         py: Python<'_>,
@@ -1176,6 +1205,11 @@ impl PyDefaultRunner {
 
     /// Runs the workflow `workflow_name` with `context`, and waits for the
     /// result.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the execution fails.
     pub fn execute(
         &self,
         workflow_name: &str,
@@ -1193,6 +1227,10 @@ impl PyDefaultRunner {
     }
 
     /// Shuts down the runner and releases its resources.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not stop in time, or when it panics.
     pub fn shutdown(&self, py: Python) -> PyResult<()> {
         info!("Starting async runtime shutdown from Python");
         let result = py.detach(|| self.runtime_handle.lock().unwrap().shutdown());
@@ -1221,6 +1259,12 @@ impl PyDefaultRunner {
     /// `params` is a `Context` that holds the resolved parameters of the
     /// instance. At each fire, the scheduler merges them into the context, as
     /// top-level keys. The method gives the schedule ID as a string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `params` cannot become JSON.
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the registration fails.
     #[pyo3(signature = (workflow_name, instance_name, cron_expression, timezone, params))]
     pub fn register_workflow_instance(
         &self,
@@ -1264,6 +1308,12 @@ impl PyDefaultRunner {
     ///
     /// # Returns
     /// * The schedule ID as a string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `catchup_policy` or `max_active_runs` is not valid.
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the registration fails.
     #[pyo3(signature = (workflow_name, cron_expression, timezone, catchup_policy = None, max_active_runs = None))]
     pub fn register_cron_workflow(
         &self,
@@ -1298,6 +1348,11 @@ impl PyDefaultRunner {
     /// * `enabled_only` - If True, the method gives only enabled schedules.
     /// * `limit` - The maximum number of schedules to give (default: 100).
     /// * `offset` - The number of schedules to skip (default: 0).
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when a schedule cannot become a dict.
     #[pyo3(signature = (enabled_only=None, limit=None, offset=None))]
     pub fn list_cron_schedules(
         &self,
@@ -1322,6 +1377,11 @@ impl PyDefaultRunner {
     }
 
     /// Enables or disables a cron schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the update fails.
     pub fn set_cron_schedule_enabled(
         &self,
         schedule_id: String,
@@ -1338,6 +1398,11 @@ impl PyDefaultRunner {
     }
 
     /// Deletes a cron schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the delete fails.
     pub fn delete_cron_schedule(&self, schedule_id: String, py: Python) -> PyResult<()> {
         let (response_tx, response_rx) = oneshot::channel();
         let message = RuntimeMessage::DeleteCronSchedule {
@@ -1348,6 +1413,11 @@ impl PyDefaultRunner {
     }
 
     /// Gives the details of one cron schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when the schedule cannot become a dict.
     pub fn get_cron_schedule(&self, schedule_id: String, py: Python) -> PyResult<Py<PyAny>> {
         let (response_tx, response_rx) = oneshot::channel();
         let message = RuntimeMessage::GetCronSchedule {
@@ -1360,6 +1430,11 @@ impl PyDefaultRunner {
     }
 
     /// Changes the expression and the timezone of a cron schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the update fails.
     pub fn update_cron_schedule(
         &self,
         schedule_id: String,
@@ -1382,6 +1457,11 @@ impl PyDefaultRunner {
     /// # Arguments
     /// * `limit` - The maximum number of executions to give (default: 100).
     /// * `offset` - The number of executions to skip (default: 0).
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when an execution cannot become a dict.
     #[pyo3(signature = (schedule_id, limit=None, offset=None))]
     pub fn get_cron_execution_history(
         &self,
@@ -1414,6 +1494,12 @@ impl PyDefaultRunner {
     /// # Arguments
     /// * `since` - The start time of the statistics, as an RFC 3339 string.
     ///   Another format raises `ValueError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `since` is not an RFC 3339 string.
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when Python cannot set an item of the dict.
     pub fn get_cron_execution_stats(&self, since: String, py: Python) -> PyResult<Py<PyAny>> {
         let since_dt = chrono::DateTime::parse_from_rfc3339(&since)
             .map_err(|e| PyValueError::new_err(format!("Invalid datetime format: {}", e)))?
@@ -1445,6 +1531,11 @@ impl PyDefaultRunner {
 
     /// Lists the trigger schedules. The arguments are the same as for
     /// `list_cron_schedules`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when a schedule cannot become a dict.
     #[pyo3(signature = (enabled_only=None, limit=None, offset=None))]
     pub fn list_trigger_schedules(
         &self,
@@ -1469,6 +1560,11 @@ impl PyDefaultRunner {
     }
 
     /// Gives the details of one trigger schedule, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when the schedule cannot become a dict.
     pub fn get_trigger_schedule(
         &self,
         trigger_name: String,
@@ -1488,6 +1584,11 @@ impl PyDefaultRunner {
     }
 
     /// Enables or disables a trigger.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the update fails.
     pub fn set_trigger_enabled(
         &self,
         trigger_name: String,
@@ -1505,6 +1606,11 @@ impl PyDefaultRunner {
 
     /// Gives the execution history of one trigger. `limit` and `offset` are
     /// the same as for `get_cron_execution_history`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when an execution cannot become a dict.
     #[pyo3(signature = (trigger_name, limit=None, offset=None))]
     pub fn get_trigger_execution_history(
         &self,
@@ -1569,6 +1675,11 @@ impl PyDefaultRunner {
     ///     when="payload.quote.price > 100 && payload.quote.region == 'us-east'",
     /// )
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when `when` is not valid CEL, or when the subscription fails.
     #[pyo3(signature = (reactor, workflow, tenant=None, *, when=None))]
     pub fn subscribe_workflow_to_reactor(
         &self,
@@ -1598,6 +1709,11 @@ impl PyDefaultRunner {
     ///
     /// The method gives True when it deletes a row. It gives False when no
     /// subscription has this `(reactor, workflow, tenant)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the delete fails.
     #[pyo3(signature = (reactor, workflow, tenant=None))]
     pub fn unsubscribe_workflow_from_reactor(
         &self,
@@ -1623,6 +1739,11 @@ impl PyDefaultRunner {
 
     /// Lists the enabled reactor subscriptions of a tenant. The default tenant
     /// is `"public"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    /// Returns a `ValueError` when the query fails, or when a subscription cannot become a dict.
     #[pyo3(signature = (tenant=None))]
     pub fn list_reactor_subscriptions(
         &self,
@@ -1649,14 +1770,22 @@ impl PyDefaultRunner {
     // Lifecycle
     // ========================================================================
 
+    /// Gives the string form of the runner.
     pub fn __repr__(&self) -> String {
         "DefaultRunner(thread_separated_async_runtime)".to_string()
     }
 
+    /// Enters a `with` block, and gives the runner.
     pub fn __enter__(slf: PyRef<Self>) -> PyRef<Self> {
         slf
     }
 
+    /// Leaves a `with` block. It shuts down the runner, and gives False, so that an exception still
+    /// propagates.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the shutdown fails, as for `shutdown`.
     pub fn __exit__(
         &self,
         py: Python,

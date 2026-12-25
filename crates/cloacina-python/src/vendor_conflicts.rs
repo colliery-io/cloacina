@@ -54,12 +54,19 @@ pub struct LoadedVendor {
 /// Two packages that vendor one module at different versions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VendorConflict {
+    /// The name of the top-level module that the two packages vendor.
     pub module: String,
+    /// The owner of the package that loads now.
     pub package: String,
+    /// The distribution that provides the module in the package that loads now.
     pub distribution: String,
+    /// The version of that distribution.
     pub version: String,
+    /// The owner of the package that loaded before.
     pub other_package: String,
+    /// The distribution that provides the module in the package that loaded before.
     pub other_distribution: String,
+    /// The version of that other distribution.
     pub other_version: String,
     /// True when Python already imported the module from the folder of the
     /// other package. False when Python did not import it yet, and the other

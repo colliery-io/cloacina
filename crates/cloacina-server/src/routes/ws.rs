@@ -56,6 +56,8 @@ use crate::routes::error::ApiError;
 /// parameter.
 #[derive(Deserialize)]
 pub struct WsAuthQuery {
+    /// The single-use ticket from `POST /auth/ws-ticket`. `None` when the query
+    /// has no `token`.
     pub token: Option<String>,
 }
 

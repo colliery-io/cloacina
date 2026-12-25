@@ -47,18 +47,23 @@
 //!
 //! - [`routes`]: the HTTP handlers and middleware. [`openapi`] makes the
 //!   OpenAPI document from them.
-//! - [`startup_migrations`] and [`db_wait`]: the start sequence.
-//! - [`tenant_runner_cache`] and [`package_load`]: the live runner of each
+//! - `startup_migrations` and `db_wait`: the start sequence.
+//! - `tenant_runner_cache` and `package_load`: the live runner of each
 //!   tenant, and the load of its packages.
-//! - [`fleet_executor`], [`fleet_coordinator`], [`agent_registry`],
-//!   [`fleet_sweep`], [`fleet_poll_dispatcher`] and [`reactor_assigner`]: work
+//! - [`fleet_executor`], `fleet_coordinator`, `agent_registry`,
+//!   `fleet_sweep`, [`fleet_poll_dispatcher`] and [`reactor_assigner`]: work
 //!   sent to the agent fleet, and the roster of agents.
-//! - [`actuator`] and [`autoscaler`]: the size of each tenant's agent pools.
-//! - [`identity`], [`oidc`], [`priority_authority`] and [`secrets`]: who a
+//! - [`actuator`] and `autoscaler`: the size of each tenant's agent pools.
+//! - `identity`, `oidc`, `priority_authority` and `secrets`: who a
 //!   caller is and what it may do.
-//! - [`retention`], [`alerts`], [`delivery_sink`], [`ops_metrics`],
+//! - [`retention`], [`alerts`], `delivery_sink`, `ops_metrics`,
 //!   [`task_logs`] and [`task_output`]: run history, notifications and
 //!   operational data.
+
+// CLOACINA-T-1585: CI fails on a public item with no doc, and on a
+// function that returns `Result` with no `# Errors` section.
+#![warn(missing_docs)]
+#![warn(clippy::missing_errors_doc)]
 
 /// Installs the process default rustls crypto provider (aws-lc-rs). Call it
 /// once, at the start of `main`, before the process makes a TLS client.
@@ -72,34 +77,34 @@ pub fn install_default_crypto_provider() {
 }
 
 pub mod actuator;
-pub mod agent_registry;
+pub(crate) mod agent_registry;
 pub mod alerts;
-pub mod autoscaler;
-pub mod db_wait;
-pub mod delivery_sink;
+pub(crate) mod autoscaler;
+pub(crate) mod db_wait;
+pub(crate) mod delivery_sink;
 pub mod execution_mode;
-pub mod fleet_coordinator;
+pub(crate) mod fleet_coordinator;
 pub mod fleet_executor;
 pub mod fleet_poll_dispatcher;
-pub mod fleet_sweep;
-pub mod identity;
-pub mod oidc;
+pub(crate) mod fleet_sweep;
+pub(crate) mod identity;
+pub(crate) mod oidc;
 pub mod openapi;
-pub mod ops_metrics;
-pub mod package_load;
-pub mod package_sources;
-pub mod placement_check;
-pub mod priority_authority;
+pub(crate) mod ops_metrics;
+pub(crate) mod package_load;
+pub(crate) mod package_sources;
+pub(crate) mod placement_check;
+pub(crate) mod priority_authority;
 pub mod reactor_assigner;
 mod reactor_metrics;
 pub mod retention;
 pub mod routes;
-pub mod secrets;
-pub mod startup_migrations;
+pub(crate) mod secrets;
+pub(crate) mod startup_migrations;
 pub mod task_logs;
 pub mod task_output;
-pub mod tenant_provision;
-pub mod tenant_runner_cache;
+pub(crate) mod tenant_provision;
+pub(crate) mod tenant_runner_cache;
 pub mod tenants_file;
 pub mod upload_limit;
 
@@ -121,6 +126,10 @@ pub struct CorsConfig {
 impl CorsConfig {
     /// Builds the tower-http layer, or gives `None` when CORS is off.
     /// An origin, method or header that does not parse stops the start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an origin, a method or a header does not parse.
     pub fn layer(&self) -> Result<Option<tower_http::cors::CorsLayer>> {
         use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -230,6 +239,8 @@ pub struct TenantDatabaseCache {
 }
 
 impl TenantDatabaseCache {
+    /// Makes an empty cache. `database_url` is the URL that the tenant pools
+    /// connect to.
     pub fn new(database_url: String) -> Self {
         Self {
             databases: tokio::sync::RwLock::new(std::collections::HashMap::new()),
@@ -249,6 +260,11 @@ impl TenantDatabaseCache {
     ///
     /// For "public": the own pool of `public`, or the admin database when this
     /// cache has no such pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the migration of the tenant schema fails, or the
+    /// open of the tenant pool fails.
     pub async fn resolve(
         &self,
         tenant_id: &str,
@@ -313,6 +329,8 @@ pub struct ServerTenantDals {
 }
 
 impl ServerTenantDals {
+    /// Makes the DALs on the cache `cache`. `admin_db` serves `public` when the
+    /// cache has no own pool for it.
     pub fn new(cache: Arc<TenantDatabaseCache>, admin_db: Database) -> Self {
         Self { cache, admin_db }
     }
@@ -339,10 +357,15 @@ impl axum::extract::FromRef<AppState> for Database {
 /// The shared state of the application. All route handlers can read it.
 #[derive(Clone)]
 pub struct AppState {
+    /// The admin database of the server.
     pub database: Database,
+    /// The global runner. The tenant `public` uses it.
     pub runner: Arc<DefaultRunner>,
+    /// The cache of the validated API key hashes.
     pub key_cache: Arc<crate::routes::auth::KeyCache>,
+    /// The registry that maps a tenant and an endpoint name to its channels.
     pub endpoint_registry: EndpointRegistry,
+    /// The scheduler of the computation graphs.
     pub graph_scheduler: Arc<ComputationGraphScheduler>,
     /// Substrate (COLLIERY-I-0114): the in-process registry of the WS recipients
     /// that have a connection now. It is the sink of the `DeliveryRelay` of this
@@ -364,6 +387,7 @@ pub struct AppState {
     /// oneshot before it enqueues a work packet. `report_result` sends the
     /// `AgentResultRequest` that arrives to the executor that waits.
     pub fleet_coordinator: Arc<crate::fleet_coordinator::FleetCoordinator>,
+    /// The security settings of package verification.
     pub security_config: SecurityConfig,
     /// Short-lived WebSocket auth tickets (single use, with a TTL).
     /// CLOACINA-T-0916: the database holds them, so any replica can redeem one.
@@ -454,6 +478,10 @@ static PRIORITY_AGING_INTERVAL_SECONDS: std::sync::atomic::AtomicU64 =
 /// Sets the ageing interval of work that waits (`--priority-aging-interval-s`,
 /// CLOACINA-T-1123). The server calls it once at start, before it makes the
 /// runners. `0` switches ageing off.
+///
+/// # Errors
+///
+/// Returns a message when `seconds` is `u64::MAX`.
 pub fn set_priority_aging_interval_seconds(seconds: u64) -> Result<(), String> {
     if seconds == u64::MAX {
         return Err(format!(
@@ -1390,6 +1418,11 @@ fn registered_routes(
 /// Compare the routes of the server with the authorization table, both ways
 /// (CLOACINA-T-1055). The server calls it before it listens: a route with no
 /// row, or a row with no route, stops the start.
+///
+/// # Errors
+///
+/// Returns a `CoverageError` when a route has no row in the table, or a row
+/// has no route.
 pub fn check_route_coverage(
     table: &crate::routes::authz::AuthzTable,
 ) -> Result<(), crate::routes::authz::CoverageError> {

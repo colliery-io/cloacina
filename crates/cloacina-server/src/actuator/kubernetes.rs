@@ -147,9 +147,13 @@ const DNS_LABEL_MAX: usize = 63;
 /// WebSocket client that is mostly idle and uses more CPU under load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentResources {
+    /// The CPU request, as a Kubernetes quantity (default `250m`).
     pub cpu_request: String,
+    /// The memory request, as a Kubernetes quantity (default `256Mi`).
     pub memory_request: String,
+    /// The CPU limit, as a Kubernetes quantity (default `1`).
     pub cpu_limit: String,
+    /// The memory limit, as a Kubernetes quantity (default `1Gi`).
     pub memory_limit: String,
 }
 
@@ -342,6 +346,8 @@ fn nonempty(lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<Strin
 }
 
 impl KubernetesConfig {
+    /// Reads the configuration from the process environment. An unset or empty
+    /// variable keeps its default.
     pub fn from_env() -> Self {
         Self::from_lookup(&env_lookup)
     }
@@ -460,9 +466,11 @@ where
 /// `scale_deployment` sets that count.
 #[derive(Debug, Clone)]
 pub struct AgentDeployment {
+    /// The namespace of the tenant.
     pub namespace: String,
     /// The [`pool_deployment_name`] of the pool.
     pub name: String,
+    /// The tenant of the agents.
     pub tenant_id: String,
     /// The pool. `default` adds nothing to the manifest. Another pool adds the
     /// `cloacina.pool` label and `CLOACINA_AGENT_POOL`. The agent registers that
@@ -482,6 +490,7 @@ pub struct AgentDeployment {
     /// the variable out. Then the agent reports no total, and the server packs it
     /// by its slots.
     pub cpu_total: Option<String>,
+    /// The total memory of the agent (`CLOACINA_AGENT_MEMORY`). See `cpu_total`.
     pub memory_total: Option<String>,
     /// The ServiceAccount of the pods. `None` leaves `serviceAccountName` out, and
     /// the pods use the `default` ServiceAccount of the namespace.
@@ -494,10 +503,13 @@ pub struct AgentDeployment {
     /// The `automountServiceAccountToken` of the pod. `None` means `false`: the
     /// pod mounts no token unless the pool asks for one (CLOACINA-T-1033).
     pub automount_service_account_token: Option<bool>,
+    /// The image of the agent container.
     pub image: String,
+    /// The server URL that the agent gets as `CLOACINA_SERVER`.
     pub server_url: String,
     /// The Secret from which the agent reads its key (as `CLOACINA_API_KEY`).
     pub secret_name: String,
+    /// The key in the Secret that holds the agent key.
     pub secret_key: String,
     /// The id of the API key in the Secret: the pod template annotation
     /// `KEY_ID_ANNOTATION`. `None` leaves the annotation out.
@@ -555,6 +567,7 @@ pub struct NetworkPolicySpec {
 /// get what the tenant policy allows (DNS and the server) and these rules.
 #[derive(Debug, Clone)]
 pub struct PoolNetworkPolicySpec {
+    /// The namespace of the tenant.
     pub namespace: String,
     /// The [`pool_network_policy_name`] of the pool.
     pub name: String,
@@ -688,6 +701,7 @@ pub const BUSY_POD_DELETION_COST: i32 = 1000;
 /// One pod of the Deployment of a pool.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentPod {
+    /// The name of the pod.
     pub name: String,
     /// The deletion cost of the pod, as it is now.
     pub deletion_cost: Option<i32>,
@@ -704,6 +718,7 @@ pub struct AgentPod {
 pub struct ContainerWaiting {
     /// For example `CreateContainerConfigError` or `ContainerCreating`.
     pub reason: String,
+    /// The message of the waiting state, if it has one.
     pub message: Option<String>,
 }
 
@@ -712,7 +727,9 @@ pub struct ContainerWaiting {
 pub struct PodEvent {
     /// The name of the pod the event is about.
     pub pod: String,
+    /// The reason of the event.
     pub reason: String,
+    /// The message of the event.
     pub message: String,
 }
 
@@ -896,6 +913,11 @@ impl KubernetesActuator {
     /// substrate guard already confirmed that the server is in a cluster (fail
     /// closed). Outside a cluster, this gives an error, and the guard makes it a
     /// fatal start failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::Substrate` when the in-cluster config or the
+    /// client is not available.
     pub fn from_env(
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
@@ -1962,12 +1984,18 @@ pub struct KubeApiOps {
 }
 
 impl KubeApiOps {
+    /// Makes the operations on the kube client `client`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 
     /// Builds the client from the in-cluster service account config. It is
     /// synchronous and makes no API call.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::Substrate` when the in-cluster config is not
+    /// available, or the construction of the client fails.
     pub fn in_cluster() -> Result<Self, ActuatorError> {
         let config = Config::incluster().map_err(|e| {
             ActuatorError::Substrate(format!("in-cluster kube config unavailable: {e}"))
@@ -1978,6 +2006,10 @@ impl KubeApiOps {
     /// Builds the client and its TLS configuration from a given config. It makes
     /// no API call. It is apart from `in_cluster`, so that a unit test can build
     /// the same client with no cluster (CLOACINA-T-1030).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ActuatorError::Substrate` when the construction of the client fails.
     pub fn from_config(config: Config) -> Result<Self, ActuatorError> {
         let client = Client::try_from(config).map_err(|e| {
             ActuatorError::Substrate(format!("kube client construction failed: {e}"))
