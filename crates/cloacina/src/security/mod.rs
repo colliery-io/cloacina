@@ -64,7 +64,7 @@ pub use secret_resolver::{
     KEK_ENV_VAR, SecretAllow, SecretResolverConfigError, SecretStoreResolver,
 };
 pub use secret_store::{
-    BindOutcome, SecretError, SecretMetadata, SecretStore, dek_associated_data,
+    DataKeyState, SecretError, SecretMetadata, SecretStore, dek_associated_data,
     secret_associated_data,
 };
 pub use tenant_org::tenant_org_id;

@@ -9,7 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **The server no longer rewrites stored secrets of the old form**
+  (CLOACINA-T-1139). Releases 0.13.0 to 0.15.x rewrote them once at start,
+  bound to their tenant and name (CLOACINA-T-1071). The server now reads the
+  bound form only: a data key or a secret row in the old form is refused,
+  like any row that does not decrypt. At start, the server checks the data
+  key of `public` and of each tenant schema, changes no row, and logs a
+  warning that names each tenant whose data key does not unwrap in the bound
+  form. `SecretStore::bind_stored_rows` and `BindOutcome` are removed from
+  the `cloacina` crate. `SecretStore::check_data_key(org_id, kek)` returns a
+  `DataKeyState` (`NoDataKey`, `Bound` or `Unreadable`) and changes nothing.
+
 ### Upgrade notes
+
+- **An upgrade from 0.12 or older passes through 0.13.0 to 0.15.x**
+  (CLOACINA-T-1139). Only those releases rewrite stored secrets of the old
+  form. Upgrade to one of them first, and start it once with
+  `CLOACINA_SECRET_KEK` set. A tenant that was not rewritten shows at start
+  as a warning, `secrets cannot be read: the tenant's data key does not
+  unwrap in the bound form`, with the tenant name. Its secrets are refused:
+  restore the pre-upgrade backup and upgrade through 0.15.x, or create the
+  secrets again. An embedded program that stores secrets with `SecretStore`
+  and did not call `bind_stored_rows` on 0.13.0 to 0.15.x must call it on
+  one of those releases first.
 
 ## [0.15.0] - 2026-12-23
 

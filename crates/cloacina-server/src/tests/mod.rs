@@ -231,6 +231,9 @@ mod global_split;
 /// once (CLOACINA-T-1299).
 mod lock_races;
 
+/// The start check of stored secrets for the bound form (CLOACINA-T-1139).
+mod secrets_check_at_start;
+
 /// Key revoke, logout and refresh send the revocation notice (CLOACINA-T-1128).
 mod key_revocation_notice;
 
