@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task, workflow, trigger and reactor that the import registered. A trigger
   of an import that raised, or of a computation graph module, also no longer
   becomes a trigger of the Python package that loads next.
+- **The `cloaca` package has a description on PyPI** (CLOACINA-T-1628). The
+  page of the package was empty: the manifest named no readme. The
+  description is now `crates/cloacina-python/README.md`, and the wheel and
+  the source distribution carry it. The release workflow stops when a built
+  file has no description. PyPI shows the text from the next release of the
+  package.
 - **A new version of a Python package keeps its cron schedule**
   (CLOACINA-T-1631). On a server with `--single-trust`, and on a daemon
   that runs Python packages, a new version of a Python package with a cron
