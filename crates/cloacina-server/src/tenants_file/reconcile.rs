@@ -416,37 +416,15 @@ fn changed_fields(prefix: &str, old: &AgentPoolSettings, new: &AgentPoolSettings
         .collect()
 }
 
-/// Apply one tenant of the file. Returns how, and the names of the fields
-/// that changed.
-// Cognitive complexity 35 (limit 25): CLOACINA-T-1564 splits this function.
-#[allow(clippy::cognitive_complexity)]
-async fn apply_tenant(
-    state: &AppState,
+/// Write the agent limit and the settings of the tenant of `entry`, where
+/// they differ from the file. It adds the name of each field that changed
+/// to `fields`.
+async fn apply_limit_and_settings(
+    dal: &DAL,
     entry: &TenantEntry,
-    digest: &str,
-    exists: bool,
-    rows: &[TenantDeclarationRow],
-) -> Result<(Change, Vec<String>, Vec<String>), String> {
-    let dal = DAL::new(state.database.clone());
+    fields: &mut Vec<String>,
+) -> Result<(), String> {
     let name = entry.name.as_str();
-    let row = |pool: Option<&str>| {
-        rows.iter()
-            .find(|r| r.tenant_id == name && r.pool.as_deref() == pool)
-    };
-    let declared = row(None).is_some_and(|r| r.status == DeclarationStatus::Declared);
-
-    let change = if !exists {
-        provision_tenant(state, name, None, None)
-            .await
-            .map_err(|e| format!("not created: {e:?}"))?;
-        Change::Created
-    } else if declared {
-        Change::Updated
-    } else {
-        Change::Adopted
-    };
-    let mut fields = Vec::new();
-
     // The agent limit: as `POST`/`DELETE /v1/tenants/{tenant_id}/limits`.
     // Absent in the file: the server-wide default.
     let limit = dal
@@ -481,7 +459,20 @@ async fn apply_tenant(
             .map_err(|e| format!("settings not written: {e}"))?;
         fields.push("refuse_dirty_packages".to_string());
     }
+    Ok(())
+}
 
+/// Write the pools of the tenant of `entry` that differ from the file. Each
+/// pool of the file must agree on its service account with each pool of
+/// the tenant. This includes a pool that the file does not list. It adds
+/// the name of each field that changed to `fields`.
+async fn apply_pools(
+    state: &AppState,
+    dal: &DAL,
+    entry: &TenantEntry,
+    fields: &mut Vec<String>,
+) -> Result<(), String> {
+    let name = entry.name.as_str();
     // The pools: as `PUT /v1/tenants/{tenant_id}/pools/{pool}`.
     let stored: BTreeMap<String, Option<AgentPoolSettings>> = dal
         .agent_pools()
@@ -527,6 +518,40 @@ async fn apply_tenant(
             None => fields.push(format!("pools.{pool}")),
         }
     }
+    Ok(())
+}
+
+/// Apply one tenant of the file. Returns how, and the names of the fields
+/// that changed.
+async fn apply_tenant(
+    state: &AppState,
+    entry: &TenantEntry,
+    digest: &str,
+    exists: bool,
+    rows: &[TenantDeclarationRow],
+) -> Result<(Change, Vec<String>, Vec<String>), String> {
+    let dal = DAL::new(state.database.clone());
+    let name = entry.name.as_str();
+    let row = |pool: Option<&str>| {
+        rows.iter()
+            .find(|r| r.tenant_id == name && r.pool.as_deref() == pool)
+    };
+    let declared = row(None).is_some_and(|r| r.status == DeclarationStatus::Declared);
+
+    let change = if !exists {
+        provision_tenant(state, name, None, None)
+            .await
+            .map_err(|e| format!("not created: {e:?}"))?;
+        Change::Created
+    } else if declared {
+        Change::Updated
+    } else {
+        Change::Adopted
+    };
+    let mut fields = Vec::new();
+
+    apply_limit_and_settings(&dal, entry, &mut fields).await?;
+    apply_pools(state, &dal, entry, &mut fields).await?;
 
     let secrets = apply_workflow_secrets(state, entry).await?;
     fields.extend(secrets.fields);
