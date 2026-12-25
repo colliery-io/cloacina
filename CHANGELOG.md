@@ -28,6 +28,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Pending` line. A server that starts the builds itself gives no reason.
   The first service tutorial now starts the compiler for the tenant it
   creates; before, its package never built.
+- **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
+  Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
+  `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
+  `cloacina`, which is not the type that `#[trigger]` returns. The pages now
+  use `context` and `cloacina_workflow::TriggerError`. The `#[task]` macro now
+  takes its first parameter as the context under any name. Tutorial 04 shows
+  the program that prints the retry log lines: a Rust program prints no log
+  until it calls `cloacina::init_logging`. `angreal demos tutorials rust all`,
+  the command of the `Rust Tutorial Tests` job, now also builds the Rust code
+  of each embed tutorial page; `angreal demos tutorials rust pages` runs only
+  that part.
+- **One meaning of `retry_attempts` in the docs** (CLOACINA-T-1603). It is the
+  maximum number of attempts, the first attempt included: `3` gives two
+  retries. The Python Task Decorator reference and the doc comment of
+  `RetryPolicy::max_attempts` said the number of retries after the first
+  attempt. The Task Decorator reference now gives the default of each retry
+  parameter. Tutorial 05 and the Trigger Decorator reference say when to use
+  `register_cron_workflow` and when a cron trigger.
 
 ### Changed (breaking)
 

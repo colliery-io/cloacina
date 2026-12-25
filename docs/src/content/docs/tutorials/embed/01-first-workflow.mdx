@@ -75,8 +75,8 @@ pub mod greeting {
     use super::*;
 
     #[task]
-    pub async fn hello(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        ctx.insert("message", serde_json::json!("Hello World!"))?;
+    pub async fn hello(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        context.insert("message", serde_json::json!("Hello World!"))?;
         Ok(())
     }
 }
