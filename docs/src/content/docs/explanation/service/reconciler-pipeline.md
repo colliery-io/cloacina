@@ -60,6 +60,13 @@ Unload goes the other way: the workflow, graphs with no trigger, the graph
 (unbound from its reactor), the package's own reactors, triggers and cron
 schedule rows, then the tasks (which drops the loaded library).
 
+A new version of a package is an unload and a load in one pass: the
+reconciler unloads the old version, then loads the new one. The schedule rows
+of the old version are removed, and each trigger of the new version gets a
+new row. So a trigger that the new version does not have loses its schedule,
+and a cron trigger with a new expression gets a schedule with that
+expression. No restart is necessary.
+
 A reactor that another package's graph still binds to is not torn down:
 `unload_reactor` refuses with
 `reactor 'X' has N bound subscriber(s): [...]; unbind them first`. The rest
@@ -95,7 +102,8 @@ running entry and replaces only the parts that failed.
 ## Failures
 
 A load that fails at any step is not recorded as loaded. The schedule rows
-it made are removed, so a failed load leaves no schedule firing. A row that
+it made are removed, so a failed load leaves no schedule firing. The
+triggers that the import of a Python package registered are removed too. A row that
 existed before the load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
 

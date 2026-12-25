@@ -565,19 +565,49 @@ impl RegistryReconciler {
         let library = self
             .select_library(&metadata, loaded_workflow.compiled_data.clone())
             .await?;
+        // CLOACINA-T-1631: the import of a Python package puts its triggers
+        // into the runtime. A load that fails after the import takes them
+        // out again. If they stayed, the load of the next version would not
+        // see them as new, and would register no schedule for them.
+        let python_triggers_before =
+            (input.manifest.language == "python").then(|| self.snapshot_runtime_registries().1);
+        let loaded = self
+            .load_parts_and_record(&input, &library, created_schedule_ids)
+            .await;
+        if loaded.is_err()
+            && let (Some(before), Some(runtime)) = (python_triggers_before, &self.runtime)
+        {
+            for name in runtime.trigger_names() {
+                if !before.contains(&name) {
+                    runtime.unregister_trigger(&name);
+                }
+            }
+        }
+        loaded
+    }
+
+    /// The last load phases. They load the parts of the package by its
+    /// language and the computation graph of the manifest. Then they record
+    /// the loaded package.
+    async fn load_parts_and_record(
+        &self,
+        input: &LoadInput<'_>,
+        library: &PackageLibrary,
+        created_schedule_ids: &mut Vec<String>,
+    ) -> Result<(), RegistryError> {
         let pre_load_reactor_names = self.runtime_reactor_names();
         let mut parts = self
-            .load_language_parts(&input, &library, created_schedule_ids)
+            .load_language_parts(input, library, created_schedule_ids)
             .await?;
         // --- Step 7: the computation graph of the manifest ---
         if parts.graph_name.is_none() {
             parts.graph_name = self
-                .load_graph_of_manifest(&input, created_schedule_ids)
+                .load_graph_of_manifest(input, created_schedule_ids)
                 .await?;
         }
         self.record_loaded_package(
-            &metadata,
-            &cloacina_manifest.metadata.language,
+            input.metadata,
+            &input.manifest.language,
             parts,
             &pre_load_reactor_names,
             created_schedule_ids,
@@ -1078,7 +1108,11 @@ impl RegistryReconciler {
         }
         created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &py_view).await?);
         created_schedule_ids.extend(self.step_persist_poll_schedules(metadata, &py_view).await?);
-        let trigger_names = self.step_load_custom_triggers(metadata, &py_view, None)?;
+        self.step_load_custom_triggers(metadata, &py_view, None)?;
+        // CLOACINA-T-1631: the import put each trigger of the view into the
+        // runtime, a cron trigger too. The unload takes out each one, so the
+        // load of the next version sees them as new.
+        let trigger_names = py_view.triggers.iter().map(|t| t.name.clone()).collect();
         // Reactors: step_load_reactors dispatches each into the scheduler
         // through the same idempotent path the Rust pipeline uses.
         self.step_load_reactors(metadata, &py_view, input.manifest, provider_root.as_deref())
@@ -1753,7 +1787,9 @@ impl RegistryReconciler {
 
     /// Unload step 4: triggers.
     ///
-    /// Custom-poll triggers come out of the runtime registry; cron schedules
+    /// The triggers that the load tracked come out of the runtime registry.
+    /// They are the custom-poll triggers, and each trigger that the import
+    /// of a Python package registered (CLOACINA-T-1631). Cron schedules
     /// go back through the attached CronWorkflowRegistrar (mirroring the load
     /// step). A missing registrar here is a best-effort no-op — if it wasn't
     /// there at load time, there is nothing to deregister either.
