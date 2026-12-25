@@ -43,6 +43,7 @@ use crate::data::poll_resource;
 use crate::markdown::Markdown;
 use crate::nav::{UrlTabs, url_tabs, use_url_tab, workflow_label};
 use crate::routes::execution_detail::ExecutionView;
+use crate::util::sentence_parts;
 
 /// The tabs of the page. The current execution is the tab of the plain URL.
 const TABS: UrlTabs = &[
@@ -760,10 +761,19 @@ pub fn WorkflowDetail() -> impl IntoView {
 
                     // CLOACINA-T-1617: why a pending package has no build
                     // yet. A warning, not a fault: the package has not failed.
+                    // CLOACINA-T-1636: the server writes the reason for a
+                    // terminal; the page shows it as a sentence, with the
+                    // command in the mono face.
                     <Show when=move || data.get().and_then(|d| d.pending_reason).is_some()>
                         <Alert title="Pending" color=token::GOLD>
                             <span class="app-prewrap">
-                                {move || data.get().and_then(|d| d.pending_reason).unwrap_or_default()}
+                                {move || {
+                                    let reason = data.get().and_then(|d| d.pending_reason).unwrap_or_default();
+                                    sentence_parts(&reason)
+                                        .into_iter()
+                                        .map(|(code, text)| view! { <span class:app-mono=code>{text}</span> })
+                                        .collect_view()
+                                }}
                             </span>
                         </Alert>
                     </Show>

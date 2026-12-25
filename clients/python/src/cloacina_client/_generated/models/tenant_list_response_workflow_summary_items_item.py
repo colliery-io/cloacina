@@ -29,6 +29,10 @@ class TenantListResponseWorkflowSummaryItemsItem:
             standard convention it is not the same as `package_name` (package
             `demo-slow-rust` → workflow `demo_slow_workflow`). It is `package_name`
             for a package that is older than the stored workflow name.
+        build_status (None | str | Unset): The build state of the row: `success` for a package in service. A row
+            that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+            the server has not loaded its workflow. Absent in an answer from an
+            older server, where each row is in service.
         description (None | str | Unset): The description of the package, from its metadata. `null` when the
             package has none.
         needs_new_build (NeedsNewBuild | None | Unset):
@@ -48,6 +52,7 @@ class TenantListResponseWorkflowSummaryItemsItem:
     tasks: list[str]
     version: str
     workflow_name: str
+    build_status: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
     needs_new_build: NeedsNewBuild | None | Unset = UNSET
     paused: bool | Unset = UNSET
@@ -69,6 +74,12 @@ class TenantListResponseWorkflowSummaryItemsItem:
         version = self.version
 
         workflow_name = self.workflow_name
+
+        build_status: None | str | Unset
+        if isinstance(self.build_status, Unset):
+            build_status = UNSET
+        else:
+            build_status = self.build_status
 
         description: None | str | Unset
         if isinstance(self.description, Unset):
@@ -110,6 +121,8 @@ class TenantListResponseWorkflowSummaryItemsItem:
                 "workflow_name": workflow_name,
             }
         )
+        if build_status is not UNSET:
+            field_dict["build_status"] = build_status
         if description is not UNSET:
             field_dict["description"] = description
         if needs_new_build is not UNSET:
@@ -139,6 +152,15 @@ class TenantListResponseWorkflowSummaryItemsItem:
         version = d.pop("version")
 
         workflow_name = d.pop("workflow_name")
+
+        def _parse_build_status(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        build_status = _parse_build_status(d.pop("build_status", UNSET))
 
         def _parse_description(data: object) -> None | str | Unset:
             if data is None:
@@ -195,6 +217,7 @@ class TenantListResponseWorkflowSummaryItemsItem:
             tasks=tasks,
             version=version,
             workflow_name=workflow_name,
+            build_status=build_status,
             description=description,
             needs_new_build=needs_new_build,
             paused=paused,

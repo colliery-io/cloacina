@@ -40,6 +40,19 @@ pub struct WorkflowUploadedResponse {
     pub priority_notice: Option<String>,
 }
 
+/// Query of the workflow list (`GET /tenants/{tenant_id}/workflows`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+pub struct ListWorkflowsQuery {
+    /// `true` adds the packages that have no version in service: the first
+    /// version waits for its build, is in the build, or failed. Each such row
+    /// has its state in `build_status`. Default `false`: the list has only
+    /// the packages in service.
+    #[serde(default)]
+    pub include_unbuilt: bool,
+}
+
 /// One row in the workflow list (`GET /tenants/{tenant_id}/workflows`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -80,6 +93,12 @@ pub struct WorkflowSummary {
     /// kept source did not change that. Absent when it needs nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_new_build: Option<NeedsNewBuild>,
+    /// The build state of the row: `success` for a package in service. A row
+    /// that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+    /// the server has not loaded its workflow. Absent in an answer from an
+    /// older server, where each row is in service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_status: Option<String>,
 }
 
 /// Why a package needs a new publish.
