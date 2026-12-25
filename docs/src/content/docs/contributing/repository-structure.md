@@ -51,7 +51,7 @@ cloacina/
   examples/                        # tutorials/, features/, performance/, fixtures/, constructor-contract/
   features/                        # Behaviour suite: Gherkin features, one folder per chapter
   review/                          # System review documents
-  scripts/                         # Maintenance scripts (release gate, SDK checks, install.sh, served at get.cloacina.dev)
+  scripts/                         # Maintenance scripts (release gate, SDK checks, install.sh)
   tests/python/                    # Python pytest scenarios against a real `cloaca` import
 
   Cargo.toml                       # Workspace manifest (excludes examples/* and providers/*)

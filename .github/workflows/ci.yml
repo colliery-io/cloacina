@@ -595,6 +595,14 @@ jobs:
           python3 -I scripts/tests/test_check_dead_code_allows.py
           python3 scripts/check_dead_code_allows.py
 
+      # CLOACINA-T-1601: scripts/install.sh takes the highest core release,
+      # and the check of the install address finds a dead address. No
+      # network: the check itself runs in the job `Docs`.
+      - name: Install script and install address tests
+        run: |
+          python3 -I scripts/tests/test_install_sh.py
+          python3 -I scripts/tests/test_check_install_address.py
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

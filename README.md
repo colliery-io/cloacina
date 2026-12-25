@@ -88,10 +88,10 @@ The wheel bundles both database backends; the one you use is chosen at runtime b
 The operator + developer CLI (bundling the daemon as `cloacinactl daemon`):
 
 ```sh
-curl -fsSL https://get.cloacina.dev/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash
 ```
 
-See [Installing cloacinactl](https://colliery-io.github.io/cloacina/start/install/) for version pinning, system-wide installs, and supported platforms.
+See [Installing cloacinactl](https://colliery-io.github.io/cloacina/start/install/) for prerequisites (libpq), version pinning, system-wide installs, and supported platforms.
 
 ## Quick Start
 
@@ -246,7 +246,7 @@ cloacina/
     performance/                   # Benchmarks
   tests/python/                    # Python integration tests
   docs/                            # Documentation site
-  scripts/install.sh               # One-line installer (served at get.cloacina.dev)
+  scripts/install.sh               # One-line installer of cloacinactl
 ```
 
 ## Documentation
