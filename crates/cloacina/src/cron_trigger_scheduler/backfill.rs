@@ -176,7 +176,8 @@ impl Scheduler {
 
     /// Processes one due backfill: takes its next intervals and hands each
     /// run off. It does not wait for a run to end.
-    // Cognitive complexity 58 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 58 (limit 25), 9 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn process_backfill(
         &self,

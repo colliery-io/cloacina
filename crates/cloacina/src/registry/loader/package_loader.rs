@@ -329,7 +329,8 @@ pub(crate) fn bind_engine_host(loaded: &fidius_host::loader::LoadedLibrary, libr
 /// A package from a build before the interface declares no such import. `bind`
 /// reports `false`, and the lines of the package go nowhere, as before. The
 /// function logs a mismatch or a second bind; the package still runs.
-// Cognitive complexity 31 (limit 25): CLOACINA-T-1551 splits this function.
+// Cognitive complexity 31 (limit 25), 3 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, library_path: &Path) {
     use cloacina_workflow_plugin::{CloacinaLog, CloacinaLogBinding};

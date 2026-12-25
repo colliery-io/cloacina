@@ -1068,7 +1068,8 @@ impl KubernetesActuator {
 
     /// Reconciles one pool of a tenant: its ServiceAccount, its NetworkPolicy,
     /// its Deployment and the replica count.
-    // Cognitive complexity 44 (limit 25): CLOACINA-T-1563 splits this function.
+    // Cognitive complexity 44 (limit 25), 16 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     #[allow(clippy::too_many_arguments)] // the tenant-wide inputs of one pool
     async fn reconcile_pool(

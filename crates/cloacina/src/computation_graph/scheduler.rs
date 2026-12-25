@@ -1871,7 +1871,8 @@ impl ComputationGraphScheduler {
 
     /// Tries to claim each reactor that this replica recorded as foreign. For
     /// each claim that it wins, it COMPLETES the stored load.
-    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 44 (limit 25), 16 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn try_takeover_foreign_reactors(&self) {
         let Some(ownership) = self.ownership.as_ref() else {
@@ -2216,7 +2217,8 @@ impl ComputationGraphScheduler {
     /// answer in a storm of restarts. Phase 3 takes the lock again for each
     /// restart, and checks that the component is still down before it acts.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
-    // Cognitive complexity 49 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 49 (limit 25), 21 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn check_and_restart_failed(&self) -> usize {
         let mut restarted = 0;
@@ -2418,7 +2420,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the reactor. Or it can put a live task in its place (for
     /// example, an unload and a new load). Gives whether a restart occurred.
-    // Cognitive complexity 55 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 55 (limit 25), 20 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn restart_reactor_after_backoff(
         &self,
@@ -2631,7 +2634,8 @@ impl ComputationGraphScheduler {
     /// It checks again before it acts. While the lock was free, another path
     /// can unload the graph, or a restart of the full graph can replace the
     /// slot. Gives whether a restart occurred.
-    // Cognitive complexity 44 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 44 (limit 25), 9 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn restart_accumulator_after_backoff(
         &self,

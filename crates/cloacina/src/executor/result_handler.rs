@@ -260,7 +260,8 @@ impl TaskResultHandler {
     /// - The handler reads `retry_policy` only on the error branch.
     /// - `duration` is the wall-clock time of the task closure. The handler uses
     ///   it for logs and puts it into the returned `ExecutionResult`.
-    // Cognitive complexity 58 (limit 25): CLOACINA-T-1553 splits this function.
+    // Cognitive complexity 58 (limit 25), 16 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn handle_outcome(
         &self,

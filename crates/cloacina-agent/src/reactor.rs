@@ -692,7 +692,8 @@ async fn load_python_part(
         .await
 }
 
-// Cognitive complexity 37 (limit 25): CLOACINA-T-1554 splits this function.
+// Cognitive complexity 37 (limit 25), 16 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn apply_control(
     registry: &EndpointRegistry,
@@ -1248,7 +1249,8 @@ impl PackageSource {
 
 /// Runs a reactor until a stop comes. Starts its worker, and starts a new
 /// one from the last checkpoint when it exits. `cancel` is the stop.
-// Cognitive complexity 26 (limit 25): CLOACINA-T-1554 splits this function.
+// Cognitive complexity 26 (limit 25), 12 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_reactor(
     packet: &ReactorStartPacket,

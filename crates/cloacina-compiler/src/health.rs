@@ -39,7 +39,8 @@ struct HttpState {
     metrics_handle: PrometheusHandle,
 }
 
-// Cognitive complexity 27 (limit 25): CLOACINA-T-1555 splits this function.
+// Cognitive complexity 27 (limit 25), 6 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn serve(
     bind: SocketAddr,

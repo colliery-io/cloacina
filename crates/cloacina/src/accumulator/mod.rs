@@ -597,7 +597,8 @@ impl EventSource for NoEventSource {
 
 /// The runtime that `accumulator_runtime` and
 /// `accumulator_runtime_with_source` share.
-// Cognitive complexity 50 (limit 25): CLOACINA-T-1548 splits this function.
+// Cognitive complexity 50 (limit 25), 22 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     mut acc: A,
@@ -902,7 +903,8 @@ pub fn flush_signal() -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 /// A message on `flush_rx` flushes at once; the caller that holds the sender
 /// decides when. A packaged batch accumulator flushes on its timer and its
 /// size threshold only: no reactor sends on this channel.
-// Cognitive complexity 43 (limit 25): CLOACINA-T-1548 splits this function.
+// Cognitive complexity 43 (limit 25), 22 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
     mut acc: B,

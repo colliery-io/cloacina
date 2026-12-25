@@ -159,7 +159,8 @@ pub(crate) enum OidcScope {
 /// allowlist on the claims of the login, after the hourly IdP group check when
 /// that check is due (CLOACINA-T-1082). A row with no claims keeps the role of
 /// its key.
-// Cognitive complexity 49 (limit 25): CLOACINA-T-1559 splits this function.
+// Cognitive complexity 49 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn oidc_scope_at_refresh(
     state: &AppState,

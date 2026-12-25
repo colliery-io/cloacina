@@ -63,7 +63,8 @@ pub(crate) fn collect_watch_dirs(
 ///
 /// It returns the new set of watch directories. On a failure it logs a
 /// warning, but it never returns an error, so the daemon keeps running.
-// Cognitive complexity 35 (limit 25): CLOACINA-T-1558 splits this function.
+// Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) fn apply_watch_dir_changes(
     watcher: &mut PackageWatcher,
@@ -559,7 +560,8 @@ pub(crate) async fn run(
 /// After a reconcile loads new packages, register their triggers with the
 /// trigger scheduler. Then the scheduler polls them, and they make
 /// TriggerSchedule rows in the database.
-// Cognitive complexity 60 (limit 25): CLOACINA-T-1558 splits this function.
+// Cognitive complexity 60 (limit 25), 18 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn register_triggers_from_reconcile(
     runner: &DefaultRunner,

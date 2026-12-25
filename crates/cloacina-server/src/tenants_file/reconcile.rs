@@ -139,7 +139,8 @@ pub fn namespace_errors(file: &TenantsFile, existing: &[String]) -> Vec<FileErro
 
 /// Check the file of `digest` and apply it, unless the database has it
 /// applied already. Run it under the advisory lock of the file.
-// Cognitive complexity 64 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 64 (limit 25), 15 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
     let dal = DAL::new(state.database.clone());
@@ -275,7 +276,8 @@ enum Change {
 }
 
 /// Apply a valid file of `digest`: each tenant, then the undeclared ones.
-// Cognitive complexity 30 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 30 (limit 25), 16 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyReport {
     let dal = DAL::new(state.database.clone());
