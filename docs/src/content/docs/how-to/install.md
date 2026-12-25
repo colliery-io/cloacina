@@ -96,7 +96,7 @@ Each release publishes three images for `linux/amd64` and `linux/arm64`. Each im
 | `ghcr.io/colliery-io/cloacina-agent` | An agent of the fleet |
 | `ghcr.io/colliery-io/cloacina-compiler` | The compiler of uploaded packages |
 
-The agent and compiler images start with the first release after 0.12.0. See [Running the server image](../service/deploying-the-api-server/).
+The agent and compiler images start with the first release after 0.12.0. See [Running the server image](../service/deploying-the-api-server/). To start the images together, see [Run Cloacina with Docker Compose](../service/run-with-docker-compose/).
 
 ## The server and compiler binaries
 

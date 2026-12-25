@@ -28,6 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Pending` line. A server that starts the builds itself gives no reason.
   The first service tutorial now starts the compiler for the tenant it
   creates; before, its package never built.
+- **The compose file runs a package, and the docs show it**
+  (CLOACINA-T-1605). `deploy/docker-compose/cloacina.yml` started a server
+  with no `--single-trust` and no agent, so a run stayed `Pending`, and a
+  compiler with the flags `--frozen --offline` and no vendor folder, so each
+  Rust build failed. The file now pins the images to the release, starts the
+  server with `--single-trust`, lets a build get crates from crates.io, sets
+  `--build-rlimit-mem 8G`, keeps the bootstrap key on a volume, and publishes
+  only the server and the compiler status port, on `127.0.0.1`
+  (`CLOACINA_PORT`, `CLOACINA_COMPILER_PORT`). It does not publish
+  PostgreSQL. The new file `cloacina-agent.yml` adds an agent. The new page
+  "Run Cloacina with Docker Compose" shows the two files, a workflow with a
+  provider member on the agent, and the compiler of a named tenant. The
+  version lockstep check covers the image tags of the files.
 
 ### Changed (breaking)
 

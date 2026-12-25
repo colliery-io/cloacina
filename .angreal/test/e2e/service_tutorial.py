@@ -48,9 +48,9 @@ SERVER_BIND = "127.0.0.1:18096"
 COMPILER_BIND = "127.0.0.1:19016"
 
 
-def _page_commands() -> str:
+def _page_commands(page: Path = TUTORIAL) -> str:
     """The text of the bash blocks of the page, each command on one line."""
-    blocks = re.findall(r"```bash\n(.*?)```", TUTORIAL.read_text(), flags=re.S)
+    blocks = re.findall(r"```bash\n(.*?)```", page.read_text(), flags=re.DOTALL)
     text = "\n".join(blocks).replace("\\\n", " ")
     return "\n".join(" ".join(line.split()) for line in text.splitlines())
 
