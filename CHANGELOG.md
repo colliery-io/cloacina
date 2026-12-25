@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
   name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
   where `cloacina-server` and `cloacina-compiler` come from.
+- **The links of the Helm charts and of the Python package open a page**
+  (CLOACINA-T-1616). The chart READMEs, `Chart.yaml` (`home`), the chart
+  notes after an install, and the `Documentation` link of the `cloaca`
+  package went to `cloacina.dev`, which does not resolve. They now go to the
+  docs site, `https://colliery-io.github.io/cloacina/`. The package no longer
+  names an author email at that domain. PyPI shows the new link from the
+  next release of the package.
 - **A pending package says that no compiler builds it** (CLOACINA-T-1604).
   A package of a tenant with no compiler stayed `pending` with no message.
   The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now

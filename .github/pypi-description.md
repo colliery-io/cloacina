@@ -52,10 +52,10 @@ This design ensures you only install the dependencies you need while providing a
 
 ## Documentation
 
-- [Full Documentation](https://cloacina.dev)
+- [Full Documentation](https://colliery-io.github.io/cloacina/)
 - [API Reference](https://docs.rs/cloacina)
 - [Examples](https://github.com/colliery-io/cloacina/tree/main/examples)
-- [Tutorial](https://cloacina.dev/tutorials)
+- [Tutorial](https://colliery-io.github.io/cloacina/tutorials/embed/)
 
 ## License
 
