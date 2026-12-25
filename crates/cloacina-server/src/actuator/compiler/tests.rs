@@ -837,6 +837,65 @@ fn strings(v: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// Checks the arguments of the fetch container of a build job `m` for `run`.
+/// They have the build or the maintenance flag, and the fetch flags and
+/// folders. They have one `--package-sources` folder for each Secret in
+/// `sources`.
+fn assert_fetch_args(
+    fetch_args: &[String],
+    run: &BuildRun,
+    m: &serde_json::Value,
+    sources: &[&str],
+) {
+    match run {
+        BuildRun::Package { .. } => assert_eq!(pair(fetch_args, "--build-id"), ID),
+        BuildRun::Maintenance { .. } => {
+            assert!(fetch_args.contains(&"--maintenance".to_string()));
+            assert!(args_of(m).contains(&"--maintenance".to_string()));
+        }
+    }
+    assert!(fetch_args.contains(&"--fetch-only".to_string()));
+    assert_eq!(pair(fetch_args, "--fetch-dir"), "/var/cloacina/home/fetch");
+    assert_eq!(
+        pair(fetch_args, "--fetch-private-dir"),
+        "/var/cloacina/fetch-private"
+    );
+    let given: Vec<&String> = fetch_args
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i > 0 && fetch_args[i - 1] == "--package-sources")
+        .map(|(_, a)| a)
+        .collect();
+    let expected: Vec<String> = sources
+        .iter()
+        .map(|s| format!("/var/cloacina/package-sources/{s}"))
+        .collect();
+    assert_eq!(given, expected.iter().collect::<Vec<_>>());
+}
+
+/// Checks that the build container of a build job has no Secret of the
+/// package sources in `sources` and no private fetch folder. It also has no
+/// key of them, no index URL and no fetch flag.
+fn assert_build_container_has_no_sources(build: &serde_json::Value, sources: &[&str]) {
+    let build_mounts = mounts_named(build);
+    for name in sources.iter().chain(&["fetch-private"]) {
+        assert!(
+            !build_mounts.iter().any(|(n, _)| n == name),
+            "the build container mounts {name}"
+        );
+    }
+    let build_text = build.to_string();
+    for word in [
+        "cloacina-package-sources",
+        "fetch-private",
+        "CLOACINA_COMPILER_PYTHON_INDEX_URL",
+        "--fetch-only",
+        "--package-sources",
+    ] {
+        assert!(!build_text.contains(word), "the build container has {word}");
+    }
+}
+
 /// REQ-006: the init container `fetch` mounts the package sources
 /// Secrets (both optional, the operator's first) and a private folder in
 /// memory. The build container runs the code of the package. It mounts
@@ -845,8 +904,6 @@ fn strings(v: &serde_json::Value) -> Vec<String> {
 /// the hand-off is, and the caches. A maintenance build gets the same
 /// two containers (CLOACINA-T-1496).
 #[test]
-// Cognitive complexity 30 (limit 25): CLOACINA-T-1565 splits this function.
-#[allow(clippy::cognitive_complexity)]
 fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
     const SOURCES: [&str; 2] = [
         "cloacina-package-sources-operator",
@@ -890,33 +947,7 @@ fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
         assert_eq!(fetch["securityContext"], build["securityContext"]);
         assert_eq!(fetch["resources"], build["resources"]);
 
-        let fetch_args = strings(&fetch["args"]);
-        match &run {
-            BuildRun::Package { .. } => assert_eq!(pair(&fetch_args, "--build-id"), ID),
-            BuildRun::Maintenance { .. } => {
-                assert!(fetch_args.contains(&"--maintenance".to_string()));
-                assert!(args_of(&m).contains(&"--maintenance".to_string()));
-            }
-        }
-        assert!(fetch_args.contains(&"--fetch-only".to_string()));
-        assert_eq!(pair(&fetch_args, "--fetch-dir"), "/var/cloacina/home/fetch");
-        assert_eq!(
-            pair(&fetch_args, "--fetch-private-dir"),
-            "/var/cloacina/fetch-private"
-        );
-        let sources: Vec<&String> = fetch_args
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i > 0 && fetch_args[i - 1] == "--package-sources")
-            .map(|(_, a)| a)
-            .collect();
-        assert_eq!(
-            sources,
-            SOURCES
-                .map(|s| format!("/var/cloacina/package-sources/{s}"))
-                .iter()
-                .collect::<Vec<_>>()
-        );
+        assert_fetch_args(&strings(&fetch["args"]), &run, &m, &SOURCES);
 
         let fetch_mounts = mounts_named(fetch);
         for name in SOURCES.iter().chain(&["fetch-private"]) {
@@ -930,25 +961,7 @@ fn the_fetch_container_gets_the_sources_and_the_build_container_none() {
             assert!(fetch_mounts.contains(&mount), "{mount:?}");
         }
 
-        // The build container: no Secret of the sources, no private
-        // folder, no key of them, no index URL, no fetch flag.
-        let build_mounts = mounts_named(build);
-        for name in SOURCES.iter().chain(&["fetch-private"]) {
-            assert!(
-                !build_mounts.iter().any(|(n, _)| n == name),
-                "the build container mounts {name}"
-            );
-        }
-        let build_text = build.to_string();
-        for word in [
-            "cloacina-package-sources",
-            "fetch-private",
-            "CLOACINA_COMPILER_PYTHON_INDEX_URL",
-            "--fetch-only",
-            "--package-sources",
-        ] {
-            assert!(!build_text.contains(word), "the build container has {word}");
-        }
+        assert_build_container_has_no_sources(build, &SOURCES);
         assert_eq!(
             pair(&args_of(&m), "--fetch-dir"),
             "/var/cloacina/home/fetch"
