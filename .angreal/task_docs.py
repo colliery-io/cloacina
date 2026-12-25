@@ -338,6 +338,20 @@ def install_address():
 
 @docs()
 @angreal.command(
+    name="package-links",
+    about="check that each link in the Helm chart files and the Python package files answers",
+    when_to_use=["CI", "after a change of a link in a chart, pyproject.toml or the PyPI description"],
+    when_not_to_use=["working with no network"],
+)
+def package_links():
+    """Run scripts/check_package_links.py (CLOACINA-T-1616). It fails when a
+    link in the chart files or the Python package files does not answer."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_package_links.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],

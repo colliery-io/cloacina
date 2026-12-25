@@ -485,6 +485,11 @@ jobs:
       - name: Install address check
         run: python3 scripts/check_install_address.py
 
+      # CLOACINA-T-1616: each link in the Helm chart files, the manifest of
+      # the Python package and the PyPI description answers.
+      - name: Chart and Python package links check
+        run: python3 scripts/check_package_links.py
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

@@ -1,7 +1,7 @@
 <!-- Written by helm-docs from README.md.gotmpl and values.yaml: edit those, then run `angreal helm docs`. -->
 # cloacina-server Helm chart
 
-Official Helm chart for the [Cloacina](https://cloacina.dev) HTTP API
+Official Helm chart for the [Cloacina](https://colliery-io.github.io/cloacina/) HTTP API
 server. Pairs with the `ghcr.io/colliery-io/cloacina-server` image.
 
 CLOACI-I-0111 / T-0605.
@@ -267,7 +267,7 @@ The server listens on plain HTTP. TLS between clients, agents and the
 server ends in the cluster: a service mesh with mTLS, or a gateway or
 ingress in front of the server. An install with neither sends API keys in
 clear text inside the cluster. See the
-[Transport Security](https://cloacina.dev/platform/how-to-guides/transport-security)
+[Transport Security](https://colliery-io.github.io/cloacina/how-to/service/transport-security/)
 page.
 
 The chart's NetworkPolicies are closed by default (CLOACINA-T-1069). They
@@ -513,5 +513,5 @@ default — delete it manually if you no longer need the data.
 
 ## See also
 
-- [Deploying to Kubernetes](https://cloacina.dev/platform/how-to-guides/deploying-to-kubernetes)
-- [Production Deployment](https://cloacina.dev/platform/how-to-guides/production-deployment)
+- [Deploying to Kubernetes](https://colliery-io.github.io/cloacina/how-to/service/deploying-to-kubernetes/)
+- [Production Deployment](https://colliery-io.github.io/cloacina/how-to/service/production-deployment/)
