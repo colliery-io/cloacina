@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `409 login_changed`. The Rust, TypeScript and Python clients have
   `memberships`.
 
+- **The tenant switcher works for the whole sign-in** (CLOACINA-T-1599). The
+  web UI refreshes the keys of all the tenants of an OIDC sign-in together,
+  so a switch to another tenant works until the sign-in session ends. A
+  tenant that the sign-in gains shows in the switcher with no new sign-in,
+  and a tenant that it loses goes. A tenant that you remove from the
+  switcher stays removed until the next sign-in. Disconnect logs out each
+  key that a sign-in made; an API key that you pasted is only forgotten.
+
 ### Changed (breaking)
 
 - **Logout ends the whole sign-in** (CLOACINA-T-1598). `POST /v1/auth/logout`
