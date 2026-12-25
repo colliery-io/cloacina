@@ -106,11 +106,25 @@ class PlanTests(ScriptCase):
             self.assertEqual(plan[job], "false", job)
 
     def test_a_pull_request_into_another_branch_runs_few_jobs(self):
-        plan = self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS="[]")
+        plan = self.plan(BASE_REF="release-0.15", EVENT_LABELS="[]")
         for job in ("quick_checks", "helm_lint", "release_gate", "tests", "crate_tests",
                     "compiler_tests", "spec_check", "heavy", "tests_heavy", "cli_e2e"):
             self.assertEqual(plan[job], "false", job)
         self.assertEqual(plan["docs_build"], "true")
+
+    def test_an_integration_branch_runs_the_release_gate(self):
+        """CLOACINA-T-1648: `burn-down-*` and `colliery-i-*` are integration branches."""
+        burn_down = self.plan(BASE_REF="burn-down-3", EVENT_LABELS="[]")
+        self.assertEqual(burn_down["release_gate"], "true")
+        self.assertEqual(burn_down["repo_checks"], "true")
+        for job in ("quick_checks", "helm_lint", "tests", "crate_tests", "heavy"):
+            self.assertEqual(burn_down[job], "false", job)
+        self.assertEqual(self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS="[]"), burn_down)
+
+    def test_a_name_that_is_near_an_integration_branch_runs_no_release_gate(self):
+        for base in ("colliery-ideas", "my-burn-down-3", "feature/colliery-i-0731"):
+            plan = self.plan(BASE_REF=base, EVENT_LABELS="[]")
+            self.assertEqual(plan["release_gate"], "false", base)
 
     def test_the_label_gives_each_base_branch_the_plan_of_main(self):
         labels = '["bug", "full-ci"]'

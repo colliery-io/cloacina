@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The release gate runs on a pull request into a `colliery-i-*` branch**
+  (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
+  branch, so a pull request into the branch of an initiative ran no release
+  gate without the label `full-ci`.
 - **The Python tutorials give the install line `pip install cloaca`**
   (CLOACINA-T-1647). Five tutorial files said `pip install cloaca[sqlite]`
   or `pip install cloaca[postgres]`. The package has no extras: one wheel
