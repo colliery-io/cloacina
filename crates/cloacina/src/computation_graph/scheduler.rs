@@ -123,6 +123,23 @@ pub trait AccumulatorFactory: Send + Sync {
 /// from the host (CLOACINA-T-1381).
 pub(crate) const COMMIT_MODE_AUTO: &str = "auto";
 
+/// Refuses the first accumulator whose stream source commits by itself,
+/// where the store keeps an event only at a later checkpoint (a graph
+/// runner, CLOACINA-T-1381).
+fn refuse_auto_commit(
+    state_dal: Option<&crate::reactor::state_store::StateHandle>,
+    accumulators: &[AccumulatorDeclaration],
+) -> Result<(), String> {
+    if state_dal.is_some_and(|store| store.stores_at_a_checkpoint())
+        && let Some(refused) = accumulators
+            .iter()
+            .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
+    {
+        return Err(auto_commit_refusal(&refused.name));
+    }
+    Ok(())
+}
+
 /// Why a graph runner refuses the accumulator `name`, whose stream source
 /// declares `commit = "auto"` (CLOACINA-T-1381).
 pub(crate) fn auto_commit_refusal(name: &str) -> String {
@@ -1146,15 +1163,7 @@ impl ComputationGraphScheduler {
         // CLOACINA-T-1381: where an event is stored only at a later
         // checkpoint (a graph runner), a stream source that commits by
         // itself is refused before anything starts.
-        if state_dal
-            .as_ref()
-            .is_some_and(|store| store.stores_at_a_checkpoint())
-            && let Some(refused) = accumulators
-                .iter()
-                .find(|a| a.factory.commit_mode().as_deref() == Some(COMMIT_MODE_AUTO))
-        {
-            return Err(auto_commit_refusal(&refused.name));
-        }
+        refuse_auto_commit(state_dal.as_ref(), &accumulators)?;
 
         // CLOACINA-T-0830: resolve the reactor-constructor reference (if any) into a
         // live firing decider BEFORE we spawn anything, so a bad constructor ref
@@ -1221,10 +1230,8 @@ impl ComputationGraphScheduler {
                 .register_accumulator(&owner, acc_decl.name.clone(), socket_tx)
                 .await
             {
-                let _ = shutdown_tx.send(true);
-                for (spawned, _) in &accumulator_handles {
-                    self.registry.deregister_accumulator(&owner, spawned).await;
-                }
+                self.unwind_refused_load(&owner, &shutdown_tx, &[], &accumulator_handles)
+                    .await;
                 return Err(format!(
                     "reactor '{}' cannot be loaded: {}",
                     reactor_name, e
@@ -1308,13 +1315,13 @@ impl ComputationGraphScheduler {
         // CLOACINA-T-0921: unwind the whole load if any endpoint name was
         // already claimed by another owner in this tenant.
         if let Some(e) = registration_failure {
-            let _ = shutdown_tx.send(true);
-            for key in &endpoint_registry_keys {
-                self.registry.deregister_reactor(&owner, key).await;
-            }
-            for (spawned, _) in &accumulator_handles {
-                self.registry.deregister_accumulator(&owner, spawned).await;
-            }
+            self.unwind_refused_load(
+                &owner,
+                &shutdown_tx,
+                &endpoint_registry_keys,
+                &accumulator_handles,
+            )
+            .await;
             return Err(format!(
                 "reactor '{}' cannot be loaded: {}",
                 reactor_name, e
@@ -1376,6 +1383,25 @@ impl ComputationGraphScheduler {
 
         self.reactors.write().await.insert(reactor_key, running);
         Ok(())
+    }
+
+    /// Undoes a load that another owner refused (CLOACINA-T-0921). It stops
+    /// what the load spawned, and removes the reactor keys and the
+    /// accumulators that the load registered.
+    async fn unwind_refused_load(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        shutdown_tx: &watch::Sender<bool>,
+        reactor_keys: &[String],
+        accumulator_handles: &[(String, JoinHandle<()>)],
+    ) {
+        let _ = shutdown_tx.send(true);
+        for key in reactor_keys {
+            self.registry.deregister_reactor(owner, key).await;
+        }
+        for (spawned, _) in accumulator_handles {
+            self.registry.deregister_accumulator(owner, spawned).await;
+        }
     }
 
     /// Registers the reactor under its name and each alias that differs
