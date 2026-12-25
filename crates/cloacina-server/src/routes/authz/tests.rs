@@ -836,8 +836,9 @@ fn every_route_that_changes_state_names_its_audit_row() {
     // logins and logout; the add and the revoke of a trusted key
     // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
     // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372); the
-    // set and the removal of a package source (CLOACINA-T-1483).
-    assert_eq!(audited, 47);
+    // set and the removal of a package source (CLOACINA-T-1483); the
+    // memberships of a login (CLOACINA-T-1598).
+    assert_eq!(audited, 48);
     unaudited.sort();
     assert_eq!(
         unaudited,
@@ -845,7 +846,6 @@ fn every_route_that_changes_state_names_its_audit_row() {
             "POST /v1/agent/heartbeat",
             "POST /v1/agent/result",
             "POST /v1/agent/undecodable",
-            "POST /v1/auth/memberships",
             "POST /v1/auth/refresh",
             "POST /v1/auth/ws-ticket",
         ]

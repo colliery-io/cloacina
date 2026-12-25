@@ -471,8 +471,54 @@ async fn logout_writes_an_audit_row_for_each_tenant_of_the_login() {
     assert_eq!(rows.len(), 2, "{rows:?}");
 }
 
+/// A tenant that the login enters after the sign-in gets an `auth.login` row
+/// with its new key. A call that only replaces keys writes no row.
+#[tokio::test]
+#[serial]
+async fn a_tenant_added_after_the_sign_in_gets_a_login_audit_row() {
+    let state = with_map(&test_state().await, "group:eng=public:write");
+    let login = open_login(&state, &[("public", "write")], &["eng"]).await;
+
+    // The key ids of each key that the two calls minted. The second call
+    // revokes the keys of the first, so read their ids before it.
+    let added = with_map(&state, TWO_TENANTS);
+    let mut key_ids = HashMap::new();
+    let mut key = login.keys["public"].clone();
+    for name in ["first", "second"] {
+        let (status, body, answer) = memberships(&added, &key).await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        assert_eq!(answer.len(), 2, "body: {body}");
+        for (tenant, (minted, _)) in &answer {
+            let auth = crate::routes::auth::validate_token(&state, minted)
+                .await
+                .expect("the new key works");
+            key_ids.insert(format!("{name}/{tenant}"), auth.key_id.to_string());
+        }
+        key = answer["public"].0.clone();
+    }
+    let rows = audit_rows(&state, "auth.login", key_ids.values().cloned().collect()).await;
+    assert_eq!(
+        rows,
+        vec![(
+            key_ids["first/svc-billing"].clone(),
+            Some("svc-billing".to_string())
+        )],
+        "only the tenant that the login entered has a row"
+    );
+}
+
 /// The `auth.logout` rows of `key_ids`: `(actor key id, tenant)`.
 async fn logout_rows(state: &AppState, key_ids: Vec<String>) -> Vec<(String, Option<String>)> {
+    audit_rows(state, "auth.logout", key_ids).await
+}
+
+/// The audit rows of `action` whose actor is one of `key_ids`: `(actor key
+/// id, tenant)`.
+async fn audit_rows(
+    state: &AppState,
+    action: &'static str,
+    key_ids: Vec<String>,
+) -> Vec<(String, Option<String>)> {
     use diesel::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
     struct Row {
@@ -490,10 +536,10 @@ async fn logout_rows(state: &AppState, key_ids: Vec<String>) -> Vec<(String, Opt
         .interact(move |conn| {
             diesel::sql_query(
                 "SELECT actor_key_id::text AS actor_key_id, tenant_id::text AS tenant_id \
-                 FROM audit_events WHERE action = 'auth.logout' \
-                 AND actor_key_id::text = ANY($1)",
+                 FROM audit_events WHERE action = $2 AND actor_key_id::text = ANY($1)",
             )
             .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(key_ids)
+            .bind::<diesel::sql_types::Text, _>(action)
             .load(conn)
         })
         .await

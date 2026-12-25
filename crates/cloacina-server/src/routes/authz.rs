@@ -483,9 +483,14 @@ pub enum Audit {
     Read,
     /// The middleware writes a row under `action`. `target` names the path
     /// parameter that is the target when the handler notes none.
+    ///
+    /// `noted_only`: the middleware writes only the rows that the handler
+    /// notes, and no row when it notes none (CLOACINA-A-0027). It is for a
+    /// route that changes something worth a row only in some calls.
     Action {
         action: Action,
         target: Option<&'static str>,
+        noted_only: bool,
     },
     /// A change with no audit row, and why.
     NoRow(&'static str),
@@ -558,7 +563,22 @@ impl Row {
 
     /// The middleware writes an audit row under `action`.
     pub const fn audit(mut self, action: Action, target: Option<&'static str>) -> Row {
-        self.audit = Audit::Action { action, target };
+        self.audit = Audit::Action {
+            action,
+            target,
+            noted_only: false,
+        };
+        self
+    }
+
+    /// The middleware writes an audit row under `action` for each row that
+    /// the handler notes, and none when it notes none.
+    pub const fn audit_noted(mut self, action: Action) -> Row {
+        self.audit = Audit::Action {
+            action,
+            target: None,
+            noted_only: true,
+        };
         self
     }
 
@@ -788,9 +808,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/auth/memberships",
-        Row::caller(P::SessionSelf).no_audit(
-            "it replaces the keys of the caller's login with keys of the scope that the allowlist gives now",
-        ),
+        // A row for each tenant that the login enters in this call. A key
+        // that replaces a key of the same tenant gets none, like a refresh.
+        Row::caller(P::SessionSelf).audit_noted(a::AUTH_LOGIN),
     );
     t.add(
         post.clone(),
@@ -1493,10 +1513,18 @@ async fn write_audit(
     status: StatusCode,
     notes: audit::Notes,
 ) {
-    let Audit::Action { action, target } = row.audit else {
+    let Audit::Action {
+        action,
+        target,
+        noted_only,
+    } = row.audit
+    else {
         return;
     };
     if notes.noted.is_empty() {
+        if noted_only {
+            return;
+        }
         // The handler noted nothing: the row of the route gives the target.
         // A request with no key and no note (a failed login) has no actor.
         let Some(key) = key else { return };
@@ -1719,6 +1747,11 @@ pub fn render_markdown(table: &AuthzTable) -> String {
         };
         let audit = match r.row.audit {
             Audit::Read => "none (read)".to_string(),
+            Audit::Action {
+                action,
+                noted_only: true,
+                ..
+            } => format!("`{}`, only for what the handler notes", action.name),
             Audit::Action { action, .. } => format!("`{}`", action.name),
             Audit::NoRow(why) => format!("none: {why}"),
         };

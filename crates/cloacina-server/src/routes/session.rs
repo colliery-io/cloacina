@@ -41,7 +41,7 @@
 //! allowlist on them. A lower role applies to the new key. When the allowlist
 //! no longer maps a tenant, the row of that tenant ends.
 //!
-//! One person can be a member of some tenants (CLOACINA-T-1598): a tenant is
+//! One person can be a member of some tenants (CLOACINA-A-0027): a tenant is
 //! a team, or a service whose workflows one service defines. A key reaches
 //! one tenant, so the login holds one key for each. A browser keeps only one
 //! of them fresh.
@@ -739,18 +739,15 @@ async fn replace_login_keys(
         .login_key_ids(login.login_id)
         .await
         .map_err(memberships_failed)?;
-    let mut held: std::collections::HashMap<Option<String>, uuid::Uuid> =
-        std::collections::HashMap::new();
-    for old in &old_keys {
-        if let Some(key) = dal
-            .api_keys()
-            .get_key(*old)
-            .await
-            .map_err(memberships_failed)?
-        {
-            held.insert(key.tenant_id, *old);
-        }
-    }
+    let held = keys_by_tenant(dal, &old_keys).await?;
+
+    // The subject of the login, for the audit row of a tenant that it enters.
+    let subject = session
+        .claims
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<crate::oidc::IdentityClaims>(raw).ok())
+        .map(|claims| claims.subject)
+        .unwrap_or_default();
 
     let mut moved: Vec<(Option<uuid::Uuid>, uuid::Uuid)> = Vec::with_capacity(principals.len());
     let mut answer = Vec::with_capacity(principals.len());
@@ -784,6 +781,9 @@ async fn replace_login_keys(
             warn!(provenance = %login.provenance, "memberships: the rows of the login changed during the call");
             return Err(changed());
         }
+        if old.is_none() {
+            note_entered_tenant(&new_info, &subject);
+        }
         moved.push((old, new_info.id));
         answer.push(OidcMembership {
             key: plaintext,
@@ -800,6 +800,45 @@ async fn replace_login_keys(
     }
     crate::routes::auth::announce_key_revocation_or_warn(state).await;
     Ok(answer)
+}
+
+/// The tenant of each key of `keys`. A key with no row is not in the map.
+async fn keys_by_tenant(
+    dal: &cloacina::dal::DAL,
+    keys: &[uuid::Uuid],
+) -> Result<std::collections::HashMap<Option<String>, uuid::Uuid>, ApiError> {
+    let mut held = std::collections::HashMap::new();
+    for key_id in keys {
+        if let Some(key) = dal
+            .api_keys()
+            .get_key(*key_id)
+            .await
+            .map_err(memberships_failed)?
+        {
+            held.insert(key.tenant_id, *key_id);
+        }
+    }
+    Ok(held)
+}
+
+/// Notes the audit row of a tenant that a login enters after the sign-in
+/// (CLOACINA-A-0027). It is the same `auth.login` row as at the sign-in,
+/// with the key that the call minted.
+fn note_entered_tenant(key: &cloacina::dal::unified::api_keys::ApiKeyInfo, subject: &str) {
+    crate::routes::audit::note_as(
+        crate::routes::audit::Actor {
+            key_id: key.id.to_string(),
+            key_name: key.name.clone(),
+            identity: key.issued_via.clone(),
+        },
+        key.tenant_id.as_deref(),
+        crate::routes::audit::AuditEvent::ok(crate::routes::audit::actions::AUTH_LOGIN, subject)
+            .detail(serde_json::json!({
+                "via": "oidc",
+                "role": key.permissions,
+                "added_after_sign_in": true,
+            })),
+    );
 }
 
 const LOGIN_CHANGED: &str =

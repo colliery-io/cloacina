@@ -14,8 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a new key for each tenant that the allowlist maps the identity to now. Each
   key that the sign-in had before stops. A tenant added after the sign-in gets
   a key, and a removed tenant gets none. The time limit of the session does
-  not change. Two requests at the same time can get `409 login_changed`. The
-  Rust, TypeScript and Python clients have `memberships`.
+  not change. The audit record gets an `auth.login` row for each tenant that
+  the sign-in enters in the call. Two requests at the same time can get
+  `409 login_changed`. The Rust, TypeScript and Python clients have
+  `memberships`.
 
 ### Changed (breaking)
 
