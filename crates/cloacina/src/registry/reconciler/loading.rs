@@ -586,9 +586,9 @@ impl RegistryReconciler {
         loaded
     }
 
-    /// Load phases after the library is selected: the parts of the package
-    /// by its language, the computation graph of the manifest, and the
-    /// record of the loaded package.
+    /// The last load phases. They load the parts of the package by its
+    /// language and the computation graph of the manifest. Then they record
+    /// the loaded package.
     async fn load_parts_and_record(
         &self,
         input: &LoadInput<'_>,
@@ -1787,9 +1787,9 @@ impl RegistryReconciler {
 
     /// Unload step 4: triggers.
     ///
-    /// The triggers the load tracked come out of the runtime registry: the
-    /// custom-poll triggers, and each trigger that the import of a Python
-    /// package registered (CLOACINA-T-1631). Cron schedules
+    /// The triggers that the load tracked come out of the runtime registry.
+    /// They are the custom-poll triggers, and each trigger that the import
+    /// of a Python package registered (CLOACINA-T-1631). Cron schedules
     /// go back through the attached CronWorkflowRegistrar (mirroring the load
     /// step). A missing registrar here is a best-effort no-op — if it wasn't
     /// there at load time, there is nothing to deregister either.
