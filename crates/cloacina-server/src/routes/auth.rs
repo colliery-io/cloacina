@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::warn;
 
-use cloacina::dal::unified::api_keys::ApiKeyInfo;
+use cloacina_service_dal::api_keys::ApiKeyInfo;
 
 use crate::AppState;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The data of an authenticated key, in the request extensions.
 #[derive(Clone, Debug)]
@@ -433,7 +434,7 @@ impl WsTicketStore {
             match dal
                 .ws_tickets()
                 .issue(
-                    cloacina::dal::unified::WsTicketAuth {
+                    cloacina_service_dal::WsTicketAuth {
                         key_id: auth.key_id,
                         name: auth.name.clone(),
                         permissions: auth.permissions.clone(),

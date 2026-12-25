@@ -18,6 +18,7 @@
 //! like the other router tests of this crate.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 /// Makes a key in the `public` tenant with a name that no other test run has.
 /// Then a test can read back only its own audit rows with `actor=<name>`.

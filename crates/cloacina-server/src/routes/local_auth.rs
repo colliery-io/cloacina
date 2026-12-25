@@ -31,7 +31,7 @@
 //!
 //! Argon2id makes each guess expensive for the *server*. It does not limit
 //! the number of guesses of an attacker. Thus the counters of
-//! [`cloacina::dal::unified::login_throttle`] gate each attempt, and record
+//! [`cloacina_service_dal::login_throttle`] gate each attempt, and record
 //! each failure. The counters are in the database, not in a map per replica.
 //! Thus a lockout holds across replicas. That module explains why there are
 //! two keys (username and source IP).
@@ -50,18 +50,19 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use utoipa::ToSchema;
 
-use cloacina::dal::unified::login_throttle::{
-    SCOPE_IP, SCOPE_USERNAME, ThrottlePolicy, ip_key, username_key,
-};
-use cloacina::dal::unified::{LocalAccount, LoginOutcome};
 use cloacina::security::audit;
 use cloacina_api_types::common::ListResponse;
+use cloacina_service_dal::login_throttle::{
+    SCOPE_IP, SCOPE_USERNAME, ThrottlePolicy, ip_key, username_key,
+};
+use cloacina_service_dal::{LocalAccount, LoginOutcome};
 
 use crate::AppState;
 use crate::identity::{DEFAULT_MINTED_KEY_TTL, ResolvedPrincipal, mint_for_principal};
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The settings of the brute-force throttle, which an operator can tune. The
 /// server reads them once at start and keeps them on [`AppState`]

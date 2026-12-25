@@ -32,6 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switcher stays removed until the next sign-in. Disconnect logs out each
   key that a sign-in made; an API key that you pasted is only forgotten.
 
+### Changed
+
+- **The data access of the server tables is in a new crate,
+  `cloacina-service-dal`** (CLOACINA-T-1587). The 20 DAL modules that only
+  `cloacina-server` uses (API keys, local accounts, sign-in sessions, the
+  agent fleet, pools and limits, tenant settings and declarations, retention
+  and others) move out of `cloacina`. The `server-internal` feature of
+  `cloacina` no longer has them. That feature is internal to the server and
+  has no API promise. The database schema does not change.
+
 ### Changed (breaking)
 
 - **The server no longer rewrites stored secrets of the old form**

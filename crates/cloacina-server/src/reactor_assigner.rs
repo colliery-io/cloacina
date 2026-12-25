@@ -61,8 +61,6 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use cloacina::computation_graph::scheduler::TenantDals;
 use cloacina::dal::unified::DAL;
-use cloacina::dal::unified::fleet_agents::FleetAgent;
-use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 use cloacina::fleet::{
     REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart,
     ReactorStartPacket, reactor_command_kind, reactor_event_kind, reactor_hold_recipient,
@@ -72,9 +70,12 @@ use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::reactor::host::{HostedReactorPart, ReactorHost, ReactorSpec};
 use cloacina::reactor::limits::ReactorLimits;
 use cloacina_fleet_protocol::{AGENT_RECIPIENT_PREFIX, ArtifactRef};
+use cloacina_service_dal::fleet_agents::FleetAgent;
+use cloacina_service_dal::reactor_assignments::ReactorAssignment;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
+use cloacina_service_dal::ServiceDal;
 
 /// The reactor host that the server registers before it makes a runner. The
 /// assigner needs the agent registry and the delivery relay, which the server
@@ -872,10 +873,10 @@ impl ReactorHost for ReactorAssigner {
 mod tests {
     use super::*;
     use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
-    use cloacina::dal::unified::FleetAgentRegistration;
     use cloacina::database::Database;
     use cloacina::models::delivery_outbox::DeliveryOutbox;
     use cloacina_fleet_protocol::{CANCEL_PACKET_KIND, CancelPacket};
+    use cloacina_service_dal::FleetAgentRegistration;
     use std::time::Duration;
 
     const TENANT: &str = "acme";

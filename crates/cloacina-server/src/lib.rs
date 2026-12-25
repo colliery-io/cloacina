@@ -195,6 +195,7 @@ use cloacina::database::Database;
 use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::runner::DefaultRunner;
 use cloacina::security::SecurityConfig;
+use cloacina_service_dal::ServiceDal;
 
 /// The interval at which the reactor-ownership watchdog asserts the locks of
 /// this replica again (CLOACINA-T-0851 / ADR CLOACINA-A-0012 Amendment 1).
@@ -1717,7 +1718,7 @@ async fn bootstrap_admin_key(
 
 /// The unrevoked keys whose role string is not a role: `(id, name, role)`.
 fn keys_with_unknown_role(
-    keys: &[cloacina::dal::unified::api_keys::ApiKeyInfo],
+    keys: &[cloacina_service_dal::api_keys::ApiKeyInfo],
 ) -> Vec<(String, String, String)> {
     keys.iter()
         .filter(|k| !k.revoked && crate::routes::authz::Role::parse(&k.permissions).is_none())

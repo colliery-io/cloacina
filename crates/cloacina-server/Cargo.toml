@@ -20,8 +20,8 @@ path = "src/main.rs"
 
 [features]
 default = ["postgres"]
-postgres = ["cloacina/postgres", "diesel/postgres"]
-sqlite = ["cloacina/sqlite"]
+postgres = ["cloacina/postgres", "cloacina-service-dal/postgres", "diesel/postgres"]
+sqlite = ["cloacina/sqlite", "cloacina-service-dal/sqlite"]
 
 telemetry = ["dep:tracing-opentelemetry", "dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry_sdk"]
 # COLLIERY-I-0129: serve the Leptos UI from this binary at the root (single
@@ -44,6 +44,8 @@ diesel = { version = "2.1.0" }
 cloacina-api-types = { workspace = true, features = ["openapi"] }
 # The wire types of the fleet protocol (CLOACINA-T-1448).
 cloacina-fleet-protocol = { workspace = true }
+# The data access of the server tables (CLOACINA-T-1587).
+cloacina-service-dal = { workspace = true }
 utoipa = { version = "6" }
 # Python runtime — server registers the impl at startup so uploaded
 # Python-language packages can be loaded by the reconciler. Compiler

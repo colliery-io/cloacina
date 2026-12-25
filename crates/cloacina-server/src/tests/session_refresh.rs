@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::identity::{ResolvedPrincipal, mint_for_principal};
+use cloacina_service_dal::ServiceDal;
 
 /// Mints a key with the provenance `provenance`, as a login does. Gives
 /// `(plaintext_key, key_id)`.

@@ -39,6 +39,7 @@ use crate::routes::json_body::ApiJson;
 use crate::tenants_file::guard::{self, Write};
 
 pub use cloacina_api_types::{TenantSettingsInfo, UpdateTenantSettingsRequest};
+use cloacina_service_dal::ServiceDal;
 
 /// The settings of `tenant_id`: its row, or the defaults.
 async fn settings_info(state: &AppState, tenant_id: &str) -> Result<TenantSettingsInfo, ApiError> {

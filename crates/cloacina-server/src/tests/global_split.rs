@@ -25,6 +25,7 @@ use cloacina::database::{
     DatabaseAdmin, GLOBAL_LAYOUT_TABLE, GLOBAL_SCHEMA, GlobalSplit, SERVER_GLOBAL_TABLES,
     TenantConfig, server_role_name,
 };
+use cloacina_service_dal::ServiceDal;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 

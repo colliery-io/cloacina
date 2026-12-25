@@ -27,6 +27,7 @@ use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
+use cloacina_service_dal::ServiceDal;
 
 fn call(method: &str, uri: &str, token: &str) -> axum::http::Request<Body> {
     axum::http::Request::builder()

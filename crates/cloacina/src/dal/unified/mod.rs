@@ -43,16 +43,6 @@
 use crate::database::{AnyPool, BackendType, Database};
 
 // Sub-modules for each entity type
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod agent_desired;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod agent_limits;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod agent_pool_scale;
-#[cfg(feature = "server-internal")]
-pub mod agent_pools;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod api_keys;
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod audit_events;
 pub mod checkpoint;
@@ -60,88 +50,28 @@ pub mod context;
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod delivery_outbox;
 pub mod execution_event;
-#[cfg(feature = "server-internal")]
-pub mod fleet_agent_keys;
-#[cfg(feature = "server-internal")]
-pub mod fleet_agents;
-#[cfg(feature = "server-internal")]
-pub mod fleet_result_inbox;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod local_accounts;
-#[cfg(feature = "server-internal")]
-pub mod login_throttle;
 pub mod models;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod oidc_login_flows;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod oidc_sessions;
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod priority_grants;
-#[cfg(feature = "server-internal")]
-pub mod reactor_assignments;
-#[cfg(feature = "server-internal")]
-pub mod reactor_checkpoints;
 #[cfg(any(feature = "postgres", feature = "server-internal"))]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) mod reactor_owner_addresses;
 pub mod reactor_subscriptions;
 pub mod recovery_event;
-#[cfg(feature = "server-internal")]
-pub mod retention;
 pub mod schedule;
 pub mod schedule_execution;
 pub mod task_execution;
 pub mod task_execution_metadata;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod tenant_declarations;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod tenant_package_sources;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod tenant_settings;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub mod workflow_secret_refs;
-#[cfg(feature = "server-internal")]
-pub mod ws_tickets;
 
 // Re-export DAL components
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use agent_desired::AgentDesiredDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use agent_limits::AgentLimitsDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use agent_pool_scale::AgentPoolScaleDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub use agent_pool_scale::PoolScaleState;
-#[cfg(feature = "server-internal")]
-pub(crate) use agent_pools::AgentPoolsDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use api_keys::ApiKeyDAL;
 pub(crate) use audit_events::AuditEventDAL;
 pub(crate) use checkpoint::CheckpointDAL;
 pub(crate) use context::ContextDAL;
 pub(crate) use delivery_outbox::DeliveryOutboxDAL;
 pub(crate) use execution_event::ExecutionEventDAL;
-#[cfg(feature = "server-internal")]
-pub(crate) use fleet_agent_keys::FleetAgentKeyDAL;
-#[cfg(feature = "server-internal")]
-pub(crate) use fleet_agents::FleetAgentDAL;
-#[cfg(feature = "server-internal")]
-pub use fleet_agents::{FleetAgent, FleetAgentRegistration};
-#[cfg(feature = "server-internal")]
-pub(crate) use fleet_result_inbox::FleetResultInboxDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use local_accounts::LocalAccountDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub use local_accounts::{LocalAccount, LoginOutcome};
-#[cfg(feature = "server-internal")]
-pub(crate) use login_throttle::LoginThrottleDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use oidc_login_flows::OidcLoginFlowDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use oidc_sessions::OidcSessionDAL;
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) use priority_grants::PrioritySetter;
 pub(crate) use priority_grants::{PriorityGrantDAL, PriorityGrantRow};
@@ -149,10 +79,6 @@ pub use reactor_subscriptions::ReactorSubscription;
 pub(crate) use reactor_subscriptions::{ReactorFiring, ReactorSubscriptionsDAL};
 pub(crate) use reactor_subscriptions::{compile_predicate, truncate_predicate_text};
 pub(crate) use recovery_event::RecoveryEventDAL;
-#[cfg(feature = "server-internal")]
-pub(crate) use retention::RetentionDAL;
-#[cfg(feature = "server-internal")]
-pub use retention::RunHistoryDeleted;
 pub(crate) use schedule::ScheduleDAL;
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) use schedule_execution::RecoveryClaimResult;
@@ -161,23 +87,9 @@ pub use schedule_execution::{
 };
 pub(crate) use task_execution::TaskExecutionDAL;
 pub(crate) use task_execution_metadata::TaskExecutionMetadataDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use tenant_declarations::TenantDeclarationsDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub use tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub use tenant_package_sources::TenantPackageSourceRow;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use tenant_package_sources::TenantPackageSourcesDAL;
-#[cfg(all(feature = "server-internal", feature = "postgres"))]
-pub(crate) use tenant_settings::TenantSettingsDAL;
 pub(crate) use workflow_execution::WorkflowExecutionDAL;
 pub(crate) use workflow_packages::WorkflowPackagesDAL;
 pub use workflow_registry_storage::UnifiedRegistryStorage;
-#[cfg(feature = "server-internal")]
-pub use ws_tickets::WsTicketAuth;
-#[cfg(feature = "server-internal")]
-pub(crate) use ws_tickets::WsTicketDAL;
 
 /// The unified Data Access Layer struct.
 ///
@@ -362,140 +274,5 @@ impl DAL {
             storage,
             self.database.clone(),
         )
-    }
-}
-
-/// The accessors of the DAL modules that only the binaries use
-/// (feature `server-internal`, CLOACINA-T-1449).
-#[cfg(feature = "server-internal")]
-impl DAL {
-    /// Returns an agent-capacity-limits DAL (Postgres only). CLOACINA-T-0808.
-    #[cfg(feature = "postgres")]
-    pub fn agent_limits(&self) -> AgentLimitsDAL<'_> {
-        AgentLimitsDAL::new(self)
-    }
-
-    /// Returns the DAL of the settings of each tenant (Postgres only).
-    /// CLOACINA-T-1372.
-    #[cfg(feature = "postgres")]
-    pub fn tenant_settings(&self) -> TenantSettingsDAL<'_> {
-        TenantSettingsDAL::new(self)
-    }
-
-    /// Returns the DAL of the package sources of each tenant (Postgres
-    /// only). CLOACINA-T-1483.
-    #[cfg(feature = "postgres")]
-    pub fn tenant_package_sources(&self) -> TenantPackageSourcesDAL<'_> {
-        TenantPackageSourcesDAL::new(self)
-    }
-
-    /// Returns the DAL of the declarations of the tenants file and of its
-    /// state (Postgres only). CLOACINA-T-1513.
-    #[cfg(feature = "postgres")]
-    pub fn tenant_declarations(&self) -> TenantDeclarationsDAL<'_> {
-        TenantDeclarationsDAL::new(self)
-    }
-
-    /// Returns the DAL of the workflow secrets of the tenant schema
-    /// `schema` (Postgres only). CLOACINA-T-1518.
-    #[cfg(feature = "postgres")]
-    pub fn workflow_secret_refs(
-        &self,
-        schema: &str,
-    ) -> workflow_secret_refs::WorkflowSecretRefsDAL<'_> {
-        workflow_secret_refs::WorkflowSecretRefsDAL::new(self, schema)
-    }
-
-    /// Returns an agent-desired-count DAL (Postgres only). CLOACINA-T-0809.
-    #[cfg(feature = "postgres")]
-    pub fn agent_desired(&self) -> AgentDesiredDAL<'_> {
-        AgentDesiredDAL::new(self)
-    }
-
-    /// Returns the autoscaler's per-pool state DAL (Postgres only).
-    /// CLOACINA-T-1029.
-    #[cfg(feature = "postgres")]
-    pub fn agent_pool_scale(&self) -> AgentPoolScaleDAL<'_> {
-        AgentPoolScaleDAL::new(self)
-    }
-
-    /// Returns an API key DAL (Postgres only).
-    #[cfg(feature = "postgres")]
-    pub fn api_keys(&self) -> ApiKeyDAL<'_> {
-        ApiKeyDAL::new(self)
-    }
-
-    /// Returns an OIDC refresh-session DAL (Postgres only). CLOACINA-T-0793.
-    #[cfg(feature = "postgres")]
-    pub fn oidc_sessions(&self) -> OidcSessionDAL<'_> {
-        OidcSessionDAL::new(self)
-    }
-
-    /// Returns a local-accounts DAL (Postgres only). CLOACINA-T-0795.
-    #[cfg(feature = "postgres")]
-    pub fn local_accounts(&self) -> LocalAccountDAL<'_> {
-        LocalAccountDAL::new(self)
-    }
-
-    /// Returns the login brute-force throttle DAL. CLOACINA-T-0923.
-    /// It works on both backends, so tests can check it without PostgreSQL.
-    pub fn login_throttle(&self) -> LoginThrottleDAL<'_> {
-        LoginThrottleDAL::new(self)
-    }
-
-    /// Returns the fleet result inbox DAL (CLOACINA-T-1015): agent reports
-    /// kept for the server replica that waits for them.
-    pub fn fleet_result_inbox(&self) -> FleetResultInboxDAL<'_> {
-        FleetResultInboxDAL::new(self)
-    }
-
-    /// The owner agent and epoch of each reactor that runs on an agent
-    /// (CLOACINA-T-1317).
-    pub fn reactor_assignments(&self) -> reactor_assignments::ReactorAssignmentsDAL<'_> {
-        reactor_assignments::ReactorAssignmentsDAL::new(self)
-    }
-
-    /// The stored checkpoint of each reactor that runs on an agent
-    /// (CLOACINA-T-1379). A tenant table: call it on the tenant's DAL.
-    pub fn reactor_checkpoints(&self) -> reactor_checkpoints::ReactorCheckpointsDAL<'_> {
-        reactor_checkpoints::ReactorCheckpointsDAL::new(self)
-    }
-
-    /// Returns an OIDC login-flow-state DAL (Postgres only). CLOACINA-T-0801.
-    #[cfg(feature = "postgres")]
-    pub fn oidc_login_flows(&self) -> OidcLoginFlowDAL<'_> {
-        OidcLoginFlowDAL::new(self)
-    }
-
-    /// Returns a fleet-agent roster DAL. CLOACINA-T-0916. It stores the
-    /// register and heartbeat state for selection across replicas, capacity
-    /// views and reclaim.
-    pub fn fleet_agents(&self) -> FleetAgentDAL<'_> {
-        FleetAgentDAL::new(self)
-    }
-
-    /// Returns the DAL of the agents' one-time public secret keys: one pool
-    /// per agent, shared by every server replica. CLOACINA-T-1172.
-    pub fn fleet_agent_keys(&self) -> FleetAgentKeyDAL<'_> {
-        FleetAgentKeyDAL::new(self)
-    }
-
-    /// Returns the agent-pools DAL: the settings of each pool of a tenant
-    /// (resources, concurrency, image, service account, extra egress, agent
-    /// count). CLOACINA-T-1021.
-    pub fn agent_pools(&self) -> AgentPoolsDAL<'_> {
-        AgentPoolsDAL::new(self)
-    }
-
-    /// Returns a single-use WebSocket-ticket DAL. CLOACINA-T-0916. The tickets
-    /// are in the database, so a ticket from one replica redeems on any other.
-    pub fn ws_tickets(&self) -> WsTicketDAL<'_> {
-        WsTicketDAL::new(self)
-    }
-
-    /// Returns the run-history retention DAL (CLOACINA-T-1023): bounded
-    /// deletes of finished executions and their dependent rows.
-    pub fn retention(&self) -> RetentionDAL<'_> {
-        RetentionDAL::new(self)
     }
 }

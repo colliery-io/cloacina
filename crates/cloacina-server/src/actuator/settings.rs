@@ -46,6 +46,7 @@ pub use cloacina_api_types::resources::{MAX_POOL_NAME_LEN, Quantity, validate_po
 
 use super::ActuatorError;
 use super::kubernetes::AgentResources;
+use cloacina_service_dal::ServiceDal;
 
 /// The maximum number of agents for a pool other than `default`.
 pub const MAX_POOL_AGENTS: u32 = 1000;

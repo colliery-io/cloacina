@@ -48,7 +48,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
-use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
     POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
@@ -56,10 +55,12 @@ use cloacina::fleet::{
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{PollDispatcher, PollRequest};
 use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef};
+use cloacina_service_dal::FleetAgent;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 use crate::fleet_coordinator::FleetCoordinator;
+use cloacina_service_dal::ServiceDal;
 
 /// How long the server waits for the answer past the time limit of the poll.
 /// The agent starts the clock after it took the packet and loaded the
@@ -571,7 +572,7 @@ pub async fn tenants_with_polls(
 
 /// The tenants with a reactor that can run: its spec has a package.
 pub fn tenants_with_reactors(
-    rows: &[cloacina::dal::unified::reactor_assignments::ReactorAssignment],
+    rows: &[cloacina_service_dal::reactor_assignments::ReactorAssignment],
 ) -> std::collections::HashSet<String> {
     rows.iter()
         .filter(|row| {

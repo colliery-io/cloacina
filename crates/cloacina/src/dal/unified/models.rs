@@ -395,7 +395,7 @@ pub(crate) struct NewUnifiedDeliveryOutbox {
 /// An agent report kept for the server replica that waits for it.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_result_inbox)]
-pub(crate) struct UnifiedFleetResultInbox {
+pub struct UnifiedFleetResultInbox {
     pub id: UniversalUuid,
     pub task_execution_id: UniversalUuid,
     pub dispatch_id: Option<String>,
@@ -487,7 +487,7 @@ pub struct NewUnifiedLoginThrottle {
 /// `capabilities` is a JSON string array.
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = fleet_agents)]
-pub(crate) struct UnifiedFleetAgent {
+pub struct UnifiedFleetAgent {
     pub agent_id: String,
     pub tenant_id: Option<String>,
     pub target_triple: String,

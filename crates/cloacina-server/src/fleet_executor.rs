@@ -45,9 +45,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use cloacina::dal::unified::FleetAgent;
 use cloacina::dal::unified::workflow_packages::DispatchPackage;
-use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::dispatcher::{
     DispatchError, ExecutionResult, ExecutorMetrics, TaskExecutor, TaskReadyEvent,
@@ -70,6 +68,8 @@ use cloacina_fleet_protocol::{
     CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
     WrappedSecret,
 };
+use cloacina_service_dal::FleetAgent;
+use cloacina_service_dal::workflow_secret_refs::WorkflowSecretRef;
 use std::collections::BTreeSet;
 use tracing::{debug, info, warn};
 
@@ -77,6 +77,7 @@ use crate::agent_registry::{
     AgentRegistry, TaskDemand, fleet_load, over_committed, select_fleet_agent,
 };
 use crate::fleet_coordinator::FleetCoordinator;
+use cloacina_service_dal::ServiceDal;
 
 /// How long the server waits for the agent's report past the task's time
 /// limit (CLOACINA-T-1014). The agent starts its clock when the task starts.

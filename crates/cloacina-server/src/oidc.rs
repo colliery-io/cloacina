@@ -30,6 +30,7 @@
 //! (OQ-1).
 
 use crate::identity::ResolvedPrincipal;
+use cloacina_service_dal::ServiceDal;
 
 /// The relying-party settings for one OIDC issuer (OQ-4: one issuer for
 /// now). The server reads them from the environment. When they are absent, the

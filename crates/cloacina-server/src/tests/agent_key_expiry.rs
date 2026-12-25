@@ -22,6 +22,7 @@
 
 use super::*;
 use crate::actuator::docker::{DalKeyMinter, KeyMinter};
+use cloacina_service_dal::ServiceDal;
 
 async fn send(
     state: &AppState,

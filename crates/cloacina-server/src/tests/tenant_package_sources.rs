@@ -32,6 +32,7 @@ use base64::Engine as _;
 use cloacina::security::KEK_ENV_VAR;
 
 use crate::actuator::compiler::{AdminPackageSources, PackageSourceReader};
+use cloacina_service_dal::ServiceDal;
 
 const TOKEN: &str = "t1483-git-token-value";
 const REGISTRY_TOKEN: &str = "t1483-registry-token-value";

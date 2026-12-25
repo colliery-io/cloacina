@@ -51,6 +51,7 @@ use crate::routes::error::ApiError;
 // CLOACINA-T-1287: the DTO lives in the shared wire-contract crate so
 // cloacina-client returns the same type.
 pub use cloacina_api_types::FleetScaleInfo;
+use cloacina_service_dal::ServiceDal;
 
 /// Counts the live agents of `tenant_id` from the roster in the database,
 /// filtered by recent heartbeats (CLOACINA-T-0916). The count covers the full

@@ -22,6 +22,7 @@ use super::*;
 use crate::tenant_provision::{ProvisionError, provision_tenant};
 use cloacina::dal::unified::audit_events::AuditEventFilter;
 use cloacina::database::{AdminError, DatabaseAdmin, build_role_name, server_role_name};
+use cloacina_service_dal::ServiceDal;
 use diesel::prelude::*;
 
 #[derive(diesel::QueryableByName)]

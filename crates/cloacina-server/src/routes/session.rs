@@ -83,6 +83,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::local_auth::LocalLoginResponse;
 use crate::routes::oidc_auth::OidcMembership;
+use cloacina_service_dal::ServiceDal;
 
 /// The default absolute lifetime of an OIDC login session. After it, refresh
 /// stops working, and the user must sign in through the IdP again.
@@ -123,7 +124,7 @@ pub fn oidc_group_check_interval() -> Duration {
 /// no KEK, or an encryption error. The server then reads the groups at login
 /// only. The function never logs the token.
 pub(crate) fn seal_refresh_token(token: Option<&str>, login_id: uuid::Uuid) -> Option<Vec<u8>> {
-    use cloacina::dal::unified::oidc_sessions::{encrypt_token_bound, refresh_token_aad};
+    use cloacina_service_dal::oidc_sessions::{encrypt_token_bound, refresh_token_aad};
     let token = token?;
     let kek = match cloacina::security::SecretStoreResolver::kek_from_env() {
         Ok(kek) => kek,
@@ -149,7 +150,7 @@ pub(crate) fn seal_refresh_token(token: Option<&str>, login_id: uuid::Uuid) -> O
 }
 
 fn open_refresh_token(sealed: &[u8], login_id: uuid::Uuid) -> Result<String, String> {
-    use cloacina::dal::unified::oidc_sessions::{decrypt_token_bound, refresh_token_aad};
+    use cloacina_service_dal::oidc_sessions::{decrypt_token_bound, refresh_token_aad};
     let kek = cloacina::security::SecretStoreResolver::kek_from_env().map_err(|e| e.to_string())?;
     let plain = decrypt_token_bound(sealed, &kek, refresh_token_aad(login_id).as_bytes())
         .map_err(|e| e.to_string())?;
@@ -191,7 +192,7 @@ pub(crate) enum LoginClaims {
 pub(crate) async fn login_claims_now(
     state: &AppState,
     checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
-    session: &cloacina::dal::unified::oidc_sessions::LoginSession,
+    session: &cloacina_service_dal::oidc_sessions::LoginSession,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<LoginClaims, ApiError> {
     use crate::oidc::{ClaimsCheck, IdentityClaims};
@@ -271,8 +272,8 @@ pub(crate) async fn login_claims_now(
 pub(crate) async fn oidc_scope_at_refresh(
     state: &AppState,
     checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
-    session: &cloacina::dal::unified::oidc_sessions::LoginSession,
-    key: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    session: &cloacina_service_dal::oidc_sessions::LoginSession,
+    key: &cloacina_service_dal::api_keys::ApiKeyInfo,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<OidcScope, ApiError> {
     let claims = match login_claims_now(state, checker, session, now).await? {
@@ -458,7 +459,7 @@ async fn refresh_local(
     state: &AppState,
     dal: &cloacina::dal::DAL,
     auth: &AuthenticatedKey,
-    info: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    info: &cloacina_service_dal::api_keys::ApiKeyInfo,
     provenance: &str,
     account_id: &str,
 ) -> axum::response::Response {
@@ -509,7 +510,7 @@ async fn refresh_oidc(
     state: &AppState,
     dal: &cloacina::dal::DAL,
     auth: &AuthenticatedKey,
-    info: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    info: &cloacina_service_dal::api_keys::ApiKeyInfo,
     provenance: &str,
     checker: Option<&dyn crate::oidc::IdpClaimsCheck>,
 ) -> axum::response::Response {
@@ -558,7 +559,7 @@ async fn live_login_session(
     auth: &AuthenticatedKey,
 ) -> Result<
     (
-        cloacina::dal::unified::oidc_sessions::LoginSession,
+        cloacina_service_dal::oidc_sessions::LoginSession,
         chrono::DateTime<chrono::Utc>,
     ),
     Box<axum::response::Response>,
@@ -610,7 +611,7 @@ async fn end_oidc_login(
     state: &AppState,
     dal: &cloacina::dal::DAL,
     auth: &AuthenticatedKey,
-    session: &cloacina::dal::unified::oidc_sessions::LoginSession,
+    session: &cloacina_service_dal::oidc_sessions::LoginSession,
     provenance: &str,
     reason: &'static str,
 ) -> axum::response::Response {
@@ -629,7 +630,7 @@ async fn rotate_to_new_key(
     auth: &AuthenticatedKey,
     provenance: &str,
     plaintext: String,
-    new_info: cloacina::dal::unified::api_keys::ApiKeyInfo,
+    new_info: cloacina_service_dal::api_keys::ApiKeyInfo,
 ) -> axum::response::Response {
     match dal.oidc_sessions().rotate(auth.key_id, new_info.id).await {
         Ok(true) => {}
@@ -710,7 +711,7 @@ struct CallerLogin {
     /// The `issued_via` of the key: `oidc:<issuer>:<sub>`.
     provenance: String,
     login_id: uuid::Uuid,
-    session: cloacina::dal::unified::oidc_sessions::LoginSession,
+    session: cloacina_service_dal::oidc_sessions::LoginSession,
 }
 
 fn memberships_failed(e: impl std::fmt::Display) -> ApiError {
@@ -912,7 +913,7 @@ async fn keys_by_tenant(
 /// Notes the audit row of a tenant that a login enters after the sign-in
 /// (CLOACINA-A-0027). It is the same `auth.login` row as at the sign-in,
 /// with the key that the call minted.
-fn note_entered_tenant(key: &cloacina::dal::unified::api_keys::ApiKeyInfo, subject: &str) {
+fn note_entered_tenant(key: &cloacina_service_dal::api_keys::ApiKeyInfo, subject: &str) {
     crate::routes::audit::note_as(
         crate::routes::audit::Actor {
             key_id: key.id.to_string(),

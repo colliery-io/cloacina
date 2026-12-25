@@ -2213,8 +2213,8 @@ async fn a_key_due_for_rotation_is_replaced_and_the_pods_roll() {
 
 fn key_info(
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> cloacina::dal::unified::api_keys::ApiKeyInfo {
-    cloacina::dal::unified::api_keys::ApiKeyInfo {
+) -> cloacina_service_dal::api_keys::ApiKeyInfo {
+    cloacina_service_dal::api_keys::ApiKeyInfo {
         id: uuid::Uuid::new_v4(),
         name: "agent:acme:x".to_string(),
         permissions: "agent".to_string(),

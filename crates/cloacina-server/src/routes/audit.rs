@@ -52,6 +52,7 @@ use cloacina_api_types::{AuditEventInfo, AuditListResponse, ListAuditQuery};
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// An audited action: its fixed name (`package.upload`) and the kind of thing
 /// that it applies to (`package`).

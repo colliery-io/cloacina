@@ -20,6 +20,7 @@
 //! Postgres, like the other router tests of this crate.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 /// Makes a key with a name that no other test run has. `tenant` `None` with
 /// `platform_admin` is the shape of the bootstrap key.

@@ -28,10 +28,11 @@
 
 use std::time::Duration;
 
-use cloacina::dal::unified::api_keys::ApiKeyInfo;
+use cloacina_service_dal::api_keys::ApiKeyInfo;
 
 use crate::AppState;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The default lifetime of a minted key (OQ-3). It is short on purpose: the
 /// delay of a revoke or an expiry has a limit. `/auth/refresh` (CLOACINA-T-0794) mints

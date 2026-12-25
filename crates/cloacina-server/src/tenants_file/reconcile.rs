@@ -52,9 +52,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cloacina::dal::DAL;
-use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use cloacina::database::DatabaseAdmin;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, TenantDeclarationInfo};
+use cloacina_service_dal::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -67,6 +67,7 @@ use crate::tenant_provision::provision_tenant;
 
 use super::format::{TenantEntry, TenantsFile};
 use super::validate::{FileError, parse_and_validate};
+use cloacina_service_dal::ServiceDal;
 
 /// The outcome of one pass over a file.
 #[derive(Debug, Clone, PartialEq, Eq)]

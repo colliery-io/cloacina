@@ -66,6 +66,7 @@ use super::settings::{
     AgentPoolSource, DalPoolSource, DefaultPoolOnly, Quantity, fixed_agent_count,
 };
 use super::{ActuatorError, FleetActuator, ReconcileOutcome, reconcile_delta};
+use cloacina_service_dal::ServiceDal;
 
 /// The role of the agent keys that the actuator mints (CLOACINA-T-1055).
 /// `agent` has the permission to act as an agent and to get a WebSocket
@@ -317,7 +318,7 @@ impl DalKeyMinter {
 /// rotation (CLOACINA-T-1083). A key with no expiry under a rule is from
 /// before the rule. The first reconcile replaces it.
 pub fn agent_key_is_live(
-    key: &cloacina::dal::unified::api_keys::ApiKeyInfo,
+    key: &cloacina_service_dal::api_keys::ApiKeyInfo,
     tenant_id: &str,
     expiry: Option<super::AgentKeyExpiry>,
     now: chrono::DateTime<chrono::Utc>,

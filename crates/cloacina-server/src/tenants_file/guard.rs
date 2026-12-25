@@ -30,11 +30,12 @@
 
 use axum::http::StatusCode;
 use cloacina::dal::DAL;
-use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use cloacina_api_types::{DEFAULT_AGENT_POOL, ManagedBy};
+use cloacina_service_dal::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 
 use crate::AppState;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The code of the refusal.
 pub const DECLARED_IN_TENANTS_FILE: &str = "declared_in_tenants_file";

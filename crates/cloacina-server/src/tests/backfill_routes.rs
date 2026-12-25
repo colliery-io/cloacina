@@ -23,6 +23,7 @@
 //! date on which it runs (CLOACINA-T-1294).
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 fn json_request(
     method: &str,

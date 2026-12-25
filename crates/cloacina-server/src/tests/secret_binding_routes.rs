@@ -21,6 +21,7 @@
 
 use super::support::sql;
 use super::*;
+use cloacina_service_dal::ServiceDal;
 use diesel::RunQueryDsl;
 
 /// The Python fixture, packed again under a package name that no other run

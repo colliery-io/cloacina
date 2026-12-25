@@ -42,12 +42,13 @@ use cloacina_fleet_protocol::{
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use cloacina::dal::unified::FleetAgentRegistration;
+use cloacina_service_dal::FleetAgentRegistration;
 
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use cloacina_service_dal::ServiceDal;
 
 /// CLOACINA-T-0861 / D-5: the target size of the one-time key pool that the
 /// server holds for an agent. When use takes the pool below this size, the

@@ -39,6 +39,7 @@ use crate::AppState;
 use crate::identity::{DEFAULT_MINTED_KEY_TTL, mint_for_principal};
 use crate::routes::error::ApiError;
 use crate::routes::session::oidc_session_max_age;
+use cloacina_service_dal::ServiceDal;
 
 /// One tenant membership of an OIDC login: a key for one tenant that the
 /// identity maps to. The callback and `/v1/auth/memberships` answer a list

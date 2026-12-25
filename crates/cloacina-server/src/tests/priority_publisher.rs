@@ -25,6 +25,7 @@ use super::*;
 use crate::priority_authority::{PrincipalLookup, limit_now};
 use cloacina::dal::DAL;
 use cloacina::dal::unified::PrioritySetter;
+use cloacina_service_dal::ServiceDal;
 
 fn json_request(
     method: &str,

@@ -33,6 +33,7 @@ use crate::run_alerts::{self, RunOutcome};
 use diesel::prelude::*;
 
 /// Statuses after which a workflow execution never changes again.
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
 
 /// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACINA-T-0594 /
