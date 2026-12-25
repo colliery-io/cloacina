@@ -447,9 +447,69 @@ impl<'a> OidcSessionDAL<'a> {
         Ok(())
     }
 
-    /// End every row of a login (the IdP refused its refresh token): delete
-    /// them and return their keys, for the caller to revoke
-    /// (CLOACINA-T-1082).
+    /// The keys of the rows of a login: one for each tenant that the login
+    /// holds a key for (CLOACINA-T-1598).
+    #[cfg(feature = "postgres")]
+    pub async fn login_key_ids(&self, login_id: Uuid) -> Result<Vec<Uuid>, ValidationError> {
+        use crate::database::schema::postgres::oidc_sessions;
+        let conn = self
+            .dal
+            .database
+            .get_postgres_connection()
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
+        let keys: Vec<Uuid> = conn
+            .interact(move |conn| {
+                oidc_sessions::table
+                    .filter(oidc_sessions::login_id.eq(login_id))
+                    .select(oidc_sessions::key_id)
+                    .load(conn)
+            })
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+        Ok(keys)
+    }
+
+    /// Open one more row of a live login, for a tenant that the allowlist
+    /// added after the sign-in (CLOACINA-T-1598). The row copies each field
+    /// of `login`, a row of that login. So the deadline does not move, and
+    /// the next group check is due at the same time as for the other rows.
+    #[cfg(feature = "postgres")]
+    pub async fn add_login_row(
+        &self,
+        key_id: Uuid,
+        login: &LoginSession,
+    ) -> Result<(), ValidationError> {
+        use crate::database::schema::postgres::oidc_sessions;
+        let row = NewLoginSession {
+            id: Uuid::new_v4(),
+            key_id,
+            provider: login.provider.clone(),
+            refresh_enc: login.refresh_enc.clone(),
+            expires_at: login.expires_at.map(|t| t.naive_utc()),
+            login_id: login.login_id,
+            claims: login.claims.clone(),
+            checked_at: login.checked_at.map(|t| t.naive_utc()),
+        };
+        let conn = self
+            .dal
+            .database
+            .get_postgres_connection()
+            .await
+            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
+        conn.interact(move |conn| {
+            diesel::insert_into(oidc_sessions::table)
+                .values(&row)
+                .execute(conn)
+        })
+        .await
+        .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+        Ok(())
+    }
+
+    /// End every row of a login: the IdP refused its refresh token, or the
+    /// person logged out (CLOACINA-T-1082, CLOACINA-T-1598). Delete the rows
+    /// and return their keys, for the caller to revoke.
     #[cfg(feature = "postgres")]
     pub async fn delete_login(&self, login_id: Uuid) -> Result<Vec<Uuid>, ValidationError> {
         use crate::database::schema::postgres::oidc_sessions;

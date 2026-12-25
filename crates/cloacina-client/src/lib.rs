@@ -578,7 +578,15 @@ impl Client {
         self.post_json("/v1/auth/refresh", &Value::Null).await
     }
 
-    /// Revokes the caller's key and ends its refresh session, if it has one.
+    /// Gets a new short-TTL key for each tenant of the caller's OIDC login:
+    /// a list of `{key, tenant, role}`. The keys that the login held before
+    /// stop.
+    pub async fn memberships(&self) -> Result<Value, ClientError> {
+        self.post_json("/v1/auth/memberships", &Value::Null).await
+    }
+
+    /// Revokes the caller's key and ends its login. For an OIDC login, the
+    /// key of each other tenant of the login stops too.
     pub async fn logout(&self) -> Result<Value, ClientError> {
         self.post_json("/v1/auth/logout", &Value::Null).await
     }

@@ -399,9 +399,29 @@ export interface paths {
         put?: never;
         /**
          * Log out
-         * @description Revokes the caller's key and forgets its refresh state.
+         * @description Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes the key of each other tenant of that login.
          */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tenant memberships of a login
+         * @description Replaces each key of the caller's OIDC login with a new short-lived key, one for each tenant that the allowlist maps the identity to now. A tenant added after the sign-in gets a key. A tenant that the allowlist removed gets none, and its key is revoked. The deadline of the login session does not move.
+         */
+        post: operations["memberships"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3980,7 +4000,8 @@ export interface components {
         };
         /**
          * @description One tenant membership of an OIDC login: a key for one tenant that the
-         *     identity maps to.
+         *     identity maps to. The callback and `/v1/auth/memberships` answer a list
+         *     of them.
          */
         OidcMembership: {
             /** @description The plaintext key. The server shows it only this once. */
@@ -6825,6 +6846,71 @@ export interface operations {
             };
             /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    memberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One key for each tenant of the login, returned once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcMembership"][];
+                };
+            };
+            /** @description The key is not a key of an OIDC login with stored claims. Codes: `not_refreshable`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid key, the login session has passed its absolute deadline, the identity provider ended the login, or the identity maps to no tenant. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Another request changed the keys of the login at the same time. Ask again with a live key of the login. Codes: `login_changed`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

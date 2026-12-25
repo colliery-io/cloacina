@@ -57,6 +57,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | GET | `/v1/auth/callback` | public | none | `auth.login` |
 | POST | `/v1/auth/ws-ticket` | caller's key | `ws.ticket` | none: a ticket lives 60 seconds and changes nothing that lasts |
 | POST | `/v1/auth/refresh` | caller's key | `session.self` | none: a refresh replaces the caller's key with one of the same scope |
+| POST | `/v1/auth/memberships` | caller's key | `session.self` | none: it replaces the keys of the caller's login with keys of the scope that the allowlist gives now |
 | POST | `/v1/auth/logout` | caller's key | `session.self` | `auth.logout` |
 | GET | `/v1/auth/whoami` | caller's key | `session.self` | none (read) |
 | POST | `/v1/tenants` | platform | `tenants.manage` | `tenant.create` |

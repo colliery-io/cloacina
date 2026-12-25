@@ -787,6 +787,13 @@ pub fn build_authz_table() -> AuthzTable {
     );
     t.add(
         post.clone(),
+        "/v1/auth/memberships",
+        Row::caller(P::SessionSelf).no_audit(
+            "it replaces the keys of the caller's login with keys of the scope that the allowlist gives now",
+        ),
+    );
+    t.add(
+        post.clone(),
         "/v1/auth/logout",
         Row::caller(P::SessionSelf).audit(a::AUTH_LOGOUT, None),
     );
