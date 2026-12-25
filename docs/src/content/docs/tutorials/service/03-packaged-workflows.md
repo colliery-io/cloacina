@@ -57,6 +57,7 @@ serde_json = "1.0"
 The file has **no** `[lib] crate-type`, no `[features]` section, no `build.rs` and no build-dependencies.
 At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]` and the `packaged` feature.
 A package has only the dependencies above and your workflow source.
+For the crates that need a `build.rs`, see [`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 :::
 
 Next to `Cargo.toml` is `package.toml`, the package manifest. The server reads it at upload:

@@ -36,6 +36,9 @@ type PackageRegistry = Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>;
 #[derive(Clone)]
 struct HttpState {
     registry: PackageRegistry,
+    /// The tenant whose packages this compiler builds: the schema of
+    /// `--tenant-schema`, or `public`.
+    tenant: String,
     metrics_handle: PrometheusHandle,
 }
 
@@ -45,12 +48,14 @@ struct HttpState {
 pub(crate) async fn serve(
     bind: SocketAddr,
     registry: PackageRegistry,
+    tenant: String,
     metrics_handle: PrometheusHandle,
     serve_metrics: bool,
     shutdown: CancellationToken,
 ) {
     let state = HttpState {
         registry,
+        tenant,
         metrics_handle,
     };
     let mut app = Router::new()
@@ -128,21 +133,32 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn status(State(state): State<HttpState>) -> Json<serde_json::Value> {
     match state.registry.build_queue_stats().await {
-        Ok(stats) => Json(serde_json::json!({
-            "status": "ok",
-            "pending": stats.pending,
-            "building": stats.building,
-            // CLOACINA-T-1074: packages in service with no metadata document.
-            "undescribed": stats.undescribed,
-            "last_success_at": stats.last_success_at.map(|t| t.to_rfc3339()),
-            "last_failure_at": stats.last_failure_at.map(|t| t.to_rfc3339()),
-            "heartbeat_at": stats.heartbeat_at.map(|t| t.to_rfc3339()),
-        })),
+        Ok(stats) => Json(status_body(&state.tenant, &stats)),
         Err(e) => Json(serde_json::json!({
             "status": "degraded",
+            "tenant": state.tenant,
             "error": format!("{}", e),
         })),
     }
+}
+
+/// The body of `/v1/status`. The counts are of the packages of `tenant`
+/// only: a compiler builds the packages of one tenant (CLOACINA-T-1612).
+fn status_body(
+    tenant: &str,
+    stats: &cloacina::registry::workflow_registry::BuildQueueStats,
+) -> serde_json::Value {
+    serde_json::json!({
+        "status": "ok",
+        "tenant": tenant,
+        "pending": stats.pending,
+        "building": stats.building,
+        // CLOACINA-T-1074: packages in service with no metadata document.
+        "undescribed": stats.undescribed,
+        "last_success_at": stats.last_success_at.map(|t| t.to_rfc3339()),
+        "last_failure_at": stats.last_failure_at.map(|t| t.to_rfc3339()),
+        "heartbeat_at": stats.heartbeat_at.map(|t| t.to_rfc3339()),
+    })
 }
 
 /// GET /metrics: the Prometheus text exposition. It is the same as the
@@ -182,6 +198,24 @@ mod tests {
             .next()
             .unwrap_or("")
             .to_string()
+    }
+
+    /// CLOACINA-T-1612: the status names the tenant of the counts.
+    #[test]
+    fn the_status_names_the_tenant_of_its_counts() {
+        let stats = cloacina::registry::workflow_registry::BuildQueueStats {
+            pending: 2,
+            building: 1,
+            undescribed: 0,
+            interface_due: 0,
+            last_success_at: None,
+            last_failure_at: None,
+            heartbeat_at: None,
+        };
+        let body = status_body("acme", &stats);
+        assert_eq!(body["tenant"], "acme");
+        assert_eq!(body["pending"], 2);
+        assert_eq!(body["building"], 1);
     }
 
     /// CLOACINA-T-1025: the metrics listener serves `/metrics`. It answers 404

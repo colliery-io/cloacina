@@ -31,6 +31,9 @@ pub struct InspectedPackage {
     pub metadata: WorkflowMetadata,
     pub build_status: String,
     pub build_error: Option<String>,
+    /// CLOACINA-T-1604: a newer version replaced this row. No compiler builds
+    /// a superseded row.
+    pub superseded: bool,
     /// CLOACINA-T-1074: why the compiler could not write the metadata
     /// document of the package. `None` when it could, or has not tried yet.
     pub describe_error: Option<String>,
@@ -279,6 +282,7 @@ fn inspected(
         },
         build_status: record.build_status,
         build_error: record.build_error,
+        superseded: record.superseded.is_true(),
         describe_error: record.describe_error,
         source: package_metadata.source.clone(),
     })

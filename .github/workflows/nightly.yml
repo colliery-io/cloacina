@@ -852,6 +852,20 @@ jobs:
     uses: ./.github/workflows/cli-e2e.yml
 
   # -----------------------------------------------------------------------
+  # CLOACINA-T-1615: the release that GitHub marks as the latest is a core
+  # release (vX.Y.Z), not a provider wave. Not in the run that a release
+  # calls: the new release takes the mark after that run.
+  # -----------------------------------------------------------------------
+
+  latest-release:
+    name: Latest release is a core release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_latest_release.py --live
+
+  # -----------------------------------------------------------------------
   # Nightly Docker image (CLOACI-I-0111 / T-0604)
   #
   # Pushes ghcr.io/<owner>/cloacina-server:nightly so users tracking the
@@ -978,7 +992,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -1042,7 +1056,7 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
     if: success()
     runs-on: ubuntu-latest
     permissions:
@@ -1090,7 +1104,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:

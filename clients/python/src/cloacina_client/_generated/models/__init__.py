@@ -38,6 +38,7 @@ from .backfill_progress import BackfillProgress
 from .backfill_summary import BackfillSummary
 from .cancel_execution_response import CancelExecutionResponse
 from .compiler_status import CompilerStatus
+from .compiler_tenant_queue import CompilerTenantQueue
 from .create_account_request import CreateAccountRequest
 from .create_backfill_request import CreateBackfillRequest
 from .create_instance_request import CreateInstanceRequest
@@ -259,6 +260,7 @@ __all__ = (
     "BackfillSummary",
     "CancelExecutionResponse",
     "CompilerStatus",
+    "CompilerTenantQueue",
     "CreateAccountRequest",
     "CreateBackfillRequest",
     "CreateInstanceRequest",

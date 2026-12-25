@@ -10,6 +10,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.execution_failed_task import ExecutionFailedTask
+    from ..models.execution_trigger import ExecutionTrigger
     from ..models.execution_waiting_task import ExecutionWaitingTask
     from ..models.priority_grant import PriorityGrant
 
@@ -30,6 +31,7 @@ class ExecutionSummary:
         completed_at (None | str | Unset): RFC 3339 timestamp; `null` while the execution runs.
         failed_task (ExecutionFailedTask | None | Unset):
         priority (None | PriorityGrant | Unset):
+        trigger (ExecutionTrigger | None | Unset):
         trigger_origin (None | str | Unset): What started the execution. `"manual"`: an operator started it with
             the REST execute endpoint, or fired a trigger by hand. `null`: a cron
             schedule, a trigger or a reactor started it. The UI marks a manual
@@ -44,12 +46,14 @@ class ExecutionSummary:
     completed_at: None | str | Unset = UNSET
     failed_task: ExecutionFailedTask | None | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
+    trigger: ExecutionTrigger | None | Unset = UNSET
     trigger_origin: None | str | Unset = UNSET
     waiting_task: ExecutionWaitingTask | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.execution_failed_task import ExecutionFailedTask
+        from ..models.execution_trigger import ExecutionTrigger
         from ..models.execution_waiting_task import ExecutionWaitingTask
         from ..models.priority_grant import PriorityGrant
 
@@ -83,6 +87,14 @@ class ExecutionSummary:
         else:
             priority = self.priority
 
+        trigger: dict[str, Any] | None | Unset
+        if isinstance(self.trigger, Unset):
+            trigger = UNSET
+        elif isinstance(self.trigger, ExecutionTrigger):
+            trigger = self.trigger.to_dict()
+        else:
+            trigger = self.trigger
+
         trigger_origin: None | str | Unset
         if isinstance(self.trigger_origin, Unset):
             trigger_origin = UNSET
@@ -113,6 +125,8 @@ class ExecutionSummary:
             field_dict["failed_task"] = failed_task
         if priority is not UNSET:
             field_dict["priority"] = priority
+        if trigger is not UNSET:
+            field_dict["trigger"] = trigger
         if trigger_origin is not UNSET:
             field_dict["trigger_origin"] = trigger_origin
         if waiting_task is not UNSET:
@@ -123,6 +137,7 @@ class ExecutionSummary:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.execution_failed_task import ExecutionFailedTask
+        from ..models.execution_trigger import ExecutionTrigger
         from ..models.execution_waiting_task import ExecutionWaitingTask
         from ..models.priority_grant import PriorityGrant
 
@@ -178,6 +193,23 @@ class ExecutionSummary:
 
         priority = _parse_priority(d.pop("priority", UNSET))
 
+        def _parse_trigger(data: object) -> ExecutionTrigger | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                trigger_type_0 = ExecutionTrigger.from_dict(data)
+
+                return trigger_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(ExecutionTrigger | None | Unset, data)
+
+        trigger = _parse_trigger(d.pop("trigger", UNSET))
+
         def _parse_trigger_origin(data: object) -> None | str | Unset:
             if data is None:
                 return data
@@ -212,6 +244,7 @@ class ExecutionSummary:
             completed_at=completed_at,
             failed_task=failed_task,
             priority=priority,
+            trigger=trigger,
             trigger_origin=trigger_origin,
             waiting_task=waiting_task,
         )

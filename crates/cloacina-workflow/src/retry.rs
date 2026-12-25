@@ -57,7 +57,8 @@ use std::time::Duration;
 /// retry attempts, the backoff strategy, the delays, and the conditions for a retry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RetryPolicy {
-    /// Maximum number of retry attempts (not including the initial attempt)
+    /// Maximum number of attempts, the first attempt included. `3` gives the
+    /// first attempt and two retries.
     pub max_attempts: i32,
 
     /// The backoff strategy to use for calculating delays between retries
@@ -137,7 +138,7 @@ impl Default for RetryPolicy {
     /// Creates a default retry policy with settings for production use.
     ///
     /// Default configuration:
-    /// - 3 retry attempts
+    /// - 3 attempts, the first attempt included
     /// - Exponential backoff (base 2.0, multiplier 1.0)
     /// - 1 second initial delay
     /// - 60 seconds maximum delay
@@ -332,7 +333,7 @@ impl RetryPolicyBuilder {
         }
     }
 
-    /// Sets the maximum number of retry attempts.
+    /// Sets the maximum number of attempts, the first attempt included.
     pub fn max_attempts(mut self, max_attempts: i32) -> Self {
         self.policy.max_attempts = max_attempts;
         self

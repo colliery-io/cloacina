@@ -51,7 +51,7 @@ cloacina/
   examples/                        # tutorials/, features/, performance/, fixtures/, constructor-contract/
   features/                        # Behaviour suite: Gherkin features, one folder per chapter
   review/                          # System review documents
-  scripts/                         # Maintenance scripts (release gate, SDK checks, install.sh, served at get.cloacina.dev)
+  scripts/                         # Maintenance scripts (release gate, SDK checks, install.sh)
   tests/python/                    # Python pytest scenarios against a real `cloaca` import
 
   Cargo.toml                       # Workspace manifest (excludes examples/* and providers/*)
@@ -102,7 +102,8 @@ file at the repository root. Each crate has its integration tests in
 - **`cloacina-build`**: a build-script helper (`cloacina_build::configure()`)
   for binaries that link cloacina with PyO3. It sets the `pyo3_build_config`
   cfgs and the libpython rpath, with macOS `.framework` support. It is not a
-  package tool: a package needs no `build.rs`.
+  package tool: a package needs no `build.rs`. See
+  [`cloacina-build` and `build.rs`](../../reference/cloacina-build/).
 - **`cloacina-compiler`**: the compiler binary. It claims pending package
   builds with an atomic query (`FOR UPDATE SKIP LOCKED` on PostgreSQL), runs
   `cargo fetch`, then `cargo build --release --lib --frozen --offline`, and

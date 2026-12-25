@@ -126,6 +126,8 @@ mod authz_routes;
 mod autoscale_step;
 /// Router tests of backfills (CLOACINA-T-1020).
 mod backfill_routes;
+/// The compiler status counts the packages of each tenant (CLOACINA-T-1612).
+mod compiler_status_tenants;
 /// Router tests of the run cancel (CLOACINA-T-1166).
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).

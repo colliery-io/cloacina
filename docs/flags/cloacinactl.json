@@ -1641,7 +1641,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`",
+          "help": "A cargo flag added to the default list. Repeat it for each flag, for example `--cargo-flag --features --cargo-flag fast`. Overrides `[compiler].cargo_flags`",
           "hidden": false,
           "id": "cargo_flag",
           "long": "cargo-flag",
@@ -1660,7 +1660,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`",
+          "help": "The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it for each flag, for example `--cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked`. Overrides `[compiler].cargo_flags_replace`",
           "hidden": false,
           "id": "cargo_flags_replace",
           "long": "cargo-flags-replace",
@@ -1879,15 +1879,55 @@
       "path": "cloacinactl compiler stop"
     },
     {
-      "about": "Rich status via HTTP /v1/status",
-      "args": [],
+      "about": "Rich status via HTTP /v1/status. The counts are of the packages of the tenant that the compiler builds",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address",
+          "hidden": false,
+          "id": "addr",
+          "long": "addr",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ADDR"
+          ]
+        }
+      ],
       "hidden": false,
       "name": "status",
       "path": "cloacinactl compiler status"
     },
     {
       "about": "Terse HTTP /health probe — exit 0 if up, 2 otherwise",
-      "args": [],
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address",
+          "hidden": false,
+          "id": "addr",
+          "long": "addr",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "ADDR"
+          ]
+        }
+      ],
       "hidden": false,
       "name": "health",
       "path": "cloacinactl compiler health"

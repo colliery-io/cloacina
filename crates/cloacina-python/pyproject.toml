@@ -7,7 +7,7 @@ name = "cloaca"
 dynamic = ["version"]
 description = "Python bindings for Cloacina workflow orchestration engine"
 authors = [
-    {name = "Cloacina Team", email = "team@cloacina.dev"}
+    {name = "Cloacina Team"}
 ]
 license = {text = "MIT OR Apache-2.0"}
 classifiers = [
@@ -30,7 +30,7 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/colliery-io/cloacina"
 Repository = "https://github.com/colliery-io/cloacina"
-Documentation = "https://cloacina.dev"
+Documentation = "https://colliery-io.github.io/cloacina/"
 
 [tool.maturin]
 module-name = "cloaca"

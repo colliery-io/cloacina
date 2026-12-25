@@ -288,6 +288,16 @@ After all legs, the `record` job:
    publishes the candidate support crates first, then certifies and
    publishes the providers. Do not publish a support crate by hand.
 
+The tag run makes the GitHub release of the wave with `--latest=false`. The
+mark "Latest" of the repository stays on a core release (`vX.Y.Z`), because
+`releases/latest` is where a user finds the `cloacinactl` archives. The tag
+run and the nightly run check this (`angreal release latest`). If a wave
+release has the mark, put it back on the newest core release:
+
+```sh
+gh release edit vX.Y.Z -R colliery-io/cloacina --latest
+```
+
 ### Dry run
 
 A workflow dispatch with `publish` off (the default) is a dry run. It

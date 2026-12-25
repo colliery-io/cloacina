@@ -177,8 +177,8 @@ Start cloacina-compiler (execs the binary).
 | <a id="cloacinactl-compiler-start--tenant-schema"></a>`--tenant-schema <SCHEMA>` | `CLOACINA_TENANT_SCHEMA` | — | Build only this tenant's packages (one compiler per tenant). Overrides `[compiler].tenant_schema`. |
 | <a id="cloacinactl-compiler-start--build-target"></a>`--build-target <TRIPLE>` | `CLOACINA_BUILD_TARGET` | — | Run as a per-target compiler that builds for this triple. Overrides `[compiler].build_target`. |
 | <a id="cloacinactl-compiler-start--build-target-package"></a>`--build-target-package <NAME>` | `CLOACINA_BUILD_TARGET_PACKAGE` | — | With `--build-target`: build only this package. Overrides `[compiler].build_target_package`. |
-| <a id="cloacinactl-compiler-start--cargo-flag"></a>`--cargo-flag <FLAG>` | — | — | A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`. |
-| <a id="cloacinactl-compiler-start--cargo-flags-replace"></a>`--cargo-flags-replace <FLAG>` | — | — | The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`. |
+| <a id="cloacinactl-compiler-start--cargo-flag"></a>`--cargo-flag <FLAG>` | — | — | A cargo flag added to the default list. Repeat it for each flag, for example `--cargo-flag --features --cargo-flag fast`. Overrides `[compiler].cargo_flags`. |
+| <a id="cloacinactl-compiler-start--cargo-flags-replace"></a>`--cargo-flags-replace <FLAG>` | — | — | The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it for each flag, for example `--cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked`. Overrides `[compiler].cargo_flags_replace`. |
 | <a id="cloacinactl-compiler-start--cargo-target-dir"></a>`--cargo-target-dir <DIR>` | — | — | A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`. |
 | <a id="cloacinactl-compiler-start--vendor-dir"></a>`--vendor-dir <DIR>` | `CLOACINA_COMPILER_VENDOR_DIR` | — | `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides `[compiler].vendor_dir`. |
 | <a id="cloacinactl-compiler-start--dev-workspace"></a>`--dev-workspace <DIR>` | `CLOACINA_COMPILER_DEV_WORKSPACE` | — | Dev only: a local cloacina workspace that builds patch to. Overrides `[compiler].dev_workspace`. |
@@ -199,15 +199,19 @@ Stop a locally-running compiler via PID file + SIGTERM.
 
 ## cloacinactl compiler status
 
-Rich status via HTTP /v1/status.
+Rich status via HTTP /v1/status. The counts are of the packages of the tenant that the compiler builds.
 
-No flags of its own.
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-compiler-status--addr"></a>`--addr <ADDR>` | — | — | The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address. |
 
 ## cloacinactl compiler health
 
 Terse HTTP /health probe — exit 0 if up, 2 otherwise.
 
-No flags of its own.
+| Flag | Environment variable | Default | Description |
+|------|----------------------|---------|-------------|
+| <a id="cloacinactl-compiler-health--addr"></a>`--addr <ADDR>` | — | — | The address of the compiler: the `--bind` of `compiler start`, or a URL. Default: `[compiler].local_addr` of `config.toml` (`127.0.0.1:9000`). A profile has no compiler address. |
 
 ## cloacinactl package
 

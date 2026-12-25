@@ -661,6 +661,40 @@ async fn not_loaded_reason(
     })
 }
 
+/// How long a `pending` package waits before the detail gives a reason
+/// (CLOACINA-T-1604). A compiler that runs claims the row at its next poll, so
+/// a package that still waits after this time has no compiler.
+const PENDING_GRACE_S: i64 = 60;
+
+/// Why a `pending` package has no build yet (CLOACINA-T-1604). The server
+/// keeps no list of compilers: a compiler writes to the database only while it
+/// builds. So the reason is what the row shows: the package has waited longer
+/// than [`PENDING_GRACE_S`], and a compiler builds the packages of one tenant.
+/// `None` in the grace time, and for a package that is not `pending`. Also
+/// `None` for a version that a newer one replaced (`superseded`: no compiler
+/// builds it), and when the server starts the builds itself (`server_builds`).
+fn pending_reason(
+    tenant_id: &str,
+    build_status: &str,
+    superseded: bool,
+    waited_s: i64,
+    server_builds: bool,
+) -> Option<String> {
+    if build_status != "pending" || superseded || server_builds || waited_s < PENDING_GRACE_S {
+        return None;
+    }
+    let waited = if waited_s < 120 {
+        format!("{waited_s} seconds")
+    } else {
+        format!("{} minutes", waited_s / 60)
+    };
+    Some(format!(
+        "no compiler has built this package in {waited}. A compiler builds the packages of one \
+         tenant: make sure that a compiler runs for tenant '{tenant_id}' \
+         (`cloacinactl compiler start --tenant-schema {tenant_id}`)."
+    ))
+}
+
 /// The doc of the workflow, from the metadata document of the package
 /// (CLOACINA-T-1531). `None` when the package has no document, or the
 /// document has no workflow doc.
@@ -700,11 +734,19 @@ async fn workflow_detail_of(
     } else {
         (None, None)
     };
+    let waited_s = (chrono::Utc::now() - ins.metadata.created_at).num_seconds();
     WorkflowDetail {
         plugin_interface_version,
         needs_new_build,
         priority,
         priority_notice,
+        pending_reason: pending_reason(
+            &tenant_id,
+            &ins.build_status,
+            ins.superseded,
+            waited_s,
+            state.build_policy.is_some(),
+        ),
         not_loaded_reason: not_loaded_reason(state, registry, id, &ins.build_status).await,
         uploaded_by: audit_record::package_uploader(state, &tenant_id, id.to_string()).await,
         tenant_id,
@@ -1572,6 +1614,55 @@ async fn extract_upload_fields(
         None => Err(UploadFieldError::Invalid(
             "no 'file' field in multipart request".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod pending_reason_tests {
+    use super::{PENDING_GRACE_S, pending_reason};
+
+    /// CLOACINA-T-1604: a package that no compiler builds says so, and names
+    /// the compiler of its tenant.
+    #[test]
+    fn a_package_that_waits_names_the_compiler_of_its_tenant() {
+        let reason = pending_reason("acme", "pending", false, 75, false).expect("a reason");
+        assert!(
+            reason.contains("no compiler has built this package in 75 seconds"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("`cloacinactl compiler start --tenant-schema acme`"),
+            "{reason}"
+        );
+        let reason = pending_reason("public", "pending", false, 600, false).expect("a reason");
+        assert!(reason.contains("in 10 minutes"), "{reason}");
+        assert!(reason.contains("--tenant-schema public"), "{reason}");
+    }
+
+    /// No reason before a compiler had the time to poll.
+    #[test]
+    fn no_reason_in_the_grace_time() {
+        assert_eq!(pending_reason("acme", "pending", false, 0, false), None);
+        assert_eq!(
+            pending_reason("acme", "pending", false, PENDING_GRACE_S - 1, false),
+            None
+        );
+        assert!(pending_reason("acme", "pending", false, PENDING_GRACE_S, false).is_some());
+    }
+
+    /// Only a `pending` package that a compiler can build has the reason,
+    /// and only on a server that does not start the builds itself.
+    #[test]
+    fn no_reason_for_other_states_or_server_builds() {
+        for status in ["building", "success", "failed", "skipped"] {
+            assert_eq!(
+                pending_reason("acme", status, false, 600, false),
+                None,
+                "{status}"
+            );
+        }
+        assert_eq!(pending_reason("acme", "pending", true, 600, false), None);
+        assert_eq!(pending_reason("acme", "pending", false, 600, true), None);
     }
 }
 

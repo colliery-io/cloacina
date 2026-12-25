@@ -40,8 +40,8 @@ class TenantListResponseTriggerScheduleSummaryItemsItem:
         paused_at (None | str | Unset): RFC 3339 timestamp of the pause, if an operator paused the schedule.
         poll_interval_ms (int | None | Unset): The poll interval in milliseconds of a `trigger` schedule. `None` for a
             `cron` schedule.
-        trigger_name (None | str | Unset): The name of the trigger of a `trigger` schedule. `None` for a `cron`
-            schedule.
+        trigger_name (None | str | Unset): The name of the trigger of the schedule. `None` for a `cron` schedule
+            that no named trigger declares.
     """
 
     created_at: str

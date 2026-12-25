@@ -62,6 +62,11 @@ class WorkflowDetail:
                 and the reason in `build_error`.
             paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
                 new executions until an operator resumes it.
+            pending_reason (None | str | Unset): Why a `pending` package has no build yet: how long it has waited for a
+                compiler, and which compiler builds it. A compiler builds the packages
+                of one tenant. Absent in the first minute after the upload, and for a
+                package that is not `pending`. Also absent for a version that a newer
+                one replaced, and on a server that starts the builds itself.
             plugin_interface_version (int | None | Unset): As in [`WorkflowSummary::plugin_interface_version`].
             priority (None | PriorityGrant | Unset):
             priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the code
@@ -95,6 +100,7 @@ class WorkflowDetail:
     needs_new_build: NeedsNewBuild | None | Unset = UNSET
     not_loaded_reason: None | str | Unset = UNSET
     paused: bool | Unset = UNSET
+    pending_reason: None | str | Unset = UNSET
     plugin_interface_version: int | None | Unset = UNSET
     priority: None | PriorityGrant | Unset = UNSET
     priority_notice: None | str | Unset = UNSET
@@ -165,6 +171,12 @@ class WorkflowDetail:
             not_loaded_reason = self.not_loaded_reason
 
         paused = self.paused
+
+        pending_reason: None | str | Unset
+        if isinstance(self.pending_reason, Unset):
+            pending_reason = UNSET
+        else:
+            pending_reason = self.pending_reason
 
         plugin_interface_version: int | None | Unset
         if isinstance(self.plugin_interface_version, Unset):
@@ -241,6 +253,8 @@ class WorkflowDetail:
             field_dict["not_loaded_reason"] = not_loaded_reason
         if paused is not UNSET:
             field_dict["paused"] = paused
+        if pending_reason is not UNSET:
+            field_dict["pending_reason"] = pending_reason
         if plugin_interface_version is not UNSET:
             field_dict["plugin_interface_version"] = plugin_interface_version
         if priority is not UNSET:
@@ -347,6 +361,15 @@ class WorkflowDetail:
 
         paused = d.pop("paused", UNSET)
 
+        def _parse_pending_reason(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        pending_reason = _parse_pending_reason(d.pop("pending_reason", UNSET))
+
         def _parse_plugin_interface_version(data: object) -> int | None | Unset:
             if data is None:
                 return data
@@ -444,6 +467,7 @@ class WorkflowDetail:
             needs_new_build=needs_new_build,
             not_loaded_reason=not_loaded_reason,
             paused=paused,
+            pending_reason=pending_reason,
             plugin_interface_version=plugin_interface_version,
             priority=priority,
             priority_notice=priority_notice,

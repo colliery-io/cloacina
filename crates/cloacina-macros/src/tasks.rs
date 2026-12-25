@@ -825,26 +825,14 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
     // Calculate code fingerprint
     let code_fingerprint = calculate_function_fingerprint(&input);
 
-    // Extract context parameter
-    let context_param = fn_inputs.iter().find_map(|arg| {
-        if let FnArg::Typed(pat_type) = arg
-            && let Pat::Ident(pat_ident) = &*pat_type.pat
-        {
-            let param_name = pat_ident.ident.to_string();
-            if param_name == "context"
-                || param_name == "_context"
-                || param_name.starts_with("context")
-            {
-                return Some(&*pat_type.ty);
-            }
-        }
-        None
-    });
+    // The context is the first parameter, under any name (CLOACINA-T-1603):
+    // the generated `execute` passes it by position.
+    let has_context_param = matches!(fn_inputs.first(), Some(FnArg::Typed(_)));
 
     // Validate function signature
-    if context_param.is_none() {
+    if !has_context_param {
         return quote! {
-            compile_error!("Task function must have a 'context' parameter (can be named 'context' or '_context')");
+            compile_error!("Task function must have a context parameter: the first parameter, of type `&mut Context<Value>`");
         };
     }
 
@@ -1341,6 +1329,32 @@ mod tests {
         let attrs: TaskAttributes =
             syn::parse_str(r#"id = "long", timeout_seconds = 600"#).expect("attributes parse");
         assert_eq!(attrs.timeout_seconds, Some(600));
+    }
+
+    // CLOACINA-T-1603: the context is the first parameter, under any name.
+    #[test]
+    fn the_context_parameter_can_have_any_name() {
+        for name in ["context", "_context", "ctx", "_ctx", "c"] {
+            let attrs: TaskAttributes =
+                syn::parse_str(r#"id = "named""#).expect("attributes parse");
+            let func: ItemFn = syn::parse_str(&format!(
+                "async fn named({name}: &mut Context<serde_json::Value>) -> Result<(), TaskError> {{ Ok(()) }}"
+            ))
+            .expect("fn parses");
+            let code = generate_task_impl(attrs, func).to_string();
+            assert!(!code.contains("compile_error"), "{name}: {code}");
+            assert!(code.contains("NamedTask"), "{name}: {code}");
+        }
+    }
+
+    #[test]
+    fn a_task_with_no_parameter_is_refused() {
+        let attrs: TaskAttributes = syn::parse_str(r#"id = "bare""#).expect("attributes parse");
+        let func: ItemFn = syn::parse_str("async fn bare() -> Result<(), TaskError> { Ok(()) }")
+            .expect("fn parses");
+        let code = generate_task_impl(attrs, func).to_string();
+        assert!(code.contains("compile_error"), "{code}");
+        assert!(code.contains("context parameter"), "{code}");
     }
 
     #[test]

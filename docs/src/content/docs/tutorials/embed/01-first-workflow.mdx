@@ -11,6 +11,27 @@ This tutorial is also the quick start of the embedded engine. You build and run 
 workflow with one task in your own process. The engine is the same in the two
 languages. Select your tab.
 
+## Before you start
+
+<Tabs>
+<TabItem label="Rust">
+- Rust 1.100 or later.
+- The PostgreSQL client library, libpq, with its development files. The default
+  features of `cloacina` include `postgres`, so the build links libpq also when
+  the program uses only SQLite.
+  - macOS: `brew install libpq`, then `export PQ_LIB_DIR="$(brew --prefix libpq)/lib"`
+  - Debian, Ubuntu: `sudo apt-get install libpq-dev`
+  - Fedora, RHEL: `sudo dnf install libpq-devel`
+</TabItem>
+<TabItem label="Python">
+- Python 3.9 or later.
+- On macOS, libpq from Homebrew: `brew install libpq`. The wheel loads
+  `/opt/homebrew/opt/libpq/lib/libpq.5.dylib`.
+</TabItem>
+</Tabs>
+
+See [Installing `cloacinactl`](../../../how-to/install/#prerequisites) for the full list.
+
 ## Step 1 — Add Cloacina
 
 <Tabs>
@@ -25,6 +46,8 @@ serde_json = "1"
 The `#[workflow]` and `#[task]` macros generate code that uses `cloacina-workflow`
 directly, so add it as a dependency.
 Cloacina selects the database backend from the database URL at runtime. You do not set a feature flag.
+The crate needs no `build.rs`. The example crates of the repository have one: see
+[`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 </TabItem>
 <TabItem label="Python">
 ```bash
@@ -54,8 +77,8 @@ pub mod greeting {
     use super::*;
 
     #[task]
-    pub async fn hello(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        ctx.insert("message", serde_json::json!("Hello World!"))?;
+    pub async fn hello(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        context.insert("message", serde_json::json!("Hello World!"))?;
         Ok(())
     }
 }

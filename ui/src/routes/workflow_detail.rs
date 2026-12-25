@@ -758,6 +758,16 @@ pub fn WorkflowDetail() -> impl IntoView {
                         </Alert>
                     </Show>
 
+                    // CLOACINA-T-1617: why a pending package has no build
+                    // yet. A warning, not a fault: the package has not failed.
+                    <Show when=move || data.get().and_then(|d| d.pending_reason).is_some()>
+                        <Alert title="Pending" color=token::GOLD>
+                            <span class="app-prewrap">
+                                {move || data.get().and_then(|d| d.pending_reason).unwrap_or_default()}
+                            </span>
+                        </Alert>
+                    </Show>
+
                     // CLOACINA-T-1074: the compiler could not write the
                     // metadata document of this built package.
                     <Show when=move || data.get().and_then(|d| d.describe_error).is_some()>

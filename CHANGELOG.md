@@ -7,6 +7,125 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The label `full-ci` starts the full CI plan, for each base branch**
+  (CLOACINA-T-1627). The label started no run when it was added to an open
+  pull request, and a pull request into a branch that is not `main` ran no
+  Quick Checks and no Rust job, with the label or without it. Now the label
+  runs the CI run of the head commit again, and that run has the plan of a
+  pull request into `main`. The tenants file page showed an agent image at
+  0.13.2; the version check now reads the tags of the agent and compiler
+  images in the docs, as it reads the server tags.
+- **A provider wave no longer takes the "Latest" mark of the repository**
+  (CLOACINA-T-1615). The provider wave workflow made its GitHub release
+  with no `--latest=false`, so `releases/latest` went to a wave, which has no
+  `cloacinactl` archive. A wave release is now not the latest, and the
+  nightly run fails when the latest release is not a `vX.Y.Z` release.
+- **The install command of `cloacinactl` works** (CLOACINA-T-1601). The
+  install page, the README and `scripts/install.sh` gave the address
+  `https://get.cloacina.dev/install.sh`, which does not resolve. The address is
+  now
+  `https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh`.
+  With no `--version`, the script took the release that GitHub marks as the
+  latest, which can be a provider wave with no `cloacinactl` archive. It now
+  takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
+  name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
+  where `cloacina-server` and `cloacina-compiler` come from.
+- **The links of the Helm charts and of the Python package open a page**
+  (CLOACINA-T-1616). The chart READMEs, `Chart.yaml` (`home`), the chart
+  notes after an install, and the `Documentation` link of the `cloaca`
+  package went to `cloacina.dev`, which does not resolve. They now go to the
+  docs site, `https://colliery-io.github.io/cloacina/`. The package no longer
+  names an author email at that domain. PyPI shows the new link from the
+  next release of the package.
+- **The SQLite compose file is removed** (CLOACINA-T-1624).
+  `deploy/docker-compose/cloacina-sqlite.yml` could not start: the release
+  images of the server and of the compiler run on PostgreSQL only. Use
+  `deploy/docker-compose/cloacina.yml`. The CLI reference no longer says that
+  the server runs on SQLite.
+- **The docs say which Rust crates need `cloacina-build` and a `build.rs`**
+  (CLOACINA-T-1621). The new reference page "`cloacina-build` and `build.rs`"
+  says what `cloacina_build::configure()` does, shows the `build.rs`, and
+  gives the error of a binary without it. Only a binary that links
+  `cloacina-python` needs the build script. The crate documentation of
+  `cloacina-build` said that each binary that links `cloacina` needs it; a
+  crate that depends only on `cloacina`, and a package, do not.
+- **A pending package says that no compiler builds it** (CLOACINA-T-1604).
+  A package of a tenant with no compiler stayed `pending` with no message.
+  The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
+  has `pending_reason` for a package that is `pending` for more than one
+  minute: how long it has waited, and the compiler to start
+  (`--tenant-schema <tenant>`). `cloacinactl package inspect` prints it on a
+  `Pending` line. A server that starts the builds itself gives no reason.
+  The first service tutorial now starts the compiler for the tenant it
+  creates; before, its package never built.
+- **The web UI says why a package is still pending** (CLOACINA-T-1617). The
+  workflow page did not show `pending_reason`. It now shows it as a "Pending"
+  notice under the header.
+- **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
+  Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
+  `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
+  `cloacina`, which is not the type that `#[trigger]` returns. The pages now
+  use `context` and `cloacina_workflow::TriggerError`. The `#[task]` macro now
+  takes its first parameter as the context under any name. Tutorial 04 shows
+  the program that prints the retry log lines: a Rust program prints no log
+  until it calls `cloacina::init_logging`. `angreal demos tutorials rust all`,
+  the command of the `Rust Tutorial Tests` job, now also builds the Rust code
+  of each embed tutorial page; `angreal demos tutorials rust pages` runs only
+  that part.
+- **One meaning of `retry_attempts` in the docs** (CLOACINA-T-1603). It is the
+  maximum number of attempts, the first attempt included: `3` gives two
+  retries. The Python Task Decorator reference and the doc comment of
+  `RetryPolicy::max_attempts` said the number of retries after the first
+  attempt. The Task Decorator reference now gives the default of each retry
+  parameter. Tutorial 05 and the Trigger Decorator reference say when to use
+  `register_cron_workflow` and when a cron trigger.
+- **The CLI shows a run and the compiler in full** (CLOACINA-T-1612).
+  - The table of `cloacinactl execution events` has the event type and the
+    task name in full, the attempt number of a retry, and the other data of
+    the event. Each table of `cloacinactl` now sizes a column to its longest
+    value; before, it cut each value to the width of its header. On a
+    terminal a value over 48 characters is cut; in a pipe nothing is cut.
+  - `cloacinactl execution list` has the column `ORIGIN`: `manual`, or the
+    schedule that started the run. A row of
+    `GET /v1/tenants/{tenant_id}/executions` has the new field `trigger`, the
+    schedule that started the execution, as the execution detail has it.
+  - The schedule of a packaged cron trigger has the name of the trigger
+    (`trigger_name` in the trigger list and in `trigger` of an execution).
+    Before, it was `null`. A schedule from before gets its name at the next
+    load of its package. A name that another schedule has is not written.
+  - A poll trigger that fires writes `last_run_at`; before, only a cron
+    schedule had it.
+  - `cloacinactl compiler status` and `compiler health` take
+    `--addr <ADDR>`. They read `[compiler].local_addr` of `config.toml`, not
+    the profile; a compiler that does not answer now gets a hint that says so.
+  - `GET /v1/compiler/status` counts the packages of all tenants; before, it
+    counted `public` only and said `pending: 0` while a package of another
+    tenant waited. The new field `tenants` names each tenant with a package
+    that waits or builds. The `/v1/status` of a compiler and
+    `cloacinactl compiler status` name the tenant of their counts.
+  - `--cargo-flags-replace` and `--cargo-flag` of `cloacina-compiler` and of
+    `cloacinactl compiler start` take a value that starts with `--` as a
+    separate argument (`--cargo-flags-replace build --cargo-flags-replace
+    --lib`). Before, only the `=` form worked.
+  - Service tutorial 01 shows how to read a retry in the event table, the
+    context that each task wrote (`execution context`) and the origin of a
+    run. The environment variables page has `CLOACINA_HOME`.
+- **The compose file runs a package, and the docs show it**
+  (CLOACINA-T-1605). `deploy/docker-compose/cloacina.yml` started a server
+  with no `--single-trust` and no agent, so a run stayed `Pending`, and a
+  compiler with the flags `--frozen --offline` and no vendor folder, so each
+  Rust build failed. The file now pins the images to the release, starts the
+  server with `--single-trust`, lets a build get crates from crates.io, sets
+  `--build-rlimit-mem 8G`, keeps the bootstrap key on a volume, and publishes
+  only the server and the compiler status port, on `127.0.0.1`
+  (`CLOACINA_PORT`, `CLOACINA_COMPILER_PORT`). It does not publish
+  PostgreSQL. The new file `cloacina-agent.yml` adds an agent. The new page
+  "Run Cloacina with Docker Compose" shows the two files, a workflow with a
+  provider member on the agent, and the compiler of a named tenant. The
+  version lockstep check covers the image tags of the files.
+
 ### Changed (breaking)
 
 ### Upgrade notes

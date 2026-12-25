@@ -113,7 +113,13 @@ impl ExecutionCmd {
                 let body: serde_json::Value = client
                     .get(&format!("/v1/tenants/{tenant}/executions{query}"))
                     .await?;
-                render::list(&body, output)
+                match output {
+                    OutputFormat::Table => {
+                        print!("{}", executions_text(&body, render::cell_limit()));
+                        Ok(())
+                    }
+                    _ => render::list(&body, output),
+                }
             }
             ExecutionVerb::Status { id } => {
                 let body: serde_json::Value = client
@@ -160,7 +166,13 @@ impl ExecutionCmd {
                 // bare array", even though the server had returned every event
                 // correctly. Unwrap to the rows before rendering.
                 let rows = body.get("events").cloned().unwrap_or(body);
-                render::list(&rows, output)
+                match output {
+                    OutputFormat::Table => {
+                        print!("{}", events_text(&rows, render::cell_limit()));
+                        Ok(())
+                    }
+                    _ => render::list(&rows, output),
+                }
             }
             ExecutionVerb::Output { id, task, attempt } => {
                 let mut path = format!("/v1/tenants/{tenant}/executions/{id}/tasks/{task}/output");
@@ -193,6 +205,125 @@ impl ExecutionCmd {
             }
         }
     }
+}
+
+fn text_of(row: &serde_json::Value, key: &str) -> String {
+    match row.get(key) {
+        None | Some(serde_json::Value::Null) => "-".to_string(),
+        Some(value) => render::cell_text(value),
+    }
+}
+
+/// What started an execution of the list (CLOACINA-T-1612): `manual`, the
+/// schedule (`cron <trigger name or expression>`, `trigger <name>`,
+/// `backfill`), or `-` for an execution that code started.
+fn origin_text(row: &serde_json::Value) -> String {
+    if let Some(origin) = row.get("trigger_origin").and_then(|v| v.as_str()) {
+        return origin.to_string();
+    }
+    let Some(trigger) = row.get("trigger").filter(|t| t.is_object()) else {
+        return "-".to_string();
+    };
+    let kind = trigger
+        .get("schedule_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("schedule");
+    let name = ["trigger_name", "cron_expression"]
+        .iter()
+        .find_map(|key| trigger.get(*key).and_then(|v| v.as_str()));
+    match name {
+        Some(name) => format!("{kind} {name}"),
+        None => kind.to_string(),
+    }
+}
+
+/// The table form of the executions list (CLOACINA-T-1612): one row for
+/// each execution, with what started it. `limit` cuts a long cell.
+fn executions_text(body: &serde_json::Value, limit: Option<usize>) -> String {
+    let items = body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .or_else(|| body.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if items.is_empty() {
+        return "No items.\n".to_string();
+    }
+    let headers = [
+        "ID",
+        "WORKFLOW_NAME",
+        "STATUS",
+        "ORIGIN",
+        "STARTED_AT",
+        "COMPLETED_AT",
+    ]
+    .map(String::from);
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|row| {
+            vec![
+                text_of(row, "id"),
+                text_of(row, "workflow_name"),
+                text_of(row, "status"),
+                origin_text(row),
+                text_of(row, "started_at"),
+                text_of(row, "completed_at"),
+            ]
+        })
+        .collect();
+    render::table_text(&headers, &rows, limit)
+}
+
+/// The table form of the event trail (CLOACINA-T-1612). It has the event
+/// type and the task name in full, and the attempt number of an event that
+/// has one. The last column is the other data of the event, and `limit`
+/// cuts only that column.
+fn events_text(events: &serde_json::Value, limit: Option<usize>) -> String {
+    let events = events.as_array().cloned().unwrap_or_default();
+    if events.is_empty() {
+        return "No items.\n".to_string();
+    }
+    let headers = [
+        "SEQ",
+        "CREATED_AT",
+        "EVENT_TYPE",
+        "TASK_NAME",
+        "ATTEMPT",
+        "DATA",
+    ]
+    .map(String::from);
+    let rows: Vec<Vec<String>> = events
+        .iter()
+        .map(|event| {
+            // `event_data` is JSON in a string.
+            let mut data: serde_json::Map<String, serde_json::Value> = event
+                .get("event_data")
+                .and_then(|v| v.as_str())
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default();
+            let attempt = data
+                .remove("attempt")
+                .map(|v| render::cell_text(&v))
+                .unwrap_or_else(|| "-".to_string());
+            let data: Vec<String> = data
+                .iter()
+                .map(|(key, value)| format!("{key}={}", render::cell_text(value)))
+                .collect();
+            let data = data.join(" ");
+            vec![
+                text_of(event, "sequence_num"),
+                text_of(event, "created_at"),
+                text_of(event, "event_type"),
+                text_of(event, "task_name"),
+                attempt,
+                match limit {
+                    Some(max) => render::truncate(&data, max),
+                    None => data,
+                },
+            ]
+        })
+        .collect();
+    render::table_text(&headers, &rows, None)
 }
 
 /// Keep the task contexts whose task name ends with `task` (CLOACINA-T-1507),
@@ -335,7 +466,10 @@ async fn follow_execution_events(
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecutionCmd, ExecutionVerb, context_text, keep_tasks_named, output_text};
+    use super::{
+        ExecutionCmd, ExecutionVerb, context_text, events_text, executions_text, keep_tasks_named,
+        output_text,
+    };
     use clap::Parser;
 
     #[derive(Parser)]
@@ -368,6 +502,65 @@ mod tests {
         assert_eq!(
             output_text(&serde_json::json!({"attempts": []})),
             "no output is stored for this task\n"
+        );
+    }
+
+    /// CLOACINA-T-1612: the event table has the event type and the task name
+    /// in full, and the attempt number. The generic table cut each cell to
+    /// the width of its header (`task_retr…`).
+    #[test]
+    fn the_event_table_shows_a_retry_in_full() {
+        let events = serde_json::json!([
+            {"id": "e-1", "sequence_num": 9, "created_at": "2026-01-01T00:00:00+00:00",
+             "event_type": "task_retry_scheduled",
+             "task_name": "acme::hello-world::hello_world::hello",
+             "event_data": "{\"attempt\":2,\"retry_at\":\"2026-01-01T00:00:01+00:00\"}"},
+            {"id": "e-2", "sequence_num": 10, "created_at": "2026-01-01T00:00:02+00:00",
+             "event_type": "workflow_completed", "task_name": null, "event_data": "{}"},
+        ]);
+        assert_eq!(
+            events_text(&events, None),
+            "SEQ  CREATED_AT                 EVENT_TYPE            TASK_NAME                              ATTEMPT  DATA\n\
+             9    2026-01-01T00:00:00+00:00  task_retry_scheduled  acme::hello-world::hello_world::hello  2        retry_at=2026-01-01T00:00:01+00:00\n\
+             10   2026-01-01T00:00:02+00:00  workflow_completed    -                                      -\n"
+        );
+        // On a terminal only the data is cut.
+        let cut = events_text(&events, Some(12));
+        assert!(cut.contains("task_retry_scheduled  acme::hello-world::hello_world::hello  2"));
+        assert!(cut.contains("retry_at=20…\n"), "{cut}");
+        assert_eq!(events_text(&serde_json::json!([]), None), "No items.\n");
+    }
+
+    /// CLOACINA-T-1612: the executions table says what started each
+    /// execution.
+    #[test]
+    fn the_executions_table_shows_the_origin() {
+        let row = |id: &str, origin: serde_json::Value, trigger: serde_json::Value| {
+            serde_json::json!({
+                "id": id, "workflow_name": "wf", "status": "Completed",
+                "started_at": "t1", "completed_at": null,
+                "trigger_origin": origin, "trigger": trigger,
+            })
+        };
+        let null = serde_json::Value::Null;
+        let body = serde_json::json!({"items": [
+            row("a", "manual".into(), null.clone()),
+            row("b", null.clone(), serde_json::json!({"schedule_type": "cron",
+                "cron_expression": "0 2 * * *", "trigger_name": "nightly"})),
+            row("c", null.clone(), serde_json::json!({"schedule_type": "cron",
+                "cron_expression": "0 2 * * *", "trigger_name": null})),
+            row("d", null.clone(), serde_json::json!({"schedule_type": "trigger",
+                "cron_expression": null, "trigger_name": "on_file"})),
+            row("e", null.clone(), null),
+        ], "total": 5});
+        assert_eq!(
+            executions_text(&body, None),
+            "ID  WORKFLOW_NAME  STATUS     ORIGIN           STARTED_AT  COMPLETED_AT\n\
+             a   wf             Completed  manual           t1          -\n\
+             b   wf             Completed  cron nightly     t1          -\n\
+             c   wf             Completed  cron 0 2 * * *   t1          -\n\
+             d   wf             Completed  trigger on_file  t1          -\n\
+             e   wf             Completed  -                t1          -\n"
         );
     }
 

@@ -27,16 +27,16 @@ pub mod file_processing {
     use super::*;
 
     #[task]
-    pub async fn validate_file(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let filename = ctx.get("filename").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    pub async fn validate_file(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        let filename = context.get("filename").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
         println!("Validated: {filename}");
-        ctx.insert("validated", serde_json::json!(true))?;
+        context.insert("validated", serde_json::json!(true))?;
         Ok(())
     }
 
     #[task(dependencies = ["validate_file"])]
-    pub async fn process_file(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        ctx.insert("processed", serde_json::json!(true))?;
+    pub async fn process_file(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        context.insert("processed", serde_json::json!(true))?;
         Ok(())
     }
 }
@@ -69,7 +69,7 @@ finds a file on each fifth poll.
 <TabItem label="Rust">
 ```rust
 use cloacina::trigger;
-use cloacina::{Context, TriggerError, TriggerResult};
+use cloacina_workflow::{TriggerError, TriggerResult};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // The poll fn has no `self`, so the state is in a static.

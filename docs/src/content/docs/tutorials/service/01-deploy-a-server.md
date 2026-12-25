@@ -13,6 +13,14 @@ Then you examine the execution through the HTTP API, the metrics and the logs.
 
 - The `cloacinactl`, `cloacina-server` and `cloacina-compiler` binaries on your `PATH`.
   `cloacinactl server start` and `cloacinactl compiler start` run these binaries.
+  - `cloacinactl`: install the binary of the release. See [Installing `cloacinactl`](../../../how-to/install/).
+  - `cloacina-server` and `cloacina-compiler`: a release has no archive of these binaries.
+    Build them from crates.io with the version of your `cloacinactl`:
+    `cargo install cloacina-server@X.Y.Z cloacina-compiler@X.Y.Z`.
+    The build needs Rust 1.100 or later, libpq and Python: see
+    [Prerequisites](../../../how-to/install/#prerequisites).
+    Each release also has container images of the server and the compiler: see
+    [Container images](../../../how-to/install/#container-images).
 - A PostgreSQL server that the Cloacina server can connect to.
   The `cloacina-server` binary of a release supports only PostgreSQL.
 - `curl` and `jq`, for HTTP calls and to read JSON fields.
@@ -55,19 +63,7 @@ you must run agents for each tenant. See
 
 The server runs in the foreground. Open a second terminal for the next steps.
 
-## Step 3: Start the compiler
-
-The server does not build packages. A `cloacina-compiler` reads new packages from the database and builds them.
-The reconciler of the server loads a package only after the compiler builds it. This applies to Python packages too.
-In the second terminal, start the compiler:
-
-```bash
-cloacinactl compiler start --database-url "$DATABASE_URL"
-```
-
-The compiler runs in the foreground. Open a third terminal for the next steps, and set `DATABASE_URL` in it again.
-
-## Step 4: Get the bootstrap admin API key
+## Step 3: Get the bootstrap admin API key
 
 At the first start, the server finds no live platform admin API key. Thus it makes an admin API key
 and writes it to `~/.cloacina/bootstrap-key` with mode `0600`.
@@ -94,7 +90,7 @@ curl -s http://127.0.0.1:8080/ready | jq .
 # {"status": "ready"}
 ```
 
-## Step 5: Create a tenant
+## Step 4: Create a tenant
 
 Each tenant is a PostgreSQL schema with its own database user.
 
@@ -105,6 +101,21 @@ cloacinactl tenant create acme \
 ```
 
 The response does **not** contain the password of the database user. To make sure that `acme` exists, run `cloacinactl tenant list` with the same flags.
+
+## Step 5: Start the compiler for the tenant
+
+The server does not build packages. A `cloacina-compiler` reads new packages from the database and builds them.
+The reconciler of the server loads a package only after the compiler builds it. This applies to Python packages too.
+
+A compiler builds the packages of one tenant. `--tenant-schema` names the tenant.
+Without the flag, the compiler builds only the packages of the tenant `public`, and a package of `acme` stays `pending`.
+Open a third terminal, set `DATABASE_URL` in it again, and start the compiler of `acme`:
+
+```bash
+cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema acme
+```
+
+The compiler runs in the foreground. Go back to the second terminal for the next steps.
 
 ## Step 6: Create an API key for the tenant
 
@@ -173,7 +184,14 @@ wait some seconds for the compiler and the reconciler:
 cloacinactl workflow list --tenant acme
 ```
 
-The list shows `hello_world`.
+The list shows `hello_world`. If the list stays empty, read the build status of the package:
+
+```bash
+cloacinactl package inspect <package_id> --tenant acme
+```
+
+A `Build status` of `pending` after one minute means that no compiler builds the packages of `acme`.
+The `Pending` line of the output says so. Make sure that the compiler of step 5 runs with `--tenant-schema acme`.
 
 ## Step 9: Run an execution
 
@@ -202,6 +220,69 @@ Show the event log of each task:
 ```bash
 cloacinactl execution events "$EXEC_ID" --tenant acme
 ```
+
+Each row has the type of the event and the task. The output is similar to this:
+
+```text
+SEQ  CREATED_AT                        EVENT_TYPE          TASK_NAME                                ATTEMPT  DATA
+1    2026-01-01T00:00:00.100000+00:00  task_marked_ready   acme::hello-world::hello_world::hello    -
+2    2026-01-01T00:00:00.200000+00:00  task_completed      acme::hello-world::hello_world::hello    -
+3    2026-01-01T00:00:00.300000+00:00  task_marked_ready   acme::hello-world::hello_world::goodbye  -
+4    2026-01-01T00:00:00.400000+00:00  task_completed      acme::hello-world::hello_world::goodbye  -
+5    2026-01-01T00:00:00.500000+00:00  workflow_completed  -                                        -
+```
+
+The two tasks of `hello_world` do not fail. A task that fails and has attempts left gets a
+`task_retry_scheduled` row. Its `ATTEMPT` column has the number of the next attempt, and its
+`DATA` column has the time of that attempt:
+
+```text
+7    2026-01-01T00:00:00.200000+00:00  task_retry_scheduled  acme::etl::etl::load  2  retry_at=2026-01-01T00:00:01.200000+00:00
+8    2026-01-01T00:00:01.300000+00:00  task_completed        acme::etl::etl::load  -
+```
+
+A task with no attempt left gets a `task_failed` row, with the error in `DATA`.
+On a terminal, the command cuts a long `DATA` cell. Add `-o json` to read all of it.
+
+Show the context that each task wrote:
+
+```bash
+cloacinactl execution context "$EXEC_ID" --tenant acme
+```
+
+The first block is the context of the execution: the values at its end. Then there is one
+block for each task, with the values that the task returned:
+
+```text
+--- execution (45 bytes) ---
+{
+  "done": true,
+  "hello": "world",
+  "input": "hello"
+}
+--- task acme::hello-world::hello_world::goodbye (45 bytes) ---
+{
+  "done": true,
+  "hello": "world",
+  "input": "hello"
+}
+--- task acme::hello-world::hello_world::hello (33 bytes) ---
+{
+  "hello": "world",
+  "input": "hello"
+}
+```
+
+List the executions of the tenant:
+
+```bash
+cloacinactl execution list --tenant acme
+```
+
+The `ORIGIN` column says what started each execution. `manual` is an execution that you
+started with `workflow run`. An execution that a schedule started shows the schedule,
+for example `cron nightly` or `trigger on_file`. `cloacinactl trigger list --tenant acme`
+lists the schedules, with the last run and the next run of each.
 
 ## Step 10: Examine the metrics
 

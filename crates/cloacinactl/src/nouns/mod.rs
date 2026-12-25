@@ -64,10 +64,12 @@ pub(crate) async fn top_level_status(globals: &GlobalOpts) -> Result<(), CliErro
 
     println!();
     println!("=== compiler ===");
-    let compiler_ok = compiler::status::probe(globals).await.unwrap_or_else(|e| {
-        println!("compiler unreachable: {e:#}");
-        false
-    });
+    let compiler_ok = compiler::status::probe(globals, None)
+        .await
+        .unwrap_or_else(|e| {
+            println!("compiler unreachable: {e:#}");
+            false
+        });
 
     let down: Vec<&str> = [("server", server_ok), ("compiler", compiler_ok)]
         .into_iter()
