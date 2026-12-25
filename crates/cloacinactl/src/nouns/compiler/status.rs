@@ -25,19 +25,31 @@ use crate::{GlobalOpts, OutputFormat};
 
 /// `cloacinactl compiler status`: run the probe. Then exit with code 2 when
 /// the compiler is not healthy.
-pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
-    if !probe(globals).await? {
+pub(crate) async fn run(globals: &GlobalOpts, addr: Option<&str>) -> Result<()> {
+    if !probe(globals, addr).await? {
         std::process::exit(2);
     }
     Ok(())
 }
 
+/// The base URL of the compiler to probe: `--addr`, else
+/// `[compiler].local_addr` of `config.toml` (CLOACINA-T-1612). A profile
+/// names a server; it has no compiler address.
+pub(crate) fn probe_base_url(config: &CloacinaConfig, addr: Option<&str>) -> String {
+    compiler_base_url(addr.unwrap_or(&config.compiler.local_addr))
+}
+
+/// What to do when the compiler does not answer.
+pub(crate) const UNREACHABLE_HINT: &str = "the address is `[compiler].local_addr` of config.toml \
+     (default 127.0.0.1:9000), not a setting of the profile. Give the address of the compiler \
+     with `--addr <ADDR>`: the `--bind` of `compiler start`";
+
 /// Print the state of the compiler. `Ok(true)`: `/v1/status` answered with a
 /// success status. `Ok(false)`: it did not answer, or it answered with an
 /// error status. It does not exit (CLOACINA-T-1203).
-pub(crate) async fn probe(globals: &GlobalOpts) -> Result<bool> {
+pub(crate) async fn probe(globals: &GlobalOpts, addr: Option<&str>) -> Result<bool> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
-    let base = compiler_base_url(&config.compiler.local_addr);
+    let base = probe_base_url(&config, addr);
     let url = format!("{}/v1/status", base);
 
     let client = reqwest::Client::builder()
@@ -54,11 +66,13 @@ pub(crate) async fn probe(globals: &GlobalOpts) -> Result<bool> {
                         "reachable": false,
                         "endpoint": url,
                         "error": format!("{e:#}"),
+                        "hint": UNREACHABLE_HINT,
                     })
                 ),
                 _ => {
                     println!("compiler:   {base}");
                     println!("  reachable: no ({e:#})");
+                    println!("  hint:      {UNREACHABLE_HINT}");
                 }
             }
             return Ok(false);
@@ -83,24 +97,39 @@ pub(crate) async fn probe(globals: &GlobalOpts) -> Result<bool> {
         _ => {
             println!("compiler:   {base}");
             println!("  endpoint:  {url}");
-            println!(
-                "  pending:   {}",
-                body.get("pending")
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "?".into())
-            );
-            println!(
-                "  building:  {}",
-                body.get("building")
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "?".into())
-            );
-            println!("  last OK:   {}", fmt_ts(&body, "last_success_at"));
-            println!("  last FAIL: {}", fmt_ts(&body, "last_failure_at"));
-            println!("  heartbeat: {}", fmt_ts(&body, "heartbeat_at"));
+            print!("{}", status_text(&body));
         }
     }
     Ok(true)
+}
+
+/// The table form of the status of a compiler. The counts are of the
+/// packages of one tenant: a compiler builds the packages of one tenant
+/// (CLOACINA-T-1612).
+fn status_text(body: &serde_json::Value) -> String {
+    let count = |key: &str| {
+        body.get(key)
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "?".into())
+    };
+    let mut out = String::new();
+    if let Some(tenant) = body.get("tenant").and_then(|v| v.as_str()) {
+        out.push_str(&format!(
+            "  tenant:    {tenant} (the counts are of this tenant only)\n"
+        ));
+    }
+    out.push_str(&format!("  pending:   {}\n", count("pending")));
+    out.push_str(&format!("  building:  {}\n", count("building")));
+    out.push_str(&format!(
+        "  last OK:   {}\n",
+        fmt_ts(body, "last_success_at")
+    ));
+    out.push_str(&format!(
+        "  last FAIL: {}\n",
+        fmt_ts(body, "last_failure_at")
+    ));
+    out.push_str(&format!("  heartbeat: {}\n", fmt_ts(body, "heartbeat_at")));
+    out
 }
 
 fn fmt_ts(body: &serde_json::Value, key: &str) -> String {
@@ -115,5 +144,43 @@ pub(crate) fn compiler_base_url(local_addr: &str) -> String {
         local_addr.trim_end_matches('/').to_string()
     } else {
         format!("http://{}", local_addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CLOACINA-T-1612: `--addr` wins over `[compiler].local_addr`.
+    #[test]
+    fn the_address_flag_wins_over_the_config() {
+        let config = CloacinaConfig::default();
+        assert_eq!(probe_base_url(&config, None), "http://127.0.0.1:9000");
+        assert_eq!(
+            probe_base_url(&config, Some("127.0.0.1:19016")),
+            "http://127.0.0.1:19016"
+        );
+        assert_eq!(
+            probe_base_url(&config, Some("http://compiler.example.com:9000/")),
+            "http://compiler.example.com:9000"
+        );
+        assert!(UNREACHABLE_HINT.contains("--addr"));
+    }
+
+    /// CLOACINA-T-1612: the status names the tenant of the counts.
+    #[test]
+    fn the_status_text_names_the_tenant_of_the_counts() {
+        let body = serde_json::json!({"tenant": "acme", "pending": 0, "building": 1});
+        assert_eq!(
+            status_text(&body),
+            "  tenant:    acme (the counts are of this tenant only)\n\
+             \x20 pending:   0\n\
+             \x20 building:  1\n\
+             \x20 last OK:   —\n\
+             \x20 last FAIL: —\n\
+             \x20 heartbeat: —\n"
+        );
+        // A compiler from before the field.
+        assert!(!status_text(&serde_json::json!({"pending": 0})).contains("tenant"));
     }
 }

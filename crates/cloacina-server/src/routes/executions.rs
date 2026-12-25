@@ -512,8 +512,23 @@ pub async fn list_executions(
 
     match dal.workflow_execution().list_filtered(filter).await {
         Ok(page) => {
-            let items: Vec<ExecutionSummary> =
-                page.executions.into_iter().map(execution_summary).collect();
+            // CLOACINA-T-1612: the schedule that started each execution.
+            let ids: Vec<_> = page.executions.iter().map(|e| e.execution.id).collect();
+            let mut schedules = match cloacina::run_alerts::schedules_of_runs(&dal, &ids).await {
+                Ok(schedules) => schedules,
+                Err(e) => {
+                    return ApiError::internal_logged("read execution triggers failed", &e)
+                        .into_response();
+                }
+            };
+            let items: Vec<ExecutionSummary> = page
+                .executions
+                .into_iter()
+                .map(|listed| {
+                    let schedule = schedules.remove(&listed.execution.id);
+                    execution_summary(listed, schedule)
+                })
+                .collect();
             // CLOACINA-T-1575: `total` counts every execution of the filter.
             Json(TenantListResponse::with_total(
                 tenant_id,
@@ -556,9 +571,23 @@ fn parse_start_time(
         .transpose()
 }
 
+/// The schedule that started an execution, as the API gives it.
+fn execution_trigger(s: cloacina::run_alerts::RunSchedule) -> cloacina_api_types::ExecutionTrigger {
+    cloacina_api_types::ExecutionTrigger {
+        id: s.schedule_id.0.to_string(),
+        schedule_type: s.schedule_type,
+        workflow_name: s.workflow_name,
+        cron_expression: s.cron_expression,
+        trigger_name: s.trigger_name,
+    }
+}
+
 /// A row of the executions list (CLOACINA-T-1575: with its failed task and
-/// its waiting task).
-fn execution_summary(listed: ListedExecution) -> ExecutionSummary {
+/// its waiting task; CLOACINA-T-1612: with the schedule that started it).
+fn execution_summary(
+    listed: ListedExecution,
+    schedule: Option<cloacina::run_alerts::RunSchedule>,
+) -> ExecutionSummary {
     let e = listed.execution;
     ExecutionSummary {
         id: e.id.0.to_string(),
@@ -567,6 +596,7 @@ fn execution_summary(listed: ListedExecution) -> ExecutionSummary {
         started_at: e.started_at.0.to_rfc3339(),
         completed_at: e.completed_at.map(|t| t.0.to_rfc3339()),
         trigger_origin: e.trigger_origin,
+        trigger: schedule.map(execution_trigger),
         priority: priority_of(e.priority_asked, e.priority),
         failed_task: listed
             .failed_task
@@ -649,13 +679,7 @@ pub async fn get_execution(
             };
             // CLOACINA-T-1568: the schedule that started the execution.
             let trigger = match cloacina::run_alerts::schedule_of_run(&dal, universal_id).await {
-                Ok(schedule) => schedule.map(|s| cloacina_api_types::ExecutionTrigger {
-                    id: s.schedule_id.0.to_string(),
-                    schedule_type: s.schedule_type,
-                    workflow_name: s.workflow_name,
-                    cron_expression: s.cron_expression,
-                    trigger_name: s.trigger_name,
-                }),
+                Ok(schedule) => schedule.map(execution_trigger),
                 Err(e) => {
                     return ApiError::internal_logged("read execution trigger failed", &e)
                         .into_response();

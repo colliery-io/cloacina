@@ -365,6 +365,19 @@ impl Scheduler {
                     schedule.workflow_name, trigger_name, workflow_execution_id
                 );
 
+                // CLOACINA-T-1612: the trigger list shows the last fire.
+                if let Err(e) = self
+                    .dal
+                    .schedule()
+                    .record_trigger_fire(schedule.id, Utc::now())
+                    .await
+                {
+                    warn!(
+                        "Failed to write the last run time of trigger '{}': {}",
+                        trigger_name, e
+                    );
+                }
+
                 // Completion accounting, off the loop: the row stays open
                 // while the run is in flight (that is what the dedup by
                 // context hash reads) and is marked complete when it ends.

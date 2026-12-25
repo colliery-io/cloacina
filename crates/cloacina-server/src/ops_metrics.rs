@@ -221,6 +221,7 @@ pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEv
                     .map(|h| (chrono::Utc::now() - h).num_seconds().max(0) as u64),
                 last_success_at: s.last_success_at.map(|t| t.to_rfc3339()),
                 last_failure_at: s.last_failure_at.map(|t| t.to_rfc3339()),
+                tenants: Vec::new(),
             }
         }
         Err(e) => {
@@ -232,6 +233,7 @@ pub(crate) async fn gather(state: &AppState, view: Option<&str>) -> OpsMetricsEv
                 seconds_since_heartbeat: None,
                 last_success_at: None,
                 last_failure_at: None,
+                tenants: Vec::new(),
             }
         }
     };

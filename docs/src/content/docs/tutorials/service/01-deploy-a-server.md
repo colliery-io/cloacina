@@ -221,6 +221,69 @@ Show the event log of each task:
 cloacinactl execution events "$EXEC_ID" --tenant acme
 ```
 
+Each row has the type of the event and the task. The output is similar to this:
+
+```text
+SEQ  CREATED_AT                        EVENT_TYPE          TASK_NAME                                ATTEMPT  DATA
+1    2026-01-01T00:00:00.100000+00:00  task_marked_ready   acme::hello-world::hello_world::hello    -
+2    2026-01-01T00:00:00.200000+00:00  task_completed      acme::hello-world::hello_world::hello    -
+3    2026-01-01T00:00:00.300000+00:00  task_marked_ready   acme::hello-world::hello_world::goodbye  -
+4    2026-01-01T00:00:00.400000+00:00  task_completed      acme::hello-world::hello_world::goodbye  -
+5    2026-01-01T00:00:00.500000+00:00  workflow_completed  -                                        -
+```
+
+The two tasks of `hello_world` do not fail. A task that fails and has attempts left gets a
+`task_retry_scheduled` row. Its `ATTEMPT` column has the number of the next attempt, and its
+`DATA` column has the time of that attempt:
+
+```text
+7    2026-01-01T00:00:00.200000+00:00  task_retry_scheduled  acme::etl::etl::load  2  retry_at=2026-01-01T00:00:01.200000+00:00
+8    2026-01-01T00:00:01.300000+00:00  task_completed        acme::etl::etl::load  -
+```
+
+A task with no attempt left gets a `task_failed` row, with the error in `DATA`.
+On a terminal, the command cuts a long `DATA` cell. Add `-o json` to read all of it.
+
+Show the context that each task wrote:
+
+```bash
+cloacinactl execution context "$EXEC_ID" --tenant acme
+```
+
+The first block is the context of the execution: the values at its end. Then there is one
+block for each task, with the values that the task returned:
+
+```text
+--- execution (45 bytes) ---
+{
+  "done": true,
+  "hello": "world",
+  "input": "hello"
+}
+--- task acme::hello-world::hello_world::goodbye (45 bytes) ---
+{
+  "done": true,
+  "hello": "world",
+  "input": "hello"
+}
+--- task acme::hello-world::hello_world::hello (33 bytes) ---
+{
+  "hello": "world",
+  "input": "hello"
+}
+```
+
+List the executions of the tenant:
+
+```bash
+cloacinactl execution list --tenant acme
+```
+
+The `ORIGIN` column says what started each execution. `manual` is an execution that you
+started with `workflow run`. An execution that a schedule started shows the schedule,
+for example `cron nightly` or `trigger on_file`. `cloacinactl trigger list --tenant acme`
+lists the schedules, with the last run and the next run of each.
+
 ## Step 10: Examine the metrics
 
 The server records Prometheus metrics for each workflow and each task. Read them:

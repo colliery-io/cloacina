@@ -369,7 +369,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "FULL OVERRIDE: replace the entire cargo flag list, defaults included. Repeatable; the list you supply must start with the cargo subcommand (usually `build`). Dropping `--frozen --offline` this way re-enables network access during the compile phase — that is the point of making it an explicit escape hatch. Conflicts with `--cargo-flag`. With `--locked` in the list, the fetch keeps the `Cargo.lock` of a package too, and a lock that does not agree with `Cargo.toml` fails the build",
+          "help": "FULL OVERRIDE: replace the entire cargo flag list, defaults included. Repeatable; the list you supply must start with the cargo subcommand (usually `build`). Dropping `--frozen --offline` this way re-enables network access during the compile phase — that is the point of making it an explicit escape hatch. Example: `--cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked`. Conflicts with `--cargo-flag`. With `--locked` in the list, the fetch keeps the `Cargo.lock` of a package too, and a lock that does not agree with `Cargo.toml` fails the build",
           "hidden": false,
           "id": "cargo_flags_replace",
           "long": "cargo-flags-replace",

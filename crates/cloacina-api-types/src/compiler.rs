@@ -29,9 +29,9 @@ pub struct CompilerStatus {
     /// down. `"idle"`: nothing waits; the queue alone cannot show if the
     /// compiler is alive.
     pub status: String,
-    /// Packages that wait for the compiler.
+    /// Packages that wait for a compiler, of all tenants.
     pub pending: u64,
-    /// Packages currently building.
+    /// Packages currently building, of all tenants.
     pub building: u64,
     /// Seconds since the compiler last claimed a build (its heartbeat in the
     /// database). It has a meaning only while a build runs.
@@ -40,4 +40,23 @@ pub struct CompilerStatus {
     pub last_success_at: Option<String>,
     /// RFC 3339 timestamp of the most recent failed build, if any.
     pub last_failure_at: Option<String>,
+    /// The tenants with a package that waits or builds, with the counts of
+    /// each (CLOACINA-T-1612). `public` is the tenant of the default schema.
+    /// A compiler builds the packages of one tenant, so a tenant that stays
+    /// here with `pending` has no compiler. Empty when nothing waits or
+    /// builds, and from an older server.
+    #[serde(default)]
+    pub tenants: Vec<CompilerTenantQueue>,
+}
+
+/// The build queue of one tenant, in [`CompilerStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CompilerTenantQueue {
+    /// The tenant. `public` is the tenant of the default schema.
+    pub tenant: String,
+    /// Packages of the tenant that wait for a compiler.
+    pub pending: u64,
+    /// Packages of the tenant that build now.
+    pub building: u64,
 }

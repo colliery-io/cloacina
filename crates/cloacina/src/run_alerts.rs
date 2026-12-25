@@ -198,6 +198,72 @@ pub struct RunSchedule {
 #[cfg(feature = "server-internal")]
 type ScheduleColumns = (String, String, Option<String>, Option<String>);
 
+/// The schedule that started each of these runs, by run id
+/// (CLOACINA-T-1612). A run that [`schedule_of_run`] gives `None` for has no
+/// entry.
+#[cfg(feature = "server-internal")]
+pub async fn schedules_of_runs(
+    dal: &DAL,
+    execution_ids: &[UniversalUuid],
+) -> Result<std::collections::HashMap<UniversalUuid, RunSchedule>, ValidationError> {
+    if execution_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let ids: Vec<Option<UniversalUuid>> = execution_ids.iter().copied().map(Some).collect();
+    let found = crate::interact_on_backend!(dal, |conn| {
+        // Oldest first: a later link of one run replaces an earlier one, as
+        // `schedule_of_run` takes the newest.
+        let links: Vec<(
+            Option<UniversalUuid>,
+            UniversalUuid,
+            Option<UniversalTimestamp>,
+        )> = schedule_executions::table
+            .filter(schedule_executions::workflow_execution_id.eq_any(ids))
+            .order(schedule_executions::created_at.asc())
+            .select((
+                schedule_executions::workflow_execution_id,
+                schedule_executions::schedule_id,
+                schedule_executions::scheduled_time,
+            ))
+            .load(conn)?;
+        let schedule_ids: Vec<UniversalUuid> = links.iter().map(|link| link.1).collect();
+        let rows: Vec<(UniversalUuid, ScheduleColumns)> = schedules::table
+            .filter(schedules::id.eq_any(schedule_ids))
+            .select((
+                schedules::id,
+                (
+                    schedules::schedule_type,
+                    schedules::workflow_name,
+                    schedules::trigger_name,
+                    schedules::cron_expression,
+                ),
+            ))
+            .load(conn)?;
+        let rows: std::collections::HashMap<UniversalUuid, ScheduleColumns> =
+            rows.into_iter().collect();
+        let mut found = std::collections::HashMap::new();
+        for (execution_id, schedule_id, scheduled_time) in links {
+            let (Some(execution_id), Some(columns)) = (execution_id, rows.get(&schedule_id)) else {
+                continue;
+            };
+            let (schedule_type, workflow_name, trigger_name, cron_expression) = columns.clone();
+            found.insert(
+                execution_id,
+                RunSchedule {
+                    schedule_id,
+                    schedule_type,
+                    workflow_name,
+                    trigger_name,
+                    cron_expression,
+                    scheduled_time: scheduled_time.map(|t| t.0),
+                },
+            );
+        }
+        Ok::<_, diesel::result::Error>(found)
+    })?;
+    Ok(found)
+}
+
 /// The schedule that started this run. `None` when no schedule did (a manual
 /// run, or a run started from code), and after a delete of the schedule.
 #[cfg(feature = "server-internal")]

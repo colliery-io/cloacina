@@ -70,7 +70,7 @@ pub use backfills::{
     CreateBackfillRequest, ListBackfillsQuery, RetryBackfillRequest,
 };
 pub use common::{ListResponse, TenantListResponse};
-pub use compiler::CompilerStatus;
+pub use compiler::{CompilerStatus, CompilerTenantQueue};
 pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage};
 pub use error::ErrorBody;
 pub use executions::{

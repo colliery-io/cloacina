@@ -528,6 +528,65 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
+    /// Gives a cron schedule the name of its trigger (CLOACINA-T-1612), so
+    /// that the trigger list and an execution show it. `trigger_name` is
+    /// unique in a schema. When another schedule holds the name, the row
+    /// keeps its value and the result is `false`.
+    pub async fn name_cron_schedule(
+        &self,
+        id: UniversalUuid,
+        trigger_name: &str,
+    ) -> Result<bool, ValidationError> {
+        let name = trigger_name.to_string();
+        let now = UniversalTimestamp::now();
+        let named: bool = crate::interact_on_backend!(self.dal, |conn| {
+            let taken: i64 = schedules::table
+                .filter(schedules::trigger_name.eq(&name))
+                .filter(schedules::id.ne(id))
+                .count()
+                .get_result(conn)?;
+            if taken > 0 {
+                return Ok::<_, diesel::result::Error>(false);
+            }
+            diesel::update(
+                schedules::table
+                    .find(id)
+                    .filter(schedules::schedule_type.eq("cron"))
+                    .filter(
+                        schedules::trigger_name
+                            .is_null()
+                            .or(schedules::trigger_name.ne(&name)),
+                    ),
+            )
+            .set((
+                schedules::trigger_name.eq(Some(&name)),
+                schedules::updated_at.eq(now),
+            ))
+            .execute(conn)?;
+            Ok(true)
+        })?;
+        Ok(named)
+    }
+
+    /// Writes the time of the last fire of a trigger schedule
+    /// (CLOACINA-T-1612). A cron schedule gets `last_run_at` from its claim.
+    pub async fn record_trigger_fire(
+        &self,
+        id: UniversalUuid,
+        fired_at: DateTime<Utc>,
+    ) -> Result<(), ValidationError> {
+        let fired_at = UniversalTimestamp::from(fired_at);
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(schedules::table.find(id))
+                .set((
+                    schedules::last_run_at.eq(Some(fired_at)),
+                    schedules::updated_at.eq(fired_at),
+                ))
+                .execute(conn)
+        })?;
+        Ok(())
+    }
+
     /// Retrieves all enabled, not paused trigger schedules.
     pub async fn get_enabled_triggers(&self) -> Result<Vec<Schedule>, ValidationError> {
         let enabled_true = UniversalBool::from(true);

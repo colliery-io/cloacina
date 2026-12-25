@@ -621,6 +621,29 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(schedule.id.to_string())
     }
 
+    async fn name_cron_schedule(
+        &self,
+        schedule_id: &str,
+        trigger_name: &str,
+    ) -> Result<(), String> {
+        let parsed: UniversalUuid = schedule_id
+            .parse::<uuid::Uuid>()
+            .map_err(|e| format!("invalid schedule id '{}': {}", schedule_id, e))?
+            .into();
+        let named = DAL::new(self.database.clone())
+            .schedule()
+            .name_cron_schedule(parsed, trigger_name)
+            .await
+            .map_err(|e| format!("Failed to name cron schedule: {}", e))?;
+        if !named {
+            return Err(format!(
+                "another schedule has the trigger name '{}'",
+                trigger_name
+            ));
+        }
+        Ok(())
+    }
+
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String> {
         let parsed: UniversalUuid = schedule_id
             .parse::<uuid::Uuid>()

@@ -517,7 +517,7 @@ export interface paths {
         };
         /**
          * Build pipeline status
-         * @description The number of packages waiting and building, the time since the compiler last claimed a build, and the times of the last successful and failed builds.
+         * @description The number of packages of all tenants that wait and build, the tenants that have them, the time since a compiler last claimed a build, and the times of the last successful and failed builds.
          */
         get: operations["compiler_status"];
         put?: never;
@@ -2549,7 +2549,7 @@ export interface components {
         CompilerStatus: {
             /**
              * Format: int64
-             * @description Packages currently building.
+             * @description Packages currently building, of all tenants.
              */
             building: number;
             /** @description RFC 3339 timestamp of the most recent failed build, if any. */
@@ -2558,7 +2558,7 @@ export interface components {
             last_success_at?: string | null;
             /**
              * Format: int64
-             * @description Packages that wait for the compiler.
+             * @description Packages that wait for a compiler, of all tenants.
              */
             pending: number;
             /**
@@ -2574,6 +2574,29 @@ export interface components {
              *     compiler is alive.
              */
             status: string;
+            /**
+             * @description The tenants with a package that waits or builds, with the counts of
+             *     each (CLOACINA-T-1612). `public` is the tenant of the default schema.
+             *     A compiler builds the packages of one tenant, so a tenant that stays
+             *     here with `pending` has no compiler. Empty when nothing waits or
+             *     builds, and from an older server.
+             */
+            tenants?: components["schemas"]["CompilerTenantQueue"][];
+        };
+        /** @description The build queue of one tenant, in [`CompilerStatus`]. */
+        CompilerTenantQueue: {
+            /**
+             * Format: int64
+             * @description Packages of the tenant that build now.
+             */
+            building: number;
+            /**
+             * Format: int64
+             * @description Packages of the tenant that wait for a compiler.
+             */
+            pending: number;
+            /** @description The tenant. `public` is the tenant of the default schema. */
+            tenant: string;
         };
         /** @description Makes a local account in a tenant. */
         CreateAccountRequest: {
@@ -2928,6 +2951,7 @@ export interface components {
              *     `Completed`, `Failed` or `Cancelled`.
              */
             status: string;
+            trigger?: components["schemas"]["ExecutionTrigger"] | null;
             /**
              * @description What started the execution. `"manual"`: an operator started it with
              *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
@@ -2962,7 +2986,10 @@ export interface components {
             id: string;
             /** @description `cron`, `trigger` or `backfill`. */
             schedule_type: string;
-            /** @description The name of a `trigger` schedule. */
+            /**
+             * @description The name of the trigger of the schedule. `null` for a `cron` schedule
+             *     that no named trigger declares.
+             */
             trigger_name?: string | null;
             /** @description The workflow that the schedule starts. */
             workflow_name: string;
@@ -4638,6 +4665,7 @@ export interface components {
                  *     `Completed`, `Failed` or `Cancelled`.
                  */
                 status: string;
+                trigger?: components["schemas"]["ExecutionTrigger"] | null;
                 /**
                  * @description What started the execution. `"manual"`: an operator started it with
                  *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
@@ -4716,8 +4744,8 @@ export interface components {
                 /** @description `cron` or `trigger`. */
                 schedule_type: string;
                 /**
-                 * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-                 *     schedule.
+                 * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+                 *     that no named trigger declares.
                  */
                 trigger_name?: string | null;
                 /** @description The name of the workflow that the schedule starts. */
@@ -5066,8 +5094,8 @@ export interface components {
             /** @description `cron` or `trigger`. */
             schedule_type: string;
             /**
-             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-             *     schedule.
+             * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+             *     that no named trigger declares.
              */
             trigger_name?: string | null;
             /** @description The name of the workflow that the schedule starts. */
@@ -5126,8 +5154,8 @@ export interface components {
             /** @description `cron` or `trigger`. */
             schedule_type: string;
             /**
-             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-             *     schedule.
+             * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+             *     that no named trigger declares.
              */
             trigger_name?: string | null;
             /** @description The name of the workflow that the schedule starts. */

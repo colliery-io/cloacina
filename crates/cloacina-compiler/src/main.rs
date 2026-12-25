@@ -167,17 +167,23 @@ struct Cli {
     /// --offline` posture intact; to replace the whole list — e.g. to
     /// deliberately drop the offline posture — use `--cargo-flags-replace`.
     /// The build always adds `--features packaged`.
-    #[arg(long = "cargo-flag")]
+    #[arg(long = "cargo-flag", allow_hyphen_values = true)]
     cargo_flags: Vec<String>,
 
     /// FULL OVERRIDE: replace the entire cargo flag list, defaults included.
     /// Repeatable; the list you supply must start with the cargo subcommand
     /// (usually `build`). Dropping `--frozen --offline` this way re-enables
     /// network access during the compile phase — that is the point of making it
-    /// an explicit escape hatch. Conflicts with `--cargo-flag`. With
+    /// an explicit escape hatch. Example: `--cargo-flags-replace build
+    /// --cargo-flags-replace --lib --cargo-flags-replace --locked`. Conflicts
+    /// with `--cargo-flag`. With
     /// `--locked` in the list, the fetch keeps the `Cargo.lock` of a package
     /// too, and a lock that does not agree with `Cargo.toml` fails the build.
-    #[arg(long = "cargo-flags-replace", conflicts_with = "cargo_flags")]
+    #[arg(
+        long = "cargo-flags-replace",
+        conflicts_with = "cargo_flags",
+        allow_hyphen_values = true
+    )]
     cargo_flags_replace: Vec<String>,
 
     /// Shared CARGO_TARGET_DIR for per-package builds. When set, transitive
@@ -585,6 +591,37 @@ mod tests {
         unsafe { std::env::remove_var("CLOACINA_HOME") };
         assert_eq!(from_env.home, PathBuf::from("/var/lib/cloacina"));
         assert_eq!(from_flag.home, PathBuf::from("/srv/cloacina"));
+    }
+
+    /// CLOACINA-T-1612: a cargo flag that starts with `--` is a value of
+    /// `--cargo-flags-replace` and of `--cargo-flag`, as a separate argument.
+    #[test]
+    fn a_cargo_flag_value_can_start_with_a_hyphen() {
+        let db = ["--database-url", "postgres://h/d"];
+        let cli = Cli::try_parse_from([
+            "cloacina-compiler",
+            db[0],
+            db[1],
+            "--cargo-flags-replace",
+            "build",
+            "--cargo-flags-replace",
+            "--lib",
+            "--cargo-flags-replace=--locked",
+        ])
+        .unwrap();
+        assert_eq!(cli.cargo_flags_replace, ["build", "--lib", "--locked"]);
+
+        let cli = Cli::try_parse_from([
+            "cloacina-compiler",
+            db[0],
+            db[1],
+            "--cargo-flag",
+            "--features",
+            "--cargo-flag",
+            "fast",
+        ])
+        .unwrap();
+        assert_eq!(cli.cargo_flags, ["--features", "fast"]);
     }
 
     #[test]

@@ -741,6 +741,7 @@ mod tests {
             started_at: at.to_string(),
             completed_at: Some(at.to_string()),
             trigger_origin: None,
+            trigger: None,
             priority: None,
             failed_task: None,
             waiting_task: None,

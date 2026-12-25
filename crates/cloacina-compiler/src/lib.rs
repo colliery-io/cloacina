@@ -168,6 +168,10 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
     let http_handle = tokio::spawn(health::serve(
         config.bind,
         http_registry,
+        config
+            .tenant_schema
+            .clone()
+            .unwrap_or_else(|| "public".to_string()),
         metrics_handle,
         config.metrics_bind.is_none(),
         http_shutdown,

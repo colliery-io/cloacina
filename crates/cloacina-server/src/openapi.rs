@@ -415,6 +415,7 @@ impl Modify for BodyErrorAddon {
         cloacina_api_types::AuditEventInfo,
         cloacina_api_types::AuditListResponse,
         CompilerStatus,
+        cloacina_api_types::CompilerTenantQueue,
         AccumulatorStatus,
         GraphStatus,
         GraphNodeDoc,
