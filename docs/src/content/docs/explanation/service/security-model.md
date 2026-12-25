@@ -141,7 +141,7 @@ What this means:
 
 - **Any page of the same origin can ask for the key.** A browser delivers a `BroadcastChannel` message only to pages of the same scheme, host and port. `cloacina-server` serves only this UI and the API there. Do not serve another application from the same origin, for example behind a gateway that routes by path: its pages can ask for the key.
 - **The key is gone when the last tab closes.** A tab that opens later has no tab to ask, and shows the connect screen.
-- **Disconnect is for one tab.** It removes the connections of that tab, and that tab does not ask the other tabs again; it shows the connect screen until a sign-in. The other tabs stay connected. Disconnect does not revoke the key on the server.
+- **Disconnect ends a sign-in, and forgets a pasted key in one tab.** The tab removes its connections and does not ask the other tabs again; it shows the connect screen until a sign-in. For a key that a sign-in made (local or OIDC), the tab also logs out at the server: the key is revoked, an OIDC sign-in loses the keys of all its tenants, and the other tabs forget those connections. For an API key that you pasted, Disconnect does not revoke the key on the server, and the other tabs stay connected: a logout would revoke the key for each of its users.
 
 ### Brute-force defense on password login
 

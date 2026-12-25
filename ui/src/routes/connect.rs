@@ -33,7 +33,10 @@ use cloacina_api_types::{
     AuthMethodsResponse, DEFAULT_LOGIN_METHOD, DEFAULT_LOGIN_METHODS, LoginMethod,
 };
 
-use crate::auth::{Connection, Membership, client_for, decode_memberships, use_auth};
+use crate::auth::{
+    Connection, MINTED_BY_LOCAL, MINTED_BY_OIDC, Membership, client_for, decode_memberships,
+    use_auth,
+};
 use crate::brand::Brand;
 use crate::config::{APP_VERSION, runtime_config};
 
@@ -106,6 +109,7 @@ async fn fetch_auth_methods(server: &str) -> Option<AuthMethodsResponse> {
         tenant: String::new(),
         role: None,
         is_admin: None,
+        minted_by: None,
     })
     .ok()?;
     client.auth_methods().await.ok()
@@ -249,6 +253,8 @@ pub fn Connect() -> impl IntoView {
                     if tenant_v.is_empty() {
                         return Err("Tenant is required".into());
                     }
+                    let minted_by =
+                        (mode_v == "Username & password").then(|| MINTED_BY_LOCAL.to_string());
                     let key = if mode_v == "Username & password" {
                         let user = username.get_untracked().trim().to_string();
                         let pass = password.get_untracked();
@@ -263,6 +269,7 @@ pub fn Connect() -> impl IntoView {
                             tenant: tenant_v.clone(),
                             role: None,
                             is_admin: None,
+                            minted_by: None,
                         })?;
                         let res = login
                             .local_login(&user, &pass, Some(&tenant_v))
@@ -286,6 +293,7 @@ pub fn Connect() -> impl IntoView {
                         tenant: tenant_v,
                         role: None,
                         is_admin: None,
+                        minted_by,
                     })
                     .await
                 }
@@ -347,6 +355,7 @@ pub fn Connect() -> impl IntoView {
                             tenant: m.tenant.clone(),
                             role: None,
                             is_admin: None,
+                            minted_by: Some(MINTED_BY_OIDC.to_string()),
                         })
                         .await;
                     submitting.set(false);
@@ -386,6 +395,7 @@ pub fn Connect() -> impl IntoView {
                     tenant: m.tenant.clone(),
                     role: None,
                     is_admin: None,
+                    minted_by: Some(MINTED_BY_OIDC.to_string()),
                 })
                 .collect();
             let navigate = navigate.clone();

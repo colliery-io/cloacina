@@ -26,9 +26,14 @@
 //!   or a cookie, so it is gone when the last tab closes;
 //! * the app holds a LIST of labeled connections (one per tenant) with an
 //!   active one (T-0779) — the tenant switcher flips between them;
-//! * minted (local/OIDC) keys are silently re-minted every 10 minutes via
-//!   `/auth/refresh` (T-0800); a non-refreshable pasted key just stops the
-//!   loop;
+//! * minted (local/OIDC) keys are silently re-minted every 10 minutes
+//!   (T-0800). A local key goes through `/auth/refresh`; a non-refreshable
+//!   pasted key just stops the loop. The keys of an OIDC sign-in go through
+//!   `/auth/memberships` together (CLOACINA-T-1599, CLOACINA-A-0027): one
+//!   call keeps each tenant of the sign-in alive, adds a tenant that the
+//!   sign-in gained and drops one that it lost;
+//! * Disconnect logs out each minted connection at the server. A pasted key
+//!   is only forgotten: a logout would revoke it for each of its users;
 //! * `can_write` / `can_admin` derive from the whoami-resolved role and fail
 //!   CLOSED while the role is unknown (T-0803).
 
@@ -49,6 +54,24 @@ const LEGACY_KEY: &str = "cloacina.connection";
 /// Set while the tab has no connection because its user removed it. Such a
 /// tab does not ask the other tabs: Disconnect holds across a reload.
 const DISCONNECTED_KEY: &str = "cloacina.disconnected";
+/// The tenants of an OIDC sign-in that the user removed from the switcher,
+/// as `<server url> <tenant>`. A refresh of the sign-in does not add them
+/// again.
+const HIDDEN_KEY: &str = "cloacina.hidden";
+
+/// `Connection::minted_by` of a key that an OIDC sign-in minted.
+pub const MINTED_BY_OIDC: &str = "oidc";
+/// `Connection::minted_by` of a key that a local login minted.
+pub const MINTED_BY_LOCAL: &str = "local";
+
+/// The time between two refreshes of the minted keys. A minted key lives 15
+/// minutes.
+const REFRESH_EVERY_MS: u32 = 10 * 60 * 1000;
+/// The time to the next try after a refresh that got no answer.
+const REFRESH_RETRY_MS: u32 = 60 * 1000;
+/// How long a tab whose key was refused waits for the new keys of another
+/// tab before it ends the sign-in.
+const OTHER_TAB_WAIT_MS: u32 = 3000;
 
 /// The `BroadcastChannel` on which the tabs of one origin pass the
 /// connection (CLOACINA-T-1569).
@@ -74,10 +97,20 @@ pub struct Connection {
     /// God-mode (cross-tenant platform admin).
     #[serde(rename = "isAdmin", default, skip_serializing_if = "Option::is_none")]
     pub is_admin: Option<bool>,
+    /// The login that minted the key: [`MINTED_BY_OIDC`] or
+    /// [`MINTED_BY_LOCAL`]. `None`: a pasted key, which no login minted.
+    #[serde(rename = "mintedBy", default, skip_serializing_if = "Option::is_none")]
+    pub minted_by: Option<String>,
+}
+
+impl Connection {
+    fn is_oidc(&self) -> bool {
+        self.minted_by.as_deref() == Some(MINTED_BY_OIDC)
+    }
 }
 
 /// A minted tenant membership from an OIDC login (T-0800).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Membership {
     pub key: String,
     pub tenant: String,
@@ -117,6 +150,124 @@ enum TabMessage {
     /// A tab refreshed a minted key. The server revoked the old key, so each
     /// tab that holds it takes the new one.
     KeyChanged { old_key: String, new_key: String },
+    /// A tab got the memberships of an OIDC sign-in again
+    /// (CLOACINA-T-1599). The server revoked `old_keys`, so each tab that
+    /// holds one of them takes the new memberships.
+    LoginChanged {
+        server_url: String,
+        old_keys: Vec<String>,
+        memberships: Vec<Membership>,
+    },
+    /// A tab logged out the logins of `keys` at the server
+    /// (CLOACINA-T-1599). The keys no longer work, so each tab forgets the
+    /// connections that hold them.
+    LoggedOut { keys: Vec<String> },
+}
+
+/// The entry of `HIDDEN_KEY` for a tenant of a server.
+fn hidden_entry(server_url: &str, tenant: &str) -> String {
+    format!("{server_url} {tenant}")
+}
+
+/// The connections of a tab after the server gave the memberships of the
+/// OIDC sign-in on `server_url` again (CLOACINA-T-1599).
+///
+/// - A connection of the sign-in takes the new key and the role of its
+///   tenant. It keeps its place and its label.
+/// - A connection of the sign-in whose tenant is not in `memberships` goes.
+/// - A tenant that is new to the sign-in gets a connection at the end,
+///   unless the user removed it (`hidden`) or another connection has its
+///   label.
+/// - A connection of another server, of a local login or of a pasted key
+///   does not change.
+fn apply_memberships(
+    connections: &[Connection],
+    server_url: &str,
+    memberships: &[Membership],
+    hidden: &[String],
+) -> Vec<Connection> {
+    let of_login = |c: &Connection| c.is_oidc() && c.server_url == server_url;
+    let mut out: Vec<Connection> = Vec::with_capacity(connections.len());
+    for c in connections {
+        if !of_login(c) {
+            out.push(c.clone());
+            continue;
+        }
+        if let Some(m) = memberships.iter().find(|m| m.tenant == c.tenant) {
+            let mut c = c.clone();
+            c.api_key = m.key.clone();
+            if !m.role.is_empty() {
+                c.role = Some(m.role.clone());
+            }
+            out.push(c);
+        }
+    }
+    for m in memberships {
+        let held = out.iter().any(|c| of_login(c) && c.tenant == m.tenant);
+        let label_taken = out.iter().any(|c| c.label == m.tenant);
+        if held || label_taken || hidden.contains(&hidden_entry(server_url, &m.tenant)) {
+            continue;
+        }
+        out.push(Connection {
+            label: m.tenant.clone(),
+            server_url: server_url.to_string(),
+            api_key: m.key.clone(),
+            tenant: m.tenant.clone(),
+            role: (!m.role.is_empty()).then(|| m.role.clone()),
+            is_admin: None,
+            minted_by: Some(MINTED_BY_OIDC.to_string()),
+        });
+    }
+    out
+}
+
+/// The connections that one pass of the refresh timer asks the server
+/// about: the active connection, then one connection of each other OIDC
+/// sign-in (one for each server). One call refreshes all the tenants of a
+/// sign-in, so its other connections need no call of their own. A local
+/// login or a pasted key that is not active is not refreshed, as before.
+fn refresh_targets(connections: &[Connection], active: Option<&str>) -> Vec<Connection> {
+    let mut targets: Vec<Connection> = connections
+        .iter()
+        .filter(|c| Some(c.label.as_str()) == active)
+        .cloned()
+        .collect();
+    for c in connections.iter().filter(|c| c.is_oidc()) {
+        let covered = targets
+            .iter()
+            .any(|t| t.is_oidc() && t.server_url == c.server_url);
+        if !covered {
+            targets.push(c.clone());
+        }
+    }
+    targets
+}
+
+/// The active label after the list changed: the old one if it is still in
+/// the list, else the first connection.
+fn active_after(connections: &[Connection], active: Option<&str>) -> Option<String> {
+    active
+        .filter(|a| connections.iter().any(|c| c.label == *a))
+        .map(str::to_string)
+        .or_else(|| connections.first().map(|c| c.label.clone()))
+}
+
+fn load_hidden() -> Vec<String> {
+    session_storage()
+        .and_then(|s| s.get_item(HIDDEN_KEY).ok().flatten())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn store_hidden(hidden: &[String]) {
+    let Some(store) = session_storage() else {
+        return;
+    };
+    if hidden.is_empty() {
+        let _ = store.remove_item(HIDDEN_KEY);
+    } else if let Ok(raw) = serde_json::to_string(hidden) {
+        let _ = store.set_item(HIDDEN_KEY, &raw);
+    }
 }
 
 /// The answer that a new tab takes: the one of the tab that its user used
@@ -324,6 +475,63 @@ impl Auth {
         );
     }
 
+    /// Take the memberships that the server gave again for the OIDC sign-in
+    /// on `server_url` (CLOACINA-T-1599). See [`apply_memberships`].
+    fn take_memberships(&self, server_url: &str, memberships: &[Membership]) {
+        let list = apply_memberships(
+            &self.connections.get_untracked(),
+            server_url,
+            memberships,
+            &load_hidden(),
+        );
+        self.set_connections(list);
+    }
+
+    /// The OIDC sign-in on `server_url` is over: forget its connections.
+    /// With no connection left, the app shows the connect screen.
+    fn end_sign_in(&self, server_url: &str) {
+        let list: Vec<Connection> = self
+            .connections
+            .get_untracked()
+            .into_iter()
+            .filter(|c| !(c.is_oidc() && c.server_url == server_url))
+            .collect();
+        self.set_connections(list);
+    }
+
+    /// Another tab logged out the logins of `keys`: forget the connections
+    /// that hold them.
+    fn forget_keys(&self, keys: &[String]) {
+        let list = self.connections.get_untracked();
+        if !list.iter().any(|c| keys.contains(&c.api_key)) {
+            return;
+        }
+        self.set_connections(
+            list.into_iter()
+                .filter(|c| !keys.contains(&c.api_key))
+                .collect(),
+        );
+    }
+
+    /// Replace the list. The active connection stays if it is still in the
+    /// list.
+    fn set_connections(&self, list: Vec<Connection>) {
+        let active = active_after(&list, self.active.get_untracked().as_deref());
+        persist(&list, active.as_deref());
+        self.connections.set(list);
+        self.active.set(active);
+    }
+
+    /// The keys of the OIDC sign-in on `server_url` that this tab holds.
+    fn sign_in_keys(&self, server_url: &str) -> Vec<String> {
+        self.connections
+            .get_untracked()
+            .into_iter()
+            .filter(|c| c.is_oidc() && c.server_url == server_url)
+            .map(|c| c.api_key)
+            .collect()
+    }
+
     fn upsert(&self, conn: Connection, make_active: bool) {
         self.connections.update(|list| {
             list.retain(|c| c.label != conn.label);
@@ -364,6 +572,8 @@ impl Auth {
         conns: Vec<Connection>,
         active_label: &str,
     ) -> Result<(), String> {
+        // A new sign-in shows each of its tenants again.
+        store_hidden(&[]);
         let chosen = conns
             .iter()
             .find(|c| c.label == active_label)
@@ -392,7 +602,22 @@ impl Auth {
     }
 
     /// Remove a saved connection; if it was active, fall back to another.
+    /// A tenant of an OIDC sign-in stays removed: the next refresh of the
+    /// sign-in does not add it again.
     pub fn remove_connection(&self, label: &str) {
+        if let Some(c) = self
+            .connections
+            .get_untracked()
+            .iter()
+            .find(|c| c.label == label && c.is_oidc())
+        {
+            let mut hidden = load_hidden();
+            let entry = hidden_entry(&c.server_url, &c.tenant);
+            if !hidden.contains(&entry) {
+                hidden.push(entry);
+                store_hidden(&hidden);
+            }
+        }
         self.connections
             .update(|list| list.retain(|c| c.label != label));
         if self.active.get_untracked().as_deref() == Some(label) {
@@ -409,8 +634,42 @@ impl Auth {
         );
     }
 
-    /// Clear ALL connections and return to the connect gate.
+    /// Clear ALL connections and return to the connect gate. Each key that a
+    /// login minted is logged out at the server (CLOACINA-T-1599): a logout
+    /// with one key of an OIDC sign-in ends the keys of all its tenants. A
+    /// pasted key is only forgotten, because a logout revokes the key.
+    ///
+    /// The other tabs hold the same minted keys. They get a message, and
+    /// forget the connections of those keys. A pasted key stays in the
+    /// other tabs.
     pub fn disconnect(&self) {
+        let minted: Vec<Connection> = self
+            .connections
+            .get_untracked()
+            .into_iter()
+            .filter(|c| c.minted_by.is_some())
+            .collect();
+        if !minted.is_empty()
+            && let Ok(channel) = web_sys::BroadcastChannel::new(CHANNEL)
+        {
+            post(
+                &channel,
+                &TabMessage::LoggedOut {
+                    keys: minted.iter().map(|c| c.api_key.clone()).collect(),
+                },
+            );
+            channel.close();
+        }
+        leptos::task::spawn_local(async move {
+            for conn in minted {
+                // A key of a sign-in that an earlier logout of this loop
+                // ended gets 401: nothing is left to do for it.
+                if let Ok(client) = client_for(&conn) {
+                    let _ = client.logout().await;
+                }
+            }
+        });
+        store_hidden(&[]);
         self.connections.set(Vec::new());
         self.active.set(None);
         if let Some(store) = session_storage() {
@@ -518,6 +777,17 @@ fn join_tabs(auth: Auth, ask: bool) -> Option<web_sys::BroadcastChannel> {
                 TabMessage::KeyChanged { old_key, new_key } => {
                     auth.replace_key(&old_key, &new_key);
                 }
+                TabMessage::LoggedOut { keys } => auth.forget_keys(&keys),
+                TabMessage::LoginChanged {
+                    server_url,
+                    old_keys,
+                    memberships,
+                } => {
+                    let held = auth.sign_in_keys(&server_url);
+                    if held.iter().any(|k| old_keys.contains(k)) {
+                        auth.take_memberships(&server_url, &memberships);
+                    }
+                }
             }
         })
     };
@@ -557,39 +827,57 @@ pub fn provide_auth() -> Auth {
     provide_context(auth);
     let channel = join_tabs(auth, ask);
 
-    // T-0800: silent refresh — every 10 min re-mint the ACTIVE connection's
-    // key (minted TTL ~15m). A non-refreshable pasted key errors once; we
-    // remember the key and stop asking for it. The other tabs that hold the
-    // old key get the new one (CLOACINA-T-1569): the server revoked theirs.
+    // T-0800: silent refresh — every 10 min re-mint the minted keys (TTL
+    // ~15m). The other tabs that hold an old key get the new one
+    // (CLOACINA-T-1569): the server revoked theirs.
     leptos::task::spawn_local(async move {
         let mut non_refreshable: Vec<String> = Vec::new();
+        let mut wait = REFRESH_EVERY_MS;
         loop {
-            gloo_timers::future::TimeoutFuture::new(10 * 60 * 1000).await;
-            let Some(conn) = auth.connection() else {
-                continue;
-            };
-            if non_refreshable.contains(&conn.api_key) {
-                continue;
-            }
-            let Ok(client) = client_for(&conn) else {
-                continue;
-            };
-            match client.refresh().await {
-                Ok(res) => {
-                    if let Some(key) = res.get("key").and_then(|v| v.as_str()) {
-                        auth.replace_key(&conn.api_key, key);
-                        if let Some(channel) = &channel {
-                            post(
-                                channel,
-                                &TabMessage::KeyChanged {
-                                    old_key: conn.api_key.clone(),
-                                    new_key: key.to_string(),
-                                },
-                            );
+            gloo_timers::future::TimeoutFuture::new(wait).await;
+            wait = REFRESH_EVERY_MS;
+            let targets = refresh_targets(
+                &auth.connections.get_untracked(),
+                auth.active.get_untracked().as_deref(),
+            );
+            for conn in targets {
+                if non_refreshable.contains(&conn.api_key) {
+                    continue;
+                }
+                let Ok(client) = client_for(&conn) else {
+                    continue;
+                };
+                // CLOACINA-T-1599: an OIDC sign-in refreshes the keys of all
+                // its tenants in one call, so a switch works to the end of
+                // the sign-in. A sign-in from before the route gets
+                // `not_refreshable`, and refreshes this key only.
+                if conn.is_oidc() {
+                    match refresh_sign_in(auth, &conn, &client, channel.as_ref()).await {
+                        SignInRefresh::Done => continue,
+                        SignInRefresh::NoAnswer => {
+                            wait = REFRESH_RETRY_MS;
+                            continue;
                         }
+                        SignInRefresh::OneKeyOnly => {}
                     }
                 }
-                Err(_) => non_refreshable.push(conn.api_key.clone()),
+                match client.refresh().await {
+                    Ok(res) => {
+                        if let Some(key) = res.get("key").and_then(|v| v.as_str()) {
+                            auth.replace_key(&conn.api_key, key);
+                            if let Some(channel) = &channel {
+                                post(
+                                    channel,
+                                    &TabMessage::KeyChanged {
+                                        old_key: conn.api_key.clone(),
+                                        new_key: key.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Err(_) => non_refreshable.push(conn.api_key.clone()),
+                }
             }
         }
     });
@@ -621,6 +909,64 @@ pub fn provide_auth() -> Auth {
     auth
 }
 
+/// How a refresh of an OIDC sign-in ended.
+enum SignInRefresh {
+    /// The tab has the new keys, or the sign-in is over, or another tab did
+    /// the refresh.
+    Done,
+    /// No answer from the server: try again soon.
+    NoAnswer,
+    /// The server has no memberships for this key: refresh the key alone.
+    OneKeyOnly,
+}
+
+/// Get the memberships of the OIDC sign-in of `conn` again, and give them to
+/// this tab and to the other tabs (CLOACINA-T-1599).
+async fn refresh_sign_in(
+    auth: Auth,
+    conn: &Connection,
+    client: &Client,
+    channel: Option<&web_sys::BroadcastChannel>,
+) -> SignInRefresh {
+    use cloacina_client::ClientError;
+
+    let old_keys = auth.sign_in_keys(&conn.server_url);
+    match client.memberships().await {
+        Ok(body) => {
+            let Ok(memberships) = serde_json::from_value::<Vec<Membership>>(body) else {
+                return SignInRefresh::NoAnswer;
+            };
+            auth.take_memberships(&conn.server_url, &memberships);
+            if let Some(channel) = channel {
+                post(
+                    channel,
+                    &TabMessage::LoginChanged {
+                        server_url: conn.server_url.clone(),
+                        old_keys,
+                        memberships,
+                    },
+                );
+            }
+            SignInRefresh::Done
+        }
+        Err(ClientError::InvalidRequest(_)) => SignInRefresh::OneKeyOnly,
+        // 409 `login_changed`: another tab does the refresh now, and sends
+        // the new keys.
+        Err(ClientError::Server { status: 409, .. }) => SignInRefresh::Done,
+        Err(ClientError::Auth(_)) => {
+            // The key is refused. Another tab can have replaced it a moment
+            // ago: wait for its message. If the key is still the same, the
+            // sign-in is over.
+            gloo_timers::future::TimeoutFuture::new(OTHER_TAB_WAIT_MS).await;
+            if auth.sign_in_keys(&conn.server_url).contains(&conn.api_key) {
+                auth.end_sign_in(&conn.server_url);
+            }
+            SignInRefresh::Done
+        }
+        Err(_) => SignInRefresh::NoAnswer,
+    }
+}
+
 pub fn use_auth() -> Auth {
     use_context::<Auth>().expect("Auth context installed at app root")
 }
@@ -637,7 +983,169 @@ mod tests {
             tenant: label.to_string(),
             role: Some("admin".to_string()),
             is_admin: None,
+            minted_by: None,
         }
+    }
+
+    const SERVER: &str = "http://192.0.2.1:8080";
+
+    fn sso(label: &str, key: &str) -> Connection {
+        Connection {
+            minted_by: Some(MINTED_BY_OIDC.to_string()),
+            ..conn(label, key)
+        }
+    }
+
+    fn member(tenant: &str, key: &str, role: &str) -> Membership {
+        Membership {
+            key: key.to_string(),
+            tenant: tenant.to_string(),
+            role: role.to_string(),
+        }
+    }
+
+    fn keys(list: &[Connection]) -> Vec<(&str, &str)> {
+        list.iter()
+            .map(|c| (c.label.as_str(), c.api_key.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn each_tenant_of_the_sign_in_takes_its_new_key_and_role() {
+        let list = vec![sso("public", "clk_a"), sso("svc-billing", "clk_b")];
+        let answer = vec![
+            member("svc-billing", "clk_b2", "read"),
+            member("public", "clk_a2", "write"),
+        ];
+        let out = apply_memberships(&list, SERVER, &answer, &[]);
+        assert_eq!(
+            keys(&out),
+            vec![("public", "clk_a2"), ("svc-billing", "clk_b2")],
+            "each connection keeps its place"
+        );
+        assert_eq!(out[0].role.as_deref(), Some("write"));
+        assert_eq!(out[1].role.as_deref(), Some("read"));
+    }
+
+    #[test]
+    fn a_new_tenant_is_added_and_a_removed_tenant_goes() {
+        let list = vec![sso("public", "clk_a"), sso("old-team", "clk_b")];
+        let answer = vec![
+            member("public", "clk_a2", "write"),
+            member("svc-billing", "clk_c", "read"),
+        ];
+        let out = apply_memberships(&list, SERVER, &answer, &[]);
+        assert_eq!(
+            keys(&out),
+            vec![("public", "clk_a2"), ("svc-billing", "clk_c")]
+        );
+        assert!(out[1].is_oidc());
+        assert_eq!(out[1].server_url, SERVER);
+        assert_eq!(out[1].role.as_deref(), Some("read"));
+        // The active connection went: the first one is active.
+        assert_eq!(
+            active_after(&out, Some("old-team")).as_deref(),
+            Some("public")
+        );
+        assert_eq!(
+            active_after(&out, Some("svc-billing")).as_deref(),
+            Some("svc-billing")
+        );
+        assert_eq!(active_after(&[], Some("public")), None);
+    }
+
+    #[test]
+    fn a_pasted_key_a_local_login_and_another_server_do_not_change() {
+        let mut other_server = sso("public", "clk_o");
+        other_server.label = "other".to_string();
+        other_server.server_url = "http://192.0.2.2:8080".to_string();
+        let mut local = conn("acme", "clk_l");
+        local.minted_by = Some(MINTED_BY_LOCAL.to_string());
+        let list = vec![
+            conn("pasted", "clk_p"),
+            local.clone(),
+            other_server.clone(),
+            sso("public", "clk_a"),
+        ];
+        // `acme` is a tenant of the sign-in too, but a local login has the
+        // label: the sign-in adds no second connection with it.
+        let answer = vec![
+            member("public", "clk_a2", "write"),
+            member("acme", "clk_x", "read"),
+        ];
+        let out = apply_memberships(&list, SERVER, &answer, &[]);
+        assert_eq!(
+            keys(&out),
+            vec![
+                ("pasted", "clk_p"),
+                ("acme", "clk_l"),
+                ("other", "clk_o"),
+                ("public", "clk_a2"),
+            ]
+        );
+        assert_eq!(out[1], local);
+        assert_eq!(out[2], other_server);
+    }
+
+    #[test]
+    fn a_tenant_that_the_user_removed_is_not_added_again() {
+        let list = vec![sso("public", "clk_a")];
+        let answer = vec![
+            member("public", "clk_a2", "write"),
+            member("svc-billing", "clk_c", "read"),
+        ];
+        let hidden = vec![hidden_entry(SERVER, "svc-billing")];
+        let out = apply_memberships(&list, SERVER, &answer, &hidden);
+        assert_eq!(keys(&out), vec![("public", "clk_a2")]);
+        // The same tenant name on another server is not hidden.
+        let hidden = vec![hidden_entry("http://192.0.2.2:8080", "svc-billing")];
+        let out = apply_memberships(&list, SERVER, &answer, &hidden);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn one_pass_of_the_timer_asks_once_for_each_sign_in() {
+        let mut other_server = sso("public", "clk_o");
+        other_server.label = "other".to_string();
+        other_server.server_url = "http://192.0.2.2:8080".to_string();
+        let list = vec![
+            conn("pasted", "clk_p"),
+            sso("public", "clk_a"),
+            sso("svc-billing", "clk_b"),
+            other_server,
+        ];
+        // The active connection of a sign-in stands for the sign-in.
+        assert_eq!(
+            keys(&refresh_targets(&list, Some("svc-billing"))),
+            vec![("svc-billing", "clk_b"), ("other", "clk_o")]
+        );
+        // A pasted key is active: each sign-in still gets its call.
+        assert_eq!(
+            keys(&refresh_targets(&list, Some("pasted"))),
+            vec![("pasted", "clk_p"), ("public", "clk_a"), ("other", "clk_o")]
+        );
+        assert!(refresh_targets(&[], None).is_empty());
+    }
+
+    #[test]
+    fn a_stored_connection_from_before_this_field_reads_as_a_pasted_key() {
+        let raw = r#"{"label":"public","serverUrl":"http://192.0.2.1:8080","apiKey":"clk_a","tenant":"public"}"#;
+        let c: Connection = serde_json::from_str(raw).unwrap();
+        assert_eq!(c.minted_by, None);
+        let raw = serde_json::to_string(&sso("public", "clk_a")).unwrap();
+        assert!(raw.contains(r#""mintedBy":"oidc""#), "{raw}");
+    }
+
+    #[test]
+    fn the_login_changed_message_is_tagged_json() {
+        let message = TabMessage::LoginChanged {
+            server_url: SERVER.to_string(),
+            old_keys: vec!["clk_a".to_string()],
+            memberships: vec![member("public", "clk_a2", "write")],
+        };
+        let raw = serde_json::to_string(&message).unwrap();
+        assert!(raw.contains(r#""type":"login_changed""#), "{raw}");
+        assert_eq!(serde_json::from_str::<TabMessage>(&raw).unwrap(), message);
     }
 
     fn handoff(active: &str, last_input: f64) -> Handoff {
