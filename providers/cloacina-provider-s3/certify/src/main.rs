@@ -39,18 +39,22 @@
 // `#[workflow]` emits `cfg(feature = "packaged")` arms; this crate has none.
 #![allow(unexpected_cfgs)]
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cloacina::models::schedule::NewSchedule;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
-};
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::{Context, TaskError, WorkflowExecutor, WorkflowStatus, task, trigger, workflow};
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
+use cloacina::runner::DefaultRunner;
+use cloacina::{Context, TaskError, task, trigger, workflow};
 use serde_json::{Value, json};
+
+#[path = "../../../certify-shared/runner.rs"]
+mod runner;
+use runner::{
+    certify_main, fail, run, schedule_trigger, stage_provider, start_runner, stored_cursor,
+    wait_for,
+};
 
 const PROVIDER: &str = "cloacina-provider-s3";
 const BUCKET: &str = "certify-s3";
@@ -60,11 +64,6 @@ const BIG: u64 = 2 << 20;
 
 /// Each `on_new_files` run's keys, in order.
 static NEW_FILE_FIRES: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
-
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
 
 /// Sends one request with curl and the emulator's CA. Gives the body.
 fn curl(args: &[&str]) -> Result<String, String> {
@@ -320,20 +319,6 @@ pub mod on_new_files {
 )]
 pub struct NewFiles;
 
-/// Package the provider as a native provider and unpack it into `providers`.
-fn stage_provider(work: &Path, providers: &PathBuf) {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let archive = work.join(format!("{PROVIDER}.cloacina"));
-    let mut opts = ProviderPackageOptions::new_native(crate_dir);
-    opts.output = Some(archive.clone());
-    opts.release = true;
-    println!("==> Packaging {PROVIDER} as a native provider (release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack: {e}")));
-    set_provider_search_path(providers);
-}
-
 /// Make the bucket, and empty the prefixes of an earlier run.
 fn make_bucket() {
     let endpoint = std::env::var("AWS_ENDPOINT_URL")
@@ -362,72 +347,6 @@ fn make_bucket() {
         let url = format!("{bucket_url}/{key}");
         curl(&["--aws-sigv4", sign, "--user", &user, "-X", "DELETE", &url])
             .unwrap_or_else(|e| fail(format!("delete {key} of an earlier run: {e}")));
-    }
-}
-
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(true)
-        .trigger_base_poll_interval(Duration::from_millis(100))
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
-/// Schedules `NewFiles` (an upsert keeps a stored cursor). Gives the id of
-/// its schedule row.
-async fn schedule_trigger(runner: &DefaultRunner) -> cloacina::database::UniversalUuid {
-    runner
-        .dal()
-        .schedule()
-        .upsert_trigger(NewSchedule::trigger(
-            "NewFiles",
-            "on_new_files",
-            Duration::from_millis(200),
-        ))
-        .await
-        .unwrap_or_else(|e| fail(format!("schedule NewFiles: {e}")))
-        .id
-}
-
-/// The cursor stored on the schedule row.
-async fn stored_cursor(
-    runner: &DefaultRunner,
-    id: cloacina::database::UniversalUuid,
-) -> Option<Value> {
-    let row = runner
-        .dal()
-        .schedule()
-        .get_by_id(id)
-        .await
-        .unwrap_or_else(|e| fail(format!("schedule row: {e}")));
-    row.trigger_cursor_value()
-        .unwrap_or_else(|e| fail(format!("cursor: {e}")))
-}
-
-async fn run(runner: &DefaultRunner, name: &str, ctx: Context<Value>) -> Context<Value> {
-    match runner.execute(name, ctx).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if Instant::now() > deadline {
-            fail(format!("timed out waiting for {what}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -460,12 +379,13 @@ async fn drop_file(runner: &DefaultRunner, key: &str) {
 async fn certify() {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers);
+    stage_provider(work.path(), &providers, PROVIDER, ProviderRuntime::Native);
+    set_provider_search_path(&providers);
     make_bucket();
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
 
     // ---- First runner ----
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
 
     let out = run(&runner, "objects", Context::new()).await;
     if out.get("body") != Some(&json!("hello from certify"))
@@ -546,7 +466,7 @@ async fn certify() {
     // a.txt is there before the trigger starts: with `fire_on_existing`
     // false, the first poll stores it as the cursor and does not fire.
     drop_file(&runner, "2026-12-03T10-00-a.txt").await;
-    let id = schedule_trigger(&runner).await;
+    let id = schedule_trigger(&runner, "NewFiles", "on_new_files").await;
     wait_for_cursor(
         &runner,
         id,
@@ -575,8 +495,8 @@ async fn certify() {
     println!("ok   new_objects fired on b.txt; the runner stopped");
 
     // ---- Second runner, same database ----
-    let runner = start_runner(&url).await;
-    let id = schedule_trigger(&runner).await;
+    let runner = start_runner(&url, true).await;
+    let id = schedule_trigger(&runner, "NewFiles", "on_new_files").await;
     let cursor = stored_cursor(&runner, id).await;
     if cursor != Some(json!({ "last_key": "inbox/2026-12-03T10-05-b.txt" })) {
         fail(format!("the stored cursor after the restart is {cursor:?}"));
@@ -604,14 +524,6 @@ async fn certify() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
     std::fs::create_dir_all(DATA_DIR).unwrap_or_else(|e| fail(format!("{DATA_DIR}: {e}")));
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify());
-    println!("CERTIFIED: {PROVIDER}");
+    certify_main(PROVIDER, certify());
 }
