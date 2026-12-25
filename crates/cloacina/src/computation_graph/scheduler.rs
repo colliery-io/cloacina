@@ -1124,8 +1124,6 @@ impl ComputationGraphScheduler {
     /// only takes one off. Then the replica still owns the reactor, but
     /// believes that it released it.
     #[allow(clippy::too_many_arguments)]
-    // Cognitive complexity 37 (limit 25): CLOACINA-T-1549 splits this function.
-    #[allow(clippy::cognitive_complexity)]
     async fn spawn_reactor_claimed(
         &self,
         reactor_name: String,
@@ -1298,40 +1296,15 @@ impl ComputationGraphScheduler {
 
         // Register reactor under its name + any aliases. Both keys point at
         // the same manual channel + handle.
-        let mut endpoint_registry_keys = vec![reactor_name.clone()];
-        let mut registration_failure: Option<String> = None;
-        if let Err(e) = self
-            .registry
-            .register_reactor(
+        let (endpoint_registry_keys, registration_failure) = self
+            .register_reactor_names(
                 &owner,
-                reactor_name.clone(),
-                manual_tx.clone(),
-                reactor_shared.clone(),
+                &reactor_name,
+                &register_aliases,
+                &manual_tx,
+                &reactor_shared,
             )
-            .await
-        {
-            registration_failure = Some(e.to_string());
-        }
-        if registration_failure.is_none() {
-            for alias in &register_aliases {
-                if alias != &reactor_name {
-                    if let Err(e) = self
-                        .registry
-                        .register_reactor(
-                            &owner,
-                            alias.clone(),
-                            manual_tx.clone(),
-                            reactor_shared.clone(),
-                        )
-                        .await
-                    {
-                        registration_failure = Some(e.to_string());
-                        break;
-                    }
-                    endpoint_registry_keys.push(alias.clone());
-                }
-            }
-        }
+            .await;
         // CLOACINA-T-0921: unwind the whole load if any endpoint name was
         // already claimed by another owner in this tenant.
         if let Some(e) = registration_failure {
@@ -1349,24 +1322,13 @@ impl ComputationGraphScheduler {
         }
 
         // Set auth policies based on package tenant ownership.
-        let acc_policy = match &tenant_id {
-            Some(tid) => AccumulatorAuthPolicy::for_tenant(tid),
-            None => AccumulatorAuthPolicy::allow_all(),
-        };
-        let reactor_policy = match &tenant_id {
-            Some(tid) => ReactorAuthPolicy::for_tenant(tid),
-            None => ReactorAuthPolicy::allow_all(),
-        };
-        for acc_decl in &accumulators {
-            self.registry
-                .set_accumulator_policy(&owner, acc_decl.name.clone(), acc_policy.clone())
-                .await;
-        }
-        for key in &endpoint_registry_keys {
-            self.registry
-                .set_reactor_policy(&owner, key.clone(), reactor_policy.clone())
-                .await;
-        }
+        self.set_endpoint_policies(
+            &owner,
+            tenant_id.as_deref(),
+            &accumulators,
+            &endpoint_registry_keys,
+        )
+        .await;
 
         let reactor_handle = tokio::spawn(reactor.run());
 
@@ -1414,6 +1376,84 @@ impl ComputationGraphScheduler {
 
         self.reactors.write().await.insert(reactor_key, running);
         Ok(())
+    }
+
+    /// Registers the reactor under its name and each alias that differs
+    /// from the name. All the keys point at the same manual channel and
+    /// handle.
+    ///
+    /// It returns the keys that it registered, and the error of the first
+    /// name that another owner holds. It registers no alias after a
+    /// failure: the caller removes the keys and refuses the load
+    /// (CLOACINA-T-0921).
+    async fn register_reactor_names(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        reactor_name: &str,
+        register_aliases: &[String],
+        manual_tx: &mpsc::Sender<crate::reactor::runtime::ManualCommand>,
+        reactor_shared: &ReactorHandle,
+    ) -> (Vec<String>, Option<String>) {
+        let mut endpoint_registry_keys = vec![reactor_name.to_string()];
+        if let Err(e) = self
+            .registry
+            .register_reactor(
+                owner,
+                reactor_name.to_string(),
+                manual_tx.clone(),
+                reactor_shared.clone(),
+            )
+            .await
+        {
+            return (endpoint_registry_keys, Some(e.to_string()));
+        }
+        for alias in register_aliases {
+            if alias != reactor_name {
+                if let Err(e) = self
+                    .registry
+                    .register_reactor(
+                        owner,
+                        alias.clone(),
+                        manual_tx.clone(),
+                        reactor_shared.clone(),
+                    )
+                    .await
+                {
+                    return (endpoint_registry_keys, Some(e.to_string()));
+                }
+                endpoint_registry_keys.push(alias.clone());
+            }
+        }
+        (endpoint_registry_keys, None)
+    }
+
+    /// Sets the auth policies of the endpoints of a reactor: the policy of
+    /// its tenant, or allow-all with no tenant.
+    async fn set_endpoint_policies(
+        &self,
+        owner: &crate::reactor::endpoints::EndpointOwner,
+        tenant_id: Option<&str>,
+        accumulators: &[AccumulatorDeclaration],
+        endpoint_registry_keys: &[String],
+    ) {
+        let acc_policy = match tenant_id {
+            Some(tid) => AccumulatorAuthPolicy::for_tenant(tid),
+            None => AccumulatorAuthPolicy::allow_all(),
+        };
+        let reactor_policy = match tenant_id {
+            Some(tid) => ReactorAuthPolicy::for_tenant(tid),
+            None => ReactorAuthPolicy::allow_all(),
+        };
+        for acc_decl in accumulators {
+            self.registry
+                .set_accumulator_policy(owner, acc_decl.name.clone(), acc_policy.clone())
+                .await;
+        }
+        for key in endpoint_registry_keys {
+            self.registry
+                .set_reactor_policy(owner, key.clone(), reactor_policy.clone())
+                .await;
+        }
     }
 
     /// Binds a graph as one more subscriber of a loaded reactor.
