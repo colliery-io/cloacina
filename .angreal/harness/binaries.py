@@ -44,7 +44,7 @@ def build_binaries(*names: str) -> None:
     """Build the named binaries, or take the prebuilt ones.
 
     `--bin` and no `-p`: cargo takes the features of the whole workspace, as
-    in the release images. So the binaries share one compile of cloacina, and
+    in the server image. So the binaries share one compile of cloacina, and
     a binary is the same alone and with the others (CLOACINA-T-1671).
     """
     if prebuilt_binaries(*names):

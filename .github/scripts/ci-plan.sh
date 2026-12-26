@@ -186,7 +186,8 @@ signing_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any signing)")
 # CLOACINA-T-1374: one build of the four debug binaries, for the jobs that
 # start them. It runs when one of those jobs runs.
 debug_binaries=false
-if $tests_heavy || $examples || $fleet_e2e || $cli_e2e || $signing_e2e; then
+if $tests_heavy || $examples || $fleet_e2e || $cli_e2e || $signing_e2e \
+  || $helm_e2e || $build_jobs_e2e; then
   debug_binaries=true
 fi
 
@@ -194,6 +195,10 @@ provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
 http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
 aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
 images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")
+# CLOACINA-T-1673: one build of the release images, for the jobs that load
+# them.
+release_images=false
+if $helm_e2e || $build_jobs_e2e || $images; then release_images=true; fi
 emit tests_heavy "$tests_heavy"
 emit provider_tests "$provider_tests"
 emit http_provider_tests "$http_provider_tests"
@@ -206,6 +211,7 @@ emit signing_e2e "$signing_e2e"
 emit debug_binaries "$debug_binaries"
 emit aws_emulator "$aws_emulator"
 emit images "$images"
+emit release_images "$release_images"
 
 # --- the prebuilt CI images (CLOACINA-T-1374) ---------------------------------
 # The run builds an image when three things are true: a job of the run uses
@@ -222,15 +228,13 @@ uses_aws_emulator=false
 if $aws_emulator || $provider_tests; then uses_aws_emulator=true; fi
 
 # The dependency layers of the three release images.
-uses_release_deps=false
-if $helm_e2e || $build_jobs_e2e || $images; then uses_release_deps=true; fi
 
 image_deps=$(yes_if all "$CAN_PUSH" $uses_deps "missing deps")
 image_duckdb=$(yes_if all "$CAN_PUSH" "$uses_duckdb" "missing duckdb")
 image_aws_emulator=$(yes_if all "$CAN_PUSH" $uses_aws_emulator "missing aws-emulator")
 release=()
 for image in server-deps agent-deps compiler-deps; do
-  if [ "$CAN_PUSH" = true ] && $uses_release_deps && missing "$image"; then
+  if [ "$CAN_PUSH" = true ] && $release_images && missing "$image"; then
     release+=("$image")
   fi
 done
