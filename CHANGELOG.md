@@ -9,15 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A Python package whose load fails leaves nothing in the runtime**
-  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
-  that runs Python packages, a version whose load failed left its tasks and
-  its workflow in the runtime. A run of the workflow started and ran the code
-  of the version that did not load, and the next good version got each task
-  that only the failed version declared. A failed load now removes each
-  task, workflow, trigger and reactor that the import registered. A trigger
-  of an import that raised, or of a computation graph module, also no longer
-  becomes a trigger of the Python package that loads next.
+- **The `cloaca` package states the license Apache-2.0** (CLOACINA-T-1646).
+  Its manifest said `MIT OR Apache-2.0` with an MIT classifier. The
+  workspace and the `LICENSE` file say Apache-2.0, and that is the license
+  of the project. The manifest, its classifier and the description for PyPI
+  now say Apache-2.0. The change applies from the next release: each release
+  of `cloaca` that is already published keeps the license text it was
+  published with. A check now fails when a manifest states a license that is
+  not the license of the workspace.
 - **The Python tutorials give the install line `pip install cloaca`**
   (CLOACINA-T-1647). Five tutorial files said `pip install cloaca[sqlite]`
   or `pip install cloaca[postgres]`. The package has no extras: one wheel
@@ -41,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails after its import also leaves no trigger behind, so the version
   after it gets its schedules. Rust packages, poll triggers, and a server
   that runs tasks on agents did not have the fault.
+- **A Python package whose load fails leaves nothing in the runtime**
+  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a version whose load failed left its tasks and
+  its workflow in the runtime. A run of the workflow started and ran the code
+  of the version that did not load, and the next good version got each task
+  that only the failed version declared. A failed load now removes each
+  task, workflow, trigger and reactor that the import registered. A trigger
+  of an import that raised, or of a computation graph module, also no longer
+  becomes a trigger of the Python package that loads next.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
