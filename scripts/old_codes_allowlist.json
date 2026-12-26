@@ -115,6 +115,5 @@
   "providers/cloacina-provider-fs/certify/src/main.rs": 1,
   "providers/cloacina-provider-fs/src/lib.rs": 2,
   "providers/cloacina-provider-kafka/CHANGELOG.md": 1,
-  "providers/cloacina-provider-kafka/src/lib.rs": 1,
-  "scripts/provider_wave.py": 2
+  "providers/cloacina-provider-kafka/src/lib.rs": 1
 }

@@ -597,6 +597,8 @@ jobs:
 
       # CLOACINA-T-1460: no new old Metis code (CLOACI-T-…) in source.
       # The codes that are left are in scripts/old_codes_allowlist.json.
+      # CLOACINA-T-1649: the check also fails when a file has fewer codes
+      # than the allow-list gives.
       - name: Old Metis codes
         run: |
           python3 -I scripts/tests/test_check_old_codes.py
@@ -657,6 +659,12 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_package_license.py
           python3 scripts/check_package_license.py
+
+      # CLOACINA-T-1649: no manifest names an author email.
+      - name: Package authors check and tests
+        run: |
+          python3 -I scripts/tests/test_check_package_authors.py
+          python3 scripts/check_package_authors.py
 
       # CLOACINA-T-1637: `angreal test ui-e2e` drops only its own database,
       # or uses the one that the caller names. The lane itself runs nightly.

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **No package manifest names an author email** (CLOACINA-T-1649). The
+  workspace manifest and the manifest of the Python client
+  (`cloacina-client`) named a personal address, and the OpenAPI
+  specification gave it as the contact. They now name the author only. The
+  change applies from the next release. A check now fails when a manifest
+  names an author email.
+- **The source distribution of `cloaca` builds with no readme warning**
+  (CLOACINA-T-1649). The crate `cloacina-python` named the readme of the
+  workspace and the Python manifest named the readme of the package folder.
+  The two now name the readme of the package folder.
 - **`angreal test ui-e2e` does not drop the database `cloacina`**
   (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
   of the dev Postgres (host port 15432) on each run, so it destroyed the
