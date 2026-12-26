@@ -113,10 +113,27 @@ fn status_text(body: &serde_json::Value) -> String {
             .unwrap_or_else(|| "?".into())
     };
     let mut out = String::new();
+    // CLOACINA-T-1626: a compiler that does not build yet (it waits for its
+    // schema) has no counts. It gives its state and the cause.
+    let has_counts = body.get("pending").is_some();
     if let Some(tenant) = body.get("tenant").and_then(|v| v.as_str()) {
-        out.push_str(&format!(
-            "  tenant:    {tenant} (the counts are of this tenant only)\n"
-        ));
+        if has_counts {
+            out.push_str(&format!(
+                "  tenant:    {tenant} (the counts are of this tenant only)\n"
+            ));
+        } else {
+            out.push_str(&format!("  tenant:    {tenant}\n"));
+        }
+    }
+    let state = body.get("status").and_then(|v| v.as_str());
+    if let Some(state) = state.filter(|state| *state != "ok") {
+        out.push_str(&format!("  status:    {state}\n"));
+        if let Some(error) = body.get("error").and_then(|v| v.as_str()) {
+            out.push_str(&format!("  error:     {error}\n"));
+        }
+        if !has_counts {
+            return out;
+        }
     }
     out.push_str(&format!("  pending:   {}\n", count("pending")));
     out.push_str(&format!("  building:  {}\n", count("building")));
@@ -182,5 +199,25 @@ mod tests {
         );
         // A compiler from before the field.
         assert!(!status_text(&serde_json::json!({"pending": 0})).contains("tenant"));
+    }
+
+    /// CLOACINA-T-1626: a compiler that waits for its schema has no counts.
+    /// The text gives its state and the cause.
+    #[test]
+    fn the_status_text_shows_a_compiler_that_waits_for_its_schema() {
+        let body = serde_json::json!({
+            "status": "waiting_for_schema",
+            "tenant": "acme",
+            "error": "the schema 'acme' of --tenant-schema does not exist",
+        });
+        assert_eq!(
+            status_text(&body),
+            "  tenant:    acme\n\
+             \x20 status:    waiting_for_schema\n\
+             \x20 error:     the schema 'acme' of --tenant-schema does not exist\n"
+        );
+        // A compiler that builds has no status line.
+        let ok = serde_json::json!({"status": "ok", "tenant": "acme", "pending": 0});
+        assert!(!status_text(&ok).contains("status:"));
     }
 }

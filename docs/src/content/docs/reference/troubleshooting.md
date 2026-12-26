@@ -434,6 +434,11 @@ counts the packages of all tenants, and its `tenants` list names each tenant
 that has a package that waits or builds. The Health page of the web UI shows
 that list to a platform admin, under "Builds by tenant".
 
+A compiler whose `--tenant-schema` names a tenant that does not exist builds
+nothing: its log says `waiting for the tenant schema`, and
+`cloacinactl compiler status` shows `status: waiting_for_schema`. Create the
+tenant, or start the compiler with the correct name.
+
 ### The fleet executor runs nothing
 
 **Symptom:** with the fleet executor (the default), executions start but no

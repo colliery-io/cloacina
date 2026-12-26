@@ -62,6 +62,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A compiler whose tenant schema does not exist waits for it, and no
+  longer builds the packages of `public`** (CLOACINA-T-1626). A compiler
+  started with `--tenant-schema <name>` before the tenant existed, or with a
+  wrong name, logged `schema check passed`, answered `"status": "ok"`, and
+  claimed and built the packages of the tenant `public`.
+  - The compiler now logs `waiting for the tenant schema` at WARN with the
+    name, every 30 seconds, and builds nothing until the schema exists. Then
+    it goes on with no restart. A one-shot compiler exits with code `1`.
+  - **Changed behavior:** `GET /v1/status` of the compiler answers before
+    the compiler builds, with `"status": "starting"` or
+    `"status": "waiting_for_schema"` and no counts. `cloacinactl compiler
+    status` prints the `status` and the `error` of a compiler that is not
+    `ok`.
+  - A compiler with a tenant schema checks at each database checkout that
+    the schema is still there. When its tenant is removed while it runs, its
+    claims fail and its status is `degraded`; it does not build for `public`.
 - **`cloacina-server` refuses a database URL that is not PostgreSQL at
   once** (CLOACINA-T-1629). A server that got a SQLite URL tried the
   database for the whole `--database-wait-timeout-s` (60 s by default) and
