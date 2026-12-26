@@ -32,6 +32,15 @@ subscribe to its name. There are two kinds of firing rule:
   [Keep a Trigger Cursor](../../../../how-to/workflows/keep-a-trigger-cursor/).
 - A poll has a time limit: `trigger_poll_timeout` (30 s) for a trigger
   function, or `poll_timeout` (60 s by default) for a provider member.
+- A trigger is not polled until its workflow is loaded. The load of a package
+  registers a trigger before its workflow, and after a restart the schedule
+  row is there before the package. A poll then could fire with no workflow
+  to run, and the fire would be lost. The scheduler looks again each second
+  and polls when the workflow is there. If the workflow is still not loaded
+  after `trigger_poll_timeout`, the scheduler sets `last_poll_error` to
+  `workflow '<name>' is not loaded; the trigger is not polled`. The trigger
+  still waits, and the first poll clears the error. A cron schedule waits
+  for its workflow in the same way.
 - **On a server** a poll trigger's code runs on an agent of the tenant, in a
   worker process with a memory limit and a kill at the poll time limit. A poll
   trigger needs a running agent and costs one dispatch per poll; a tenant with
