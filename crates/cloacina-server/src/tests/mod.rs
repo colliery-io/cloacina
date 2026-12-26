@@ -19,6 +19,7 @@
 
 use super::*;
 use axum::body::Body;
+use cloacina_service_dal::ServiceDal;
 use http_body_util::BodyExt;
 use serial_test::serial;
 use std::io::Write;
@@ -45,19 +46,18 @@ fn test_every_registered_route_has_a_row() {
 
 #[test]
 fn test_keys_with_unknown_role_are_found() {
-    let key =
-        |name: &str, role: &str, revoked: bool| cloacina::dal::unified::api_keys::ApiKeyInfo {
-            id: uuid::Uuid::new_v4(),
-            name: name.to_string(),
-            permissions: role.to_string(),
-            created_at: chrono::Utc::now(),
-            revoked,
-            tenant_id: Some("acme".to_string()),
-            is_admin: false,
-            expires_at: None,
-            issued_via: None,
-            max_priority: None,
-        };
+    let key = |name: &str, role: &str, revoked: bool| cloacina_service_dal::api_keys::ApiKeyInfo {
+        id: uuid::Uuid::new_v4(),
+        name: name.to_string(),
+        permissions: role.to_string(),
+        created_at: chrono::Utc::now(),
+        revoked,
+        tenant_id: Some("acme".to_string()),
+        is_admin: false,
+        expires_at: None,
+        issued_via: None,
+        max_priority: None,
+    };
     let keys = vec![
         key("a", "read", false),
         key("b", "write", false),
@@ -236,6 +236,9 @@ mod global_split;
 /// once (CLOACINA-T-1299).
 mod lock_races;
 
+/// The start check of stored secrets for the bound form (CLOACINA-T-1139).
+mod secrets_check_at_start;
+
 /// Key revoke, logout and refresh send the revocation notice (CLOACINA-T-1128).
 mod key_revocation_notice;
 
@@ -259,13 +262,25 @@ mod agent_key_expiry;
 /// OIDC sessions follow the group map and the IdP (CLOACINA-T-1082).
 mod oidc_group_changes;
 
+/// The memberships of an OIDC login, and the logout of the whole login
+/// (CLOACINA-T-1598).
+mod login_memberships;
+
 /// The execute and instance routes refuse an undeclared secret binding
 /// (CLOACINA-T-1134).
 mod secret_binding_routes;
 
+/// The checks of the execute route before a run starts: a paused
+/// workflow, and a workflow that the tenant did not install (CLOACINA-T-1561).
+mod execute_gates;
+
 /// The reactor and accumulator routes read the declared slots from the
 /// caller's tenant (CLOACINA-T-1247).
 mod surface_tenant;
+
+/// The refresh of a local login key and of a key that no login minted
+/// (CLOACINA-T-1559).
+mod session_refresh;
 
 /// A tenant admin lists and revokes the keys of its tenant (CLOACINA-T-1199).
 mod tenant_key_self_service;
@@ -930,7 +945,7 @@ async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatc
     replica_b
         .agent_registry
         .register(
-            cloacina::dal::unified::FleetAgentRegistration {
+            cloacina_service_dal::FleetAgentRegistration {
                 agent_id: agent_id.clone(),
                 target_triple: "aarch64-apple-darwin".to_string(),
                 capabilities: vec![],
@@ -1149,7 +1164,7 @@ async fn agent_roster_selection_and_reclaim_see_other_replicas_agents() {
     };
     registry_a
         .register(
-            cloacina::dal::unified::FleetAgentRegistration {
+            cloacina_service_dal::FleetAgentRegistration {
                 agent_id: agent_id.clone(),
                 target_triple: "aarch64-apple-darwin".to_string(),
                 capabilities: vec![],
@@ -5481,7 +5496,7 @@ async fn fleet_leadership_is_mutually_exclusive() {
 
 use crate::identity::{ResolvedPrincipal, mint_for_principal};
 use crate::routes::local_auth::LoginThrottleConfig;
-use cloacina::dal::unified::login_throttle::ThrottlePolicy;
+use cloacina_service_dal::login_throttle::ThrottlePolicy;
 
 const TEST_ISSUER: &str = "https://idp.test/realms/cloacina";
 

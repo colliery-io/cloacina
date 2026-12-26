@@ -46,6 +46,7 @@ use cloacina_api_types::{LOWEST_PRIORITY, PriorityGrant};
 use tracing::warn;
 
 use crate::routes::authz::{LimitKind, Role};
+use cloacina_service_dal::ServiceDal;
 
 /// The audit action of a change of the priority given to the runs of a
 /// package or a schedule.
@@ -139,7 +140,8 @@ fn in_tenant(key_tenant: Option<&str>, tenant: &str) -> bool {
 }
 
 /// The highest priority that `setter` can set in `tenant` now.
-// Cognitive complexity 42 (limit 25): CLOACINA-T-1563 splits this function.
+// Cognitive complexity 42 (limit 25), 14 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn limit_now(lookup: &PrincipalLookup, tenant: &str, setter: &PrioritySetter) -> u8 {
     let recorded = role_limit(&setter.role);

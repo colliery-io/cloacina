@@ -20,6 +20,7 @@
 //! Postgres, like the other router tests of this crate.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 fn request(method: &str, uri: &str, token: &str) -> axum::http::Request<Body> {
     axum::http::Request::builder()

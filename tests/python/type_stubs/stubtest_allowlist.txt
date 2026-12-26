@@ -1,0 +1,10 @@
+# Names that stubtest (mypy) may not compare with the built cloaca module
+# (CLOACINA-T-1584).
+
+# The Rust extension inside the package. `cloaca/__init__.py` re-exports its
+# names, and the stub `cloaca/__init__.pyi` types them.
+cloaca.cloaca
+
+# `cloaca.reactor` takes `*args` and keywords that default to None at run
+# time. The stub gives its two forms as overloads, so the defaults differ.
+cloaca.reactor

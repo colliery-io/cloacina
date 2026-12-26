@@ -21,6 +21,7 @@
 
 use super::support::sql;
 use super::*;
+use cloacina_service_dal::ServiceDal;
 use diesel::RunQueryDsl;
 
 /// A platform admin key with a name that no other run has. A test reads back

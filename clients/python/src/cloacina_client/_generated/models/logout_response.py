@@ -11,9 +11,10 @@ T = TypeVar("T", bound="LogoutResponse")
 
 @_attrs_define
 class LogoutResponse:
-    """
+    """The answer of `POST /v1/auth/logout`.
+
     Attributes:
-        status (str):
+        status (str): The outcome of the logout: `logged_out`.
     """
 
     status: str

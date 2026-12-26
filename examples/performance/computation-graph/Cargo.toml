@@ -26,6 +26,3 @@ path = "src/main.rs"
 [[bin]]
 name = "cg-bench"
 path = "src/bench.rs"
-
-[build-dependencies]
-cloacina-build = { path = "../../../crates/cloacina-build" }

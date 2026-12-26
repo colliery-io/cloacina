@@ -111,15 +111,21 @@ pub(crate) type TriggerConstructorFn = Box<dyn Fn() -> Arc<dyn Trigger> + Send +
 /// entities of two packages, so the second package must rename.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuntimeRegistrationError {
+    /// A different owner has the name in the same tenant.
     #[error(
         "{kind} '{name}' is already registered in tenant '{tenant}' by {existing}; \
          {incoming} cannot claim the same name — rename the {kind} in one of the two packages"
     )]
     OwnershipConflict {
+        /// The kind of registry, for example a workflow or a trigger.
         kind: &'static str,
+        /// The name that both owners claim.
         name: String,
+        /// The tenant of the name, as a label.
         tenant: String,
+        /// The owner that has the name now, as a label.
         existing: String,
+        /// The owner that tried to claim the name, as a label.
         incoming: String,
     },
 }
@@ -574,6 +580,10 @@ impl Runtime {
 
     /// Register a workflow constructor attributed to `owner`, rejecting a
     /// same-tenant claim on a name a *different* package already owns.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn try_register_workflow<F>(
         &self,
         owner: &TenantOwner,
@@ -628,6 +638,10 @@ impl Runtime {
 
     /// Register a trigger constructor attributed to `owner`, rejecting a
     /// same-tenant claim on a name a *different* package already owns.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn try_register_trigger<F>(
         &self,
         owner: &TenantOwner,
@@ -652,6 +666,10 @@ impl Runtime {
     /// - `Ok(true)`: the name is free; register it.
     /// - `Ok(false)`: an entry exists that this owner may reuse or replace.
     /// - `Err`: a different package owns the name in this tenant.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn may_claim_trigger(
         &self,
         owner: &TenantOwner,
@@ -700,6 +718,10 @@ impl Runtime {
 
     /// Register a computation graph attributed to `owner`, rejecting a
     /// same-tenant claim on a name a *different* package already owns.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn try_register_computation_graph<F>(
         &self,
         owner: &TenantOwner,
@@ -763,6 +785,10 @@ impl Runtime {
 
     /// Register a trigger-less graph attributed to `owner`, rejecting a
     /// same-tenant claim on a name a *different* package already owns.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn try_register_triggerless_graph<F>(
         &self,
         owner: &TenantOwner,
@@ -783,6 +809,10 @@ impl Runtime {
     /// Ask whether `owner` may claim the trigger-less graph `name` in this
     /// handle's scope before registering it. See
     /// [`Runtime::may_claim_trigger`] for the three outcomes.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn may_claim_triggerless_graph(
         &self,
         owner: &TenantOwner,
@@ -837,6 +867,10 @@ impl Runtime {
 
     /// Register a reactor attributed to `owner`, rejecting a same-tenant claim
     /// on a name a *different* package already owns.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` when a different package owns `name` in the tenant of this
+    /// handle.
     pub fn try_register_reactor<F>(
         &self,
         owner: &TenantOwner,

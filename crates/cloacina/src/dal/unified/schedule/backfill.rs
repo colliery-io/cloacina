@@ -60,6 +60,12 @@ const TERMINAL_FAILED: [&str; 2] = ["Failed", "Cancelled"];
 impl<'a> ScheduleDAL<'a> {
     /// Creates a backfill row. It is due at once: `next_run_at` is the first
     /// fire time of its range.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::ExecutionFailed` when it cannot serialize the backfill range to JSON.
+    /// Also returns an error when it cannot get a database connection.
+    /// It also returns an error when the insert fails, or when the read of the new row fails.
     pub async fn create_backfill(&self, new: NewBackfill) -> Result<Schedule, ValidationError> {
         let id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
@@ -98,6 +104,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// One backfill row by id. `None` when no row has the id, or the row is
     /// not a backfill.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_backfill(
         &self,
         id: UniversalUuid,
@@ -113,6 +123,10 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// The backfills of one workflow, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_backfills(
         &self,
         workflow_name: &str,
@@ -134,6 +148,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// The enabled, not paused backfills that are due, oldest due time
     /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_due_backfills(
         &self,
         now: DateTime<Utc>,
@@ -154,6 +172,10 @@ impl<'a> ScheduleDAL<'a> {
     /// The earliest `next_run_at` of the enabled, not paused backfills,
     /// leaving out those in `excluded`: the ones the scheduler holds at
     /// their limit on active runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn next_backfill_due_time_excluding(
         &self,
         excluded: Vec<UniversalUuid>,
@@ -187,6 +209,10 @@ impl<'a> ScheduleDAL<'a> {
     ///   row has a `completed_at` and no workflow execution: the run did not
     ///   start.
     /// * running: the rest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the count queries fails.
     pub async fn backfill_counts(
         &self,
         id: UniversalUuid,
@@ -234,6 +260,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// The failed intervals of a backfill, oldest first, at most `limit`.
     /// See [`backfill_counts`](Self::backfill_counts) for what failed means.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn backfill_failed_intervals(
         &self,
         id: UniversalUuid,

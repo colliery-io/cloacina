@@ -25,23 +25,42 @@ use serde::{Deserialize, Serialize};
 /// A task execution record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskExecution {
+    /// The id of the task execution row.
     pub id: UniversalUuid,
+    /// The id of the workflow execution of the task.
     pub workflow_execution_id: UniversalUuid,
+    /// The full name of the task.
     pub task_name: String,
+    /// The status as text, for example `Ready`, `Running`, `Completed` or `Failed`.
     pub status: String,
+    /// The time at which the task started, when it did.
     pub started_at: Option<UniversalTimestamp>,
+    /// The time at which the task ended, when it did.
     pub completed_at: Option<UniversalTimestamp>,
+    /// The number of the current attempt, from 1.
     pub attempt: i32,
+    /// The most attempts that the task may make.
     pub max_attempts: i32,
+    /// The error details of the task, when it failed.
     pub error_details: Option<String>,
+    /// The trigger rules of the task, as JSON text, for example
+    /// `{"type":"Always"}`.
     pub trigger_rules: String,
+    /// The configuration of the task, as JSON text.
     pub task_configuration: String,
+    /// The time at which the next retry is due, when the task waits for one.
     pub retry_at: Option<UniversalTimestamp>,
+    /// The text of the last error of the task.
     pub last_error: Option<String>,
+    /// The number of recovery attempts of the task.
     pub recovery_attempts: i32,
+    /// The time of the last recovery of the task.
     pub last_recovery_at: Option<UniversalTimestamp>,
+    /// The sub-status of a running task: `Active`, `Deferred`, or `None`.
     pub sub_status: Option<String>,
+    /// The id of the runner that holds the claim of the task, when one does.
     pub claimed_by: Option<UniversalUuid>,
+    /// The time of the last heartbeat of the claim.
     pub heartbeat_at: Option<UniversalTimestamp>,
     /// The time from which the task waits for capacity (CLOACINA-T-1036).
     /// Set when the task becomes `Ready`; a retry gets its due time, so a
@@ -79,7 +98,9 @@ pub struct TaskExecution {
     /// packet (CLOACINA-T-1084).
     #[serde(default)]
     pub fleet_packet_row_id: Option<i64>,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
     /// The priority of the task's workflow, as given: 0 (the highest) to 10
     /// (CLOACINA-T-1045). The fleet orders waiting work by this, then by
@@ -117,11 +138,18 @@ fn default_priority() -> i32 {
 /// The data of a new task execution (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTaskExecution {
+    /// The id of the workflow execution of the task.
     pub workflow_execution_id: UniversalUuid,
+    /// The full name of the task.
     pub task_name: String,
+    /// The first status as text, for example `NotStarted`.
     pub status: String,
+    /// The number of the first attempt, usually 1.
     pub attempt: i32,
+    /// The most attempts that the task may make.
     pub max_attempts: i32,
+    /// The trigger rules of the task, as JSON text.
     pub trigger_rules: String,
+    /// The configuration of the task, as JSON text.
     pub task_configuration: String,
 }

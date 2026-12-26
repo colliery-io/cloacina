@@ -48,6 +48,7 @@ use cloacina::security::{SecretAllow, SecretStore, SecretStoreResolver, tenant_o
 
 use crate::TenantDatabaseCache;
 use crate::fleet_executor::FleetSecretResolverFactory;
+use cloacina_service_dal::ServiceDal;
 
 /// The concrete [`FleetSecretResolverFactory`] on the tenant secrets
 /// (CLOACINA-T-0862; it turns on the CLOACINA-T-0861 seam).
@@ -126,7 +127,8 @@ pub struct RunnerSecretResolver {
 
 impl RunnerSecretResolver {
     /// A resolver over `db` with the stored secrets `stored` and the
-    /// workflow secret files below `root`.
+    /// workflow secret files below `root`. Only the tests use it.
+    #[cfg(test)]
     pub fn new(
         db: Database,
         stored: Option<Arc<dyn SecretResolver>>,

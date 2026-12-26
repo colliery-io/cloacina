@@ -98,7 +98,9 @@ pub enum ReactorHealth {
     Starting,
     /// Some accumulators are healthy. The reactor waits for all of them.
     Warming {
+        /// The names of the accumulators that are healthy.
         healthy: Vec<String>,
+        /// The names of the accumulators that the reactor waits for.
         waiting: Vec<String>,
     },
     /// All accumulators are healthy, and the reactor reads its criteria.
@@ -106,7 +108,10 @@ pub enum ReactorHealth {
     /// The reactor was live, and an accumulator disconnected. The reactor
     /// runs on with old data. A reactor whose state writes failed many times
     /// in a row also shows this state, with `"persist"` in `disconnected`.
-    Degraded { disconnected: Vec<String> },
+    Degraded {
+        /// The names of the accumulators that disconnected, or `"persist"`.
+        disconnected: Vec<String>,
+    },
 }
 
 impl std::fmt::Display for ReactorHealth {
@@ -635,6 +640,9 @@ pub struct ReactorRuntime {
 }
 
 impl ReactorRuntime {
+    /// Makes a reactor runtime that runs `graph` with these criteria and this input strategy.
+    /// It reads boundaries from `accumulator_rx` and manual commands from `manual_rx`. It stops
+    /// on `shutdown`.
     pub fn new(
         graph: CompiledGraphFn,
         criteria: ReactionMode,
@@ -968,7 +976,8 @@ impl ReactorRuntime {
     /// Decodes one stored state row. It writes the cache entries to the
     /// cache, and gives the dirty flags and the queue. A part that does not
     /// decode stays empty.
-    // Cognitive complexity 36 (limit 25): CLOACINA-T-1549 splits this function.
+    // Cognitive complexity 36 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn restore_row(
         &self,
@@ -1646,7 +1655,8 @@ const PERSIST_FAILURE_DEGRADE_THRESHOLD: u32 = 5;
 /// `ReactorHealth::Degraded`. The next successful write sets the count back to
 /// zero, and the reactor reports `Live` again. So operators see write problems
 /// on `/v1/health/graphs/{name}`, with no need to read the logs.
-// Cognitive complexity 47 (limit 25): CLOACINA-T-1549 splits this function.
+// Cognitive complexity 47 (limit 25), 12 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn persist_reactor_state(
     dal: &Option<crate::reactor::state_store::StateHandle>,

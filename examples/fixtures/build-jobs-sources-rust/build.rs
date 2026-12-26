@@ -109,5 +109,4 @@ fn main() {
             found.join("; ")
         );
     }
-    cloacina_build::configure();
 }

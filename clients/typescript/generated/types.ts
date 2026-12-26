@@ -399,9 +399,29 @@ export interface paths {
         put?: never;
         /**
          * Log out
-         * @description Revokes the caller's key and forgets its refresh state.
+         * @description Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes the key of each other tenant of that login.
          */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/memberships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The tenant memberships of a login
+         * @description Replaces each key of the caller's OIDC login with a new short-lived key, one for each tenant that the allowlist maps the identity to now. A tenant added after the sign-in gets a key. A tenant that the allowlist removed gets none, and its key is revoked. The deadline of the login session does not move.
+         */
+        post: operations["memberships"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1906,14 +1926,20 @@ export interface components {
     schemas: {
         /** @description The outcome of a disable or a reset. */
         AccountActionResponse: {
+            /** @description The id of the account, a UUID. */
             id: string;
+            /** @description What the action did: `disabled` or `password_reset`. */
             status: string;
         };
         /** @description The public view of a local account (never the password hash). */
         AccountInfo: {
+            /** @description The id of the account, a UUID. */
             id: string;
+            /** @description The role of the account in the tenant. */
             role: string;
+            /** @description The status of the account. A new account is `active`. */
             status: string;
+            /** @description The username of the account. */
             username: string;
         };
         /** @description One row in `GET /v1/health/accumulators`. */
@@ -2340,6 +2366,10 @@ export interface components {
         };
         /** @description The constructor providers of a package, for an agent. */
         AgentProvidersResponse: {
+            /**
+             * @description The constructor providers of the package for the `target_triple` of the
+             *     agent. The list is empty when the package uses no constructors.
+             */
             providers: components["schemas"]["AgentProviderEntry"][];
         };
         /** @description One audit row: who did what, when, in which tenant. */
@@ -2600,8 +2630,11 @@ export interface components {
         };
         /** @description Makes a local account in a tenant. */
         CreateAccountRequest: {
+            /** @description The password of the new account, in plain text. */
             password: string;
+            /** @description The role of the account in the tenant: `read`, `write` or `admin`. */
             role: string;
+            /** @description The username of the new account. */
             username: string;
         };
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills`. */
@@ -3369,9 +3402,13 @@ export interface components {
         ListResponse_AccountInfo: {
             /** @description The rows of this page. */
             items: {
+                /** @description The id of the account, a UUID. */
                 id: string;
+                /** @description The role of the account in the tenant. */
                 role: string;
+                /** @description The status of the account. A new account is `active`. */
                 status: string;
+                /** @description The username of the account. */
                 username: string;
             }[];
             /**
@@ -3952,8 +3989,11 @@ export interface components {
          *     (`None` = a global account).
          */
         LocalLoginRequest: {
+            /** @description The password of the account, in plain text. */
             password: string;
+            /** @description The tenant of the account. `None` selects a global account. */
             tenant?: string | null;
+            /** @description The username of the account. */
             username: string;
         };
         /**
@@ -3961,9 +4001,16 @@ export interface components {
          *     exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
          */
         LocalLoginResponse: {
+            /**
+             * @description The expiry of the key, an RFC 3339 timestamp. `None` when the key has no
+             *     expiry.
+             */
             expires_at?: string | null;
+            /** @description The new bearer key, in plain text. The server shows it once only. */
             key: string;
+            /** @description The role of the key, such as `read` or `admin`. */
             role: string;
+            /** @description The tenant of the key. `None` for a key with no tenant. */
             tenant_id?: string | null;
         };
         /**
@@ -3971,7 +4018,9 @@ export interface components {
          * @enum {string}
          */
         LoginMethod: "sso" | "password" | "key";
+        /** @description The answer of `POST /v1/auth/logout`. */
         LogoutResponse: {
+            /** @description The outcome of the logout: `logged_out`. */
             status: string;
         };
         /**
@@ -4007,7 +4056,8 @@ export interface components {
         };
         /**
          * @description One tenant membership of an OIDC login: a key for one tenant that the
-         *     identity maps to.
+         *     identity maps to. The callback and `/v1/auth/memberships` answer a list
+         *     of them.
          */
         OidcMembership: {
             /** @description The plaintext key. The server shows it only this once. */
@@ -4240,6 +4290,7 @@ export interface components {
         };
         /** @description Resets the password of a local account. Only an admin resets a password. */
         ResetPasswordRequest: {
+            /** @description The new password, in plain text. */
             password: string;
         };
         /** @description Body for `POST /tenants/{tenant_id}/workflows/{name}/backfills/{id}/retry`. */
@@ -6875,6 +6926,71 @@ export interface operations {
             };
             /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    memberships: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One key for each tenant of the login, returned once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcMembership"][];
+                };
+            };
+            /** @description The key is not a key of an OIDC login with stored claims. Codes: `not_refreshable`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid key, the login session has passed its absolute deadline, the identity provider ended the login, or the identity maps to no tenant. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The role of the key lacks the permission. Codes: `insufficient_permissions`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Another request changed the keys of the login at the same time. Ask again with a live key of the login. Codes: `login_changed`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

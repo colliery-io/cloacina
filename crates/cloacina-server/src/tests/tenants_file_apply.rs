@@ -33,9 +33,10 @@ use super::*;
 use crate::actuator::{ActuatorError, FleetActuator, ReconcileOutcome};
 use crate::tenants_file::reconcile::{Outcome, pass};
 use crate::tenants_file::watch::{Watch, digest, read_and_apply};
-use cloacina::dal::unified::DeclarationStatus;
 use cloacina::dal::unified::audit_events::AuditEventFilter;
 use cloacina::database::DatabaseAdmin;
+use cloacina_service_dal::DeclarationStatus;
+use cloacina_service_dal::ServiceDal;
 
 /// A tenant name of this test, held by `cleanup`.
 fn tenant(cleanup: &Cleanup, label: &str) -> String {

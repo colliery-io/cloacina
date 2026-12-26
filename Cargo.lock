@@ -765,7 +765,6 @@ version = "0.15.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
- "argon2",
  "async-trait",
  "base64 0.23.1",
  "bincode",
@@ -841,6 +840,7 @@ dependencies = [
  "chrono",
  "clap",
  "cloacina",
+ "cloacina-build",
  "cloacina-fleet-protocol",
  "cloacina-python",
  "fidius-core",
@@ -1027,6 +1027,7 @@ dependencies = [
  "cloacina-build",
  "cloacina-fleet-protocol",
  "cloacina-python",
+ "cloacina-service-dal",
  "diesel",
  "diesel_migrations",
  "hex",
@@ -1061,6 +1062,27 @@ dependencies = [
  "url",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "cloacina-service-dal"
+version = "0.15.0"
+dependencies = [
+ "argon2",
+ "chrono",
+ "cloacina",
+ "cloacina-api-types",
+ "cloacina-fleet-protocol",
+ "cloacina-service-dal",
+ "deadpool",
+ "deadpool-diesel",
+ "diesel",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "visibility",
 ]
 
 [[package]]

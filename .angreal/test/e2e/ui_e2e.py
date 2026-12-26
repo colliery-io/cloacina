@@ -61,6 +61,13 @@ PREVIEW_URL = f"http://localhost:{PREVIEW_PORT}"
 BOOTSTRAP_KEY = "ui-e2e-bootstrap-key"
 # Tenants the lane creates (the acme auth specs connect into `acme`).
 LANE_TENANTS = ("acme",)
+# CLOACINA-T-1644: the lane signs in through the Dex of the dev compose file
+# (`.angreal/dex-config.yaml`). The user `alice@acme.com` gets two tenants
+# from the allowlist, so the sign-in shows the tenant picker.
+DEX_ISSUER = "http://localhost:5556/dex"
+DEX_CONTAINER = "cloacina-dex"
+OIDC_REDIRECT_URI = f"{SERVER_URL}/v1/auth/callback"
+OIDC_MAP = "domain:acme.com=public:write;domain:acme.com=acme:read"
 TARGET_DIR = str(PROJECT_ROOT / "target")
 
 FIXTURES_DIR = PROJECT_ROOT / "examples" / "fixtures"
@@ -120,6 +127,27 @@ def _fresh_database():
             file=sys.stderr, flush=True,
         )
         raise
+
+
+def _start_dex():
+    """Make sure Dex runs with the config of this checkout, and answers.
+
+    `_start_postgres` starts each service of the compose file, Dex too. A Dex
+    that another checkout started reads the config file of that checkout,
+    which can lack the callback of this lane: then this function makes the
+    container again. A lane on a database that the caller names starts no
+    Postgres: then this function starts Dex alone.
+    """
+    knows_lane = subprocess.run(
+        ["docker", "exec", DEX_CONTAINER, "grep", "-q", OIDC_REDIRECT_URI,
+         "/etc/dex/config.yaml"],
+        capture_output=True,
+        check=False,
+    )
+    if knows_lane.returncode != 0:
+        _run(["docker", "compose", "-f", str(COMPOSE_FILE), "up", "-d",
+              "--force-recreate", "dex"])
+    _wait_http(f"{DEX_ISSUER}/.well-known/openid-configuration")
 
 
 def _wait_http(url, timeout_s=60, proc=None):
@@ -189,7 +217,7 @@ def _pack_rust(home: Path, fx: str, archive: Path):
     if staged.exists():
         shutil.rmtree(staged)
     (staged / "src").mkdir(parents=True)
-    for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
         text = (src / rel).read_text().replace("__WORKSPACE__", str(PROJECT_ROOT))
         (staged / rel).write_text(text)
     cloacinactl = PROJECT_ROOT / "target" / "debug" / "cloacinactl"
@@ -413,6 +441,12 @@ def _ui_e2e(smoke: bool, visual: bool, update_baselines: bool, database: LaneDat
     _build()
     if database.owned:
         _start_postgres()
+    # The visual run has no OIDC: an SSO tab would change the shot of the
+    # connect screen.
+    with_oidc = not _visual_run(visual)
+    if with_oidc:
+        _start_dex()
+    if database.owned:
         _fresh_database()
 
     with tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp:
@@ -458,6 +492,21 @@ def _ui_e2e(smoke: bool, visual: bool, update_baselines: bool, database: LaneDat
             # value as the demo stack.
             "CLOACINA_SECRET_KEK": "ZGVtby1rZWstZGVtby1rZWstZGVtby1rZWstMDAwMSE=",
         }
+
+        if with_oidc:
+            # CLOACINA-T-1644: OIDC sign-in through Dex, for
+            # oidc-sign-in.spec.ts. The connect page gets an SSO tab; the
+            # tab it opens on does not change.
+            server_env.update(
+                {
+                    "CLOACINA_OIDC_ISSUER": DEX_ISSUER,
+                    "CLOACINA_OIDC_CLIENT_ID": "cloacina",
+                    "CLOACINA_OIDC_CLIENT_SECRET": "cloacina-dex-secret",
+                    "CLOACINA_OIDC_REDIRECT_URI": OIDC_REDIRECT_URI,
+                    "CLOACINA_OIDC_MAP": OIDC_MAP,
+                    "CLOACINA_OIDC_SUCCESS_REDIRECT": f"{SERVER_URL}/connect",
+                }
+            )
 
         with _process(server_cmd, home / "server.log", env=server_env) as server:
             _wait_http(f"{SERVER_URL}/health", proc=server)

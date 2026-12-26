@@ -31,6 +31,7 @@ use super::*;
 use crate::identity::{ResolvedPrincipal, mint_for_principal};
 use crate::oidc::{ClaimMatch, IdentityClaims, MappingPolicy, MappingRule};
 use crate::tenants_file::watch::{Watch, read_and_apply};
+use cloacina_service_dal::ServiceDal;
 
 const ISSUER: &str = "https://idp.test/realms/t1521";
 

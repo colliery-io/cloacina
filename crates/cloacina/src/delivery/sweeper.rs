@@ -92,13 +92,15 @@ impl DeliverySweeper {
         Self::with_config(dal, wake, SweeperConfig::default())
     }
 
+    /// Makes a sweeper with `config`.
     pub fn with_config(dal: DAL, wake: WakeHandle, config: SweeperConfig) -> Self {
         Self { dal, wake, config }
     }
 
     /// Runs until `shutdown` changes to `true`, or until the sender drops.
     /// The first scan occurs after one `sweep_interval`.
-    // Cognitive complexity 30 (limit 25): CLOACINA-T-1553 splits this function.
+    // Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         let mut ticker = tokio::time::interval(self.config.sweep_interval);
@@ -126,6 +128,10 @@ impl DeliverySweeper {
     /// Does one sweep. Returns the number of rows that it sets back from
     /// `delivered` to `pending`. It does not change a stuck `pending` row.
     /// Instead, a wake at the end of the sweep makes the relay drain it again.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the read of the stuck rows fails. A failed reset of one
+    /// row does not return an error.
     pub async fn sweep_once(&self) -> Result<usize, ValidationError> {
         let cutoff_chrono = chrono::Utc::now()
             - chrono::Duration::from_std(self.config.stuck_threshold)

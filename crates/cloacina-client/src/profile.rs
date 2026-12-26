@@ -100,6 +100,12 @@ pub(crate) fn builder_from_profile(
 /// Resolves an API key value that can have a scheme prefix: `env:VAR`,
 /// `file:/path`, or a literal key. There is no `keyring:` scheme
 /// (COLLIERY-I-0097 non-goals).
+///
+/// # Errors
+///
+/// Returns `ClientError::Config` when the environment does not have the `env:`
+/// variable. It also returns it when it cannot read the `file:` file, or when
+/// the file holds no non-blank line. A `keyring:` value also gives it.
 pub fn resolve_api_key_scheme(raw: &str) -> Result<String, ClientError> {
     if let Some(var) = raw.strip_prefix("env:") {
         std::env::var(var).map_err(|_| {

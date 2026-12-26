@@ -47,8 +47,11 @@ pub const REPORT_STALE_AFTER: std::time::Duration = std::time::Duration::from_se
 /// shows them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunnerReport {
+    /// The status of each reactor of the runner.
     pub reactors: Vec<ReactorStatus>,
+    /// The status of each graph of the runner.
     pub graphs: Vec<GraphStatus>,
+    /// The status of each accumulator of the runner.
     pub accumulators: Vec<AccumulatorStatus>,
     /// By reactor name: its last fires, the newest first.
     #[serde(default)]

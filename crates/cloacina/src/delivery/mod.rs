@@ -68,6 +68,7 @@ const DEFAULT_DRAIN_BATCH: i64 = 256;
 /// the sweeper.
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
+    /// The sink could not deliver the row. The value is the error text.
     #[error("sink delivery failed: {0}")]
     Sink(String),
 }
@@ -91,6 +92,7 @@ pub enum DeliveryOutcome {
 /// (CLOACINA-T-0851). `CompositeDeliverySink` joins sinks.
 #[async_trait]
 pub trait DeliverySink: Send + Sync {
+    /// Gives one outbox row to the recipient that it names, and says if it delivered it.
     async fn deliver(&self, row: &DeliveryOutbox) -> Result<DeliveryOutcome, DeliveryError>;
 }
 
@@ -114,6 +116,7 @@ pub struct CompositeDeliverySink {
 
 #[cfg(feature = "server-internal")]
 impl CompositeDeliverySink {
+    /// Makes a composite of `sinks`, which it tries in this order.
     pub fn new(sinks: Vec<Arc<dyn DeliverySink>>) -> Self {
         Self { sinks }
     }
@@ -214,7 +217,12 @@ impl DeliveryRelay {
     /// Drains one batch of `pending` rows. It gives each row to the sink and marks
     /// the delivered rows. A row that the sink cannot route, or that gives an
     /// error, stays `pending`. Returns the number of rows marked `delivered`.
-    // Cognitive complexity 35 (limit 25): CLOACINA-T-1553 splits this function.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the read of the pending rows fails.
+    /// A failed delivery or mark of one row does not return an error: it logs it.
+    // Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn drain_once(&self) -> Result<usize, crate::error::ValidationError> {
         let rows = self
@@ -262,7 +270,8 @@ impl DeliveryRelay {
     /// Runs the relay until `shutdown` changes to `true`. It drains once at the
     /// start, for the rows that came before the relay listened. Then it drains
     /// at each wake. It has no periodic timer: only events start a drain.
-    // Cognitive complexity 31 (limit 25): CLOACINA-T-1553 splits this function.
+    // Cognitive complexity 31 (limit 25), 10 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         if let Err(e) = self.drain_once().await {

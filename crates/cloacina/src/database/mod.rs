@@ -103,6 +103,9 @@ pub mod connection;
 #[cfg(all(test, feature = "sqlite"))]
 mod migration_089_tests;
 pub mod migration_lock;
+// The Diesel table definitions have one item for each column, so the doc
+// lint is off here (CLOACINA-T-1458 note n-2, CLOACINA-T-1635).
+#[allow(missing_docs)]
 pub mod schema;
 pub mod schema_release;
 pub mod universal_types;
@@ -223,6 +226,10 @@ pub fn run_migrations(conn: &mut DbConnection) -> Result<()> {
 /// # Panics
 ///
 /// When a migration fails, or when the release guard refuses the schema.
+///
+/// # Errors
+///
+/// This function does not return an error. It panics on a failure, as `# Panics` says.
 #[cfg(feature = "postgres")]
 #[cfg(feature = "test-support")]
 pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()> {
@@ -250,6 +257,10 @@ pub fn run_migrations_postgres(conn: &mut diesel::pg::PgConnection) -> Result<()
 /// # Panics
 ///
 /// When a migration fails, or when the release guard refuses the schema.
+///
+/// # Errors
+///
+/// This function does not return an error. It panics on a failure, as `# Panics` says.
 #[cfg(feature = "sqlite")]
 #[cfg(feature = "test-support")]
 pub fn run_migrations_sqlite(conn: &mut diesel::sqlite::SqliteConnection) -> Result<()> {

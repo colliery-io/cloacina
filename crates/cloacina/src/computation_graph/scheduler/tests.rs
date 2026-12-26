@@ -1086,3 +1086,49 @@ async fn t1053_foreign_lookup_across_tenants_needs_admin() {
             .is_some()
     );
 }
+
+/// CLOACINA-T-1549: the scheduler refuses a reactor whose alias another
+/// reactor of the tenant holds. The load unwinds: no endpoint of the refused reactor
+/// stays, and the first reactor keeps its endpoints.
+#[tokio::test]
+async fn a_reactor_whose_alias_is_taken_is_refused_and_unwound() {
+    let registry = EndpointRegistry::new();
+    let scheduler = ComputationGraphScheduler::new(registry.clone());
+
+    scheduler
+        .load_graph(tenant_decl("pipeline_a", "rx_a", Some("acme")))
+        .await
+        .unwrap();
+    // The graph name `rx_a` is an alias of reactor `rx_b`: the reactor
+    // `rx_a` of the first graph holds that name.
+    let err = scheduler
+        .load_graph(tenant_decl("rx_a", "rx_b", Some("acme")))
+        .await
+        .expect_err("a taken alias must refuse the load");
+    assert!(err.contains("cannot be loaded"), "{err}");
+
+    let mut reactors: Vec<String> = registry
+        .list_reactor_keys()
+        .await
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    reactors.sort();
+    assert_eq!(reactors, vec!["pipeline_a".to_string(), "rx_a".to_string()]);
+    let accumulators: Vec<String> = registry
+        .list_accumulator_keys()
+        .await
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    assert_eq!(accumulators, vec!["pipeline_a_acc".to_string()]);
+    let loaded: Vec<String> = scheduler
+        .list_reactors()
+        .await
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(loaded, vec!["rx_a".to_string()]);
+
+    scheduler.shutdown_all().await;
+}

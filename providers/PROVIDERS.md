@@ -101,6 +101,10 @@ contract breaks consumers invisibly.
   instrument: a bin crate whose cloacina deps resolve from CRATES.IO (never
   path deps, never patched) and which runs the provider E2E. Exit 0 EARNS the
   compat claim. `certify/` is `exclude`d from the published crate.
+  The steps that the harnesses share (stage the provider, start a runner,
+  run a workflow, schedule a trigger, read its cursor, the `main` wrapper)
+  are in `providers/certify-shared/runner.rs`. A harness includes the file
+  with `#[path]`. It is not a crate and the wave does not publish it.
 
 ## The wave machinery
 

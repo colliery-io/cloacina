@@ -26,6 +26,7 @@
 
 use super::*;
 
+use cloacina_service_dal::ServiceDal;
 use diesel::RunQueryDsl;
 
 #[derive(diesel::QueryableByName)]
@@ -353,7 +354,7 @@ async fn a_tenant_made_again_finds_nothing_of_the_old_one() {
     assert!(
         matches!(
             login,
-            cloacina::dal::unified::local_accounts::LoginOutcome::Denied
+            cloacina_service_dal::local_accounts::LoginOutcome::Denied
         ),
         "the old account logs in to the new tenant"
     );

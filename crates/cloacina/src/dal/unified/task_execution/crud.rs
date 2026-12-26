@@ -35,6 +35,11 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// This operation is transactional: one transaction writes the task record
     /// and its execution event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection.
+    /// Also returns an error when the insert of the task or of its event fails.
     pub async fn create(
         &self,
         new_task: NewTaskExecution,
@@ -105,6 +110,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Gets a specific task execution by its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
     pub async fn get_by_id(
         &self,
         task_id: UniversalUuid,
@@ -121,6 +130,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// The order is the byte order of the full task name (CLOACINA-T-1579).
     /// It is the same on Postgres and SQLite, whatever the collation of the
     /// database. A task name is unique within an execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_all_tasks_for_workflow(
         &self,
         workflow_execution_id: UniversalUuid,

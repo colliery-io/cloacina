@@ -42,6 +42,11 @@ impl PyTaskHandle {
     ///
     /// `condition` is a callable that gives a bool. The method calls it every
     /// `poll_interval_ms` milliseconds until it gives True.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the handle has no task handle, or when the Rust `defer_until`
+    /// fails.
     #[pyo3(signature = (condition, poll_interval_ms = 1000))]
     pub fn defer_until(
         &mut self,
@@ -79,6 +84,10 @@ impl PyTaskHandle {
     }
 
     /// Gives True when the handle holds a concurrency slot now.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the handle has no task handle.
     pub fn is_slot_held(&self) -> PyResult<bool> {
         let handle = self
             .inner
@@ -91,6 +100,7 @@ impl PyTaskHandle {
 /// The workflow context in which a decorated task registers.
 #[derive(Clone)]
 pub struct WorkflowBuilderRef {
+    /// The workflow context: the tenant, the package and the workflow of the task.
     pub context: PyWorkflowContext,
 }
 
@@ -182,6 +192,10 @@ pub fn pop_workflow_context() -> Option<WorkflowBuilderRef> {
 /// When this thread has no context, the function raises `ValueError`. When a
 /// DIFFERENT thread has a context, the error says so. A process-wide stack
 /// hid this misuse: it gave the namespace of the other thread.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when this thread has no workflow context.
 pub fn current_workflow_context() -> PyResult<PyWorkflowContext> {
     let local =
         WORKFLOW_CONTEXT_STACK.with(|stack| stack.0.borrow().last().map(|r| r.context.clone()));
@@ -224,7 +238,9 @@ pub fn current_workflow_context() -> PyResult<PyWorkflowContext> {
 /// It is the Python form of the Rust
 /// `#[task(invokes = computation_graph(...))]` (CLOACINA-T-0540 M3, M5).
 pub struct CGInvocation {
+    /// The name of the trigger-less graph that the task invokes.
     pub graph_name: String,
+    /// The optional callback that runs after the graph.
     pub post_invocation: Option<Py<PyAny>>,
 }
 
@@ -841,6 +857,20 @@ pub struct TaskDecorator {
 
 #[pymethods]
 impl TaskDecorator {
+    /// Registers `func` as a task of the current workflow context, and gives back `func`.
+    ///
+    /// The task ID is the `id` of the decorator, or the `__name__` of `func`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when this thread has no workflow context, or when no runtime scope is
+    /// open.
+    /// Returns an error when Python cannot read `__name__` or `__code__` of `func`.
+    /// Returns a `ValueError` when a dependency is not a string or a function with a string
+    /// `__name__`.
+    /// Returns a `ValueError` when `post_invocation` has no `invokes`.
+    /// Returns a `ValueError` when `invokes` has no `NAME`, names no registered graph, or names a
+    /// graph with a reactor.
     pub fn __call__(&self, py: Python, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
         let context = current_workflow_context()?;
 
@@ -1043,6 +1073,10 @@ impl TaskDecorator {
 
 /// The `@task` decorator with no priority: [`task_py`] with
 /// `priority = None`. It is for callers in Rust.
+///
+/// # Errors
+///
+/// Returns the errors of [`task_py`].
 #[allow(clippy::too_many_arguments)]
 pub fn task(
     py: Python,
@@ -1094,6 +1128,15 @@ pub fn task(
 /// The Python `@task` decorator.
 ///
 /// It registers the function as a task of the current workflow context.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the call gives `retry` and a `retry_*` keyword together.
+/// Returns a `ValueError` when `retry_backoff` or `retry_condition` is not a known value.
+/// Returns an error when `trigger_rules` is not valid.
+/// Returns a `ValueError` when `timeout_seconds` is 0, or when `priority` or the placement is not
+/// valid.
+/// Returns a `TypeError` when `cpu` or `memory` is not a string or a number.
 #[pyfunction(name = "task")]
 #[pyo3(signature = (
     *,

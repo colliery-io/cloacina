@@ -30,21 +30,33 @@ use thiserror::Error;
 /// Errors of the signing functions.
 #[derive(Debug, Error)]
 pub enum SigningError {
+    /// The private key does not have 32 bytes. The field holds the length that the
+    /// caller gave.
     #[error("Invalid private key: expected 32 bytes, got {0}")]
     InvalidPrivateKeyLength(usize),
 
+    /// The public key does not have 32 bytes. The field holds the length that the
+    /// caller gave.
     #[error("Invalid public key: expected 32 bytes, got {0}")]
     InvalidPublicKeyLength(usize),
 
+    /// The signature does not have 64 bytes. The field holds the length that the
+    /// caller gave.
     #[error("Invalid signature: expected 64 bytes, got {0}")]
     InvalidSignatureLength(usize),
 
+    /// The code cannot make a key from the input. Examples are text that is not
+    /// PEM, or public key bytes that are not a valid Ed25519 key. The field holds
+    /// the cause as text.
     #[error("Failed to create signing key: {0}")]
     KeyCreationFailed(String),
 
+    /// The code cannot make a signature. The field holds the cause as text. No
+    /// code in this crate returns this variant.
     #[error("Failed to create signature: {0}")]
     SignatureFailed(String),
 
+    /// The signature does not match the data and the public key.
     #[error("Signature verification failed")]
     VerificationFailed,
 }

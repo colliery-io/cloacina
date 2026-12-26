@@ -18,7 +18,8 @@ class AgentProvidersResponse:
     """The constructor providers of a package, for an agent.
 
     Attributes:
-        providers (list[AgentProviderEntry]):
+        providers (list[AgentProviderEntry]): The constructor providers of the package for the `target_triple` of the
+            agent. The list is empty when the package uses no constructors.
     """
 
     providers: list[AgentProviderEntry]

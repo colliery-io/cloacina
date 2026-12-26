@@ -37,6 +37,7 @@ use base64::Engine as _;
 use cloacina::SecretResolver;
 use cloacina::SecretResolverError;
 use cloacina::security::{KEK_ENV_VAR, SecretStore, tenant_org_id};
+use cloacina_service_dal::ServiceDal;
 
 /// A tenant name of this test, held by `cleanup`.
 fn tenant(cleanup: &Cleanup, label: &str) -> String {
@@ -122,7 +123,7 @@ async fn the_apply_fills_updates_and_removes_workflow_secret_refs() {
             ),
         ]
     );
-    let stamp = |rows: &[cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef],
+    let stamp = |rows: &[cloacina_service_dal::workflow_secret_refs::WorkflowSecretRef],
                  name: &str| {
         rows.iter()
             .find(|r| r.name == name)

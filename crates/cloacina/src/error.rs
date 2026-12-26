@@ -130,24 +130,37 @@ pub use cloacina_workflow::{CheckpointError, TaskError};
 /// in the execution context.
 #[derive(Debug, Error)]
 pub enum ContextError {
+    /// The JSON serialization or deserialization of the context data fails. The
+    /// field holds the `serde_json` error.
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
+    /// The context does not hold the key. The field holds the key.
     #[error("Key not found: {0}")]
     KeyNotFound(String),
 
+    /// The value of a key does not have the type that the caller asks for. The field
+    /// holds the key. It comes from `cloacina_workflow::ContextError::TypeMismatch`.
     #[error("Type mismatch for key {0}")]
     TypeMismatch(String),
 
+    /// An insert names a key that the context already holds. The field holds the key.
     #[error("Key already exists: {0}")]
     KeyExists(String),
 
+    /// A database operation of the context fails. The field holds the Diesel error.
+    /// A database error of `cloacina_workflow` becomes a Diesel error of kind
+    /// `Unknown` with the same text.
     #[error("Database error: {0}")]
     Database(#[from] diesel::result::Error),
 
+    /// The connection pool cannot give a connection. The field holds the text of the
+    /// pool error.
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
+    /// The context has no valid execution scope. The field holds the message. It
+    /// comes from `cloacina_workflow::ContextError::InvalidScope`.
     #[error("Invalid execution scope: {0}")]
     InvalidScope(String),
 }
@@ -210,14 +223,29 @@ impl ContextError {
 /// because of a validation failure or a conflict.
 #[derive(Debug, Error)]
 pub enum RegistrationError {
+    /// The registry already has a task with this namespace. `TaskRegistry::register`
+    /// and `TaskRegistry::register_arc` return it.
     #[error("Task with id '{id}' already registered")]
-    DuplicateTaskId { id: String },
+    DuplicateTaskId {
+        /// The task namespace as text.
+        id: String,
+    },
 
+    /// The task id of the namespace is empty. `TaskRegistry::register` and
+    /// `TaskRegistry::register_arc` return it.
     #[error("Invalid task id: {message}")]
-    InvalidTaskId { message: String },
+    InvalidTaskId {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// The registration of a task fails. No code in the repository makes this
+    /// variant.
     #[error("Task registration failed: {message}")]
-    RegistrationFailed { message: String },
+    RegistrationFailed {
+        /// The reason, as text.
+        message: String,
+    },
 }
 
 /// Errors that can occur during Workflow and dependency validation.
@@ -226,30 +254,62 @@ pub enum RegistrationError {
 /// that prevent safe execution.
 #[derive(Debug, Error)]
 pub enum ValidationError {
+    /// The task graph has a cycle. The workflow validation, the topological sort
+    /// of the graph and the registry check of the dependencies return it.
     #[error("Circular dependency detected: {cycle:?}")]
-    CyclicDependency { cycle: Vec<String> },
+    CyclicDependency {
+        /// The task names of the cycle, in order.
+        cycle: Vec<String>,
+    },
 
+    /// A task depends on a task that the workflow or the registry does not have.
     #[error("Missing dependency: task '{task}' depends on '{dependency}' which is not registered")]
-    MissingDependency { task: String, dependency: String },
+    MissingDependency {
+        /// The namespace of the task that has the dependency, as text.
+        task: String,
+        /// The namespace of the dependency that is not there, as text.
+        dependency: String,
+    },
 
+    /// Two tasks have the same id. The field holds the id. No code in the
+    /// repository makes this variant.
     #[error("Duplicate task ID: {0}")]
     DuplicateTaskId(String),
 
+    /// The validation of a workflow finds no tasks.
     #[error("Workflow cannot be empty")]
     EmptyWorkflow,
 
+    /// The dependency graph of the task registry has a cycle.
     #[error("Invalid dependency graph: {message}")]
-    InvalidGraph { message: String },
+    InvalidGraph {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// The execution planner does not find the workflow of an execution in the
+    /// registry. The field holds the workflow name.
     #[error("Workflow not found in registry: {0}")]
     WorkflowNotFound(String),
 
+    /// An operation rejects its input. Examples are an API key of role `agent`
+    /// with no tenant, and a backfill range that does not serialize.
     #[error("Workflow execution failed: {message}")]
-    ExecutionFailed { message: String },
+    ExecutionFailed {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// The scheduling of a task fails. No code in the repository makes this
+    /// variant.
     #[error("Task scheduling failed: {task_id}")]
-    TaskSchedulingFailed { task_id: String },
+    TaskSchedulingFailed {
+        /// The id of the task.
+        task_id: String,
+    },
 
+    /// The execution planner cannot parse the trigger rule of a task. The field
+    /// holds the parse error as text.
     #[error("Invalid trigger rule format: {0}")]
     InvalidTriggerRule(String),
 
@@ -259,38 +319,80 @@ pub enum ValidationError {
         "Trigger rule of task '{task}' names task '{named}', which is not in the workflow; \
          name a task of the workflow by its short name or its full name"
     )]
-    UnknownTriggerRuleTask { task: String, named: String },
+    UnknownTriggerRuleTask {
+        /// The name of the task that has the trigger rule.
+        task: String,
+        /// The task name that the rule gives.
+        named: String,
+    },
 
     /// CLOACINA-T-0602 — the caller gave `subscribe_workflow_to_reactor` a
     /// CEL expression that does not compile.
     #[error("Invalid predicate expression: {0}")]
     InvalidPredicate(String),
 
+    /// The execution planner cannot parse a task name, or cannot get the
+    /// dependencies of a task. The field holds the cause as text.
     #[error("Invalid task name format: {0}")]
     InvalidTaskName(String),
 
+    /// The execution planner cannot load or merge the context of a task.
     #[error("Context value evaluation failed: {key}")]
-    ContextEvaluationFailed { key: String },
+    ContextEvaluationFailed {
+        /// The context that fails, as text: `context_id:<id>` or
+        /// `dependency_context:<error>`.
+        key: String,
+    },
 
     // Recovery-specific errors
+    /// A recovery operation fails. No code in the repository makes this variant.
     #[error("Recovery operation failed: {message}")]
-    RecoveryFailed { message: String },
+    RecoveryFailed {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// The recovery of a task stops after a number of attempts. No code in the
+    /// repository makes this variant.
     #[error("Task recovery abandoned: {task_id} after {attempts} attempts")]
-    TaskRecoveryAbandoned { task_id: String, attempts: i32 },
+    TaskRecoveryAbandoned {
+        /// The id of the task.
+        task_id: String,
+        /// The count of recovery attempts.
+        attempts: i32,
+    },
 
+    /// The recovery of a workflow execution fails. No code in the repository
+    /// makes this variant.
     #[error("Workflow recovery failed: {workflow_execution_id}")]
-    WorkflowRecoveryFailed { workflow_execution_id: uuid::Uuid },
+    WorkflowRecoveryFailed {
+        /// The id of the workflow execution.
+        workflow_execution_id: uuid::Uuid,
+    },
 
+    /// The code cannot connect to the database. No code in the repository makes
+    /// this variant.
     #[error("Database connection error: {message}")]
-    DatabaseConnection { message: String },
+    DatabaseConnection {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// A database query fails, or a stored value or an input of the query is not
+    /// valid. Examples are a schema name that is not valid, and a stored JSON
+    /// list that does not parse.
     #[error("Database query error: {message}")]
-    DatabaseQuery { message: String },
+    DatabaseQuery {
+        /// The reason, as text.
+        message: String,
+    },
 
+    /// A Diesel operation fails. The field holds the Diesel error.
     #[error("Database error: {0}")]
     Database(#[from] diesel::result::Error),
 
+    /// The connection pool cannot give a connection, or a pool task fails. The
+    /// field holds the error as text.
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
@@ -298,8 +400,16 @@ pub enum ValidationError {
     /// transition that its current state does not permit. Examples: an ack
     /// of a pending row, or any transition of a terminal `acked` row.
     #[error("Invalid delivery-outbox state transition: {from} -> {to} (row {id})")]
-    InvalidStateTransition { id: i64, from: String, to: String },
+    InvalidStateTransition {
+        /// The id of the delivery-outbox row.
+        id: i64,
+        /// The state of the row now.
+        from: String,
+        /// The state that the request asks for.
+        to: String,
+    },
 
+    /// A context operation fails. The field holds the [`ContextError`].
     #[error("Context error: {0}")]
     Context(#[from] ContextError),
 }
@@ -319,42 +429,66 @@ impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for ContextError
 /// Errors that can occur during task execution.
 #[derive(Debug, Error)]
 pub enum ExecutorError {
+    /// A Diesel operation fails. The field holds the Diesel error. The retry
+    /// policy treats it as transient.
     #[error("Database error: {0}")]
     Database(#[from] diesel::result::Error),
 
+    /// The connection pool cannot give a connection. The field holds the text of
+    /// the pool error. The retry policy treats it as transient.
     #[error("Connection pool error: {0}")]
     ConnectionPool(String),
 
+    /// The registry has no task of this name. The field holds the task name. No
+    /// code in the repository makes this variant.
     #[error("Task not found in registry: {0}")]
     TaskNotFound(String),
 
+    /// The task code returns an error, or an agent reports a failure. The field
+    /// holds the [`TaskError`].
     #[error("Task execution error: {0}")]
     TaskExecution(#[from] TaskError),
 
+    /// A context operation fails. The field holds the [`ContextError`].
     #[error("Context error: {0}")]
     Context(#[from] ContextError),
 
+    /// The task runs past its time limit. The limit is the timeout of the task,
+    /// or the `task_timeout` of the executor config.
     #[error("Task execution timeout")]
     TaskTimeout,
 
+    /// The executor loses the claim of the task while the task runs, and it
+    /// stops the task.
     #[error("Task claim lost to another runner")]
     ClaimLost,
 
+    /// The acquisition of a semaphore permit fails. The field holds the Tokio
+    /// error.
     #[error("Semaphore acquisition error: {0}")]
     Semaphore(#[from] tokio::sync::AcquireError),
 
+    /// The workflow execution of this id is not there. The field holds the id.
+    /// No code in the repository makes this variant.
     #[error("Workflow execution not found: {0}")]
     WorkflowExecutionNotFound(Uuid),
 
+    /// A JSON serialization or deserialization fails. The field holds the
+    /// `serde_json` error.
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
+    /// The context scope is not valid. The field holds the message. No code in
+    /// the repository makes this variant.
     #[error("Invalid context scope: {0}")]
     InvalidScope(String),
 
+    /// A validation fails. The field holds the [`ValidationError`].
     #[error("Validation error: {0}")]
     Validation(#[from] ValidationError),
 
+    /// The code of `executor::context_builder` cannot load or parse the context
+    /// of a dependency. The field holds the reason as text.
     #[error("Context load failed: {0}")]
     ContextLoadFailed(String),
 
@@ -392,27 +526,43 @@ impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for ExecutorErro
 /// Workflow errors occur when code builds or changes workflows.
 #[derive(Debug, Error)]
 pub enum WorkflowError {
+    /// The workflow already has a task with this namespace. The field holds the
+    /// namespace as text.
     #[error("Duplicate task: {0}")]
     DuplicateTask(String),
 
+    /// The workflow has no task with this namespace. The field holds the
+    /// namespace as text.
     #[error("Task not found: {0}")]
     TaskNotFound(String),
 
+    /// A dependency is not valid. The field holds the message. No code in the
+    /// repository makes this variant.
     #[error("Invalid dependency: {0}")]
     InvalidDependency(String),
 
+    /// The tasks have a cycle. The field holds the task names of the cycle. No
+    /// code in the repository makes this variant.
     #[error("Cyclic dependency: {0:?}")]
     CyclicDependency(Vec<String>),
 
+    /// A task is not reachable. The field holds the task name. No code in the
+    /// repository makes this variant.
     #[error("Unreachable task: {0}")]
     UnreachableTask(String),
 
+    /// A registry operation fails. The field holds the message. No code in the
+    /// repository makes this variant.
     #[error("Registry error: {0}")]
     RegistryError(String),
 
+    /// A task operation fails. The field holds the message. No code in the
+    /// repository makes this variant.
     #[error("Task error: {0}")]
     TaskError(String),
 
+    /// A validation fails. The field holds the message. No code in the
+    /// repository makes this variant.
     #[error("Validation error: {0}")]
     ValidationError(String),
 }
@@ -423,9 +573,13 @@ pub enum WorkflowError {
 /// partial execution or analysis.
 #[derive(Debug, Error)]
 pub enum SubgraphError {
+    /// The workflow has no task with this namespace. The field holds the
+    /// namespace as text.
     #[error("Task not found: {0}")]
     TaskNotFound(String),
 
+    /// The subgraph code does not support the operation. The field holds the
+    /// message. No code in the repository makes this variant.
     #[error("Unsupported operation: {0}")]
     UnsupportedOperation(String),
 }

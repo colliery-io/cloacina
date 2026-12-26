@@ -39,7 +39,12 @@ const RESERVED_SCHEMA_NAMES: &[&str] = &["public", "pg_catalog", "information_sc
 pub enum SchemaError {
     /// The schema name is empty or longer than the maximum length.
     #[error("Schema name length invalid: '{name}' (must be 1-{max} characters)")]
-    InvalidLength { name: String, max: usize },
+    InvalidLength {
+        /// The schema name that failed the check.
+        name: String,
+        /// The maximum length of the name.
+        max: usize,
+    },
 
     /// The schema name does not start with a letter or an underscore.
     #[error("Schema name must start with a letter or underscore: '{0}'")]
@@ -81,6 +86,13 @@ pub enum SchemaError {
 /// assert!(validate_schema_name("123abc").is_err()); // Starts with number
 /// assert!(validate_schema_name("my-schema").is_err()); // Contains hyphen
 /// ```
+///
+/// # Errors
+///
+/// Returns `SchemaError::InvalidLength` when the name is empty or longer than 63 bytes.
+/// Returns `SchemaError::InvalidStart` when the first character is not a letter or an underscore.
+/// Returns `SchemaError::InvalidCharacters` when a character is not an ASCII letter, a digit or an underscore.
+/// Returns `SchemaError::ReservedName` when the name is a reserved schema name, in any case.
 pub fn validate_schema_name(name: &str) -> Result<&str, SchemaError> {
     // Check length
     if name.is_empty() || name.len() > MAX_SCHEMA_NAME_LENGTH {
@@ -139,7 +151,12 @@ const RESERVED_USERNAMES: &[&str] = &[
 pub enum UsernameError {
     /// The username is empty or longer than the maximum length.
     #[error("Username length invalid: '{name}' (must be 1-{max} characters)")]
-    InvalidLength { name: String, max: usize },
+    InvalidLength {
+        /// The username that failed the check.
+        name: String,
+        /// The maximum length of the name.
+        max: usize,
+    },
 
     /// The username does not start with a letter or an underscore.
     #[error("Username must start with a letter or underscore: '{0}'")]
@@ -181,6 +198,13 @@ pub enum UsernameError {
 /// assert!(validate_username("123user").is_err()); // Starts with number
 /// assert!(validate_username("user; DROP TABLE users; --").is_err()); // SQL injection
 /// ```
+///
+/// # Errors
+///
+/// Returns `UsernameError::InvalidLength` when the name is empty or longer than 63 bytes.
+/// Returns `UsernameError::InvalidStart` when the first character is not a letter or an underscore.
+/// Returns `UsernameError::InvalidCharacters` when a character is not an ASCII letter, a digit or an underscore.
+/// Returns `UsernameError::ReservedName` when the name is a reserved role name, in any case.
 pub fn validate_username(name: &str) -> Result<&str, UsernameError> {
     // Check length (same as schema names - PostgreSQL NAMEDATALEN)
     if name.is_empty() || name.len() > MAX_SCHEMA_NAME_LENGTH {

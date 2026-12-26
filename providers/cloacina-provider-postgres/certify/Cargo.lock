@@ -297,7 +297,6 @@ name = "certify-postgres"
 version = "0.1.0"
 dependencies = [
  "cloacina",
- "cloacina-build",
  "cloacina-workflow",
  "serde_json",
  "tempfile",
@@ -448,15 +447,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cloacina-build"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3647aaf9e723ef4e200adf2ee26bb0a32d65f1fdcfcb8e84e793f83e7d63ae7"
-dependencies = [
- "pyo3-build-config",
 ]
 
 [[package]]

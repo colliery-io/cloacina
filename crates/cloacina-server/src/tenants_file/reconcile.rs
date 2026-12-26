@@ -20,7 +20,7 @@
 //! [`pass`] checks the file and, if it is valid, applies it:
 //!
 //! - For a tenant of the file that does not exist, the pass calls
-//!   [`provision_tenant`], the steps of `POST /v1/tenants`.
+//!   `provision_tenant`, the steps of `POST /v1/tenants`.
 //! - The pass adopts a tenant that exists and that no file declares. The
 //!   file wins: its values replace the stored ones.
 //! - The pass writes the agent limit, `refuse_dirty_packages` and each pool
@@ -52,9 +52,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cloacina::dal::DAL;
-use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use cloacina::database::DatabaseAdmin;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, TenantDeclarationInfo};
+use cloacina_service_dal::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -67,6 +67,7 @@ use crate::tenant_provision::provision_tenant;
 
 use super::format::{TenantEntry, TenantsFile};
 use super::validate::{FileError, parse_and_validate};
+use cloacina_service_dal::ServiceDal;
 
 /// The outcome of one pass over a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,9 +94,14 @@ impl Outcome {
 /// What one apply did, by tenant name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
+    /// The tenants that the apply created.
     pub created: Vec<String>,
+    /// The tenants that existed with no declaration, and that the file now declares.
     pub adopted: Vec<String>,
+    /// The declared tenants that the apply changed.
     pub updated: Vec<String>,
+    /// The tenants that left the file. The apply marks them undeclared and does
+    /// not remove them.
     pub undeclared_tenants: Vec<String>,
     /// `(tenant, pool)`.
     pub undeclared_pools: Vec<(String, String)>,
@@ -139,7 +145,8 @@ pub fn namespace_errors(file: &TenantsFile, existing: &[String]) -> Vec<FileErro
 
 /// Check the file of `digest` and apply it, unless the database has it
 /// applied already. Run it under the advisory lock of the file.
-// Cognitive complexity 64 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 64 (limit 25), 15 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
     let dal = DAL::new(state.database.clone());
@@ -275,7 +282,8 @@ enum Change {
 }
 
 /// Apply a valid file of `digest`: each tenant, then the undeclared ones.
-// Cognitive complexity 30 (limit 25): CLOACINA-T-1564 splits this function.
+// Cognitive complexity 30 (limit 25), 16 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyReport {
     let dal = DAL::new(state.database.clone());
@@ -414,37 +422,15 @@ fn changed_fields(prefix: &str, old: &AgentPoolSettings, new: &AgentPoolSettings
         .collect()
 }
 
-/// Apply one tenant of the file. Returns how, and the names of the fields
-/// that changed.
-// Cognitive complexity 35 (limit 25): CLOACINA-T-1564 splits this function.
-#[allow(clippy::cognitive_complexity)]
-async fn apply_tenant(
-    state: &AppState,
+/// Write the agent limit and the settings of the tenant of `entry`, where
+/// they differ from the file. It adds the name of each field that changed
+/// to `fields`.
+async fn apply_limit_and_settings(
+    dal: &DAL,
     entry: &TenantEntry,
-    digest: &str,
-    exists: bool,
-    rows: &[TenantDeclarationRow],
-) -> Result<(Change, Vec<String>, Vec<String>), String> {
-    let dal = DAL::new(state.database.clone());
+    fields: &mut Vec<String>,
+) -> Result<(), String> {
     let name = entry.name.as_str();
-    let row = |pool: Option<&str>| {
-        rows.iter()
-            .find(|r| r.tenant_id == name && r.pool.as_deref() == pool)
-    };
-    let declared = row(None).is_some_and(|r| r.status == DeclarationStatus::Declared);
-
-    let change = if !exists {
-        provision_tenant(state, name, None, None)
-            .await
-            .map_err(|e| format!("not created: {e:?}"))?;
-        Change::Created
-    } else if declared {
-        Change::Updated
-    } else {
-        Change::Adopted
-    };
-    let mut fields = Vec::new();
-
     // The agent limit: as `POST`/`DELETE /v1/tenants/{tenant_id}/limits`.
     // Absent in the file: the server-wide default.
     let limit = dal
@@ -479,7 +465,20 @@ async fn apply_tenant(
             .map_err(|e| format!("settings not written: {e}"))?;
         fields.push("refuse_dirty_packages".to_string());
     }
+    Ok(())
+}
 
+/// Write the pools of the tenant of `entry` that differ from the file. Each
+/// pool of the file must agree on its service account with each pool of
+/// the tenant. This includes a pool that the file does not list. It adds
+/// the name of each field that changed to `fields`.
+async fn apply_pools(
+    state: &AppState,
+    dal: &DAL,
+    entry: &TenantEntry,
+    fields: &mut Vec<String>,
+) -> Result<(), String> {
+    let name = entry.name.as_str();
     // The pools: as `PUT /v1/tenants/{tenant_id}/pools/{pool}`.
     let stored: BTreeMap<String, Option<AgentPoolSettings>> = dal
         .agent_pools()
@@ -525,6 +524,40 @@ async fn apply_tenant(
             None => fields.push(format!("pools.{pool}")),
         }
     }
+    Ok(())
+}
+
+/// Apply one tenant of the file. Returns how, and the names of the fields
+/// that changed.
+async fn apply_tenant(
+    state: &AppState,
+    entry: &TenantEntry,
+    digest: &str,
+    exists: bool,
+    rows: &[TenantDeclarationRow],
+) -> Result<(Change, Vec<String>, Vec<String>), String> {
+    let dal = DAL::new(state.database.clone());
+    let name = entry.name.as_str();
+    let row = |pool: Option<&str>| {
+        rows.iter()
+            .find(|r| r.tenant_id == name && r.pool.as_deref() == pool)
+    };
+    let declared = row(None).is_some_and(|r| r.status == DeclarationStatus::Declared);
+
+    let change = if !exists {
+        provision_tenant(state, name, None, None)
+            .await
+            .map_err(|e| format!("not created: {e:?}"))?;
+        Change::Created
+    } else if declared {
+        Change::Updated
+    } else {
+        Change::Adopted
+    };
+    let mut fields = Vec::new();
+
+    apply_limit_and_settings(&dal, entry, &mut fields).await?;
+    apply_pools(state, &dal, entry, &mut fields).await?;
 
     let secrets = apply_workflow_secrets(state, entry).await?;
     fields.extend(secrets.fields);
@@ -692,6 +725,10 @@ pub fn member_rules(file: &TenantsFile) -> Vec<MappingRule> {
 /// `Ok(Some(n))`: the function installed `n` rules. `Ok(None)`: the file is
 /// not valid, and the rules of the last good file stay. `Err`: the function
 /// could not read the database; the next read tries again.
+///
+/// # Errors
+///
+/// Returns a message when the read of the database fails.
 pub async fn install_members(state: &AppState, bytes: &[u8]) -> Result<Option<usize>, String> {
     let Ok(file) = check(state, bytes).await? else {
         return Ok(None);
@@ -710,6 +747,11 @@ pub async fn install_members(state: &AppState, bytes: &[u8]) -> Result<Option<us
 
 /// Each declaration row, and each pool of a declared tenant that no row
 /// declares: the status of `GET /v1/tenants-file`.
+///
+/// # Errors
+///
+/// Returns a message when the read of the declaration rows or of the pools
+/// fails.
 pub async fn declarations(state: &AppState) -> Result<Vec<TenantDeclarationInfo>, String> {
     let dal = DAL::new(state.database.clone());
     let rows = dal

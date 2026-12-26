@@ -56,6 +56,8 @@ use crate::routes::error::ApiError;
 /// parameter.
 #[derive(Deserialize)]
 pub struct WsAuthQuery {
+    /// The single-use ticket from `POST /auth/ws-ticket`. `None` when the query
+    /// has no `token`.
     pub token: Option<String>,
 }
 
@@ -157,7 +159,8 @@ fn accumulator_ws_location(owner_addr: &str, name: &str) -> String {
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 38 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 38 (limit 25), 10 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn accumulator_ws(
     State(state): State<AppState>,
@@ -386,7 +389,8 @@ pub async fn reactor_ws(
 /// Each binary frame becomes an outbox row for the owner agent of the reactor,
 /// in the order of the frames. When the server cannot send a frame, it closes
 /// the socket with 4404, as for an accumulator that does not exist.
-// Cognitive complexity 28 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 28 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn handle_runner_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
@@ -431,7 +435,8 @@ async fn handle_runner_accumulator_socket(
 /// Reads the messages and sends them through the EndpointRegistry to all
 /// accumulators registered under this name. External clients send JSON. The
 /// receiver of the accumulator socket deserializes it.
-// Cognitive complexity 68 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 68 (limit 25), 12 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn handle_accumulator_socket(
     mut socket: axum::extract::ws::WebSocket,
@@ -545,7 +550,8 @@ async fn handle_accumulator_socket(
 /// Receives JSON `ReactorCommand` messages. Sends ForceFire and FireWith to the
 /// reactor through the EndpointRegistry. Sends GetState, Pause and Resume
 /// through the ReactorHandle. Sends back `ReactorResponse` JSON.
-// Cognitive complexity 44 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 44 (limit 25), 16 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn handle_reactor_socket(
     mut socket: axum::extract::ws::WebSocket,

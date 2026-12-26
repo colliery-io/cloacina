@@ -129,18 +129,27 @@ impl WorkflowBuilder {
     }
 
     /// Add a task to the workflow
+    ///
+    /// # Errors
+    /// Returns `DuplicateTask` when the workflow has a task with the same namespace.
     pub fn add_task(mut self, task: Arc<dyn Task>) -> Result<Self, WorkflowError> {
         self.workflow.add_task(task)?;
         Ok(self)
     }
 
     /// Validate the workflow structure
+    ///
+    /// # Errors
+    /// Returns the error of [`Workflow::validate`] when the workflow is not valid.
     pub fn validate(self) -> Result<Self, ValidationError> {
         self.workflow.validate()?;
         Ok(self)
     }
 
     /// Build the final workflow with automatic version calculation
+    ///
+    /// # Errors
+    /// Returns the error of [`Workflow::validate`] when the workflow is not valid.
     pub fn build(self) -> Result<Workflow, ValidationError> {
         self.workflow.validate()?;
         // Auto-calculate version when building

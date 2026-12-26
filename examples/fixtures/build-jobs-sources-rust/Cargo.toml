@@ -30,6 +30,3 @@ cloacina-workflow-plugin = "0.15"
 serde_json = "1.0"
 e2e-git-dep = { git = "https://sources.build-jobs-sources.svc.cluster.local:8443/git/e2e-git-dep.git" }
 e2e-registry-dep = { version = "0.1", registry = "e2e" }
-
-[build-dependencies]
-cloacina-build = "0.15"

@@ -17,10 +17,11 @@ class LocalLoginResponse:
     exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
 
         Attributes:
-            key (str):
-            role (str):
-            expires_at (None | str | Unset):
-            tenant_id (None | str | Unset):
+            key (str): The new bearer key, in plain text. The server shows it once only.
+            role (str): The role of the key, such as `read` or `admin`.
+            expires_at (None | str | Unset): The expiry of the key, an RFC 3339 timestamp. `None` when the key has no
+                expiry.
+            tenant_id (None | str | Unset): The tenant of the key. `None` for a key with no tenant.
     """
 
     key: str

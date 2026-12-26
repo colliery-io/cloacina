@@ -52,6 +52,10 @@ use std::path::PathBuf;
 ///    the cloacina dependencies and a `#[workflow]` macro in the source.
 /// 2. It checks that a `package.toml` exists in the project directory.
 /// 3. It calls `fidius_core::package::pack_package` to make the bzip2 tar archive.
+///
+/// # Errors
+/// Returns an error when a check of the project fails, or the project has no `package.toml`.
+/// Returns an error when fidius cannot pack the package.
 pub fn package_workflow(project_path: PathBuf, output_path: PathBuf) -> Result<()> {
     // Step 1: Validate the project structure
     validation::validate_rust_crate_structure(&project_path)?;
@@ -83,6 +87,9 @@ pub fn package_workflow(project_path: PathBuf, output_path: PathBuf) -> Result<(
 /// `manifest_schema` module. Packages carry `package.toml`, not the
 /// `manifest.json` format of that module. This parser was the one part of it
 /// that production code used.)
+///
+/// # Errors
+/// Returns an error text when `s` is empty, has no known unit, or its number does not parse.
 pub fn parse_duration_str(s: &str) -> Result<std::time::Duration, String> {
     let s = s.trim();
     if s.is_empty() {

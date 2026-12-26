@@ -39,8 +39,11 @@ use axum::{
 /// request_id_middleware), not in the response body.
 #[derive(Debug)]
 pub struct ApiError {
+    /// The HTTP status of the response.
     pub status: StatusCode,
+    /// The machine-readable code, in the `code` field of the body.
     pub code: &'static str,
+    /// The human-readable message, in the `error` field of the body.
     pub message: String,
 }
 
@@ -56,14 +59,17 @@ impl ApiError {
 
     // -- Common error constructors --
 
+    /// Makes an error with the status 400 Bad Request and `code`.
     pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, code, message)
     }
 
+    /// Makes an error with the status 404 Not Found and `code`.
     pub fn not_found(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, code, message)
     }
 
+    /// Makes an error with the status 403 Forbidden and `code`.
     pub fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, code, message)
     }
@@ -74,10 +80,14 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, code, message)
     }
 
+    /// Makes an error with the status 401 Unauthorized and the code `unauthorized`.
     pub fn unauthorized(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
     }
 
+    /// Makes an error with the status 500 and the code `internal_error`. The
+    /// caller sees `message`. For the text of an internal error, use
+    /// [`ApiError::internal_logged`].
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
     }

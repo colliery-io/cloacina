@@ -153,6 +153,10 @@ where
     ///
     /// * `Ok(Context<T>)` - The deserialized context
     /// * `Err(ContextError)` - If deserialization fails
+    ///
+    /// # Errors
+    /// Returns a `ContextError` when the `value` of the record does not deserialize to a
+    /// context.
     fn from_db_record(db_context: &DbContext) -> Result<Context<T>, ContextError>;
 
     /// Converts this context into a new database record for insertion.
@@ -164,6 +168,9 @@ where
     ///
     /// * `Ok(NewDbContext)` - The database record ready for insertion
     /// * `Err(ContextError)` - If serialization fails
+    ///
+    /// # Errors
+    /// Returns a `ContextError` when the context does not serialize to JSON.
     fn to_new_db_record(&self) -> Result<NewDbContext, ContextError>;
 
     /// Converts this context into a complete database record.
@@ -179,6 +186,9 @@ where
     ///
     /// * `Ok(DbContext)` - The complete database record
     /// * `Err(ContextError)` - If serialization fails
+    ///
+    /// # Errors
+    /// Returns a `ContextError` when the context does not serialize to JSON.
     fn to_db_record(&self, id: Uuid) -> Result<DbContext, ContextError>;
 }
 

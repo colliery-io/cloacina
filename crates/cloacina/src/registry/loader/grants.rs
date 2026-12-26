@@ -203,6 +203,12 @@ impl Default for ResolvedGrants {
 /// egress. A grant of the wrong form gives a [`GrantError`]. For example: an
 /// `fs` grant without an `ro:` or `rw:` prefix, an empty env or secret name,
 /// or a `tcp` pattern without a port.
+///
+/// # Errors
+///
+/// Returns a [`GrantError`] when an `fs`, `env` or `secrets` entry has the
+/// wrong form. It also returns one when an `http` or `tcp` pattern does not
+/// compile.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn translate(spec: &GrantSpec) -> Result<ResolvedGrants, GrantError> {
     let mut capabilities: Vec<String> = Vec::new();

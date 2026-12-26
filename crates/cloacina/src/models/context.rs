@@ -28,15 +28,20 @@ use serde::{Deserialize, Serialize};
 /// `UnifiedDbContext` does the database storage on both backends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbContext {
+    /// The id of the context row.
     pub id: UniversalUuid,
+    /// The context data as JSON text.
     pub value: String,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
 }
 
 /// Structure for creating new context records (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewDbContext {
+    /// The context data as JSON text.
     pub value: String,
 }
 

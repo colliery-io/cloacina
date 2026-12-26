@@ -82,6 +82,10 @@ pub trait PythonRuntime: Send + Sync {
     /// for this package and this platform, when the registry holds one
     /// (CLOACINA-T-1073). The runtime unpacks it into the staged package's
     /// `vendor/<platform>/` before the import.
+    ///
+    /// # Errors
+    /// Returns an error text when the implementation cannot extract, stage or import the
+    /// package.
     fn load_workflow_package(
         &self,
         archive_data: &[u8],
@@ -96,6 +100,10 @@ pub trait PythonRuntime: Send + Sync {
     /// Returns `None` if the imported module registered no executor for
     /// `graph_name`. This matches the prior behavior, where the caller silently
     /// moves on.
+    ///
+    /// # Errors
+    /// Returns an error text when the implementation cannot extract, stage or import the
+    /// package, or build the declaration.
     #[allow(clippy::too_many_arguments)]
     fn load_cg_package(
         &self,

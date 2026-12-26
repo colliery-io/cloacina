@@ -89,13 +89,18 @@ pub mod events {
     /// which step failed.
     pub const TENANT_TEARDOWN_KEYS_REVOKED: &str = "tenant.teardown.keys_revoked";
     #[cfg(feature = "server-internal")]
+    /// The event of the teardown step that evicts the runner of the tenant.
     pub const TENANT_TEARDOWN_RUNNER_EVICTED: &str = "tenant.teardown.runner_evicted";
     #[cfg(feature = "server-internal")]
+    /// The event of the teardown step that evicts the tenant database from the
+    /// cache.
     pub const TENANT_TEARDOWN_DB_CACHE_EVICTED: &str = "tenant.teardown.db_cache_evicted";
     #[cfg(feature = "server-internal")]
     /// The teardown removed the compiler, the agents and the fleet rows of the tenant (CLOACINA-T-1095).
     pub const TENANT_TEARDOWN_FLEET_REMOVED: &str = "tenant.teardown.fleet_removed";
     #[cfg(feature = "server-internal")]
+    /// The event of the teardown step that removes the rows of the tenant in the
+    /// admin schema, its schema and its database user.
     pub const TENANT_TEARDOWN_SCHEMA_DROPPED: &str = "tenant.teardown.schema_dropped";
     #[cfg(feature = "server-internal")]
     pub(crate) const TENANT_TEARDOWN_COMPLETED: &str = "tenant.teardown.completed";

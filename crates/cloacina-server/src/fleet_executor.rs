@@ -27,7 +27,7 @@
 //! - **Artifact ref**: the executor reads it from `workflow_packages` for the
 //!   task's package, in the agent's tenant. Active means a success that no
 //!   newer build replaces.
-//! - **Agent selection**: [`crate::agent_registry::select_fleet_agent`]
+//! - **Agent selection**: `crate::agent_registry::select_fleet_agent`
 //!   reads the live roster from the database. An agent is eligible when all
 //!   of these are true:
 //!   - it is in the task's tenant and pool;
@@ -45,9 +45,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use cloacina::dal::unified::FleetAgent;
 use cloacina::dal::unified::workflow_packages::DispatchPackage;
-use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::dispatcher::{
     DispatchError, ExecutionResult, ExecutorMetrics, TaskExecutor, TaskReadyEvent,
@@ -70,6 +68,8 @@ use cloacina_fleet_protocol::{
     CANCEL_PACKET_KIND, CancelPacket, FailureClassification, WORK_PACKET_KIND, WorkPacket,
     WrappedSecret,
 };
+use cloacina_service_dal::FleetAgent;
+use cloacina_service_dal::workflow_secret_refs::WorkflowSecretRef;
 use std::collections::BTreeSet;
 use tracing::{debug, info, warn};
 
@@ -77,6 +77,7 @@ use crate::agent_registry::{
     AgentRegistry, TaskDemand, fleet_load, over_committed, select_fleet_agent,
 };
 use crate::fleet_coordinator::FleetCoordinator;
+use cloacina_service_dal::ServiceDal;
 
 /// How long the server waits for the agent's report past the task's time
 /// limit (CLOACINA-T-1014). The agent starts its clock when the task starts.
@@ -126,6 +127,11 @@ impl FleetTaskTimeLimits {
     /// Builds the limits from the server's settings. Fails on a value that the
     /// server cannot run with. Thus a bad setting stops the start, and tasks do
     /// not time out at once later.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when a value is zero, the maximum is above `u32::MAX`
+    /// seconds, or the default is above the maximum.
     pub fn from_seconds(default_seconds: u64, max_seconds: u64) -> Result<Self, String> {
         if default_seconds == 0 || max_seconds == 0 {
             return Err("the fleet task time limits must be greater than 0 seconds".to_string());
@@ -255,7 +261,8 @@ fn cancel_row(
 /// reactor's stop id, for the log. `dispatch_id` is what the agent stops; for
 /// a reactor, it is the stop id.
 #[allow(clippy::too_many_arguments)]
-// Cognitive complexity 35 (limit 25): CLOACINA-T-1562 splits this function.
+// Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn send_cancel(
     outbox_dal: &cloacina::dal::DAL,
@@ -455,6 +462,11 @@ impl Takeover {
 /// `Err((name, refusal text))`, and the server refuses the dispatch, as for
 /// a name outside the grant. The same check applies to a run binding to a
 /// workflow secret.
+///
+/// # Errors
+///
+/// Returns `(name, refusal text)` for the first workflow secret that the
+/// task may get but whose package list does not name `package`.
 pub fn split_workflow_secrets(
     package: &str,
     secret_names: &[String],
@@ -523,6 +535,8 @@ fn autoscaled_agents() -> bool {
     AUTOSCALED_AGENTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The `TaskExecutor` of the fleet. It sends each task to a remote agent
+/// through the admin outbox, and writes the result with `TaskResultHandler`.
 pub struct FleetExecutor {
     dal: cloacina::dal::DAL,
     /// CLOACINA-T-0781: the ADMIN (public-schema) DAL. The executor uses it ONLY to
@@ -598,6 +612,8 @@ enum SecretWrapError {
 }
 
 impl FleetExecutor {
+    /// Makes the executor with its name `fleet`, a new instance id, and the
+    /// default time limits.
     pub fn new(
         dal: cloacina::dal::DAL,
         outbox_dal: cloacina::dal::DAL,
@@ -919,7 +935,8 @@ impl FleetExecutor {
     /// `fetch_wait_since` is `Some` when the agent refused because it cannot fetch
     /// the package artifact (CLOACINA-T-1064). Then the task row records when the
     /// wait for the artifact started, if it does not record that already.
-    // Cognitive complexity 35 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn defer_refused(
         &self,
@@ -2325,7 +2342,8 @@ pub(crate) enum LateWaitOf {
 /// only after [`LATE_REPORT_LEASE_FRESH`] of reads that the database
 /// answered. An acked row gets one more step, for a report that comes from
 /// another replica. Returns `None` when the wait ends with no report.
-// Cognitive complexity 32 (limit 25): CLOACINA-T-1562 splits this function.
+// Cognitive complexity 32 (limit 25), 11 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn wait_on_held_packet(
     outbox_dal: &cloacina::dal::DAL,
@@ -2443,7 +2461,8 @@ impl FleetExecutor {
     /// for a dispatch renews its claim heartbeat first. A failure during the
     /// hold starts the outage again. The dispatch of a replica that stopped
     /// during the outage gets a takeover one hold later.
-    // Cognitive complexity 29 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 29 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn take_over_stale_dispatches(self: &Arc<Self>) -> Vec<(UniversalUuid, Takeover)> {
         let hold = *self.takeover_hold.lock().unwrap_or_else(|e| e.into_inner());
@@ -2508,7 +2527,8 @@ impl FleetExecutor {
 
     /// Take over one stale dispatch. `Ok(None)`: another replica was first,
     /// or the runner came back.
-    // Cognitive complexity 28 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 28 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn take_over(
         self: &Arc<Self>,
@@ -2636,7 +2656,8 @@ impl FleetExecutor {
     /// The wait of a dispatch that this executor took over from a replica that
     /// stopped. The wait runs under this executor's claim. It ends as the wait of
     /// `execute` does (steps 7 to 9). Then the executor releases the claim.
-    // Cognitive complexity 46 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 46 (limit 25), 18 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn finish_taken_over(
         self: Arc<Self>,
@@ -2842,7 +2863,8 @@ impl FleetExecutor {
     /// `waiting_before` and `fetch_wait_before` are the values of the task row
     /// before the start. A refusal that puts the task back uses them.
     #[allow(clippy::too_many_arguments)]
-    // Cognitive complexity 43 (limit 25): CLOACINA-T-1562 splits this function.
+    // Cognitive complexity 43 (limit 25), 15 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn reconcile_report(
         &self,

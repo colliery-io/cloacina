@@ -34,6 +34,11 @@ impl DefaultRunner {
     /// instance. The scheduler merges them into the context at each fire.
     /// The row has a human instance name, unique per workflow.
     /// The schema boundary keeps tenants apart.
+    ///
+    /// # Errors
+    /// Returns an error when
+    /// [`register_cron_workflow_instance_with_options`](Self::register_cron_workflow_instance_with_options)
+    /// fails.
     pub async fn register_cron_workflow_instance(
         &self,
         instance: &crate::workflow_instance::WorkflowInstance,
@@ -54,6 +59,12 @@ impl DefaultRunner {
     /// [`register_cron_workflow_instance`](Self::register_cron_workflow_instance)
     /// with the options of the schedule (CLOACINA-T-1020): the catch-up
     /// policy and the limit on active executions.
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `Configuration` when the cron expression or the timezone is not valid, or the
+    /// params do not serialize.
+    /// Returns `ExecutionFailed` when the database write of the schedule fails.
     pub async fn register_cron_workflow_instance_with_options(
         &self,
         instance: &crate::workflow_instance::WorkflowInstance,
@@ -126,6 +137,9 @@ impl DefaultRunner {
     /// Resolves a named instance to its schedule row (COLLIERY-I-0115 OQ-7).
     /// Operations by name resolve to the schedule UUID. They then use the
     /// current cron primitives: enable/disable/delete by the returned `id`.
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when the database lookup fails.
     pub async fn get_workflow_instance(
         &self,
         workflow_name: &str,
@@ -142,6 +156,9 @@ impl DefaultRunner {
 
     /// Unregisters (deletes) the schedule of a named instance. Returns true
     /// if the instance existed and this call removed it.
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when the database lookup or the delete fails.
     pub async fn unregister_workflow_instance(
         &self,
         workflow_name: &str,
@@ -174,6 +191,11 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<UniversalUuid, WorkflowExecutionError>` - The ID of the created schedule or an error
+    ///
+    /// # Errors
+    /// Returns an error when
+    /// [`register_cron_workflow_with_options`](Self::register_cron_workflow_with_options)
+    /// fails.
     pub async fn register_cron_workflow(
         &self,
         workflow_name: &str,
@@ -205,6 +227,11 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<UniversalUuid, WorkflowExecutionError>` - The ID of the created schedule or an error
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `Configuration` when the cron expression or the timezone is not valid.
+    /// Returns `ExecutionFailed` when the database write of the schedule fails.
     pub async fn register_cron_workflow_with_options(
         &self,
         workflow_name: &str,
@@ -279,6 +306,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<Vec<Schedule>, WorkflowExecutionError>` - List of cron schedules
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database query fails.
     pub async fn list_cron_schedules(
         &self,
         enabled_only: bool,
@@ -308,6 +339,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<(), WorkflowExecutionError>` - Success or error
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database update fails.
     pub async fn set_cron_schedule_enabled(
         &self,
         schedule_id: UniversalUuid,
@@ -341,6 +376,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<(), WorkflowExecutionError>` - Success or error
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database delete fails.
     pub async fn delete_cron_schedule(
         &self,
         schedule_id: UniversalUuid,
@@ -369,6 +408,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<Schedule, WorkflowExecutionError>` - The cron schedule or an error
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database read fails.
     pub async fn get_cron_schedule(
         &self,
         schedule_id: UniversalUuid,
@@ -396,6 +439,11 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<(), WorkflowExecutionError>` - Success or error
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `Configuration` when the new cron expression or timezone is not valid.
+    /// Returns `ExecutionFailed` when the database read or update fails.
     pub async fn update_cron_schedule(
         &self,
         schedule_id: UniversalUuid,
@@ -470,6 +518,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<Vec<ScheduleExecution>, WorkflowExecutionError>` - List of schedule executions
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database query fails.
     pub async fn get_cron_execution_history(
         &self,
         schedule_id: UniversalUuid,
@@ -498,6 +550,10 @@ impl DefaultRunner {
     ///
     /// # Returns
     /// * `Result<CronExecutionStats, WorkflowExecutionError>` - Execution statistics
+    ///
+    /// # Errors
+    /// Returns `Configuration` when cron scheduling is off.
+    /// Returns `ExecutionFailed` when the database query fails.
     pub async fn get_cron_execution_stats(
         &self,
         since: chrono::DateTime<chrono::Utc>,

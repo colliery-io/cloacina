@@ -1294,7 +1294,7 @@ def _stage_fleet_fixture(dest: Path, fixture: str = "compiler-happy-rust") -> Pa
     if out.exists():
         _sh.rmtree(out)
     (out / "src").mkdir(parents=True)
-    for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
         text = (src / rel).read_text().replace("__WORKSPACE__", COMPILER_WORKSPACE)
         (out / rel).write_text(text)
     return out

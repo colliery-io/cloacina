@@ -22,7 +22,7 @@ mkdir -p "$OUT"
 pack_rust_ws() {
     fx="$1"; src="$WS/examples/fixtures/$fx"; staged="/tmp/staged-$fx"
     rm -rf "$staged"; mkdir -p "$staged/src"
-    for rel in package.toml Cargo.toml build.rs src/lib.rs; do
+    for rel in package.toml Cargo.toml src/lib.rs; do
         [ -f "$src/$rel" ] && sed "s|__WORKSPACE__|$WS|g" "$src/$rel" > "$staged/$rel"
     done
     echo "packing $fx (rust/ws) → $OUT/$fx.cloacina"
@@ -32,7 +32,7 @@ pack_rust_ws() {
 pack_rust_rel() {
     fx="$1"; src="$WS/examples/fixtures/$fx"; staged="/tmp/staged-$fx"
     rm -rf "$staged"; mkdir -p "$staged/src"
-    for rel in package.toml Cargo.toml build.rs src/lib.rs; do
+    for rel in package.toml Cargo.toml src/lib.rs; do
         [ -f "$src/$rel" ] && sed "s|\.\./\.\./\.\./crates|$WS/crates|g" "$src/$rel" > "$staged/$rel"
     done
     echo "packing $fx (rust/rel) → $OUT/$fx.cloacina"
@@ -45,7 +45,7 @@ pack_rust_rel() {
 pack_rust_example() {
     name="$1"; src="$WS/examples/$2"; staged="/tmp/staged-$name"
     rm -rf "$staged"; mkdir -p "$staged/src"
-    for rel in package.toml Cargo.toml build.rs src/lib.rs; do
+    for rel in package.toml Cargo.toml src/lib.rs; do
         [ -f "$src/$rel" ] && sed "s|\.\./\.\./\.\./\.\./crates|$WS/crates|g" "$src/$rel" > "$staged/$rel"
     done
     echo "packing $name (rust/example) → $OUT/$name.cloacina"

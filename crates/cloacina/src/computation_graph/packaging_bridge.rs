@@ -64,6 +64,12 @@ unsafe impl Sync for LoadedGraphPlugin {}
 impl LoadedGraphPlugin {
     /// Loads a graph plugin from library bytes. It writes the library to a temp
     /// file, loads it with fidius, and keeps it loaded for the next calls.
+    ///
+    /// # Errors
+    /// Returns an error text when the code cannot make or write the temp file, or the library
+    /// does not load.
+    /// Returns an error text when the library has no plugin, or its plugin interface version
+    /// does not match.
     pub fn load(library_data: &[u8]) -> Result<Self, String> {
         let temp_dir =
             tempfile::TempDir::new().map_err(|e| format!("Failed to create temp dir: {}", e))?;
@@ -117,6 +123,11 @@ impl LoadedGraphPlugin {
     /// `accumulator`. Then it has no method `invoke_accumulator_poll`, or it
     /// does not declare the accumulator with `#[polling_accumulator]`. No poll
     /// runs to find that out.
+    ///
+    /// # Errors
+    /// Returns an error text when the library has no method `invoke_accumulator_poll`.
+    /// Returns an error text when the library does not declare `accumulator` as a polling
+    /// accumulator.
     pub fn poll_closure(
         self: &Arc<Self>,
         accumulator: &str,
@@ -238,6 +249,9 @@ pub(crate) use cloacina_workflow_plugin::{
 /// trait v2, or `_ffi` blocks of each macro with empty stubs. Both mean that
 /// "the package declares no reactors". The reconciler then skips the reactor
 /// step for that package.
+///
+/// # Errors
+/// Returns an error text when the FFI call fails with an error other than `NotImplemented`.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn call_get_reactor_metadata(
     handle: &fidius_host::PluginHandle,
@@ -277,6 +291,9 @@ pub(crate) fn call_get_constructor_metadata(
 /// `call_get_reactor_metadata`. The reconciler sends the cron entries (with a
 /// `cron_expression`) to the cron scheduler, and the others to the runtime
 /// trigger registry.
+///
+/// # Errors
+/// Returns an error text when the FFI call fails with an error other than `NotImplemented`.
 pub fn call_get_trigger_metadata(
     handle: &fidius_host::PluginHandle,
 ) -> Result<Vec<cloacina_workflow_plugin::TriggerPackageMetadata>, String> {
@@ -299,6 +316,10 @@ pub fn call_get_trigger_metadata(
 ///
 /// An error when a polling accumulator of the graph has no poll function
 /// (CLOACINA-T-1397).
+///
+/// # Errors
+/// Returns an error text when an accumulator of the graph cannot get a factory.
+/// An example is a polling accumulator with no poll function.
 pub fn build_declaration_from_ffi(
     graph_meta: &GraphPackageMetadata,
     library_data: Vec<u8>,
@@ -337,6 +358,10 @@ pub(crate) fn build_declaration_from_ffi_in(
 /// library that the host loaded already. Its polling accumulators poll in the same
 /// library (CLOACINA-T-1378). An error when the library has no poll function
 /// for one of them (CLOACINA-T-1397).
+///
+/// # Errors
+/// Returns an error text when an accumulator of the graph cannot get a factory.
+/// An example is a polling accumulator with no poll function.
 pub fn declaration_from_plugin(
     graph_meta: &GraphPackageMetadata,
     plugin: Arc<LoadedGraphPlugin>,
@@ -392,6 +417,10 @@ pub fn apply_manifest_input_strategy(
 /// The declaration of a graph from its metadata, with `graph_fn` as the
 /// function a firing runs. An error when a polling accumulator of the graph
 /// has no poll function (CLOACINA-T-1397).
+///
+/// # Errors
+/// Returns an error text when an accumulator of the graph cannot get a factory.
+/// An example is a polling accumulator with no poll function.
 pub fn declaration_with_graph_fn(
     graph_meta: &GraphPackageMetadata,
     graph_fn: CompiledGraphFn,
@@ -864,6 +893,7 @@ pub struct StateAccumulatorFactory {
 }
 
 impl StateAccumulatorFactory {
+    /// Makes a factory for state accumulators with this capacity.
     pub fn new(capacity: i32) -> Self {
         Self { capacity }
     }
@@ -1350,6 +1380,11 @@ fn accumulator_factory_for(
 /// Gives the names of the loaded reactors (new loads and repeated loads). The
 /// first error stops the call and goes to the caller: a package load fails at
 /// the first error.
+///
+/// # Errors
+/// Returns an error text when the code does not know an accumulator type, or cannot make its
+/// factory.
+/// Returns an error text when the scheduler cannot load a reactor.
 pub async fn dispatch_runtime_reactors_into_scheduler(
     runtime: &crate::Runtime,
     scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
@@ -1493,6 +1528,9 @@ pub(crate) fn reactor_constructor_ref(
 /// the input strategy of the graph (CLOACINA-T-1135). That reactor loads with
 /// that strategy, so the graph declaration finds the same contract. Each other
 /// reactor loads with `latest`.
+///
+/// # Errors
+/// Returns an error text when [`dispatch_package_reactors_from_library`] fails.
 pub async fn dispatch_package_reactors_into_scheduler_in(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
     scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,
@@ -1541,6 +1579,12 @@ pub fn declares_polling_accumulator(
 /// loaded library (CLOACINA-T-1378). A polling accumulator of a reactor runs
 /// its poll function in `library`. With `None`, a polling accumulator asks the
 /// registered resolver (the Python extension).
+///
+/// # Errors
+/// Returns an error text when the code does not know an accumulator type, or cannot make its
+/// factory.
+/// Returns an error text when a config value of a reactor constructor is not JSON.
+/// Returns an error text when the scheduler cannot load a reactor.
 pub async fn dispatch_package_reactors_from_library(
     reactor_metadata: &[cloacina_workflow_plugin::ReactorPackageMetadata],
     scheduler: &crate::computation_graph::scheduler::ComputationGraphScheduler,

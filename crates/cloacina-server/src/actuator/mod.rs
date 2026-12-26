@@ -48,12 +48,20 @@ pub const AGENT_LOG_FORMAT_ENV: &str = "CLOACINA_AGENT_LOG_FORMAT";
 /// environment ([`AGENT_LOG_FORMAT_ENV`]): `text` or `json`. When the variable
 /// has no value or is empty, the format is `text`. Another value is an error,
 /// and the server must not start with it.
+///
+/// # Errors
+///
+/// Returns a message when the variable has a value that is not `text` or `json`.
 pub fn agent_log_format_from_env() -> Result<LogFormat, String> {
     agent_log_format_from(std::env::var(AGENT_LOG_FORMAT_ENV).ok().as_deref())
 }
 
 /// [`agent_log_format_from_env`] for a given value. Thus tests need no process
 /// environment.
+///
+/// # Errors
+///
+/// Returns a message, named after the variable, when `raw` is not a log format.
 pub fn agent_log_format_from(raw: Option<&str>) -> Result<LogFormat, String> {
     match raw.map(str::trim).filter(|v| !v.is_empty()) {
         None => Ok(LogFormat::default()),
@@ -82,7 +90,9 @@ pub fn agent_log_format_env_value(format: LogFormat) -> Option<&'static str> {
 /// is for one user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentKeyExpiry {
+    /// How long a key lives after the actuator mints it.
     pub lifetime: chrono::Duration,
+    /// The time left at which the actuator replaces a key.
     pub rotate_before: chrono::Duration,
 }
 
@@ -94,6 +104,11 @@ impl AgentKeyExpiry {
 
     /// The rule from the server settings. The rotation window must be at least a
     /// day and shorter than the lifetime. Otherwise each key is due at once.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when `rotate_days` is zero, or is not less than
+    /// `lifetime_days`.
     pub fn from_days(lifetime_days: u32, rotate_days: u32) -> Result<Self, String> {
         if rotate_days == 0 {
             return Err("--agent-key-rotate-days must be at least 1".to_string());
@@ -152,6 +167,7 @@ pub fn agent_key_expiry() -> AgentKeyExpiry {
 /// agent keys.
 #[async_trait]
 pub trait KeyRevocationNotice: Send + Sync {
+    /// Tells each server that the actuator revoked agent keys.
     async fn announce(&self);
 }
 
@@ -305,7 +321,9 @@ pub trait FleetActuator: Send + Sync {
 /// agree. The function is pure, so a unit test needs no substrate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileDelta {
+    /// How many runtimes to start.
     pub to_spawn: u32,
+    /// How many runtimes to stop.
     pub to_stop: u32,
 }
 

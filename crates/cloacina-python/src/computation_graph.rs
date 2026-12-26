@@ -144,8 +144,11 @@ fn drain_nodes() -> HashMap<String, Py<PyAny>> {
 /// Metadata for a registered Python accumulator.
 #[derive(Debug, Clone)]
 pub struct PyAccumulatorRegistration {
+    /// The name of the accumulator: the `__name__` of the decorated function.
     pub name: String,
+    /// The kind of the accumulator: `passthrough`, `stream`, `polling`, `batch` or `state`.
     pub accumulator_type: String, // "passthrough", "stream", "polling", "batch", "state"
+    /// The configuration of the accumulator, as string keys and string values from the decorator.
     pub config: HashMap<String, String>,
     /// The capacity of a `state` accumulator. `> 0` sets a bounded buffer,
     /// `< 0` an unbounded buffer, and `0` a write-only sink. The other
@@ -163,12 +166,16 @@ pub struct PyAccumulatorRegistration {
 /// of the same name shared one executor slot, and the last import won.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GraphKey {
+    /// The tenant of the registration. `None` when the scope has no tenant.
     pub tenant_id: Option<String>,
+    /// The package of the registration. `None` when the scope has no package.
     pub package: Option<String>,
+    /// The name of the graph or the accumulator.
     pub name: String,
 }
 
 impl GraphKey {
+    /// Makes the key of `name` with the tenant and the package of `scope`.
     pub fn new(scope: &RegistrationScope, name: &str) -> Self {
         Self {
             tenant_id: scope.tenant_id.clone(),
@@ -190,6 +197,8 @@ impl GraphKey {
         self.tenant_id == scope.tenant_id
     }
 
+    /// Gives the key as `tenant::package::name`, for logs.
+    /// Without a tenant or a package, the text shows `<untenanted>` or `<unpackaged>`.
     pub fn describe(&self) -> String {
         format!(
             "{}::{}::{}",
@@ -382,6 +391,10 @@ pub(crate) fn install_polling_accumulator_builder() {
 ///
 /// It registers a function as a passthrough accumulator. Each event goes to
 /// the output, with no buffer.
+///
+/// # Errors
+///
+/// Returns an error when the function has no `__name__`, or when its `__name__` is not a string.
 #[pyfunction]
 #[pyo3(name = "passthrough_accumulator")]
 pub fn passthrough_accumulator_decorator(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
@@ -407,6 +420,11 @@ pub fn passthrough_accumulator_decorator(py: Python<'_>, func: Py<PyAny>) -> PyR
 /// provider in the package that gives the stream source of the graph
 /// (CLOACINA-T-1218). They go into the accumulator configuration, under the
 /// keys that the packaging bridge reads.
+///
+/// # Errors
+///
+/// Returns an error when Python cannot make the decorator function. The decorator raises an error
+/// when the function has no `__name__`.
 #[pyfunction]
 #[pyo3(
     name = "stream_accumulator",
@@ -468,6 +486,11 @@ pub fn stream_accumulator_decorator(
 // ---------------------------------------------------------------------------
 
 /// Makes the `@cloaca.polling_accumulator(interval=...)` decorator.
+///
+/// # Errors
+///
+/// Returns an error when Python cannot make the decorator function. The decorator raises an error
+/// when the function has no `__name__`.
 #[pyfunction]
 #[pyo3(name = "polling_accumulator", signature = (*, interval))]
 pub fn polling_accumulator_decorator(py: Python<'_>, interval: String) -> PyResult<Py<PyAny>> {
@@ -507,6 +530,11 @@ pub fn polling_accumulator_decorator(py: Python<'_>, interval: String) -> PyResu
 
 /// Makes the `@cloaca.batch_accumulator(flush_interval=..., max_buffer_size=...)`
 /// decorator.
+///
+/// # Errors
+///
+/// Returns an error when Python cannot make the decorator function. The decorator raises an error
+/// when the function has no `__name__`.
 #[pyfunction]
 #[pyo3(name = "batch_accumulator", signature = (*, flush_interval, max_buffer_size=None))]
 pub fn batch_accumulator_decorator(
@@ -564,6 +592,11 @@ pub fn batch_accumulator_decorator(
 /// - `> 0`: bounded. At capacity, the accumulator removes the oldest value.
 /// - `< 0`: unbounded. The buffer has no limit.
 /// - `0`: a write-only sink. The accumulator sends no history back.
+///
+/// # Errors
+///
+/// Returns an error when Python cannot make the decorator function. The decorator raises an error
+/// when the function has no `__name__`.
 #[pyfunction]
 #[pyo3(name = "state_accumulator", signature = (*, capacity))]
 pub fn state_accumulator_decorator(py: Python<'_>, capacity: i32) -> PyResult<Py<PyAny>> {
@@ -628,6 +661,11 @@ enum PyEdgeDecl {
 ///
 /// It registers a function as a node of the current `ComputationGraphBuilder`
 /// block. It gives back the function with no change.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when no `ComputationGraphBuilder` block is open.
+/// Returns an error when the function has no `__name__`.
 #[pyfunction]
 pub fn node(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
     let _ctx = current_graph_context().ok_or_else(|| {
@@ -647,6 +685,8 @@ pub fn node(py: Python<'_>, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
 // ComputationGraphBuilder context manager
 // ---------------------------------------------------------------------------
 
+/// The `ComputationGraphBuilder` context manager of Python.
+/// It holds the name, the reactor and the node declarations of one computation graph.
 #[pyclass(name = "ComputationGraphBuilder")]
 pub struct PyComputationGraphBuilder {
     name: String,
@@ -665,6 +705,16 @@ struct ReactorBinding {
 
 #[pymethods]
 impl PyComputationGraphBuilder {
+    /// Creates a `ComputationGraphBuilder` for the graph `name`, with the topology `graph` and an
+    /// optional `reactor`
+    /// class.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the call gives `react`. The method refuses that old form.
+    /// Returns an error when `reactor` is not a `@cloaca.reactor` class, or when `graph` is not a
+    /// valid topology.
+    /// Returns an error when a `next` or `routes` target is not a node of the topology.
     #[new]
     #[pyo3(signature = (name, *, graph, reactor = None, react = None))]
     pub fn new(
@@ -721,6 +771,13 @@ impl PyComputationGraphBuilder {
     ///
     /// It checks the nodes against the topology, then builds and registers
     /// the executor of the graph.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `AttributeError` when a node of the topology has no `@cloaca.node` function.
+    /// Returns a `ValueError` when a `@cloaca.node` function is not in the topology.
+    /// Returns a `ValueError` when a cache input does not match the reactor, or when a graph with
+    /// no reactor has cache inputs.
     pub fn __exit__(
         &self,
         py: Python,
@@ -816,6 +873,8 @@ impl PyComputationGraphBuilder {
         Ok(false)
     }
 
+    /// Gives the string form of the `ComputationGraphBuilder`, with its name and its count of
+    /// nodes.
     pub fn __repr__(&self) -> String {
         format!(
             "ComputationGraphBuilder(name='{}', nodes={})",
@@ -829,6 +888,12 @@ impl PyComputationGraphBuilder {
     /// `inputs` is a dict from each source name to its data. The method
     /// gives the output of the last terminal node, or `None`. Call it after
     /// the `with` block ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the graph has no executor yet. Returns an error when a key of
+    /// `inputs` is not a string.
+    /// Returns an error when the execution fails, as for `PythonGraphExecutor::execute_sync`.
     pub fn execute(&self, py: Python<'_>, inputs: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
         let executor = get_graph_executor(&self.name).ok_or_else(|| {
             PyValueError::new_err(format!(
@@ -902,8 +967,11 @@ pub fn registered_graph_keys() -> Vec<GraphKey> {
     GRAPH_EXECUTORS.lock().unwrap().keys().cloned().collect()
 }
 
+/// The executor of one Python computation graph.
+/// It holds the node functions, the topology and the reactor data of the graph.
 #[pyclass(from_py_object)]
 pub struct PythonGraphExecutor {
+    /// The name of the graph.
     pub name: String,
     node_functions: HashMap<String, Py<PyAny>>,
     node_map: HashMap<String, PyNodeDecl>,
@@ -948,6 +1016,11 @@ impl PythonGraphExecutor {
     ///
     /// `ComputationGraphBuilder.execute()` calls it, for tutorials. It gives
     /// the output of the last terminal node, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an input cannot become JSON.
+    /// Returns a `ValueError` when a node fails, or when the result cannot become a Python object.
     pub fn execute_sync(
         &self,
         py: Python<'_>,
@@ -1029,6 +1102,10 @@ impl PythonGraphExecutor {
     /// pairs, in the order in which the terminals fired. Thus a skipped
     /// routing branch gives no pair. The task wrapper puts each pair into the
     /// task context under the name of its terminal node.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `GraphError` when a node fails, or when the blocking task panics.
     pub async fn execute_trigger_less(
         &self,
         ctx: Py<PyAny>,

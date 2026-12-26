@@ -34,26 +34,44 @@ use tokio::sync::watch;
 /// An error of the endpoint registry.
 #[derive(Debug, thiserror::Error)]
 pub enum EndpointRegistryError {
+    /// No accumulator has this name. The value is the name.
     #[error("no accumulator registered for '{0}'")]
     AccumulatorNotFound(String),
 
+    /// No reactor has this name. The value is the name.
     #[error("no reactor registered for '{0}'")]
     ReactorNotFound(String),
 
+    /// No channel of the accumulator took the bytes.
     #[error("failed to send to accumulator '{name}': channel closed")]
-    AccumulatorSendFailed { name: String },
+    AccumulatorSendFailed {
+        /// The name of the accumulator.
+        name: String,
+    },
 
+    /// The command channel of the reactor has no receiver.
     #[error("failed to send to reactor '{name}': channel closed")]
-    ReactorSendFailed { name: String },
+    ReactorSendFailed {
+        /// The name of the reactor.
+        name: String,
+    },
 
+    /// The key cannot use this accumulator. The value is the name.
     #[error("not authorized for accumulator '{0}'")]
     AccumulatorUnauthorized(String),
 
+    /// The key cannot use this reactor. The value is the name.
     #[error("not authorized for reactor '{0}'")]
     ReactorUnauthorized(String),
 
+    /// The key can use the reactor, but not this operation.
     #[error("operation '{op}' not permitted on reactor '{name}'")]
-    OperationNotPermitted { name: String, op: String },
+    OperationNotPermitted {
+        /// The name of the reactor.
+        name: String,
+        /// The operation, as its `Debug` text.
+        op: String,
+    },
 
     /// Two different owners (packages or reactors) in the SAME tenant tried
     /// to claim the same endpoint name. The load fails, so no endpoint gets
@@ -64,10 +82,15 @@ pub enum EndpointRegistryError {
          {incoming} cannot claim the same name — rename the {kind} in one of the two packages"
     )]
     EndpointOwnershipConflict {
+        /// The kind of endpoint: `accumulator` or `reactor`.
         kind: &'static str,
+        /// The name of the endpoint.
         name: String,
+        /// The tenant of the key, or `<untenanted>`.
         tenant: String,
+        /// The owner that has the name now, as text for an operator.
         existing: String,
+        /// The owner that tried to claim the name, as text for an operator.
         incoming: String,
     },
 
@@ -77,33 +100,50 @@ pub enum EndpointRegistryError {
         "{kind} '{name}' is ambiguous across tenants {tenants:?}; scope the request to a tenant"
     )]
     AmbiguousEndpoint {
+        /// The kind of endpoint: `accumulator` or `reactor`.
         kind: &'static str,
+        /// The name of the endpoint.
         name: String,
+        /// The tenants that each have an endpoint with this name.
         tenants: Vec<String>,
     },
 
     /// CLOACINA-T-1053: a caller tried to add an endpoint with no tenant to a
     /// registry that requires tenants (the registry of a server).
     #[error("{kind} '{name}' has no tenant; this registry requires one")]
-    TenantRequired { kind: &'static str, name: String },
+    TenantRequired {
+        /// The kind of endpoint: `accumulator` or `reactor`.
+        kind: &'static str,
+        /// The name of the endpoint.
+        name: String,
+    },
 }
 
 /// The operations that a key can do on a reactor over WebSocket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReactorOp {
+    /// Fire the reactor now.
     ForceFire,
+    /// Replace the input cache, then fire the reactor.
     FireWith,
+    /// Read the state of the reactor.
     GetState,
+    /// Pause the reactor.
     Pause,
+    /// Resume a paused reactor.
     Resume,
+    /// Read the health of the reactor.
     GetHealth,
 }
 
 /// The identity of a caller, for authorization checks.
 pub struct KeyContext<'a> {
+    /// The id of the API key.
     pub key_id: &'a uuid::Uuid,
+    /// The tenant of the key, or `None` for a key with no tenant.
     pub tenant_id: Option<&'a str>,
+    /// Whether the key is an admin key.
     pub is_admin: bool,
 }
 
@@ -260,11 +300,14 @@ pub struct AccumulatorDescriptor {
 /// keeps the allow-all behaviour from before tenants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EndpointKey {
+    /// The tenant, or `None` for embedded use with no tenant.
     pub tenant_id: Option<String>,
+    /// The name of the endpoint.
     pub name: String,
 }
 
 impl EndpointKey {
+    /// Makes a key from a tenant and a name.
     pub fn new(tenant_id: Option<&str>, name: &str) -> Self {
         Self {
             tenant_id: tenant_id.map(|t| t.to_string()),
@@ -297,6 +340,7 @@ pub struct EndpointOwner {
 }
 
 impl EndpointOwner {
+    /// Makes an owner from a tenant, a package and a reactor name.
     pub fn new(
         tenant_id: Option<String>,
         package: Option<String>,
@@ -339,7 +383,9 @@ impl EndpointOwner {
 /// bare `{name}` in a path finds the endpoint in the tenant of the caller.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EndpointScope<'a> {
+    /// The tenant of the caller, or `None` for a caller with no tenant.
     pub tenant_id: Option<&'a str>,
+    /// Whether the caller is an admin.
     pub is_admin: bool,
 }
 
@@ -515,6 +561,7 @@ struct EndpointRegistryInner {
 }
 
 impl EndpointRegistry {
+    /// Makes an empty registry that accepts endpoints with no tenant.
     pub fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(EndpointRegistryInner {
@@ -584,6 +631,10 @@ impl EndpointRegistry {
     /// this way. A *different* owner that claims a `(tenant, name)` that has
     /// an owner gets [`EndpointRegistryError::EndpointOwnershipConflict`]. Without that
     /// check, two packages sent into the channels of each other.
+    ///
+    /// # Errors
+    /// Returns `TenantRequired` when the registry requires tenants and `owner` has none.
+    /// Returns `EndpointOwnershipConflict` when a different owner has this `(tenant, name)`.
     pub async fn register_accumulator(
         &self,
         owner: &EndpointOwner,
@@ -628,6 +679,10 @@ impl EndpointRegistry {
     /// under `(owner.tenant, name)`. The owner rule is the same as for
     /// [`register_accumulator`](Self::register_accumulator). A different owner
     /// that claims a live `(tenant, name)` gets an error at load time.
+    ///
+    /// # Errors
+    /// Returns `TenantRequired` when the registry requires tenants and `owner` has none.
+    /// Returns `EndpointOwnershipConflict` when a different owner has this `(tenant, name)`.
     pub async fn register_reactor(
         &self,
         owner: &EndpointOwner,
@@ -780,6 +835,10 @@ impl EndpointRegistry {
     /// Gives `Ok(())` when the policy lets the key in, and an error when it
     /// does not. The default is no access: with no policy, the key cannot use
     /// the endpoint.
+    ///
+    /// # Errors
+    /// Returns `AccumulatorUnauthorized` when the name does not resolve in the scope of the key.
+    /// It returns the same error when no policy exists or the policy refuses the key.
     pub async fn check_accumulator_auth(
         &self,
         name: &str,
@@ -817,6 +876,10 @@ impl EndpointRegistry {
     }
 
     /// Checks if a key can use a reactor endpoint.
+    ///
+    /// # Errors
+    /// Returns `ReactorUnauthorized` when the name does not resolve in the scope of the key.
+    /// It returns the same error when no policy exists or the policy refuses the key.
     pub async fn check_reactor_auth(
         &self,
         name: &str,
@@ -841,6 +904,10 @@ impl EndpointRegistry {
     }
 
     /// Checks if a key can do one reactor operation.
+    ///
+    /// # Errors
+    /// Returns `ReactorUnauthorized` when the name does not resolve or no policy exists.
+    /// Returns `OperationNotPermitted` when the policy refuses this operation for the key.
     pub async fn check_reactor_op_auth(
         &self,
         name: &str,
@@ -947,6 +1014,11 @@ impl EndpointRegistry {
     /// it, because the agent acks an injected event when a checkpoint covers
     /// it. The events of one caller arrive in their order. Gives how many
     /// senders took the bytes.
+    ///
+    /// # Errors
+    /// Returns `AccumulatorNotFound` when no accumulator with senders has this name.
+    /// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
+    /// Returns `AccumulatorSendFailed` when no sender took the bytes.
     pub async fn send_to_accumulator_waiting(
         &self,
         name: &str,
@@ -993,6 +1065,11 @@ impl EndpointRegistry {
     }
 
     /// Sends a manual command to a reactor.
+    ///
+    /// # Errors
+    /// Returns `ReactorNotFound` when no reactor has this name in the scope.
+    /// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
+    /// Returns `ReactorSendFailed` when the command channel of the reactor has no receiver.
     pub async fn send_to_reactor(
         &self,
         name: &str,

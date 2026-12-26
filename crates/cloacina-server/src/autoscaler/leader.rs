@@ -128,7 +128,8 @@ where
 /// key, so the loops do not block each other. The return value and the
 /// fail-safe behavior are those of [`with_fleet_leadership`].
 #[cfg(feature = "postgres")]
-// Cognitive complexity 50 (limit 25): CLOACINA-T-1563 splits this function.
+// Cognitive complexity 50 (limit 25), 8 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn with_advisory_leadership<F, Fut, T>(
     db: &Database,

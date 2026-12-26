@@ -131,6 +131,11 @@ static INSTALLED: RwLock<Option<Arc<ExtraCaBundle>>> = RwLock::new(None);
 /// Read the CA file at `path` and make it the setting of this process.
 /// With `None` or an empty path, the function reads no file and keeps the
 /// setting as it is (unset at start). Returns the CA file that it installs.
+///
+/// # Errors
+///
+/// Returns an [`ExtraCaBundleError`] when the file does not read, or when it
+/// is empty. It also returns one when fidius refuses the file.
 pub fn install_from_path(
     path: Option<&Path>,
 ) -> Result<Option<Arc<ExtraCaBundle>>, ExtraCaBundleError> {
@@ -144,6 +149,10 @@ pub fn install_from_path(
 
 /// [`install_from_path`] with the path in [`EXTRA_CA_BUNDLE_ENV`]: for a child
 /// process that its parent gave the path.
+///
+/// # Errors
+///
+/// Returns an [`ExtraCaBundleError`] in the cases of [`install_from_path`].
 pub fn install_from_env() -> Result<Option<Arc<ExtraCaBundle>>, ExtraCaBundleError> {
     let path = std::env::var_os(EXTRA_CA_BUNDLE_ENV).map(PathBuf::from);
     install_from_path(path.as_deref())

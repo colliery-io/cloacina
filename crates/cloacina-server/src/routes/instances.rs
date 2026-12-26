@@ -179,7 +179,8 @@ async fn to_summary_with_priority(
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 53 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 53 (limit 25), 25 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn create_instance(
     State(state): State<AppState>,
@@ -583,7 +584,8 @@ pub async fn get_instance(
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 30 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn delete_instance(
     State(state): State<AppState>,

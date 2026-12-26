@@ -161,6 +161,13 @@ upgrade order. The upgrade from 0.12 to 0.13.0 is a full stop. Stop each
 server and compiler, then start 0.13.0
 ([why](../../../reference/compatibility-promise/#the-upgrade-to-0130-is-a-full-stop)).
 
+An upgrade from 0.12 or older must pass through a release from 0.13.0 to
+0.15.x. Those releases rewrite the stored secrets at the first start, bound to
+their tenant and name. Later releases do not rewrite them and refuse a secret
+in the old form. At start, the server logs a warning that names each tenant
+whose data key does not unwrap in the bound form
+(`secrets cannot be read: the tenant's data key does not unwrap in the bound form`).
+
 For Kubernetes and Helm, see
 [Deploying to Kubernetes](../deploying-to-kubernetes/#upgrades): the steps
 of the upgrade from 0.12 to 0.13.0, and the rolling update after it. For a server

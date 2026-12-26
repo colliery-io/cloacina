@@ -39,11 +39,14 @@ use std::cell::RefCell;
 /// paths.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct RegistrationScope {
+    /// The tenant of the import, or `None` for an unknown tenant.
     pub tenant_id: Option<String>,
+    /// The package of the import, or `None` for an unknown package.
     pub package: Option<String>,
 }
 
 impl RegistrationScope {
+    /// Makes a scope from an optional tenant and an optional package.
     pub fn new(tenant_id: Option<&str>, package: Option<&str>) -> Self {
         Self {
             tenant_id: tenant_id.map(|s| s.to_string()),
@@ -84,6 +87,7 @@ pub struct ScopedRegistration {
 }
 
 impl ScopedRegistration {
+    /// Installs `scope` for this thread, and keeps the previous scope for the drop.
     pub fn new(scope: RegistrationScope) -> Self {
         let previous = CURRENT_SCOPE.with(|slot| slot.replace(scope));
         Self { previous }

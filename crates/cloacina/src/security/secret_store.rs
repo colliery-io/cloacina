@@ -46,10 +46,10 @@
 //! - the field map of a secret: `cloacina:secret:v1:<org_id>:<name>`.
 //!
 //! `v1` marks the format. Rows from before this binding carry no associated
-//! data. [`SecretStore::bind_stored_rows`] rewrites the rows of a tenant once,
-//! at server start. No other code reads the old form. After the rewrite, the
-//! DEK of the tenant unwraps in the bound form, and the store reads its rows
-//! in the bound form only.
+//! data. Releases 0.13.0 to 0.15.x rewrote them once at server start. The
+//! store reads the bound form only. It refuses a row in the old form
+//! (CLOACINA-T-1139). [`SecretStore::check_data_key`] tells if the DEK of a
+//! tenant unwraps in the bound form.
 //!
 //! ## Metadata and plaintext (REQ-002 / NFR-001)
 //!
@@ -58,7 +58,7 @@
 //! [`resolve_secret`](SecretStore::resolve_secret), the internal resolve path,
 //! returns plaintext field values.
 
-use crate::crypto::{decrypt_bytes, decrypt_bytes_bound, encrypt_bytes_bound};
+use crate::crypto::{decrypt_bytes_bound, encrypt_bytes_bound};
 use crate::dal::unified::DAL;
 use crate::dal::unified::models::{NewSecret, NewTenantDataKey, Secret, TenantDataKey};
 use crate::database::schema::unified::{secrets, tenant_data_keys};
@@ -86,22 +86,16 @@ pub fn secret_associated_data(org_id: UniversalUuid, name: &str) -> Vec<u8> {
     format!("cloacina:secret:v1:{}:{}", org_id.0.hyphenated(), name).into_bytes()
 }
 
-/// What [`SecretStore::bind_stored_rows`] did for one tenant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindOutcome {
+/// The data key of one tenant, as [`SecretStore::check_data_key`] finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataKeyState {
     /// The tenant has no data key: the store never kept a secret for it.
     NoDataKey,
-    /// The data key has the binding already: the function read and changed nothing.
-    AlreadyBound,
-    /// The function rewrote the data key and `secrets` secret rows in the
-    /// bound form. `skipped` names the secret rows that did not decrypt in the
-    /// old form. The function did not change them.
-    Rewritten {
-        secrets: usize,
-        skipped: Vec<String>,
-    },
-    /// The data key unwraps in neither form (a different KEK, or a damaged
-    /// row). The function did not change the tenant.
+    /// The data key unwraps in the bound form.
+    Bound,
+    /// The data key does not unwrap in the bound form. The cause is a
+    /// different KEK, a damaged row, a row from another tenant, or a row in
+    /// the old form. The store refuses each secret of the tenant.
     Unreadable,
 }
 
@@ -109,8 +103,8 @@ pub enum BindOutcome {
 fn dek_not_bound_error() -> SecretError {
     SecretError::Decryption(
         "the tenant's data key does not unwrap for this tenant: it was wrapped under \
-         another key, moved from another tenant, or not yet rewritten in the bound form \
-         (the server rewrites it at start)"
+         another key, moved from another tenant, or written in the old form and not \
+         rewritten by a release from 0.13.0 to 0.15.x"
             .to_string(),
     )
 }
@@ -119,33 +113,49 @@ fn dek_not_bound_error() -> SecretError {
 #[derive(Debug, Error)]
 pub enum SecretError {
     #[error("Secret not found: {0}")]
+    /// The tenant has no secret with this name. The field holds the name.
     NotFound(String),
 
     #[error("Secret name already exists for this tenant: {0}")]
+    /// The tenant already has a secret with this name. The field holds the name.
+    /// The insert of a data key also gives it internally, when another call
+    /// inserts the key first.
     DuplicateName(String),
 
     #[error("Encryption error: {0}")]
+    /// The encryption of the fields or of the data key fails. The field holds the
+    /// cause as text.
     Encryption(String),
 
     #[error("Decryption error: {0}")]
+    /// The data key or the secret does not decrypt for this tenant and name. The
+    /// field holds the reason.
     Decryption(String),
 
     #[error("Serialization error: {0}")]
+    /// A JSON serialization or deserialization of the fields or the field names
+    /// fails. The field holds the cause as text.
     Serialization(String),
 
     #[error("Database error: {0}")]
+    /// A database operation fails. The field holds the error as text.
     Database(String),
 }
 
 /// The metadata of a secret. It **never** holds a plaintext or ciphertext value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretMetadata {
+    /// The id of the secret row.
     pub id: UniversalUuid,
+    /// The id of the tenant owner of the secret.
     pub org_id: UniversalUuid,
+    /// The name of the secret, unique in the tenant.
     pub name: String,
     /// The declared field names (plaintext metadata). It does NOT hold the values.
     pub field_names: Vec<String>,
+    /// The time of the creation of the secret.
     pub created_at: UniversalTimestamp,
+    /// The time of the last rotate of the secret.
     pub updated_at: UniversalTimestamp,
 }
 
@@ -271,6 +281,16 @@ impl SecretStore {
     ///
     /// It returns metadata only. It returns [`SecretError::DuplicateName`] if the
     /// tenant already has a secret with that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::DuplicateName` when the tenant already has a secret
+    /// with that name. Returns `SecretError::Encryption` or
+    /// `SecretError::Serialization` when the code cannot encrypt the fields or a
+    /// new data key.
+    /// Returns `SecretError::Decryption` when the data key of the tenant does not
+    /// unwrap with `kek`. Returns `SecretError::Database` when a database operation
+    /// fails.
     pub async fn create_secret(
         &self,
         org_id: UniversalUuid,
@@ -303,6 +323,15 @@ impl SecretStore {
     ///
     /// It replaces the encrypted field map with a new one, and sets `updated_at`
     /// to now. The next resolve sees the new value. It returns metadata only.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Encryption` or `SecretError::Serialization` when the
+    /// code cannot encrypt the fields or a new data key.
+    /// Returns `SecretError::Decryption` when the data key of the tenant does not
+    /// unwrap with `kek`. Returns `SecretError::Database` when a database operation
+    /// fails.
     pub async fn rotate_secret(
         &self,
         org_id: UniversalUuid,
@@ -333,6 +362,11 @@ impl SecretStore {
     }
 
     /// Lists the metadata of all secrets of a tenant. **No plaintext, no ciphertext.**
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::Database` when the query fails. Returns
+    /// `SecretError::Serialization` when the field names of a row do not parse.
     pub async fn list_secrets_metadata(
         &self,
         org_id: UniversalUuid,
@@ -342,6 +376,12 @@ impl SecretStore {
     }
 
     /// Gets the metadata of one secret by name. **No plaintext, no ciphertext.**
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Database` when the query fails. Returns
+    /// `SecretError::Serialization` when the field names of the row do not parse.
     pub async fn get_secret_metadata(
         &self,
         org_id: UniversalUuid,
@@ -360,6 +400,13 @@ impl SecretStore {
     /// (D-1), the grants (D-3) and the fleet envelope wrap (D-2) call it. Its
     /// result must never go into the `Context` data, `schedules.params`, logs,
     /// the audit log, or the fires log (NFR-001).
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Decryption` when the data key or the secret does not
+    /// decrypt. Returns `SecretError::Serialization` when the plaintext is not a JSON
+    /// field map. Returns `SecretError::Database` when a database operation fails.
     pub async fn resolve_secret(
         &self,
         org_id: UniversalUuid,
@@ -387,107 +434,35 @@ impl SecretStore {
         serde_json::from_slice(&plaintext).map_err(|e| SecretError::Serialization(e.to_string()))
     }
 
-    /// Rewrites the stored rows of the tenant in the bound form, once
-    /// (CLOACINA-T-1071). The server calls it at start for each schema.
+    /// Tells if the DEK of the tenant unwraps in the bound form
+    /// (CLOACINA-T-1139). It reads one row and changes nothing. It does not
+    /// try the old form. The server calls it at start for each schema.
     ///
-    /// It uses one transaction. On PostgreSQL it first takes the migration lock
-    /// (`pg_advisory_xact_lock(MIGRATION_LOCK_KEY)`). Thus replicas that start
-    /// together rewrite a tenant once. Then:
+    /// # Errors
     ///
-    /// - no DEK row: [`BindOutcome::NoDataKey`];
-    /// - the DEK unwraps in the bound form: [`BindOutcome::AlreadyBound`],
-    ///   and the function reads no secret row;
-    /// - the DEK unwraps in the old form (no associated data):
-    ///   [`BindOutcome::Rewritten`]. The function encrypts again each secret
-    ///   row that decrypts in the old form, bound to the tenant and its name.
-    ///   It does not change the other rows, and names them. Then it wraps the
-    ///   DEK again, bound to the tenant;
-    /// - the DEK unwraps in neither form: [`BindOutcome::Unreadable`], and
-    ///   nothing changes.
-    ///
-    /// The DEK row is the mark of the tenant: a second run finds it bound and
-    /// changes nothing. A run that stops rolls back, and the next run starts
-    /// the tenant again. The function never logs or returns a value.
-    pub async fn bind_stored_rows(
+    /// Returns `SecretError::Database` when the read of the data key row fails.
+    pub async fn check_data_key(
         &self,
         org_id: UniversalUuid,
         kek: &[u8],
-    ) -> Result<BindOutcome, SecretError> {
-        #[cfg(feature = "postgres")]
-        let take_lock = matches!(self.dal.backend(), crate::database::BackendType::Postgres);
-        #[cfg(not(feature = "postgres"))]
-        let take_lock = false;
-        let kek = kek.to_vec();
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<BindOutcome, diesel::result::Error, _>(|conn| {
-                let crypto_error = |e: crate::crypto::KeyEncryptionError| {
-                    diesel::result::Error::QueryBuilderError(e.to_string().into())
-                };
-                if take_lock {
-                    diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
-                        .bind::<diesel::sql_types::BigInt, _>(
-                            crate::database::migration_lock::MIGRATION_LOCK_KEY,
-                        )
-                        .execute(conn)?;
-                }
-
-                let row: Option<TenantDataKey> = tenant_data_keys::table
-                    .filter(tenant_data_keys::org_id.eq(org_id))
-                    .first(conn)
-                    .optional()?;
-                let Some(row) = row else {
-                    return Ok(BindOutcome::NoDataKey);
-                };
-                let dek_row_id = row.id;
-                let wrapped = row.wrapped_dek.into_inner();
-                let dek_ad = dek_associated_data(org_id);
-                if decrypt_bytes_bound(&wrapped, &kek, &dek_ad).is_ok() {
-                    return Ok(BindOutcome::AlreadyBound);
-                }
-                let Ok(dek) = decrypt_bytes(&wrapped, &kek) else {
-                    return Ok(BindOutcome::Unreadable);
-                };
-
-                let rows: Vec<Secret> = secrets::table
-                    .filter(secrets::org_id.eq(org_id))
-                    .load(conn)?;
-                let mut rewritten = 0usize;
-                let mut skipped = Vec::new();
-                for secret in rows {
-                    let old = secret.encrypted_fields.into_inner();
-                    let Ok(plaintext) = decrypt_bytes(&old, &dek) else {
-                        skipped.push(secret.name);
-                        continue;
-                    };
-                    let sealed = encrypt_bytes_bound(
-                        &plaintext,
-                        &dek,
-                        &secret_associated_data(org_id, &secret.name),
-                    )
-                    .map_err(crypto_error)?;
-                    diesel::update(secrets::table.filter(secrets::id.eq(secret.id)))
-                        .set(secrets::encrypted_fields.eq(UniversalBinary::new(sealed)))
-                        .execute(conn)?;
-                    rewritten += 1;
-                }
-
-                let rewrapped = encrypt_bytes_bound(&dek, &kek, &dek_ad).map_err(crypto_error)?;
-                let dek_row = tenant_data_keys::table.filter(tenant_data_keys::id.eq(dek_row_id));
-                diesel::update(dek_row)
-                    .set(tenant_data_keys::wrapped_dek.eq(UniversalBinary::new(rewrapped)))
-                    .execute(conn)?;
-
-                Ok(BindOutcome::Rewritten {
-                    secrets: rewritten,
-                    skipped,
-                })
-            })
-        })
-        .map_err(|e| SecretError::Database(e.to_string()))
+    ) -> Result<DataKeyState, SecretError> {
+        let Some(row) = self.get_tenant_data_key_row(org_id).await? else {
+            return Ok(DataKeyState::NoDataKey);
+        };
+        Ok(
+            match Self::unwrap_dek(&row.wrapped_dek.into_inner(), kek, org_id) {
+                Ok(_) => DataKeyState::Bound,
+                Err(_) => DataKeyState::Unreadable,
+            },
+        )
     }
 
     /// Deletes a secret by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretError::NotFound` when the tenant has no secret with that name.
+    /// Returns `SecretError::Database` when the delete fails.
     pub async fn delete_secret(
         &self,
         org_id: UniversalUuid,
@@ -1042,10 +1017,11 @@ mod tests {
         );
     }
 
-    // ── The rewrite of old rows (CLOACINA-T-1071) ────────────────────────────
+    // ── Rows in the old form (CLOACINA-T-1071, CLOACINA-T-1139) ─────────────
 
-    /// Writes a secret as the code before CLOACINA-T-1071 did. The KEK wraps
-    /// the DEK, and the DEK encrypts the field map, with no associated data.
+    /// Writes a secret of a new tenant as the code before CLOACINA-T-1071 did.
+    /// The KEK wraps the DEK, and the DEK encrypts the field map, with no
+    /// associated data.
     #[cfg(feature = "sqlite")]
     async fn legacy_create_secret(
         store: &SecretStore,
@@ -1055,23 +1031,17 @@ mod tests {
         kek: &[u8],
     ) {
         use crate::crypto::encrypt_bytes;
-        let dek = match store.get_tenant_data_key_row(org_id).await.unwrap() {
-            Some(row) => decrypt_bytes(&row.wrapped_dek.into_inner(), kek).unwrap(),
-            None => {
-                let mut dek = vec![0u8; DEK_SIZE];
-                rand::rng().fill_bytes(&mut dek);
-                store
-                    .insert_tenant_data_key(NewTenantDataKey {
-                        id: UniversalUuid::new_v4(),
-                        org_id,
-                        wrapped_dek: UniversalBinary::new(encrypt_bytes(&dek, kek).unwrap()),
-                        created_at: UniversalTimestamp::now(),
-                    })
-                    .await
-                    .unwrap();
-                dek
-            }
-        };
+        let mut dek = vec![0u8; DEK_SIZE];
+        rand::rng().fill_bytes(&mut dek);
+        store
+            .insert_tenant_data_key(NewTenantDataKey {
+                id: UniversalUuid::new_v4(),
+                org_id,
+                wrapped_dek: UniversalBinary::new(encrypt_bytes(&dek, kek).unwrap()),
+                created_at: UniversalTimestamp::now(),
+            })
+            .await
+            .unwrap();
         let plaintext = serde_json::to_vec(fields).unwrap();
         let now = UniversalTimestamp::now();
         store
@@ -1101,197 +1071,87 @@ mod tests {
         bytes
     }
 
-    #[cfg(feature = "sqlite")]
-    fn other_fields() -> BTreeMap<String, String> {
-        let mut m = BTreeMap::new();
-        m.insert("api_key".to_string(), "abc123".to_string());
-        m
-    }
-
-    /// The store does not read rows of the old code before the rewrite. The
-    /// rewrite occurs once, and then the store reads the rows. A second run
-    /// changes nothing.
+    /// The store refuses the secrets of a tenant in the old form. The check
+    /// finds its data key unreadable and changes nothing.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn the_rewrite_converts_old_rows_and_a_second_run_changes_nothing() {
+    async fn an_old_form_tenant_is_refused_and_the_check_names_it_unreadable() {
         let store = SecretStore::new(unique_dal().await);
         let org = UniversalUuid::new_v4();
-        legacy_create_secret(&store, org, "s1", &sample_fields(), &kek()).await;
-        legacy_create_secret(&store, org, "s2", &other_fields(), &kek()).await;
+        legacy_create_secret(&store, org, "s", &sample_fields(), &kek()).await;
+        let before = stored_bytes(&store, org).await;
 
-        // No old-form read outside the rewrite.
         assert!(matches!(
-            store.resolve_secret(org, "s1", &kek()).await,
+            store.resolve_secret(org, "s", &kek()).await,
             Err(SecretError::Decryption(_))
         ));
-
-        let first = store.bind_stored_rows(org, &kek()).await.unwrap();
         assert_eq!(
-            first,
-            BindOutcome::Rewritten {
-                secrets: 2,
-                skipped: vec![]
-            }
+            store.check_data_key(org, &kek()).await.unwrap(),
+            DataKeyState::Unreadable
         );
-        assert_eq!(
-            store.resolve_secret(org, "s1", &kek()).await.unwrap(),
-            sample_fields()
-        );
-        assert_eq!(
-            store.resolve_secret(org, "s2", &kek()).await.unwrap(),
-            other_fields()
-        );
-
-        let before = stored_bytes(&store, org).await;
-        let second = store.bind_stored_rows(org, &kek()).await.unwrap();
-        assert_eq!(second, BindOutcome::AlreadyBound);
         assert_eq!(stored_bytes(&store, org).await, before);
+    }
 
-        // A tenant written by the new code needs no rewrite either.
-        let fresh = UniversalUuid::new_v4();
+    /// The check finds a data key of the current code bound, and no data key
+    /// for a tenant with no secret.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_check_finds_a_bound_data_key_and_no_data_key() {
+        let store = SecretStore::new(unique_dal().await);
+        let org = UniversalUuid::new_v4();
         store
-            .create_secret(fresh, "s", &sample_fields(), &kek())
+            .create_secret(org, "s", &sample_fields(), &kek())
             .await
             .unwrap();
         assert_eq!(
-            store.bind_stored_rows(fresh, &kek()).await.unwrap(),
-            BindOutcome::AlreadyBound
+            store.check_data_key(org, &kek()).await.unwrap(),
+            DataKeyState::Bound
         );
         assert_eq!(
             store
-                .bind_stored_rows(UniversalUuid::new_v4(), &kek())
+                .check_data_key(UniversalUuid::new_v4(), &kek())
                 .await
                 .unwrap(),
-            BindOutcome::NoDataKey
+            DataKeyState::NoDataKey
         );
     }
 
-    /// A start that stops after the first tenant. The next start rewrites the
-    /// second tenant, and does not change the first.
+    /// A data key under a different KEK is unreadable.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_rewrite_stopped_halfway_finishes_on_the_next_start() {
-        let store = SecretStore::new(unique_dal().await);
-        let org_a = UniversalUuid::new_v4();
-        let org_b = UniversalUuid::new_v4();
-        legacy_create_secret(&store, org_a, "s", &sample_fields(), &kek()).await;
-        legacy_create_secret(&store, org_b, "s", &other_fields(), &kek()).await;
-
-        // The first start rewrites tenant A, then stops.
-        assert!(matches!(
-            store.bind_stored_rows(org_a, &kek()).await.unwrap(),
-            BindOutcome::Rewritten { secrets: 1, .. }
-        ));
-        let a_after_first = stored_bytes(&store, org_a).await;
-        assert!(matches!(
-            store.resolve_secret(org_b, "s", &kek()).await,
-            Err(SecretError::Decryption(_))
-        ));
-
-        // The next start goes over both tenants.
-        assert_eq!(
-            store.bind_stored_rows(org_a, &kek()).await.unwrap(),
-            BindOutcome::AlreadyBound
-        );
-        assert!(matches!(
-            store.bind_stored_rows(org_b, &kek()).await.unwrap(),
-            BindOutcome::Rewritten { secrets: 1, .. }
-        ));
-        assert_eq!(stored_bytes(&store, org_a).await, a_after_first);
-        assert_eq!(
-            store.resolve_secret(org_a, "s", &kek()).await.unwrap(),
-            sample_fields()
-        );
-        assert_eq!(
-            store.resolve_secret(org_b, "s", &kek()).await.unwrap(),
-            other_fields()
-        );
-    }
-
-    /// A data key that unwraps in neither form leaves the tenant unchanged. A
-    /// later run with the correct KEK rewrites it.
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn a_tenant_whose_data_key_does_not_unwrap_is_left_unchanged() {
+    async fn the_check_finds_a_data_key_under_another_kek_unreadable() {
         let store = SecretStore::new(unique_dal().await);
         let org = UniversalUuid::new_v4();
-        legacy_create_secret(&store, org, "s", &sample_fields(), &kek()).await;
-        let before = stored_bytes(&store, org).await;
-
+        store
+            .create_secret(org, "s", &sample_fields(), &kek())
+            .await
+            .unwrap();
         assert_eq!(
-            store.bind_stored_rows(org, &[9u8; 32]).await.unwrap(),
-            BindOutcome::Unreadable
+            store.check_data_key(org, &[9u8; 32]).await.unwrap(),
+            DataKeyState::Unreadable
         );
-        assert_eq!(stored_bytes(&store, org).await, before);
-
-        assert!(matches!(
-            store.bind_stored_rows(org, &kek()).await.unwrap(),
-            BindOutcome::Rewritten { secrets: 1, .. }
-        ));
     }
 
-    /// The rewrite does not change a secret row that does not decrypt in the
-    /// old form, and names it. It rewrites the other rows of the tenant.
+    /// The store refuses a secret row in the old form under a bound data key,
+    /// for example a row put back from a backup.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn a_secret_row_that_does_not_decrypt_is_skipped_and_named() {
+    async fn an_old_form_row_under_a_bound_data_key_is_refused() {
         use crate::crypto::encrypt_bytes;
         let store = SecretStore::new(unique_dal().await);
         let org = UniversalUuid::new_v4();
-        legacy_create_secret(&store, org, "good", &sample_fields(), &kek()).await;
-        legacy_create_secret(&store, org, "bad", &other_fields(), &kek()).await;
-        let damaged = encrypt_bytes(b"{}", &[3u8; 32]).unwrap();
         store
-            .update_secret(
-                org,
-                "bad".to_string(),
-                "[]".to_string(),
-                UniversalBinary::new(damaged.clone()),
-                UniversalTimestamp::now(),
-            )
+            .create_secret(org, "s", &sample_fields(), &kek())
             .await
             .unwrap();
-
-        assert_eq!(
-            store.bind_stored_rows(org, &kek()).await.unwrap(),
-            BindOutcome::Rewritten {
-                secrets: 1,
-                skipped: vec!["bad".to_string()]
-            }
-        );
-        assert_eq!(
-            store.resolve_secret(org, "good", &kek()).await.unwrap(),
-            sample_fields()
-        );
-        let bad = store
-            .get_secret_row(org, "bad".to_string())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(bad.encrypted_fields.into_inner(), damaged);
-    }
-
-    /// After the rewrite, the store refuses an old-form row that comes back,
-    /// for example from a backup. A later run does not read it either.
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn an_old_form_row_put_back_after_the_rewrite_is_refused() {
-        let store = SecretStore::new(unique_dal().await);
-        let org = UniversalUuid::new_v4();
-        legacy_create_secret(&store, org, "s", &sample_fields(), &kek()).await;
-        let old_row = store
-            .get_secret_row(org, "s".to_string())
-            .await
-            .unwrap()
-            .unwrap();
-        store.bind_stored_rows(org, &kek()).await.unwrap();
-
+        let dek = store.get_or_create_tenant_dek(org, &kek()).await.unwrap();
+        let plaintext = serde_json::to_vec(&sample_fields()).unwrap();
         store
             .update_secret(
                 org,
                 "s".to_string(),
-                old_row.field_names,
-                old_row.encrypted_fields,
+                SecretStore::serialize_field_names(&sample_fields()).unwrap(),
+                UniversalBinary::new(encrypt_bytes(&plaintext, &dek).unwrap()),
                 UniversalTimestamp::now(),
             )
             .await
@@ -1302,12 +1162,8 @@ mod tests {
             Err(SecretError::Decryption(_))
         ));
         assert_eq!(
-            store.bind_stored_rows(org, &kek()).await.unwrap(),
-            BindOutcome::AlreadyBound
+            store.check_data_key(org, &kek()).await.unwrap(),
+            DataKeyState::Bound
         );
-        assert!(matches!(
-            store.resolve_secret(org, "s", &kek()).await,
-            Err(SecretError::Decryption(_))
-        ));
     }
 }

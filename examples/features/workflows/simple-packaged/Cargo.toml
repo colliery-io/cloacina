@@ -32,6 +32,3 @@ chrono = { version = "0.4", features = ["serde"] }  # For timestamps in workflow
 
 [dev-dependencies]
 tokio = { version = "1.0", features = ["macros", "rt"] }  # For #[tokio::test]
-
-[build-dependencies]
-cloacina-build = "0.15"

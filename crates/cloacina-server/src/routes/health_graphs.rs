@@ -640,7 +640,8 @@ fn encode_boundary_input(value: &serde_json::Value) -> Result<Vec<u8>, String> {
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 30 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 30 (limit 25), 23 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn fire_reactor(
     State(state): State<AppState>,
@@ -1466,7 +1467,8 @@ fn event_over_value_limit(
     ),
     security(("api_key" = []))
 )]
-// Cognitive complexity 36 (limit 25): CLOACINA-T-1561 splits this function.
+// Cognitive complexity 36 (limit 25), 22 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn inject_accumulator(
     State(state): State<AppState>,
@@ -1937,9 +1939,9 @@ mod tests {
     // ── CLOACINA-T-1321: a reactor on an agent, from its row and its report ──
 
     use crate::reactor_assigner::ReportedReactor;
-    use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
     use cloacina::reactor::host::ReactorSpec;
     use cloacina::reactor::report::{REPORT_STALE_AFTER, RunnerReport};
+    use cloacina_service_dal::reactor_assignments::ReactorAssignment;
 
     /// A reactor `rx` of tenant `acme` at epoch 3. Its owner `owner` reported
     /// `age` ago that it runs, with 7 fires.

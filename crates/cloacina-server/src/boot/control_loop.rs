@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 use super::Core;
 use crate::{AppState, TenantDatabaseCache};
+use cloacina_service_dal::ServiceDal;
 
 /// What each tick of the fleet control loop reads. One for the life of the
 /// loop.

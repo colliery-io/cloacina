@@ -47,14 +47,20 @@ pub struct ExtractedPythonPackage {
 pub enum PackageKind {
     /// A Python workflow package.
     Python {
+        /// The workflow name from the metadata, or `"unknown"`.
         workflow_name: String,
+        /// The package name from `package.toml`.
         package_name: String,
+        /// The package version from `package.toml`.
         version: String,
     },
     /// A Rust package that is a dynamic library.
     Rust {
+        /// The workflow name from the metadata, or `"unknown"`.
         workflow_name: String,
+        /// The package name from `package.toml`.
         package_name: String,
+        /// The package version from `package.toml`.
         version: String,
     },
 }
@@ -63,6 +69,13 @@ pub enum PackageKind {
 ///
 /// The function unpacks the archive to a temporary directory and reads
 /// `package.toml`. Then it reads the `language` field of `CloacinaMetadata`.
+///
+/// # Errors
+///
+/// Returns `LoaderError::FileSystem` when the function cannot make the temporary directory or
+/// write the archive file.
+/// Returns `LoaderError::MetadataExtraction` when the archive does not unpack.
+/// Returns `LoaderError::ManifestParse` when `package.toml` does not parse.
 pub fn detect_package_kind(archive_data: &[u8]) -> Result<PackageKind, LoaderError> {
     let tmp = tempfile::TempDir::new().map_err(|e| LoaderError::FileSystem {
         path: "tempdir".to_string(),
@@ -129,6 +142,17 @@ pub fn detect_package_kind(archive_data: &[u8]) -> Result<PackageKind, LoaderErr
 /// `[metadata.vendored]`. The function refuses a package that pins
 /// dependencies in `requirements.lock`, has no `vendor/` folder and gets no
 /// set: its imports would fail.
+///
+/// # Errors
+///
+/// Returns `LoaderError::FileSystem` when a write to `staging_dir` fails, or when the archive does
+/// not unpack.
+/// Returns `LoaderError::ManifestParse` when `package.toml` does not parse.
+/// Returns `LoaderError::WrongLanguage` when the language of the package is not `python`.
+/// Returns `LoaderError::MissingPythonConfig` when the metadata has no entry module.
+/// Returns `LoaderError::MissingSourceDir` when the package has no `workflow/` directory.
+/// Returns `LoaderError::Validation` when [`stage_vendored_set`] or [`resolve_python_env`] refuses
+/// the package.
 pub fn extract_python_package(
     archive_data: &[u8],
     vendored_set: Option<&[u8]>,
@@ -239,6 +263,12 @@ pub fn extract_python_package(
 /// - With no set: the function refuses a package that pins dependencies in
 ///   `requirements.lock` and has no `vendor/` folder. Else it gives
 ///   `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns an error message when the package pins dependencies and has no `vendor/` folder and no
+/// set.
+/// Returns an error message when a write to `staging_dir` fails, or when the set does not unpack.
 pub fn stage_vendored_set(
     package_name: &str,
     package_root: &Path,
@@ -298,6 +328,12 @@ pub fn stage_vendored_set(
 ///
 /// The function gives the folder to put on `sys.path`. For a package with no
 /// vendored dependencies, it is `vendor/`, which does not have to exist.
+///
+/// # Errors
+///
+/// Returns an error message when the Python version does not match `requires_python` or the
+/// vendored dependencies.
+/// Returns an error message when the package has compiled dependencies only for other platforms.
 pub fn resolve_python_env(
     package_name: &str,
     package_root: &Path,

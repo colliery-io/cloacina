@@ -29,7 +29,6 @@ use super::*;
 use cloacina::database::{
     AdminError, DatabaseAdmin, TenantConfig, build_role_name, server_role_name,
 };
-use cloacina::security::{BindOutcome, SecretError, SecretStore, tenant_org_id};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
@@ -182,100 +181,5 @@ async fn two_servers_make_one_build_role_at_once() {
     })
     .await;
     report("ensure_build_role", &failures);
-    assert!(failures.is_empty(), "{failures:#?}");
-}
-
-/// Writes the data key of the tenant and one secret in the old form (no
-/// associated data), in place of what the tenant has.
-fn write_old_form_rows(schema: &str, org: &str, kek: &[u8]) {
-    let dek = [3u8; 32];
-    let wrapped = cloacina::crypto::encrypt_bytes(&dek, kek).expect("wrap");
-    let sealed = cloacina::crypto::encrypt_bytes(br#"{"token":"t"}"#, &dek).expect("seal");
-    let mut conn = admin_connection();
-    conn.batch_execute(&format!(
-        "DELETE FROM {schema}.secrets; DELETE FROM {schema}.tenant_data_keys;"
-    ))
-    .expect("clear the rows");
-    diesel::sql_query(format!(
-        "INSERT INTO {schema}.tenant_data_keys (org_id, wrapped_dek) VALUES ($1::uuid, $2)"
-    ))
-    .bind::<diesel::sql_types::Text, _>(org)
-    .bind::<diesel::sql_types::Binary, _>(&wrapped)
-    .execute(&mut conn)
-    .expect("old-form data key");
-    diesel::sql_query(format!(
-        "INSERT INTO {schema}.secrets (org_id, name, field_names, encrypted_fields) \
-         VALUES ($1::uuid, 'api', '[\"token\"]', $2)"
-    ))
-    .bind::<diesel::sql_types::Text, _>(org)
-    .bind::<diesel::sql_types::Binary, _>(&sealed)
-    .execute(&mut conn)
-    .expect("old-form secret");
-}
-
-/// Two servers rewrite the stored secrets of one tenant at once. One server
-/// rewrites them, and the other finds them bound.
-#[tokio::test]
-#[serial]
-async fn two_servers_bind_one_tenants_secrets_at_once() {
-    let cleanup = Cleanup::new();
-    let admin_db = cloacina::Database::new(TEST_DB_URL, "cloacina", 1);
-    let tenant = cleanup.tenant(&unique("bind"));
-    DatabaseAdmin::new(admin_db.clone())
-        .create_tenant(TenantConfig {
-            schema_name: tenant.clone(),
-            username: tenant.clone(),
-            password: String::new(),
-        })
-        .await
-        .expect("create tenant");
-    let kek = [7u8; 32];
-    let org = tenant_org_id(&tenant);
-    let pool = || {
-        cloacina::Database::try_new_with_schema(TEST_DB_URL, "cloacina", 1, Some(&tenant))
-            .expect("tenant pool")
-    };
-    let one = pool();
-    let two = pool();
-    let store_one = SecretStore::new(cloacina::dal::DAL::new(one.clone()));
-    let store_two = SecretStore::new(cloacina::dal::DAL::new(two.clone()));
-    // Each session reads the tenant's tables before the first round.
-    for store in [&store_one, &store_two] {
-        assert_eq!(
-            store.bind_stored_rows(org, &kek).await.expect("first look"),
-            BindOutcome::NoDataKey
-        );
-    }
-
-    let mut failures = Vec::new();
-    for round in 0..ROUNDS {
-        write_old_form_rows(&tenant, &org.0.to_string(), &kek);
-        let (first, second) = tokio::join!(
-            store_one.bind_stored_rows(org, &kek),
-            store_two.bind_stored_rows(org, &kek)
-        );
-        let outcome = |result: Result<BindOutcome, SecretError>| match result {
-            Ok(BindOutcome::Rewritten {
-                secrets: 1,
-                skipped,
-            }) if skipped.is_empty() => "rewritten".to_string(),
-            Ok(BindOutcome::AlreadyBound) => "bound".to_string(),
-            Ok(other) => format!("{other:?}"),
-            Err(e) => e.to_string(),
-        };
-        let mut outcomes = [outcome(first), outcome(second)];
-        outcomes.sort();
-        if outcomes != ["bound", "rewritten"] {
-            failures.push(format!("round {round}: {outcomes:?}"));
-        }
-    }
-    one.close();
-    two.close();
-    let _ = DatabaseAdmin::new(admin_db.clone())
-        .remove_tenant(&tenant, &tenant)
-        .await;
-    admin_db.close();
-
-    report("secret binding", &failures);
     assert!(failures.is_empty(), "{failures:#?}");
 }

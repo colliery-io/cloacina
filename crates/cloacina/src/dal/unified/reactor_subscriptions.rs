@@ -45,24 +45,39 @@ use uuid::Uuid;
 /// data as the input context of their workflow.
 #[derive(Debug, Clone, Queryable)]
 pub struct ReactorFiring {
+    /// The id of the firing row, a UUID.
     pub id: UniversalUuid,
+    /// The name of the reactor that fired.
     pub reactor_name: String,
+    /// The tenant of the firing.
     pub tenant_id: String,
+    /// The boundary cache bytes, or `None` when the row has no payload.
     pub payload: Option<UniversalBinary>,
+    /// The time the reactor fired.
     pub fired_at: UniversalTimestamp,
+    /// The time of the insert of the row.
     pub created_at: UniversalTimestamp,
 }
 
 /// One subscription binding a workflow to a reactor's firings.
 #[derive(Debug, Clone, Queryable)]
 pub struct ReactorSubscription {
+    /// The id of the subscription, a UUID.
     pub id: UniversalUuid,
+    /// The name of the reactor whose firings start the workflow.
     pub reactor_name: String,
+    /// The name of the workflow that each firing starts.
     pub workflow_name: String,
+    /// The tenant of the subscription.
     pub tenant_id: String,
+    /// True when the subscription is on. The list functions return only rows with this flag true.
     pub enabled: UniversalBool,
+    /// The watermark: the poll reads only firings newer than this time.
+    /// With `None`, the poll reads each firing of the reactor.
     pub last_seen_fired_at: Option<UniversalTimestamp>,
+    /// The time of the insert of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last write to the row.
     pub updated_at: UniversalTimestamp,
     /// CLOACINA-T-0602: an optional CEL filter expression. When `Some`, the
     /// scheduler evaluates it against the firing payload before dispatch.
@@ -275,6 +290,7 @@ pub struct ReactorSubscriptionsDAL<'a> {
 }
 
 impl<'a> ReactorSubscriptionsDAL<'a> {
+    /// Creates a `ReactorSubscriptionsDAL` that uses the given `DAL`.
     pub fn new(dal: &'a DAL) -> Self {
         Self { dal }
     }
@@ -287,6 +303,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// store each time a reactor fires. The server also calls it for each
     /// firing that an agent reports over the delivery WebSocket. Each caller
     /// logs a failure and continues.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the insert fails.
     pub async fn insert_firing(
         &self,
         reactor: &str,
@@ -317,6 +337,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// Poll firings for a subscription. Returns rows strictly newer than
     /// `after`, in `fired_at` order, up to `limit` rows. The caller advances
     /// the watermark as it dispatches each row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn poll_unconsumed(
         &self,
         tenant: &str,
@@ -343,6 +367,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// TTL prune. Deletes firings whose `fired_at` is older than the cutoff.
     /// Returns the count of deleted rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn prune_firings_older_than(
         &self,
@@ -369,6 +397,11 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// writes the row. It returns each error as a `ValidationError`, so a bad
     /// expression never gets into the DB. The scheduler compiles the
     /// expression again at dispatch time and caches it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::InvalidPredicate` when `predicate` does not compile or names an unknown variable.
+    /// Also returns an error when it cannot get a database connection, or when the upsert fails.
     pub async fn subscribe(
         &self,
         reactor: &str,
@@ -526,6 +559,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// Advance the watermark for a subscription. The dispatcher loop calls
     /// this after it dispatches each row (at-least-once on a crash).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn advance_watermark(
         &self,
@@ -561,6 +598,11 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// is the only writer of these columns, and it does one subscription at a
     /// time, so no lock is necessary. With a second poller, a lost update can
     /// make the bound approximate, but never unsafe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no subscription has this id.
+    /// Also returns an error when the update fails.
     pub async fn record_predicate_error(
         &self,
         subscription_id: Uuid,
@@ -609,6 +651,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     ///
     /// Resets the consecutive-error counter so the NEXT firing starts with
     /// a full retry budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn mark_predicate_degraded(
         &self,
         subscription_id: Uuid,
@@ -643,6 +689,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     /// `last_predicate_error_at`, on purpose. Recovery must keep the evidence
     /// of dropped firings. `predicate_degraded` tells "degraded now". The
     /// `last_predicate_error*` pair tells "what went wrong last".
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn clear_predicate_error(
         &self,
         subscription_id: Uuid,
@@ -666,6 +716,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     }
 
     /// Remove a subscription. Returns true if it deleted a row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     pub async fn unsubscribe(
         &self,
         reactor: &str,
@@ -706,6 +760,11 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     ///   stays as it is.
     ///
     /// Returns the count of package rows that the set holds after the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ValidationError::InvalidPredicate` when a declared condition does not compile or names an unknown variable.
+    /// Also returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn replace_package_subscriptions(
         &self,
         workflow: &str,
@@ -809,6 +868,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// CLOACINA-T-1224: remove the package rows of `workflow` in `tenant`.
     /// Rows made through `subscribe` stay. Returns the count of removed rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     pub async fn remove_package_subscriptions(
         &self,
         workflow: &str,
@@ -830,6 +893,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
 
     /// List all enabled subscriptions across each tenant. The reactor poll
     /// tick of the unified scheduler uses it (COLLIERY-I-0099 / CLOACINA-T-0599).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_all_enabled(&self) -> Result<Vec<ReactorSubscription>, ValidationError> {
         let rows = crate::interact_on_backend!(self.dal, |conn| {
             reactor_trigger_subscriptions::table
@@ -840,6 +907,10 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
     }
 
     /// List enabled subscriptions for a tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_subscriptions(
         &self,
         tenant: &str,

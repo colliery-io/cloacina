@@ -24,29 +24,40 @@ use std::pin::Pin;
 /// The configuration of a connection to a stream broker.
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
+    /// The URL of the broker.
     pub broker_url: String,
+    /// The topic to subscribe to.
     pub topic: String,
+    /// The consumer group.
     pub group: String,
+    /// Other settings for the backend, by name.
     pub extra: HashMap<String, String>,
 }
 
 /// A raw message from a stream broker.
 #[derive(Debug, Clone)]
 pub struct RawMessage {
+    /// The bytes of the message.
     pub payload: Vec<u8>,
+    /// The offset of the message in the topic.
     pub offset: u64,
+    /// The timestamp of the message, when the broker gives one.
     pub timestamp: Option<i64>,
 }
 
 /// An error of a stream backend.
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
+    /// The connection to the broker failed. The value is the error text.
     #[error("connection failed: {0}")]
     Connection(String),
+    /// The receive of a message failed. The value is the error text.
     #[error("receive failed: {0}")]
     Receive(String),
+    /// The commit of the offset failed. The value is the error text.
     #[error("commit failed: {0}")]
     Commit(String),
+    /// No backend has this name. The value is the name.
     #[error("backend not found: {0}")]
     NotFound(String),
 }

@@ -79,6 +79,11 @@ impl FilesystemRegistryStorage {
     /// * `Ok(FilesystemRegistryStorage)` - The new DAL
     /// * `Err(std::io::Error)` - The directory creation or a test write to it fails
     ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when it cannot create the directory.
+    /// Also returns an I/O error when it cannot write or remove a test file in it.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -117,6 +122,10 @@ impl FilesystemRegistryStorage {
     ///
     /// This function does not measure the free disk space. It returns an error
     /// when it cannot read the metadata of the directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StorageError::Backend` when it cannot read the metadata of the storage directory.
     pub async fn check_disk_space(&self) -> Result<u64, StorageError> {
         // Note: This is a simplified implementation
         // In production, you might want to use statvfs or similar

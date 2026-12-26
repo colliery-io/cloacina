@@ -120,7 +120,8 @@ impl StaleClaimSweeper {
     }
 
     /// Do one sweep pass.
-    // Cognitive complexity 91 (limit 25): CLOACINA-T-1552 splits this function.
+    // Cognitive complexity 91 (limit 25), 14 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn sweep(&self) {
         // Startup grace period: don't sweep until we've been running for

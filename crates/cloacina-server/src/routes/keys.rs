@@ -36,6 +36,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The body of a key request, or a 400 that says what is wrong with it.
 ///
@@ -89,7 +90,7 @@ fn key_expiry(
 
 /// The audit facts of a new key: name and role, plus the expiry and the
 /// priority limit when the request sets them.
-fn key_create_detail(info: &cloacina::dal::unified::api_keys::ApiKeyInfo) -> serde_json::Value {
+fn key_create_detail(info: &cloacina_service_dal::api_keys::ApiKeyInfo) -> serde_json::Value {
     let mut detail = serde_json::json!({ "name": info.name, "role": info.permissions });
     if let Some(at) = info.expires_at {
         detail["expires_at"] = serde_json::Value::String(at.to_rfc3339());
@@ -327,7 +328,7 @@ pub async fn revoke_key(
         }
     };
 
-    use cloacina::dal::unified::api_keys::RevokeOutcome;
+    use cloacina_service_dal::api_keys::RevokeOutcome;
     let dal = cloacina::dal::DAL::new(state.database.clone());
     // The last live platform admin key is kept (CLOACINA-T-1065).
     match dal.api_keys().revoke_key_keeping_platform_admin(id).await {

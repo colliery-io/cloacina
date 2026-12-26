@@ -67,7 +67,8 @@ impl FilesystemWorkflowRegistry {
     /// Returns a map of `(package_name, version)` -> `(path, metadata)`.
     /// The registry logs and skips a file that it cannot read. When two
     /// directories hold the same name and version, the first file found wins.
-    // Cognitive complexity 59 (limit 25): CLOACINA-T-1551 splits this function.
+    // Cognitive complexity 59 (limit 25), 10 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     fn scan_packages(&self) -> HashMap<(String, String), (PathBuf, WorkflowMetadata)> {
         let mut packages = HashMap::new();

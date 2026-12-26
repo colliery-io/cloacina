@@ -954,8 +954,6 @@ mod spawn {
     /// `on_event` gets what the worker says. The agent writes each line of
     /// `control` to the worker. Returns after the worker process exits and
     /// the agent kills its process group.
-    // Cognitive complexity 38 (limit 25): CLOACINA-T-1554 splits this function.
-    #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn run_reactor_worker(
         job: crate::reactor::ReactorJob,
         settings: &WorkerSettings,
@@ -1000,12 +998,8 @@ mod spawn {
         // CLOACINA-T-1320: the events the worker before this one had and
         // that no stored checkpoint covers, in their order, before any new
         // one.
-        for mut line in replay {
-            line.push('\n');
-            if let Some(pipe) = worker.stdin.as_mut() {
-                let _ = pipe.write_all(line.as_bytes()).await;
-                let _ = pipe.flush().await;
-            }
+        for line in replay {
+            write_control_line(&mut worker, line).await;
         }
 
         let load_deadline = tokio::time::sleep(REACTOR_LOAD_ALLOWANCE);
@@ -1015,84 +1009,110 @@ mod spawn {
         let mut control_open = true;
         let end = loop {
             tokio::select! {
-                            status = worker.child.wait() => {
-                                break RunnerEnd::Exited(match status {
-                                    Ok(status) => match status.signal() {
-                                        Some(signal) => format!("the worker was killed by signal {signal}"),
-                                        None => format!("the worker exited with {status}"),
-                                    },
-                                    Err(e) => format!("wait for the worker: {e}"),
-                                });
-                            }
-                            event = worker.events.recv(), if events_open => match event {
-                                Some(WorkerEvent::Started) => {
-                                    started = true;
-                                    on_event(RunnerEvent::Started);
-                                }
-            Some(WorkerEvent::Status { report }) => {
-                                    on_event(RunnerEvent::Status(report));
-                                }
-                                Some(WorkerEvent::Metrics { delta }) => {
-                                    on_event(RunnerEvent::Metrics(delta));
-                                }
-            Some(WorkerEvent::Checkpoint {
-                                    version,
-                                    state,
-                                    firings,
-                                    covered,
-                                    mark,
-                                }) => {
-                                    on_event(RunnerEvent::Checkpoint {
-                                        version,
-                                        state,
-                                        firings,
-                                        covered,
-                                        mark,
-                                    });
-                                }
-                                // A reactor's worker gives a result only when it cannot
-                                // load or run the reactor.
-                                Some(WorkerEvent::Done { outcome, .. }) => {
-                                    break RunnerEnd::Exited(match outcome {
-                                        AgentOutcome::Failure { message, .. }
-                                        | AgentOutcome::Refused { message, .. } => message,
-                                        AgentOutcome::Success { .. } => "the reactor ended".to_string(),
-                                    });
-                                }
-                                None => events_open = false,
-                            },
-                            line = control.recv(), if control_open => match line {
-                                Some(mut line) => {
-                                    line.push('\n');
-                                    if let Some(pipe) = worker.stdin.as_mut() {
-                                        let _ = pipe.write_all(line.as_bytes()).await;
-                                        let _ = pipe.flush().await;
-                                    }
-                                }
-                                None => control_open = false,
-                            },
-                            Some(reason) = stop_rx.recv() => {
-                                info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
-                                break RunnerEnd::Exited(match reason {
-                                    StopReason::OverLimit { used, limit } => format!(
-                                        "the reactor's worker used {} of memory, over its limit of {}",
-                                        format_bytes(used),
-                                        format_bytes(limit)
-                                    ),
-                                    other => format!("the agent stopped the reactor's worker: {other:?}"),
-                                });
-                            }
-                            () = &mut load_deadline, if !started => {
-                                break RunnerEnd::Exited(format!(
-                                    "the reactor did not load within {} s",
-                                    REACTOR_LOAD_ALLOWANCE.as_secs()
-                                ));
-                            }
-                            _ = &mut *cancel => break RunnerEnd::Stopped,
-                        }
+                status = worker.child.wait() => {
+                    break RunnerEnd::Exited(exit_message(status));
+                }
+                event = worker.events.recv(), if events_open => match event.map(runner_event) {
+                    Some(Ok(event)) => {
+                        started |= matches!(event, RunnerEvent::Started);
+                        on_event(event);
+                    }
+                    Some(Err(message)) => break RunnerEnd::Exited(message),
+                    None => events_open = false,
+                },
+                line = control.recv(), if control_open => match line {
+                    Some(line) => write_control_line(&mut worker, line).await,
+                    None => control_open = false,
+                },
+                Some(reason) = stop_rx.recv() => {
+                    log_reactor_stop(pid, &info, &reason);
+                    break RunnerEnd::Exited(stop_message(reason));
+                }
+                () = &mut load_deadline, if !started => {
+                    break RunnerEnd::Exited(format!(
+                        "the reactor did not load within {} s",
+                        REACTOR_LOAD_ALLOWANCE.as_secs()
+                    ));
+                }
+                _ = &mut *cancel => break RunnerEnd::Stopped,
+            }
         };
         retire(worker).await;
         end
+    }
+
+    /// What a reactor's worker said, as an event for the runner. A reactor's
+    /// worker gives a result only when it cannot load or run the reactor:
+    /// then the message of the result.
+    fn runner_event(event: WorkerEvent) -> Result<crate::reactor::RunnerEvent, String> {
+        use crate::reactor::RunnerEvent;
+        match event {
+            WorkerEvent::Started => Ok(RunnerEvent::Started),
+            WorkerEvent::Status { report } => Ok(RunnerEvent::Status(report)),
+            WorkerEvent::Metrics { delta } => Ok(RunnerEvent::Metrics(delta)),
+            WorkerEvent::Checkpoint {
+                version,
+                state,
+                firings,
+                covered,
+                mark,
+            } => Ok(RunnerEvent::Checkpoint {
+                version,
+                state,
+                firings,
+                covered,
+                mark,
+            }),
+            WorkerEvent::Done { outcome, .. } => Err(done_message(outcome)),
+        }
+    }
+
+    /// Logs that the agent stops the worker of a reactor, for `reason`.
+    fn log_reactor_stop(pid: u32, info: &JobInfo, reason: &StopReason) {
+        info!(pid, reactor = %info.name, ?reason, "the agent stops the reactor's worker");
+    }
+
+    /// Writes one control line to the stdin of a reactor's worker. When the
+    /// worker does not take it, the exit of the worker shows it.
+    async fn write_control_line(worker: &mut Worker, mut line: String) {
+        line.push('\n');
+        if let Some(pipe) = worker.stdin.as_mut() {
+            let _ = pipe.write_all(line.as_bytes()).await;
+            let _ = pipe.flush().await;
+        }
+    }
+
+    /// Why a reactor's worker process exited.
+    fn exit_message(status: std::io::Result<std::process::ExitStatus>) -> String {
+        match status {
+            Ok(status) => match status.signal() {
+                Some(signal) => format!("the worker was killed by signal {signal}"),
+                None => format!("the worker exited with {status}"),
+            },
+            Err(e) => format!("wait for the worker: {e}"),
+        }
+    }
+
+    /// Why a reactor ended, from the result its worker gave.
+    fn done_message(outcome: AgentOutcome) -> String {
+        match outcome {
+            AgentOutcome::Failure { message, .. } | AgentOutcome::Refused { message, .. } => {
+                message
+            }
+            AgentOutcome::Success { .. } => "the reactor ended".to_string(),
+        }
+    }
+
+    /// Why the agent stopped a reactor's worker.
+    fn stop_message(reason: StopReason) -> String {
+        match reason {
+            StopReason::OverLimit { used, limit } => format!(
+                "the reactor's worker used {} of memory, over its limit of {}",
+                format_bytes(used),
+                format_bytes(limit)
+            ),
+            other => format!("the agent stopped the reactor's worker: {other:?}"),
+        }
     }
 
     /// End a worker: kill its process group, wait for it, take what it left
@@ -1752,8 +1772,6 @@ mod spawn {
 
     /// Run one job on a worker and hold it to the job's limits. Returns when
     /// the worker gave its result, or when it has exited.
-    // Cognitive complexity 61 (limit 25): CLOACINA-T-1554 splits this function.
-    #[allow(clippy::cognitive_complexity)]
     async fn run_job_on(
         worker: &mut Worker,
         input: &mut WorkerInput,
@@ -1770,8 +1788,11 @@ mod spawn {
             settings.log_format.to_string(),
             settings.max_unpacked_bytes,
         );
-        let mut line = match serde_json::to_vec(&*input) {
-            Ok(line) => line,
+        let line = match serde_json::to_vec(&*input) {
+            Ok(mut line) => {
+                line.push(b'\n');
+                line
+            }
             Err(e) => {
                 return JobEnd::Ended(failure(
                     FailureClassification::Validation,
@@ -1779,7 +1800,6 @@ mod spawn {
                 ));
             }
         };
-        line.push(b'\n');
 
         // The idle watch ends; the job's watch, with its limit, starts.
         worker.idle_watch = None;
@@ -1787,19 +1807,7 @@ mod spawn {
         let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<StopReason>();
         let _watch = settings.watchdog.watch(pid, memory_limit, stop_tx);
 
-        let taken = match worker.stdin.as_mut() {
-            Some(pipe) => match pipe.write_all(&line).await {
-                Ok(()) => pipe.flush().await.is_ok(),
-                Err(e) => {
-                    debug!(pid, error = %e, "the worker did not take its job");
-                    false
-                }
-            },
-            None => false,
-        };
-        // The line holds the secrets: do not keep it.
-        line.iter_mut().for_each(|b| *b = 0);
-        drop(line);
+        let taken = write_job_line(worker, line).await;
         if !taken && (worker.jobs > 0 || worker.loaded) {
             return JobEnd::NotTaken;
         }
@@ -1842,24 +1850,12 @@ mod spawn {
                     None => events_open = false,
                 },
                 Some(reason) = stop_rx.recv(), if stop.is_none() => {
-                    info!(
-                        pid,
-                        job = %info.name,
-                        kind = noun,
-                        reason = ?reason,
-                        "stopping the worker"
-                    );
+                    log_stop(pid, info, &reason);
                     stop = Some(reason);
                     kill_child_group(pid);
                 }
                 _ = tokio::time::sleep_until(deadline.into()), if stop.is_none() => {
-                    info!(
-                        pid,
-                        job = %info.name,
-                        kind = noun,
-                        limit_s = info.timeout_seconds,
-                        "past its time limit; stopping the worker"
-                    );
+                    log_past_limit(pid, info);
                     stop = Some(StopReason::TimeLimit);
                     kill_child_group(pid);
                 }
@@ -1868,13 +1864,7 @@ mod spawn {
                 {
                     *cancel = None;
                     if cancelled.is_ok() {
-                        info!(
-                            pid,
-                            job = %info.name,
-                            kind = noun,
-                            dispatch_id = ?info.stop_id,
-                            "the server cancelled the dispatch; stopping its worker"
-                        );
+                        log_cancelled(pid, info);
                         stop = Some(StopReason::Cancelled);
                         kill_child_group(pid);
                     }
@@ -1888,33 +1878,92 @@ mod spawn {
         reap_group(pid).await;
 
         // A result written just before the exit may still be on its way.
-        if stop.is_none() && events_open {
-            let events = &mut worker.events;
-            let drain = async {
-                while let Some(event) = events.recv().await {
-                    if let WorkerEvent::Done { outcome, .. } = event {
-                        return Some(outcome);
-                    }
-                }
-                None
+        if stop.is_none()
+            && events_open
+            && let Some(outcome) = late_result(&mut worker.events).await
+        {
+            return JobEnd::Done {
+                outcome,
+                reusable: false,
+                stopped: true,
             };
-            if let Some(outcome) = tokio::time::timeout(Duration::from_secs(2), drain)
-                .await
-                .ok()
-                .flatten()
-            {
-                return JobEnd::Done {
-                    outcome,
-                    reusable: false,
-                    stopped: true,
-                };
-            }
         }
-        JobEnd::Ended(match stop {
-            Some(StopReason::Cancelled) => PacketEnd::Cancelled,
+        match stop {
+            Some(reason) => JobEnd::Ended(stopped_end(reason, started, info, time_limit)),
+            None => ended_with_no_result(status, oom_kills_before, pid, info),
+        }
+    }
+
+    /// Writes the job line to the stdin of the worker, then zeroes the line:
+    /// it holds the secrets. Gives true when the worker took it.
+    async fn write_job_line(worker: &mut Worker, mut line: Vec<u8>) -> bool {
+        let pid = worker.pid;
+        let taken = match worker.stdin.as_mut() {
+            Some(pipe) => match pipe.write_all(&line).await {
+                Ok(()) => pipe.flush().await.is_ok(),
+                Err(e) => {
+                    debug!(pid, error = %e, "the worker did not take its job");
+                    false
+                }
+            },
+            None => false,
+        };
+        // The line holds the secrets: do not keep it.
+        line.iter_mut().for_each(|b| *b = 0);
+        drop(line);
+        taken
+    }
+
+    /// Logs that the agent stops the worker of a job, for `reason`.
+    fn log_stop(pid: u32, info: &JobInfo, reason: &StopReason) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            reason = ?reason,
+            "stopping the worker"
+        );
+    }
+
+    /// Logs that a job is past its time limit, and that the agent stops its
+    /// worker.
+    fn log_past_limit(pid: u32, info: &JobInfo) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            limit_s = info.timeout_seconds,
+            "past its time limit; stopping the worker"
+        );
+    }
+
+    /// Logs that the server cancelled the dispatch of a job, and that the
+    /// agent stops its worker.
+    fn log_cancelled(pid: u32, info: &JobInfo) {
+        info!(
+            pid,
+            job = %info.name,
+            kind = info.noun,
+            dispatch_id = ?info.stop_id,
+            "the server cancelled the dispatch; stopping its worker"
+        );
+    }
+
+    /// The end of a job that the agent stopped, for `reason`. `started`
+    /// tells whether the worker wrote `Started`: before it, the worker was
+    /// loading the package (CLOACINA-T-1505).
+    fn stopped_end(
+        reason: StopReason,
+        started: bool,
+        info: &JobInfo,
+        time_limit: Duration,
+    ) -> PacketEnd {
+        let noun = info.noun;
+        match reason {
+            StopReason::Cancelled => PacketEnd::Cancelled,
             // CLOACINA-T-1505: no `Started` yet, so the worker was loading
             // the package.
-            Some(StopReason::OverLimit { used, limit }) => failure(
+            StopReason::OverLimit { used, limit } => failure(
                 FailureClassification::TaskError,
                 format!(
                     "{noun} exceeded its memory limit of {}{}: it used {}, and the agent stopped it",
@@ -1927,78 +1976,105 @@ mod spawn {
                     format_bytes(used)
                 ),
             ),
-            Some(StopReason::AgentOutOfMemory {
+            StopReason::AgentOutOfMemory {
                 used,
                 agent_used,
                 agent_total,
-            }) => failure(
+            } => failure(
                 FailureClassification::Transient,
                 format!(
                     "the agent ran out of memory ({} of {} in use): it stopped this {noun}, its \
-                     largest, which used {}",
+                 largest, which used {}",
                     format_bytes(agent_used),
                     format_bytes(agent_total),
                     format_bytes(used)
                 ),
             ),
-            Some(StopReason::TimeLimit) if started => failure(
+            StopReason::TimeLimit if started => failure(
                 FailureClassification::Timeout,
                 format!("{noun} exceeded timeout of {}s", info.timeout_seconds),
             ),
-            Some(StopReason::TimeLimit) => failure(
+            StopReason::TimeLimit => failure(
                 FailureClassification::Timeout,
                 format!(
                     "{noun} did not start within {}s (its time limit of {}s and {}s to load the \
-                     package)",
+                 package)",
                     (time_limit + LOAD_ALLOWANCE).as_secs(),
                     info.timeout_seconds,
                     LOAD_ALLOWANCE.as_secs()
                 ),
             ),
-            None => {
-                let status = match status {
-                    Ok(status) => status,
-                    Err(e) => {
-                        return JobEnd::Ended(failure(
-                            FailureClassification::Transient,
-                            format!("wait for the {noun}'s worker process: {e}"),
-                        ));
-                    }
-                };
-                let oom_killed = matches!(
-                    (oom_kills_before, oom_kill_count()),
-                    (Some(before), Some(after)) if after > before
-                );
-                warn!(
-                    pid,
-                    job = %info.name,
-                    kind = noun,
-                    status = %status,
-                    oom_killed,
-                    "the worker ended with no result"
-                );
-                if status.signal() == Some(libc::SIGKILL) && oom_killed {
-                    return JobEnd::Ended(failure(
-                        FailureClassification::Transient,
-                        format!(
-                            "the agent ran out of memory: the kernel killed the {noun}'s worker"
-                        ),
-                    ));
-                }
-                let why = match status.signal() {
-                    Some(libc::SIGKILL) => "it was killed (signal 9), not by the agent".to_string(),
-                    Some(libc::SIGXCPU) => {
-                        "it used more CPU time than its limit allows (signal SIGXCPU)".to_string()
-                    }
-                    Some(signal) => format!("signal {signal}"),
-                    None => format!("{status}"),
-                };
-                failure(
-                    FailureClassification::TaskError,
-                    format!("the {noun}'s worker process ended with no result: {why}"),
-                )
+        }
+    }
+
+    /// The end of a job whose worker exited with no result and that the
+    /// agent did not stop. A kill by the kernel after a new OOM kill is the
+    /// agent out of memory; else the message gives the signal or the status.
+    fn ended_with_no_result(
+        status: std::io::Result<std::process::ExitStatus>,
+        oom_kills_before: Option<u64>,
+        pid: u32,
+        info: &JobInfo,
+    ) -> JobEnd {
+        let noun = info.noun;
+        let status = match status {
+            Ok(status) => status,
+            Err(e) => {
+                return JobEnd::Ended(failure(
+                    FailureClassification::Transient,
+                    format!("wait for the {noun}'s worker process: {e}"),
+                ));
             }
-        })
+        };
+        let oom_killed = matches!(
+            (oom_kills_before, oom_kill_count()),
+            (Some(before), Some(after)) if after > before
+        );
+        warn!(
+            pid,
+            job = %info.name,
+            kind = noun,
+            status = %status,
+            oom_killed,
+            "the worker ended with no result"
+        );
+        if status.signal() == Some(libc::SIGKILL) && oom_killed {
+            return JobEnd::Ended(failure(
+                FailureClassification::Transient,
+                format!("the agent ran out of memory: the kernel killed the {noun}'s worker"),
+            ));
+        }
+        let why = match status.signal() {
+            Some(libc::SIGKILL) => "it was killed (signal 9), not by the agent".to_string(),
+            Some(libc::SIGXCPU) => {
+                "it used more CPU time than its limit allows (signal SIGXCPU)".to_string()
+            }
+            Some(signal) => format!("signal {signal}"),
+            None => format!("{status}"),
+        };
+        JobEnd::Ended(failure(
+            FailureClassification::TaskError,
+            format!("the {noun}'s worker process ended with no result: {why}"),
+        ))
+    }
+
+    /// Waits up to 2 seconds for a result that the worker wrote just before
+    /// it exited.
+    async fn late_result(
+        events: &mut mpsc::UnboundedReceiver<WorkerEvent>,
+    ) -> Option<AgentOutcome> {
+        let drain = async {
+            while let Some(event) = events.recv().await {
+                if let WorkerEvent::Done { outcome, .. } = event {
+                    return Some(outcome);
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(2), drain)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Takes the dead processes that a task left behind out of the process

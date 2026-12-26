@@ -51,6 +51,11 @@ impl<'a> ContextDAL<'a> {
     ///
     /// * `Result<Option<UniversalUuid>, ContextError>` - The UUID of the new context,
     ///   or None if the context is empty and the method skips it
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot serialize the context to JSON.
+    /// Also returns an error when it cannot get a database connection, or when the insert fails.
     pub async fn create<T>(
         &self,
         context: &Context<T>,
@@ -98,6 +103,11 @@ impl<'a> ContextDAL<'a> {
     /// Read a context from the database.
     ///
     /// Gets a context by its UUID and deserializes it into the specified type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no context has this id.
+    /// Also returns an error when it cannot deserialize the stored JSON into `Context<T>`.
     pub async fn read<T>(&self, id: UniversalUuid) -> Result<Context<T>, ContextError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
@@ -113,6 +123,10 @@ impl<'a> ContextDAL<'a> {
 
     /// The stored JSON text of a context, as it is in the database
     /// (CLOACINA-T-1507). The execution context route measures and reads it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no context has this id.
     pub async fn read_text(&self, id: UniversalUuid) -> Result<String, ContextError> {
         use crate::database::schema::unified::contexts;
 
@@ -123,6 +137,10 @@ impl<'a> ContextDAL<'a> {
     }
 
     /// Delete a context from the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the delete fails.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ContextError> {
         use crate::database::schema::unified::contexts;
 
@@ -135,6 +153,11 @@ impl<'a> ContextDAL<'a> {
     /// List contexts with pagination.
     ///
     /// Gets one page of contexts from the database, newest `created_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
+    /// Also returns an error when it cannot deserialize the JSON of a context.
     pub async fn list<T>(&self, limit: i64, offset: i64) -> Result<Vec<Context<T>>, ContextError>
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
@@ -163,6 +186,11 @@ impl<'a> ContextDAL<'a> {
 #[cfg(feature = "test-support")]
 impl<'a> ContextDAL<'a> {
     /// Update an existing context in the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot serialize the context to JSON.
+    /// Also returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update<T>(
         &self,
         id: UniversalUuid,
