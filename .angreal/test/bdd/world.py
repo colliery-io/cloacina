@@ -136,7 +136,7 @@ class PublishWorld:
         return proc.returncode, proc.stdout, proc.stderr
 
     def build_cloacinactl(self):
-        subprocess.run(["cargo", "build", "-p", "cloacinactl"], cwd=str(self.root), check=True)
+        subprocess.run(["cargo", "build", "--bin", "cloacinactl"], cwd=str(self.root), check=True)
 
     # -- fixtures ----------------------------------------------------------
 

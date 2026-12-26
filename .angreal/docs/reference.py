@@ -50,8 +50,7 @@ def spec_check():
     print("Emitting OpenAPI spec from cloacina-server...")
     try:
         result = subprocess.run(
-            ["cargo", "run", "-q", "-p", "cloacina-server",
-             "--bin", "cloacina-server", "--", "emit-openapi"],
+            ["cargo", "run", "-q", "--bin", "cloacina-server", "--", "emit-openapi"],
             check=True,
             capture_output=True,
             text=True,

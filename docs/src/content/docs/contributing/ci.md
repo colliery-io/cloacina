@@ -249,7 +249,7 @@ Some jobs of one run need the same build. One job makes the build and uploads it
 
 ### The job `Debug Binaries`
 
-The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. Each binary has its own `cargo build -p` command, as in the angreal tasks. These jobs download the artifact `debug-binaries` and build none of the four:
+The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. One command builds the four: `cargo build --bin <name>` for each name, with no `-p`. Cargo then uses the features of all the crates, so the four binaries share one compile of the crate `cloacina`. A binary that you build alone with `--bin` is the same as the binary of this job. The Dockerfiles and the angreal tasks use the same command. These jobs download the artifact `debug-binaries` and build none of the four:
 
 - Fleet E2E, CLI E2E and Signing E2E
 - Metrics Format

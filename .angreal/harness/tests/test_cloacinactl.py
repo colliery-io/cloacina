@@ -78,8 +78,9 @@ class Prebuilt(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "has no cloacina-server"):
             binaries.build_binaries("cloacina-server")
 
-    def test_a_development_machine_builds(self):
+    def test_a_development_machine_builds_all_in_one_command(self):
         with mock.patch.dict("os.environ", clear=True), \
                 mock.patch.object(binaries.subprocess, "run") as run:
             binaries.build_binaries("cloacina-server", "cloacinactl")
-        self.assertEqual([call[0][0][-1] for call in run.call_args_list], ["cloacina-server", "cloacinactl"])
+        run.assert_called_once()
+        self.assertEqual(run.call_args[0][0][-4:], ["--bin", "cloacina-server", "--bin", "cloacinactl"])

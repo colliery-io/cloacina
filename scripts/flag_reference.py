@@ -58,8 +58,8 @@ def page_path(binary: str) -> str:
 def build(root: str) -> None:
     """Build the four binaries in one cargo run (one feature set for all)."""
     cmd = ["cargo", "build", "-q"]
-    for package, *_ in BINARIES.values():
-        cmd += ["-p", package]
+    for binary in BINARIES:
+        cmd += ["--bin", binary]
     proc = subprocess.run(cmd, cwd=root, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"`{' '.join(cmd)}` failed with exit code {proc.returncode}")

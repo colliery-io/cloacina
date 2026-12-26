@@ -459,7 +459,7 @@ jobs:
         working-directory: head
         run: |
           set -euo pipefail
-          cargo build -p cloacina-server
+          cargo build --bin cloacina-server
           home=$(mktemp -d)
           ./target/debug/cloacina-server \
             --single-trust \
@@ -587,7 +587,7 @@ jobs:
           CLOACINA_SECRET_KEK: c2RrLWNvbnRyYWN0LWtlay1hYmNkZWZnaGlqMTIzNCE=
         run: |
           set -euo pipefail
-          cargo build -p cloacina-server
+          cargo build --bin cloacina-server
           home=$(mktemp -d)
           echo "SERVER_HOME=$home" >> "$GITHUB_ENV"
           nohup ./target/debug/cloacina-server \

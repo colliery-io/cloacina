@@ -1481,7 +1481,7 @@ jobs:
       - name: Build cloacinactl and pack the fixtures
         run: |
           set -euo pipefail
-          cargo build -p cloacinactl
+          cargo build --bin cloacinactl
           mkdir -p /tmp/helm-e2e/home /tmp/helm-e2e/packages
           for fixture in helm-e2e-deps-py helm-e2e-fetch-rust; do
             target/debug/cloacinactl package pack \
@@ -2161,7 +2161,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Build cloacinactl
-        run: cargo build -p cloacinactl
+        run: cargo build --bin cloacinactl
 
       # The node image of the Helm chart e2e lane.
       - name: Create kind cluster
@@ -2350,14 +2350,13 @@ jobs:
         with:
           image: deps
 
+      # CLOACINA-T-1671: `--bin` and no `-p`, as in the Dockerfiles. cargo then
+      # takes the features of the whole workspace, so the four binaries share
+      # one compile of cloacina, and one binary alone is the same as here.
       - name: Build the four debug binaries
         run: |
-          set -euo pipefail
-          for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
-            echo "::group::cargo build -p ${package}"
-            cargo build -p "$package"
-            echo "::endgroup::"
-          done
+          cargo build --bin cloacina-server --bin cloacina-compiler \
+            --bin cloacinactl --bin cloacina-agent
 
       - name: Pack the binaries
         run: |
