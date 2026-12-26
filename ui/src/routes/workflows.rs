@@ -18,26 +18,42 @@
 //! CLOACI-T-0938): a headed table — package, version, tasks, updated,
 //! recent-run dots — with the same left-justified, labeled action columns
 //! as /triggers ("Pause", "Run") so every clickable is self-explanatory. Each
-//! row is a link to its workflow (CLOACINA-T-1538).
+//! row is a link to its workflow (CLOACINA-T-1538). A package with no version
+//! in service has a row too, with its build state and no actions
+//! (CLOACINA-T-1636).
 
 use aurora_leptos::components::{
     Button, Empty, IconPause, IconPlay, Loading, PageHeader, Pill, RelativeTime, Table,
 };
 use aurora_leptos::tokens::token;
+use aurora_leptos::widgets::BuildStatusBadge;
 use leptos::prelude::*;
 
-use cloacina_api_types::{ExecutionSummary, ListExecutionsQuery};
+use cloacina_api_types::{ExecutionSummary, ListExecutionsQuery, WorkflowSummary};
 
 use crate::auth::{client_for, use_auth};
 use crate::components::{RunCircles, RunWorkflowModal};
 use crate::data::poll_resource;
 use crate::nav::{workflow_href, workflow_suffix};
 
+/// The build state of a row with no version in service: `pending`, `building`
+/// or `failed`. `None` for a package in service.
+pub(crate) fn unbuilt_status(w: &WorkflowSummary) -> Option<String> {
+    w.build_status.clone().filter(|s| s != "success")
+}
+
+/// True for a row of the Workflows list. A package in service with no task
+/// is a graph package, and is not in the list. A package with no build has no
+/// task list yet, and is in the list.
+pub(crate) fn is_listed(w: &WorkflowSummary) -> bool {
+    !w.tasks.is_empty() || unbuilt_status(w).is_some()
+}
+
 #[component]
 pub fn Workflows() -> impl IntoView {
     let auth = use_auth();
 
-    let workflows = poll_resource(|c| async move { c.list_workflows(None).await });
+    let workflows = poll_resource(|c| async move { c.list_workflows_with_unbuilt(None).await });
     let recent = poll_resource(|c| async move {
         c.list_executions(
             &ListExecutionsQuery {
@@ -56,12 +72,7 @@ pub fn Workflows() -> impl IntoView {
         workflows
             .get()
             .and_then(|r| r.ok())
-            .map(|r| {
-                r.items
-                    .into_iter()
-                    .filter(|w| !w.tasks.is_empty())
-                    .collect::<Vec<_>>()
-            })
+            .map(|r| r.items.into_iter().filter(is_listed).collect::<Vec<_>>())
             .unwrap_or_default()
     });
     let loading = Signal::derive(move || workflows.get().is_none());
@@ -142,8 +153,10 @@ pub fn Workflows() -> impl IntoView {
                             <tbody>
                                 <For
                                     each=move || items.get()
-                                    key=|w| (w.id.clone(), w.paused, w.version.clone())
+                                    key=|w| (w.id.clone(), w.paused, w.version.clone(), w.build_status.clone())
                                     children=move |w| {
+                                        let unbuilt = unbuilt_status(&w);
+                                        let in_service = unbuilt.is_none();
                                         let pkg_for_pause = w.package_name.clone();
                                         let pkg_for_run = w.package_name.clone();
                                         let wf_for_run = w.workflow_name.clone();
@@ -173,6 +186,7 @@ pub fn Workflows() -> impl IntoView {
                                                         <Show when=move || paused>
                                                             <Pill color=token::GOLD>"paused"</Pill>
                                                         </Show>
+                                                        {unbuilt.map(|status| view! { <BuildStatusBadge status=status /> })}
                                                     </span>
                                                     {w.description.clone().map(|d| view! {
                                                         <div class="app-desc app-ellipsis" title=d.clone()>{d.clone()}</div>
@@ -181,14 +195,16 @@ pub fn Workflows() -> impl IntoView {
                                                 <td>
                                                     <Pill color=token::VIOLET>{format!("v{}", w.version)}</Pill>
                                                 </td>
-                                                <td class="app-meta app-meta--md">{w.tasks.len()}</td>
+                                                <td class="app-meta app-meta--md">
+                                                    {if in_service { w.tasks.len().to_string() } else { "—".to_string() }}
+                                                </td>
                                                 <td class="app-meta app-meta--sm">
                                                     <RelativeTime iso=w.created_at.clone() />
                                                 </td>
                                                 <td>{runs}</td>
                                                 // Pause column — headed, left-justified.
                                                 <td>
-                                                    <Show when=move || auth.can_write()>
+                                                    <Show when=move || in_service && auth.can_write()>
                                                         {
                                                             let pkg = pkg_for_pause.clone();
                                                             view! {
@@ -216,7 +232,7 @@ pub fn Workflows() -> impl IntoView {
                                                 </td>
                                                 // Run column — headed, left-justified, larger icon.
                                                 <td>
-                                                    <Show when=move || auth.can_write()>
+                                                    <Show when=move || in_service && auth.can_write()>
                                                         {
                                                             let pkg = pkg_for_run.clone();
                                                             let wf = wf_for_run.clone();

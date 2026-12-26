@@ -70,7 +70,7 @@ pub use backfills::{
     CreateBackfillRequest, ListBackfillsQuery, RetryBackfillRequest,
 };
 pub use common::{ListResponse, TenantListResponse};
-pub use compiler::CompilerStatus;
+pub use compiler::{CompilerStatus, CompilerTenantQueue};
 pub use delivery::{ClientMessage, DELIVERY_PROTOCOL_VERSION, EnvelopeError, ServerMessage};
 pub use error::ErrorBody;
 pub use executions::{
@@ -133,8 +133,8 @@ pub use triggers::{
 };
 pub use trusted_keys::{AddTrustedKeyRequest, TrustedKeyRevokedResponse, TrustedKeySummary};
 pub use workflows::{
-    NeedsNewBuild, PackageNeedingNewBuild, PackageSource, WorkflowDeletedResponse, WorkflowDetail,
-    WorkflowPauseResponse, WorkflowSourceFile, WorkflowSourceResponse, WorkflowSummary,
-    WorkflowTaskNode, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
-    WorkflowVersionSummary,
+    ListWorkflowsQuery, NeedsNewBuild, PackageNeedingNewBuild, PackageSource,
+    WorkflowDeletedResponse, WorkflowDetail, WorkflowPauseResponse, WorkflowSourceFile,
+    WorkflowSourceResponse, WorkflowSummary, WorkflowTaskNode, WorkflowUploadedResponse,
+    WorkflowVersionActivatedResponse, WorkflowVersionSummary,
 };

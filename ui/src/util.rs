@@ -93,6 +93,77 @@ pub fn priority_label(asked: u8, given: u8) -> String {
     }
 }
 
+/// The parts of a server text, for a page (CLOACINA-T-1636). The server writes
+/// such a text for a terminal: it starts with a small letter, and a command
+/// is between backticks. Each part is `(is_code, text)`: the text between two
+/// backticks is code, and the backticks are gone. The first letter of the
+/// text is a capital. A text with a backtick that has no partner is one part.
+pub fn sentence_parts(text: &str) -> Vec<(bool, String)> {
+    let pieces: Vec<&str> = text.split('`').collect();
+    let mut parts: Vec<(bool, String)> = if pieces.len() % 2 == 1 {
+        pieces
+            .into_iter()
+            .enumerate()
+            .filter(|(_, piece)| !piece.is_empty())
+            .map(|(i, piece)| (i % 2 == 1, piece.to_string()))
+            .collect()
+    } else {
+        vec![(false, text.to_string())]
+    };
+    if let Some((false, first)) = parts.first_mut() {
+        let mut chars = first.chars();
+        if let Some(c) = chars.next() {
+            *first = c.to_uppercase().chain(chars).collect();
+        }
+    }
+    parts
+}
+
+#[cfg(test)]
+mod sentence_parts_tests {
+    use super::sentence_parts;
+
+    #[test]
+    fn a_command_between_backticks_is_code_and_the_text_starts_with_a_capital() {
+        assert_eq!(
+            sentence_parts("no compiler runs (`cloacinactl compiler start`)."),
+            vec![
+                (false, "No compiler runs (".to_string()),
+                (true, "cloacinactl compiler start".to_string()),
+                (false, ").".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_with_no_command_is_one_part() {
+        assert_eq!(
+            sentence_parts("waiting for the compiler"),
+            vec![(false, "Waiting for the compiler".to_string())]
+        );
+        assert!(sentence_parts("").is_empty());
+    }
+
+    #[test]
+    fn a_backtick_with_no_partner_stays_in_the_text() {
+        assert_eq!(
+            sentence_parts("a ` alone"),
+            vec![(false, "A ` alone".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_text_that_starts_with_a_command_keeps_its_letters() {
+        assert_eq!(
+            sentence_parts("`cargo build` failed"),
+            vec![
+                (true, "cargo build".to_string()),
+                (false, " failed".to_string()),
+            ]
+        );
+    }
+}
+
 #[cfg(test)]
 mod priority_label_tests {
     use super::priority_label;

@@ -78,6 +78,7 @@ pub mod schema_wait;
 mod sources;
 #[cfg(all(test, unix))]
 mod test_script;
+mod toolchain;
 
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
@@ -141,22 +142,19 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
          timeout from --build-timeout-s is the only resource bound."
     );
 
-    let (registry, db_for_target) = open_registry(&config).await?;
+    // CLOACINA-T-1643: a default `rustc` older than the Cloacina crates need
+    // fails each Rust build. Say so now; a compiler can still build Python
+    // packages, so this does not stop the start.
+    toolchain::check_at_start(&build::child_policy(&config)).await;
 
     let shutdown = CancellationToken::new();
-    let signal_shutdown = shutdown.clone();
-    tokio::spawn(async move {
-        if let Ok(()) = tokio::signal::ctrl_c().await {
-            info!("SIGINT — shutting down");
-            signal_shutdown.cancel();
-        }
-    });
 
     // Local HTTP endpoint for status / health / metrics probes —
     // cloacinactl compiler status / health talk to this, Prometheus
     // scrapes /metrics from the same listener (CLOACINA-T-0591).
-    let http_shutdown = shutdown.clone();
-    let http_registry = Arc::clone(&registry);
+    // CLOACINA-T-1626: the listener starts before the registry opens, so
+    // that `/v1/status` answers while the compiler waits for its schema.
+    let status = health::StatusSource::default();
     // CLOACINA-T-1025: with `--metrics-bind`, `/metrics` moves to its own
     // listener and the health listener stops serving it.
     if let Some(metrics_bind) = config.metrics_bind {
@@ -168,11 +166,31 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
     }
     let http_handle = tokio::spawn(health::serve(
         config.bind,
-        http_registry,
+        status.clone(),
+        config
+            .tenant_schema
+            .clone()
+            .unwrap_or_else(|| "public".to_string()),
         metrics_handle,
         config.metrics_bind.is_none(),
-        http_shutdown,
+        shutdown.clone(),
     ));
+
+    let on_missing = status.clone();
+    let (registry, db_for_target) =
+        open_registry(&config, schema_wait::MissingSchema::Wait, move || {
+            on_missing.schema_missing()
+        })
+        .await?;
+    status.ready(Arc::clone(&registry));
+
+    let signal_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        if let Ok(()) = tokio::signal::ctrl_c().await {
+            info!("SIGINT — shutting down");
+            signal_shutdown.cancel();
+        }
+    });
 
     // Main loop: per-target scan-and-fill (CLOACINA-T-0780) when --build-target is
     // set, else the primary claim → build → mark queue + sweeper loop.
@@ -196,6 +214,8 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
 /// handle.
 async fn open_registry(
     config: &CompilerConfig,
+    missing: schema_wait::MissingSchema,
+    on_missing: impl FnOnce(),
 ) -> Result<(Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>, Database)> {
     // Registry is shared between the build loop and the /v1/status endpoint.
     // CLOACINA-T-0779: a tenant-scoped compiler binds to that tenant's Postgres
@@ -216,8 +236,24 @@ async fn open_registry(
         }
         Some(schema) => {
             info!(tenant_schema = %schema, "compiler scoped to tenant schema (build isolation)");
-            Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
-                .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?
+            // CLOACINA-T-1626: a `search_path` that names a schema that does
+            // not exist resolves each table in `public`. The strict check
+            // makes each checkout fail then, so this compiler never claims
+            // the packages of `public`: not at start, and not when its
+            // tenant is removed while it runs.
+            cloacina::database::connection::set_strict_search_path(true);
+            let database = Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
+                .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?;
+            schema_wait::wait_for_tenant_schema(
+                &database,
+                schema,
+                missing,
+                &schema_wait::WaitSettings::default(),
+                on_missing,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            database
         }
         None => Database::try_new_with_schema(&config.database_url, "", 5, None)
             .map_err(|e| anyhow::anyhow!("failed to open the database: {e}"))?,
@@ -253,7 +289,7 @@ pub async fn run_one_shot(config: CompilerConfig, mode: OneShot) -> Result<u8> {
         compiler_instance_id = %config.compiler_instance_id,
         "cloacina-compiler starting in one-shot mode"
     );
-    let (registry, _) = open_registry(&config).await?;
+    let (registry, _) = open_registry(&config, schema_wait::MissingSchema::Fail, || {}).await?;
     let result = match mode {
         OneShot::BuildId(package_id) => run_build_id(registry, package_id, &config)
             .await

@@ -4,8 +4,7 @@
     "title": "cloacina-server API",
     "description": "The HTTP API of the Cloacina server.\n\nEvery route under `/v1` needs an API key in `Authorization: Bearer <key>`, except the login routes. A WebSocket upgrade can send a single-use ticket in `?token=` instead. An error answer has the body `{\"error\": \"<message>\", \"code\": \"<code>\"}`; each error response below names the codes it can carry. The API Error Envelope reference says when each code occurs and which ones to retry. The frames of the WebSocket routes are in the WebSocket Protocol reference.",
     "contact": {
-      "name": "Dylan Storey",
-      "email": "dylan.storey@gmail.com"
+      "name": "Dylan Storey"
     },
     "license": {
       "name": "Apache-2.0",
@@ -1953,7 +1952,7 @@
           "compiler"
         ],
         "summary": "Build pipeline status",
-        "description": "The number of packages waiting and building, the time since the compiler last claimed a build, and the times of the last successful and failed builds.",
+        "description": "The number of packages of all tenants that wait and build, the tenants that have them, the time since a compiler last claimed a build, and the times of the last successful and failed builds.",
         "operationId": "compiler_status",
         "responses": {
           "200": {
@@ -7392,7 +7391,7 @@
           "workflows"
         ],
         "summary": "List the workflows of a tenant",
-        "description": "The registered workflow packages of the tenant.",
+        "description": "The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the list also has the packages with no version in service, each with its `build_status`.",
         "operationId": "list_workflows",
         "parameters": [
           {
@@ -7402,6 +7401,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "include_unbuilt",
+            "in": "query",
+            "description": "`true` adds the packages that have no version in service: the first\nversion waits for its build, is in the build, or failed. Each such row\nhas its state in `build_status`. Default `false`: the list has only\nthe packages in service.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -7557,7 +7565,7 @@
           "workflows"
         ],
         "summary": "Read a workflow",
-        "description": "The active version of the package: its tasks and their dependencies, and its build status.",
+        "description": "The active version of the package: its tasks and their dependencies, and its build status. For a package with no version in service, the first version, with its build status.",
         "operationId": "get_workflow",
         "parameters": [
           {
@@ -10734,7 +10742,7 @@
           "building": {
             "type": "integer",
             "format": "int64",
-            "description": "Packages currently building.",
+            "description": "Packages currently building, of all tenants.",
             "minimum": 0
           },
           "last_failure_at": {
@@ -10754,7 +10762,7 @@
           "pending": {
             "type": "integer",
             "format": "int64",
-            "description": "Packages that wait for the compiler.",
+            "description": "Packages that wait for a compiler, of all tenants.",
             "minimum": 0
           },
           "seconds_since_heartbeat": {
@@ -10769,6 +10777,40 @@
           "status": {
             "type": "string",
             "description": "A summary of the queue. `\"building\"`: a build runs now.\n`\"backlogged\"`: packages wait, but none builds, so the compiler can be\ndown. `\"idle\"`: nothing waits; the queue alone cannot show if the\ncompiler is alive."
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompilerTenantQueue"
+            },
+            "description": "The tenants with a package that waits or builds, with the counts of\neach (CLOACINA-T-1612). `public` is the tenant of the default schema.\nA compiler builds the packages of one tenant, so a tenant that stays\nhere with `pending` has no compiler. Empty when nothing waits or\nbuilds, and from an older server."
+          }
+        }
+      },
+      "CompilerTenantQueue": {
+        "type": "object",
+        "description": "The build queue of one tenant, in [`CompilerStatus`].",
+        "required": [
+          "tenant",
+          "pending",
+          "building"
+        ],
+        "properties": {
+          "building": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Packages of the tenant that build now.",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Packages of the tenant that wait for a compiler.",
+            "minimum": 0
+          },
+          "tenant": {
+            "type": "string",
+            "description": "The tenant. `public` is the tenant of the default schema."
           }
         }
       },
@@ -11424,6 +11466,17 @@
             "type": "string",
             "description": "The status of the execution, for example `Pending`, `Running`,\n`Completed`, `Failed` or `Cancelled`."
           },
+          "trigger": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionTrigger",
+                "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "trigger_origin": {
             "type": [
               "string",
@@ -11503,7 +11556,7 @@
               "string",
               "null"
             ],
-            "description": "The name of a `trigger` schedule."
+            "description": "The name of the trigger of the schedule. `null` for a `cron` schedule\nthat no named trigger declares."
           },
           "workflow_name": {
             "type": "string",
@@ -14375,6 +14428,17 @@
                   "type": "string",
                   "description": "The status of the execution, for example `Pending`, `Running`,\n`Completed`, `Failed` or `Cancelled`."
                 },
+                "trigger": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionTrigger",
+                      "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "trigger_origin": {
                   "type": [
                     "string",
@@ -14509,7 +14573,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
+                  "description": "The name of the trigger of the schedule. `None` for a `cron` schedule\nthat no named trigger declares."
                 },
                 "workflow_name": {
                   "type": "string",
@@ -14679,6 +14743,13 @@
                 "created_at"
               ],
               "properties": {
+                "build_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The build state of the row: `success` for a package in service. A row\nthat `include_unbuilt` adds has `pending`, `building` or `failed`, and\nthe server has not loaded its workflow. Absent in an answer from an\nolder server, where each row is in service."
+                },
                 "created_at": {
                   "type": "string",
                   "description": "RFC 3339 timestamp."
@@ -15166,7 +15237,7 @@
               "string",
               "null"
             ],
-            "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
+            "description": "The name of the trigger of the schedule. `None` for a `cron` schedule\nthat no named trigger declares."
           },
           "workflow_name": {
             "type": "string",
@@ -15260,7 +15331,7 @@
               "string",
               "null"
             ],
-            "description": "The name of the trigger of a `trigger` schedule. `None` for a `cron`\nschedule."
+            "description": "The name of the trigger of the schedule. `None` for a `cron` schedule\nthat no named trigger declares."
           },
           "workflow_name": {
             "type": "string",
@@ -15489,6 +15560,13 @@
           "paused": {
             "type": "boolean",
             "description": "True when an operator paused this workflow. A paused workflow refuses\nnew executions until an operator resumes it."
+          },
+          "pending_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a `pending` package has no build yet: how long it has waited for a\ncompiler, and which compiler builds it. A compiler builds the packages\nof one tenant. Absent in the first minute after the upload, and for a\npackage that is not `pending`. Also absent for a version that a newer\none replaced, and on a server that starts the builds itself."
           },
           "plugin_interface_version": {
             "type": [
@@ -15783,6 +15861,13 @@
           "created_at"
         ],
         "properties": {
+          "build_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The build state of the row: `success` for a package in service. A row\nthat `include_unbuilt` adds has `pending`, `building` or `failed`, and\nthe server has not loaded its workflow. Absent in an answer from an\nolder server, where each row is in service."
+          },
           "created_at": {
             "type": "string",
             "description": "RFC 3339 timestamp."

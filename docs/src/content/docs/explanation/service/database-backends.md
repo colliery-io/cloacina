@@ -13,7 +13,8 @@ same code serves both; the URL forms and settings are in
 
 The `cloacina` crate builds both backends by default (features `postgres`
 and `sqlite`). In a build with one of them, a URL of the other panics when
-the database is opened. `cloacina-server` is built with PostgreSQL only.
+the database is opened. `cloacina-server` runs on PostgreSQL only: it
+refuses any other database URL at start.
 
 ## What needs PostgreSQL
 
@@ -23,7 +24,7 @@ the database is opened. `cloacina-server` is built with PostgreSQL only.
 | Several runners on one database | yes | no |
 | Tenants as schemas (`DefaultRunner::with_schema`) | yes | no |
 | Per-tenant database users (`DatabaseAdmin`) | yes | no |
-| `cloacina-server` | yes | no (default build) |
+| `cloacina-server` | yes | no |
 
 Tenants, several runners and the server need PostgreSQL. SQLite fits one
 process: development, tests, an embedded application, and the local daemon.

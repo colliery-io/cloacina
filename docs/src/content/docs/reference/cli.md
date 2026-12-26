@@ -55,7 +55,7 @@ any command.
 
 | Format | Behavior |
 |---|---|
-| `table` (default) | Aligned columns. `cloacinactl` cuts long strings with `…`. The columns come from the keys of the first object, so deeply nested resources do not show well. |
+| `table` (default) | Aligned columns, each as wide as its longest value. On a terminal, `cloacinactl` cuts a value longer than 48 characters with `…`. In a pipe or a file, it cuts nothing. The columns come from the keys of the first object, so deeply nested resources do not show well. `execution list` and `execution events` have their own columns. |
 | `json` | Pretty-printed JSON, one document for each response. `--json` is the same as `-o json`. |
 | `yaml` | YAML, one document for each response. |
 | `id` | One ID on each line: the `id` or `name` field of each object. Use it in shell pipelines: `cloacinactl execution list -o id \| xargs -n1 cloacinactl execution status`. |
@@ -175,7 +175,7 @@ supervisor checks.
 
 ## `server`
 
-The HTTP API server (`cloacina-server`), on PostgreSQL or SQLite. It serves
+The HTTP API server (`cloacina-server`), on PostgreSQL. It serves
 the [HTTP API](../http-api/) under the `/v1/` prefix, and the probes
 `/health`, `/ready` and `/metrics` with no authentication. The name of
 `server start` was `serve` in an earlier release.
@@ -329,15 +329,24 @@ service.
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | The compiler wrote the result, or it had nothing to do. A failed build also gives `0`: read the row to see the result. |
-| `1` | The compiler cannot open, read or write the database. |
+| `1` | The compiler cannot open, read or write the database, or the schema of `--tenant-schema` does not exist. |
 | `2` | A flag is not correct, for example `--build-id` and `--maintenance` together. |
 
 :::caution
 `compiler status` and `compiler health` probe the address in
 `[compiler].local_addr` of `config.toml` (default `127.0.0.1:9000`). They do
-**not** use the `--bind` of `compiler start`. If you start the compiler on
-another bind address, set `compiler.local_addr` to the same address.
+**not** use the `--bind` of `compiler start`, and a profile has no compiler
+address. If you start the compiler on another bind address, give that
+address with `--addr`, or set `compiler.local_addr` to it:
+
+```bash
+cloacinactl compiler status --addr 127.0.0.1:9001
+```
 :::
+
+`compiler status` shows the queue of one compiler: the packages of the tenant
+that the compiler builds. The `tenant` line names it. For the queue of all
+tenants, call `GET /v1/compiler/status` on the server with an admin key.
 
 ## `agent`
 
@@ -428,6 +437,7 @@ standard format, with no upload. It checks these things:
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
 - Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
+- The path dependencies of a Rust `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables of each `[target]`, and `[patch]`). A package is a source archive of one folder. The command refuses a relative `path` that leaves the package folder (exit 1), because the build on the server cannot find it. An absolute `path` gets a warning on stderr: the compiler reads it on its own machine.
 
 For a Python package, it also checks the Python environment:
 
@@ -452,8 +462,13 @@ value of the server and the agents.
 
 Packs the source folder into a `.cloacina` archive: a tar and bzip2
 **source** archive, with no compiled artifacts. The default of `--out` is
-`<dir>/<name>.cloacina`. The command runs the checks of `package validate`
-first. It prints the path of the archive as the one line on stdout.
+`<name>-<version>.cloacina` in the current directory. The command runs the
+checks of `package validate` first. It prints the path of the archive as the
+one line on stdout.
+
+The archive holds the package folder only. The command follows each symbolic
+link in the folder: the archive holds a copy of the files that the link
+names.
 
 `--sign <KEY_FILE>` signs the archive and writes the signature next to it as
 `<archive>.sig` (for `demo.cloacina`: `demo.cloacina.sig`). The command
@@ -518,11 +533,17 @@ Sends a `.cloacina` archive as a multipart POST to
   [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-an-upload).
 - The active version stays active until the build of the new one succeeds. A
   failed build leaves the old version active.
+- You can upload a version one time. The server refuses a second upload of a
+  version whose build failed with `Package already exists`, for the same
+  archive and for a new one. Raise the version. The same archive again while
+  its build waits or runs gives the same package ID.
 - The server holds the executions of the package to the
   [priority](../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator)
   limit of the uploader. When the limit is not 0, `package upload` and
   `package publish` print the `priority_notice` of the answer on stderr as
   `warning: …`.
+- The warning is not an error: the upload succeeded. A key of the role
+  `write` has the limit 5, so each upload with such a key prints the line.
 
 ### `package list`, `versions`, `activate`, `delete`
 
@@ -591,7 +612,15 @@ and does not contact the server.
 - When the server lowers a `--priority` to the limit of the key, the command
   prints `warning: priority N was asked for and priority M was given …` on
   stderr.
-- `execution list` has a default limit of 50 (server maximum 1000).
+- `execution list` has a default limit of 50 (server maximum 1000). The
+  table has the column `ORIGIN`: `manual`, the schedule that started the
+  execution (`cron <trigger name or expression>`, `trigger <name>`,
+  `backfill`), or `-`. The JSON output has the full rows.
+- The table of `execution events` has the columns `SEQ`, `CREATED_AT`,
+  `EVENT_TYPE`, `TASK_NAME`, `ATTEMPT` and `DATA`. `ATTEMPT` is the attempt
+  number in the data of the event: a `task_retry_scheduled` row has the
+  number of the next attempt. `DATA` is the other data of the event, as
+  `key=value`. On a terminal, the command cuts only `DATA`.
 - `execution events --follow` shows live events over the WebSocket delivery
   of the server, until you stop it. You cannot use `--since` with `--follow`.
 - `execution output <ID> <TASK_ID>` takes the `id` of the task in the task

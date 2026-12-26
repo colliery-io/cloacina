@@ -50,6 +50,7 @@ use crate::nav::{
     execution_href, graph_href, trigger_href, trigger_label, workflow_href, workflow_suffix,
 };
 use crate::routes::graphs::health_state;
+use crate::routes::workflows::{is_listed, unbuilt_status};
 use crate::util::{health_color, short_id};
 
 /// The rows the pane of Executions lists: the first page of the list.
@@ -198,15 +199,20 @@ fn pane_rows(
                         })
                         .collect()
                 }),
-                // The Workflows page lists only workflows with tasks.
-                Section::Workflows => c.list_workflows(None).await.map(|r| {
+                // The rows of the Workflows page. A package with no build
+                // has the colour of its build badge (CLOACINA-T-1636).
+                Section::Workflows => c.list_workflows_with_unbuilt(None).await.map(|r| {
                     r.items
                         .into_iter()
-                        .filter(|w| !w.tasks.is_empty())
+                        .filter(is_listed)
                         .map(|w| PaneRow {
                             href: workflow_href(&w.package_name),
                             meta: workflow_suffix(&w.package_name, &w.workflow_name),
-                            color: token::ICE,
+                            color: if unbuilt_status(&w).is_some() {
+                                token::MUTED
+                            } else {
+                                token::ICE
+                            },
                             started_at: None,
                             paused: w.paused,
                             name: w.package_name.clone(),

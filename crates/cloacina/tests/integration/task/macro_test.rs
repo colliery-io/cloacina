@@ -107,6 +107,23 @@ async fn test_bare_signature_task_compiles_and_runs() {
     );
 }
 
+// CLOACINA-T-1603 regression guard: the context is the first parameter, under
+// any name. With a macro that asks for the name `context`, this does not compile.
+#[task]
+async fn other_name_task(ctx: &mut Context<Value>) -> Result<(), TaskError> {
+    ctx.insert("other_name_ran", Value::Bool(true))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_context_parameter_with_another_name() {
+    let result = other_name_task_task().execute(Context::new()).await;
+    assert_eq!(
+        result.unwrap().get("other_name_ran"),
+        Some(&Value::Bool(true))
+    );
+}
+
 #[tokio::test]
 async fn test_macro_generated_task() {
     // Test that the macro generates the correct task struct

@@ -710,6 +710,83 @@ async fn upsert_cron_declared_sets_and_keeps_the_catchup_policy() {
     assert_eq!(inserted.catchup_policy.as_deref(), Some("run_all"));
 }
 
+/// CLOACINA-T-1612: a cron schedule gets the name of its trigger, unless
+/// another schedule holds the name.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_cron_schedule_gets_the_name_of_its_trigger() {
+    let dal = unique_dal().await;
+    let next_run = UniversalTimestamp::now();
+    let nightly = dal
+        .schedule()
+        .upsert_cron(NewSchedule::cron("wf", "0 0 * * *", next_run))
+        .await
+        .unwrap();
+    assert_eq!(nightly.trigger_name, None);
+
+    assert!(
+        dal.schedule()
+            .name_cron_schedule(nightly.id, "nightly")
+            .await
+            .unwrap()
+    );
+    // A second load of the package gives the name again.
+    assert!(
+        dal.schedule()
+            .name_cron_schedule(nightly.id, "nightly")
+            .await
+            .unwrap()
+    );
+    let row = dal.schedule().get_by_id(nightly.id).await.unwrap();
+    assert_eq!(row.trigger_name.as_deref(), Some("nightly"));
+    assert_eq!(row.schedule_type, "cron");
+
+    // The name is taken: the other schedule keeps no name, and no error.
+    let hourly = dal
+        .schedule()
+        .upsert_cron(NewSchedule::cron("wf", "0 * * * *", next_run))
+        .await
+        .unwrap();
+    assert!(
+        !dal.schedule()
+            .name_cron_schedule(hourly.id, "nightly")
+            .await
+            .unwrap()
+    );
+    let row = dal.schedule().get_by_id(hourly.id).await.unwrap();
+    assert_eq!(row.trigger_name, None);
+
+    // The poll path does not take a cron schedule for a poll trigger.
+    assert!(
+        dal.schedule()
+            .get_enabled_triggers()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// CLOACINA-T-1612: a fire of a poll trigger writes `last_run_at`.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_trigger_fire_writes_the_last_run_time() {
+    let dal = unique_dal().await;
+    let new = NewSchedule::trigger("file_watcher", "process_files", Duration::from_secs(30));
+    let schedule = dal.schedule().create(new).await.unwrap();
+    assert_eq!(schedule.last_run_at, None);
+
+    let fired_at = chrono::Utc::now();
+    dal.schedule()
+        .record_trigger_fire(schedule.id, fired_at)
+        .await
+        .unwrap();
+    let row = dal.schedule().get_by_id(schedule.id).await.unwrap();
+    assert_eq!(
+        row.last_run_at.map(|t| t.0.timestamp_millis()),
+        Some(fired_at.timestamp_millis())
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn test_create_trigger_schedule() {

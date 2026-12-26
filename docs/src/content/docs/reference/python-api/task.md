@@ -33,13 +33,13 @@ an attribute of the Rust [`#[task]`](../../macros/) macro.
 |-----------|---------|
 | `id` (str) | The identifier of the task in the workflow. The default is the name of the function. |
 | `dependencies` (list) | The tasks that must complete before this task runs: task ID strings or task functions. |
-| `retry` (RetryPolicy) | A retry policy object. With `retry`, a `retry_*` parameter raises `ValueError`. |
-| `retry_attempts` (int) | The number of retry attempts after a failure. |
-| `retry_backoff` (str) | `"fixed"`, `"linear"` or `"exponential"`. Another value raises `ValueError`. |
-| `retry_delay_ms` (int) | The first delay between retries, in milliseconds. |
-| `retry_max_delay_ms` (int) | The maximum delay between retries, in milliseconds. |
-| `retry_condition` (str) | `"never"`, `"transient"` or `"all"`. Another value raises `ValueError`. |
-| `retry_jitter` (bool) | Add a random jitter to the retry delays. |
+| `retry` (RetryPolicy) | A retry policy object. With `retry`, a `retry_*` parameter raises `ValueError`. The default is the policy that the `retry_*` defaults give. |
+| `retry_attempts` (int) | The maximum number of attempts, the first attempt included. `3` gives the first attempt and two retries. `1` gives no retry. The default is `3`. |
+| `retry_backoff` (str) | `"fixed"`, `"linear"` or `"exponential"`. Another value raises `ValueError`. The default is `"exponential"`. |
+| `retry_delay_ms` (int) | The first delay between retries, in milliseconds. The default is `1000`. |
+| `retry_max_delay_ms` (int) | The maximum delay between retries, in milliseconds. The default is `60000`. |
+| `retry_condition` (str) | `"never"`, `"transient"` or `"all"`. Another value raises `ValueError`. The default is `"all"`. See [Conditional Retries](../../../how-to/embed/conditional-retries/). |
+| `retry_jitter` (bool) | If `True`, each retry delay changes by a random factor from 0.75 to 1.25. The default is `True`. |
 | `timeout_seconds` (int) | The time limit of the task, more than 0 (`0` raises `ValueError`). It replaces the limit of the executor for this task: `task_timeout_seconds` in process, or the server default on a fleet. On a fleet, the server maximum caps the value. The default is no limit of its own. |
 | `pool` (str) | The [agent pool](../../../explanation/service/execution-agent-fleet/#agent-pools) of the task on a fleet. A task with no pool runs only on the pool `default`. The name has lowercase letters, digits and `-`, with a letter or a digit at the two ends, and 40 characters at most. Another name raises `ValueError`. |
 | `cpu` (str or number) | The CPU request: `"500m"`, `"4"` or `4`. See [Pool and requests](#pool-and-requests). |

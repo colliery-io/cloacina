@@ -126,6 +126,8 @@ mod authz_routes;
 mod autoscale_step;
 /// Router tests of backfills (CLOACINA-T-1020).
 mod backfill_routes;
+/// The compiler status counts the packages of each tenant (CLOACINA-T-1612).
+mod compiler_status_tenants;
 /// Router tests of the run cancel (CLOACINA-T-1166).
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).
@@ -144,6 +146,9 @@ mod json_body_routes;
 mod ops_metrics_mode;
 /// The package delete in each build state (CLOACINA-T-1122).
 mod package_delete;
+/// A package with no version in service, in the list and by name
+/// (CLOACINA-T-1636).
+mod package_not_in_service;
 /// The pool Secret fields through the pool routes (CLOACINA-T-1510).
 mod pool_secrets;
 /// Who set a priority, and the limit that holds it (CLOACINA-T-1123).

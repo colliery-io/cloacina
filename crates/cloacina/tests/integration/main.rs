@@ -40,6 +40,8 @@ pub mod invoked_graph_outputs;
 pub mod logging;
 pub mod models;
 pub mod packaged_async_tasks;
+#[cfg(feature = "sqlite")]
+pub mod packaged_new_version_schedules;
 pub mod packaged_polling_accumulator;
 #[cfg(feature = "sqlite")]
 pub mod packaged_priority;
@@ -53,6 +55,10 @@ pub mod registry_workflow_registry_tests;
 pub mod runner_configurable_registry_tests;
 pub mod scheduler;
 pub mod signing;
+// It opens a SQLite database; the Postgres lane builds without `sqlite`. The
+// `sqlite_` prefix puts its tests in the SQLite lane's name filter.
+#[cfg(feature = "sqlite")]
+pub mod sqlite_poll_trigger_load_window;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`. The
 // `sqlite_` prefix puts its tests in the SQLite lane's name filter.
 #[cfg(feature = "sqlite")]

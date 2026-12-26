@@ -36,6 +36,23 @@ class Names(unittest.TestCase):
         self.assertTrue(postgres._process_runs(os.getpid()))
 
 
+class Named(unittest.TestCase):
+    def test_a_named_database_is_used_as_it_is(self):
+        url = "postgres://robin:secret@localhost:25432/scratch"
+        with mock.patch.object(postgres, "_checked_sql") as sql, mock.patch.object(
+            postgres, "start_dev_services"
+        ) as start:
+            database = postgres.named_database(url)
+        self.assertEqual((database.url, database.name), (url, "scratch"))
+        sql.assert_not_called()
+        start.assert_not_called()
+
+    def test_an_address_that_is_not_a_postgres_database_is_refused(self):
+        for url in ("localhost:5432", "mysql://robin@localhost/scratch", "postgres://localhost:5432", "postgres:///scratch"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                postgres.named_database(url)
+
+
 class Psql(unittest.TestCase):
     URL = postgres.database_url("some_db")
 

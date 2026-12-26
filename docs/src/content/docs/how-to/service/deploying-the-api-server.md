@@ -148,11 +148,11 @@ repository root.
 
 ### Docker Compose
 
-`deploy/docker-compose/cloacina.yml` starts one PostgreSQL, one
-`cloacina-server` and one `cloacina-compiler`. A package upload stays
-`pending` until the compiler builds it. The server and the compiler work
-together only through the shared database. In a real deployment, pin each
-image to a version tag.
+[Run Cloacina with Docker Compose](../run-with-docker-compose/) shows a
+compose file that starts PostgreSQL, the server and one compiler, with each
+image pinned to the release. On that stack, a package builds and runs. The
+page also has a second file that adds an agent, and the change for a named
+tenant.
 
 ```bash
 docker compose -f deploy/docker-compose/cloacina.yml up -d
@@ -160,12 +160,10 @@ docker compose -f deploy/docker-compose/cloacina.yml \
   exec cloacina-server cat /home/cloacina/.cloacina/bootstrap-key
 ```
 
-The volume at `/var/lib/cloacina` is not the home of the server.
-
 ### Agents on Docker are for one user
 
-This compose file starts no agents. With `CLOACINA_FLEET_ACTUATOR=docker`, the
-server starts agent containers itself (see
+The compose files start no agent, or one agent that you give a key. With
+`CLOACINA_FLEET_ACTUATOR=docker`, the server starts agent containers itself (see
 [Deploy an agent fleet](../deploy-an-execution-agent-fleet/#docker-actuator-one-user)).
 The Docker actuator is for one user: a laptop, one machine, development. The
 containers of all tenants share one Docker host and one network, with no

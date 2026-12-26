@@ -28,7 +28,7 @@ data-pipeline/
 ```
 
 - The module tree **must** be in `workflow/`. If the module is at the top level (for example `data-pipeline/data_pipeline/`), the load fails with `Missing workflow source directory`.
-- `entry_module` in `package.toml` is the dotted path **relative to `workflow/`** (here, `data_pipeline.tasks`).
+- `entry_module` in `package.toml` is the dotted path **relative to `workflow/`** (here, `data_pipeline.tasks`). Without it, the loader imports `<name>.tasks`, where `<name>` is the package name with each `-` changed to `_`.
 
 :::caution[Bare decorators, not WorkflowBuilder]
 Tasks and triggers must register at **import time**, at module level, with **bare `@cloaca.task` and `@cloaca.trigger` decorators**. Before the loader imports your module, it makes the workflow context from `workflow_name`. Do **not** put the tasks in `with cloaca.WorkflowBuilder(...)`: it hides the context of the loader. The loader then rejects the package with *"Empty package: importing '...' registered no tasks and no reactors"*. The loader also does not find tasks in a function or in an `if __name__ == "__main__"` block. `WorkflowBuilder` is only for the test in the process (Step 4).
@@ -53,14 +53,16 @@ author = "you@example.com"
 requires_python = ">=3.10"
 ```
 
+`cloacinactl package new` writes a shorter file: `name`, `version`, `workflow_name` and `description`. The other keys of `[package]`, `language` and `entry_module` have defaults, and `package pack` writes each of them into the `package.toml` of the archive.
+
 The `[metadata]` table has a **closed schema**. The parser rejects unknown keys. These are the keys:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `language` | yes | `"python"` (or `"rust"`). |
+| `language` | no | `"python"` (or `"rust"`). Without it, a package with a `workflow/` folder is a Python package. |
 | `workflow_name` | for workflows | The name of the workflow. |
 | `graph_name` | for computation graphs | The name of the graph (in place of `workflow_name`). |
-| `entry_module` | yes, for Python | The dotted module path **relative to `workflow/`** that the loader imports. |
+| `entry_module` | no | The dotted module path **relative to `workflow/`** that the loader imports. The default is `<name>.tasks`, with each `-` of the package name changed to `_`. A package whose module has a different name, for example a computation graph in `graph.py`, must set it. |
 | `description` | no | A description for people. |
 | `author` | no | The author or owner. |
 | `requires_python` | no | A version specifier, for example `">=3.11"`. Cloacina checks it against the Python that runs the package: at `package validate`, at upload and at load. |
@@ -217,7 +219,7 @@ finally:
    cloacinactl package pack . --out data-pipeline-1.0.0.cloacina
    ```
 
-   Without `--out`, `pack` writes `<dir>/<name>.cloacina`. To sign the archive, add `--sign <KEY_FILE>`. If the layout is bad, `pack` fails immediately.
+   Without `--out`, `pack` writes `<name>-<version>.cloacina` in the current directory. To sign the archive, add `--sign <KEY_FILE>`. If the layout is bad, `pack` fails immediately.
 
 A `.cloacina` package is a tar archive with bzip2 compression. It contains `package.toml` and the `workflow/` tree, and `pyproject.toml`, `requirements.lock` and `vendor/` if they exist. All the files are in one `<name>-<version>/` top-level directory. See [Package Format](../../../explanation/engine/package-format/).
 

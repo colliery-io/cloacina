@@ -16,7 +16,7 @@ Usage:
     python python_tutorial_01_first_workflow.py
 
 Prerequisites:
-    pip install cloaca[sqlite]
+    pip install cloaca
 """
 
 import sys

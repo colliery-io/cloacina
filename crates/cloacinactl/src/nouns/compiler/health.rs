@@ -21,12 +21,12 @@ use anyhow::Result;
 use std::time::Duration;
 
 use crate::GlobalOpts;
-use crate::nouns::compiler::status::compiler_base_url;
+use crate::nouns::compiler::status::probe_base_url;
 use crate::nouns::config::CloacinaConfig;
 
-pub(crate) async fn run(globals: &GlobalOpts) -> Result<()> {
+pub(crate) async fn run(globals: &GlobalOpts, addr: Option<&str>) -> Result<()> {
     let config = CloacinaConfig::load(&globals.home.join("config.toml"))?;
-    let url = format!("{}/health", compiler_base_url(&config.compiler.local_addr));
+    let url = format!("{}/health", probe_base_url(&config, addr));
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(5))

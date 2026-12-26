@@ -25,10 +25,12 @@ directly. `--smoke` runs just the @smoke subset (the PR gate); the full suite
 is the nightly gate — same fast-PR / full-nightly split as the SDK matrix.
 """
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -41,7 +43,7 @@ from harness.docker import dev_compose, start_dev_services
 from harness.fixtures import copy_package, stage_fixture
 from harness.output import print_final_success, print_section_header
 from harness.paths import FIXTURES, REPO_ROOT
-from harness.postgres import run_database
+from harness.postgres import RunDatabase, named_database, run_database
 from harness.processes import stop_process
 from harness.services import SINGLE_TRUST, start_compiler, start_server, wait_server
 from harness.waits import require_http, wait_for
@@ -325,7 +327,12 @@ def _tenant_names() -> set:
     return {t["name"] for t in request_json("GET", f"{SERVER_URL}/v1/tenants", BOOTSTRAP_KEY)["items"]}
 
 
-def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -> int:
+def _ui_e2e(
+    smoke: bool,
+    visual: bool = False,
+    update_baselines: bool = False,
+    named: RunDatabase | None = None,
+) -> int:
     if visual:
         label = "visual baselines" if update_baselines else "visual suite"
     else:
@@ -343,7 +350,8 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         _start_dex()
 
     with (
-        run_database("ui-e2e") as database,
+        # CLOACINA-T-1637: a database that the caller names is used as it is.
+        (contextlib.nullcontext(named) if named else run_database("ui-e2e")) as database,
         tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp,
     ):
         home = Path(tmp)
@@ -429,7 +437,9 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         "runs the Playwright acceptance suite against it. Full suite by "
         "default; --smoke runs the @smoke subset for the PR gate; --visual "
         "runs the @visual pixel suite in each theme (--update-baselines "
-        "refreshes its images)."
+        "refreshes its images). The database is one of the run, in the dev "
+        "Postgres; --database-url names a database of the caller, which the lane "
+        "uses as it is."
     ),
     when_to_use=["validating the UI end-to-end", "release validation", "nightly"],
     when_not_to_use=["unit testing", "running without docker/node"],
@@ -448,8 +458,26 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
     help="with --visual: write new baseline images instead of asserting",
     required=False, takes_value=False, is_flag=True,
 )
-def ui_e2e(smoke: bool = False, visual: bool = False, update_baselines: bool = False):
-    return _ui_e2e(smoke, visual, update_baselines)
+@angreal.argument(
+    name="database_url", long="database-url",
+    help=(
+        "an empty PostgreSQL database for the run, on a Postgres of the caller; "
+        "the lane does not make or drop it (default: a database of the run in the dev Postgres)"
+    ),
+    required=False,
+)
+def ui_e2e(
+    smoke: bool = False,
+    visual: bool = False,
+    update_baselines: bool = False,
+    database_url: str | None = None,
+):
+    try:
+        named = named_database(database_url) if database_url else None
+    except ValueError as error:
+        print(f"angreal test ui-e2e: {error}", file=sys.stderr, flush=True)
+        return 2
+    return _ui_e2e(smoke, visual, update_baselines, named)
 
 
 @test()

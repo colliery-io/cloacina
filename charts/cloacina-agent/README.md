@@ -1,7 +1,7 @@
 <!-- Written by helm-docs from README.md.gotmpl and values.yaml: edit those, then run `angreal helm docs`. -->
 # cloacina-agent Helm chart
 
-Deploys a fleet of [execution agents](https://cloacina.dev/platform/explanation/execution-agent-fleet/)
+Deploys a fleet of [execution agents](https://colliery-io.github.io/cloacina/explanation/service/execution-agent-fleet/)
 (`cloacina-agent`) — DB-less workers that register with a `cloacina-server`,
 fetch compiled workflow cdylibs, execute tasks, and report results.
 
@@ -88,7 +88,7 @@ Each value of [`values.yaml`](./values.yaml), with its default:
 
 The server listens on plain HTTP; TLS ends in the cluster, in a mesh or a
 gateway in front of the server (see
-[Transport Security](https://cloacina.dev/platform/how-to-guides/transport-security)).
+[Transport Security](https://colliery-io.github.io/cloacina/how-to/service/transport-security/)).
 With a gateway, set `server.url` to its `https://` address. When a private
 CA signs the gateway's certificate, put the CA in a ConfigMap and name it:
 

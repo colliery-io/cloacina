@@ -38,11 +38,12 @@ use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use cloacina_api_types::ExecutionTasksResponse;
 
 use crate::auth::{client_for, use_auth};
-use crate::components::{DocPanel, NoDocs, RunWorkflowModal, doc_text, task_doc};
+use crate::components::{CountCell, DocPanel, NoDocs, RunWorkflowModal, doc_text, task_doc};
 use crate::data::poll_resource;
 use crate::markdown::Markdown;
 use crate::nav::{UrlTabs, url_tabs, use_url_tab, workflow_label};
 use crate::routes::execution_detail::ExecutionView;
+use crate::util::sentence_parts;
 
 /// The tabs of the page. The current execution is the tab of the plain URL.
 const TABS: UrlTabs = &[
@@ -153,17 +154,6 @@ fn aggregate_tasks(resps: &[ExecutionTasksResponse]) -> Vec<TaskAgg> {
             }
         })
         .collect()
-}
-
-/// A count cell that stays visually quiet at zero.
-#[component]
-fn CountCell(n: u32, color: &'static str) -> impl IntoView {
-    view! {
-        // The hue is the outcome (data); zero stays quiet.
-        <span class="app-count cl-tnum" style:color=if n == 0 { "var(--fainter)" } else { color }>
-            {n}
-        </span>
-    }
 }
 
 #[component]
@@ -754,6 +744,25 @@ pub fn WorkflowDetail() -> impl IntoView {
                         <Alert title="Build error" color=token::BAD>
                             <span class="app-prewrap">
                                 {move || data.get().and_then(|d| d.build_error).unwrap_or_default()}
+                            </span>
+                        </Alert>
+                    </Show>
+
+                    // CLOACINA-T-1617: why a pending package has no build
+                    // yet. A warning, not a fault: the package has not failed.
+                    // CLOACINA-T-1636: the server writes the reason for a
+                    // terminal; the page shows it as a sentence, with the
+                    // command in the mono face.
+                    <Show when=move || data.get().and_then(|d| d.pending_reason).is_some()>
+                        <Alert title="Pending" color=token::GOLD>
+                            <span class="app-prewrap">
+                                {move || {
+                                    let reason = data.get().and_then(|d| d.pending_reason).unwrap_or_default();
+                                    sentence_parts(&reason)
+                                        .into_iter()
+                                        .map(|(code, text)| view! { <span class:app-mono=code>{text}</span> })
+                                        .collect_view()
+                                }}
                             </span>
                         </Alert>
                     </Show>

@@ -44,10 +44,40 @@ loads each package from what the compiler stored in the database.
    cloacinactl compiler health  # exit 0 if up, 2 if not
    ```
 
+   The two commands ask the compiler at `127.0.0.1:9000`. For a compiler on
+   another address, add `--addr <ADDR>` with the `--bind` of that compiler.
+   The status counts the packages of the tenant that the compiler builds.
+
+### The Rust toolchain of the builds
+
+A Rust package needs `rustc` 1.100 or later, the version that the Cloacina
+crates need. The compiler runs the `cargo` and the `rustc` of its `PATH`.
+With rustup, that is the default toolchain of the machine.
+
+At start the compiler runs `rustc --version`:
+
+- If the toolchain is new enough, the log has the line
+  `the Rust toolchain of the builds` with the version.
+- If the toolchain is older, the log has a warning with the version that the
+  compiler found and the version that it needs. The compiler still starts,
+  because a Python package needs no `rustc`. Each build of a Rust package
+  then fails, and the build error starts with
+  `the Rust toolchain of the compiler is too old`.
+- If the compiler finds no `rustc`, the log has a warning with the cause.
+
+To set the toolchain of one compiler, give it `RUSTUP_TOOLCHAIN`. The
+default toolchain of the machine does not change:
+
+```bash
+RUSTUP_TOOLCHAIN=1.100.0 cloacinactl compiler start --bind 127.0.0.1:9000 --database-url "$DATABASE_URL"
+```
+
+The release image has its own toolchain.
+
 With Docker Compose, `deploy/docker-compose/cloacina.yml` starts PostgreSQL,
-the server and the compiler. `deploy/docker-compose/cloacina-sqlite.yml`
-uses one SQLite file, for a demonstration on one machine only. On Kubernetes,
-see [Deploying to Kubernetes](../deploying-to-kubernetes/).
+the server and the compiler: see
+[Run Cloacina with Docker Compose](../run-with-docker-compose/).
+On Kubernetes, see [Deploying to Kubernetes](../deploying-to-kubernetes/).
 
 The release image `ghcr.io/colliery-io/cloacina-compiler` holds the Rust
 toolchain, the `wasm32-wasip2` and `wasm32-wasip3` targets, the C build chain, `uv` and
@@ -118,6 +148,14 @@ dependency that is not in the vendor folder. `--cargo-flag` adds to the
 default list (`build --release --lib --frozen --offline`).
 `--cargo-flags-replace` replaces the full list, and the list must start with
 the cargo subcommand. You cannot use the two flags together.
+
+Give each flag one time for each cargo flag. This command builds with network
+access and keeps the `Cargo.lock` of each package:
+
+```bash
+cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema acme \
+  --cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked
+```
 
 Without `--frozen` or `--offline`, `cargo fetch` first downloads the
 dependencies. Then the compile runs with `--offline` added. The Helm chart
@@ -259,6 +297,15 @@ source trees. Then replace the vendor folder and restart the compiler.
 The compiler runs no migration. Only the server migrates. At start the
 compiler reads its schema:
 
+- If the schema of `--tenant-schema` does not exist, the compiler waits for
+  it and builds nothing. It logs `waiting for the tenant schema`, with the
+  name, at WARN every 30 seconds, and `/v1/status` answers
+  `"status": "waiting_for_schema"`. The wait has no time limit: you can
+  start the compiler before you create the tenant. When the tenant exists,
+  the compiler goes on with no restart. If the name is wrong, stop the
+  compiler and start it with the correct name. A compiler in a
+  [one-shot mode](../../../reference/cli/#one-shot-modes-of-cloacina-compiler)
+  does not wait: it exits with code `1`.
 - If the schema has some migrations of the compiler binary missing, the
   compiler logs `waiting for the server to migrate the schema` every 30
   seconds. After 10 minutes it exits with an error.
@@ -271,9 +318,11 @@ See [The database schema](../../../reference/compatibility-promise/#the-database
 
 A compiler serves one schema. Each tenant, `public` included, needs a
 compiler for its builds. The server can start the builds for you, or you can
-deploy a compiler for each schema with `--tenant-schema`. A package published
-to a tenant with no compiler stays `pending`, for a Rust package and for a
-Python package.
+deploy a compiler for each schema with `--tenant-schema`. A compiler with no
+`--tenant-schema` serves `public`. A package published to a tenant with no
+compiler stays `pending`, for a Rust package and for a Python package. After
+one minute, `cloacinactl package inspect <id>` shows a `Pending` line that
+names the tenant.
 
 ### Compilers the server makes
 
@@ -848,7 +897,9 @@ limit, and the next build fails in the same way. For larger sets, raise
    a time, increase `fleet.compiler.maxBuilds`.
 7. If `build_status` stays `pending` and you run the compilers, run
    `cloacinactl compiler status` on each replica. If `pending` is above 0 and
-   no row is `building`, no compiler runs.
+   no row is `building`, no compiler runs. The status of a compiler counts
+   the packages of its tenant only. `GET /v1/compiler/status` on the server
+   (admin key) names each tenant that has a package that waits.
 
 ## Audit events: what to grep
 
@@ -890,3 +941,14 @@ The compiler serves `/health`, `/v1/status` and `/metrics` on `--bind`
 the metrics. If `cloacina_compiler_sweep_resets_total` goes up all the time,
 compilers crash or builds hang. `--log-retention-days` sets how many daily
 log files the compiler keeps (default 14; `0` keeps all).
+
+`/v1/status` has a `status` field:
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The compiler builds. The answer has the counts of the tenant. |
+| `starting` | The compiler has not read its schema yet. |
+| `waiting_for_schema` | The schema of `--tenant-schema` does not exist. The `error` field has the name. |
+| `degraded` | The compiler cannot read its tables. The `error` field has the cause. |
+
+`/health` answers `ok` in each of these states.

@@ -109,11 +109,12 @@ FROM ${DEPS_IMAGE} AS builder
 COPY . .
 
 # Release build, locked to ensure reproducibility against the committed
-# Cargo.lock. The full default feature set (postgres + sqlite + macros +
-# kafka) is on — kafka in particular is a first-class accumulator type
-# and operators expect `cloacina-server` to handle workflows that use it
-# without re-rolling the image. Builder above installs the rdkafka
-# build chain (cmake, c++, libsasl2-dev, libssl-dev) accordingly.
+# Cargo.lock. The server crate has its default feature (`postgres`) and
+# `embedded-ui`. The server runs on PostgreSQL only: it refuses any other
+# database URL at start. The build runs at the workspace root, so the
+# `cloacina` library is compiled with the features of every workspace
+# member, and its SQLite backend is in the binary, but the server does not
+# use it. No crate has a `kafka` feature: event sources are in providers.
 # CLOACI-I-0130: copy in the trunk-built UI, then compile with the embedded-ui
 # feature — the released image serves engine + REST API + web control plane
 # from ONE binary/origin, the UI at the root (no separate UI service, no CORS).

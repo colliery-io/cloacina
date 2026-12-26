@@ -2,7 +2,7 @@
   "crates/cloacina-agent/src/main.rs": 11,
   "crates/cloacina-compiler/src/describe.rs": 1,
   "crates/cloacina-compiler/src/doc_parse.rs": 1,
-  "crates/cloacina-compiler/src/main.rs": 18,
+  "crates/cloacina-compiler/src/main.rs": 17,
   "crates/cloacina-macros/src/constructor_attr.rs": 1,
   "crates/cloacina-server/src/main.rs": 49,
   "crates/cloacina/src/database/schema.rs": 11,

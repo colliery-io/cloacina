@@ -74,10 +74,27 @@ enum CompilerVerb {
         #[arg(long)]
         force: bool,
     },
-    /// Rich status via HTTP /v1/status.
-    Status,
+    /// Rich status via HTTP /v1/status. The counts are of the packages of
+    /// the tenant that the compiler builds.
+    Status {
+        #[command(flatten)]
+        probe: ProbeArgs,
+    },
     /// Terse HTTP /health probe — exit 0 if up, 2 otherwise.
-    Health,
+    Health {
+        #[command(flatten)]
+        probe: ProbeArgs,
+    },
+}
+
+/// Which compiler `status` and `health` ask.
+#[derive(Args)]
+struct ProbeArgs {
+    /// The address of the compiler: the `--bind` of `compiler start`, or a
+    /// URL. Default: `[compiler].local_addr` of `config.toml`
+    /// (`127.0.0.1:9000`). A profile has no compiler address.
+    #[arg(long, value_name = "ADDR")]
+    addr: Option<String>,
 }
 
 impl CompilerCmd {
@@ -107,8 +124,8 @@ impl CompilerCmd {
                 .await
             }
             CompilerVerb::Stop { force } => stop::run(globals, force).await,
-            CompilerVerb::Status => status::run(globals).await,
-            CompilerVerb::Health => health::run(globals).await,
+            CompilerVerb::Status { probe } => status::run(globals, probe.addr.as_deref()).await,
+            CompilerVerb::Health { probe } => health::run(globals, probe.addr.as_deref()).await,
         }
     }
 }

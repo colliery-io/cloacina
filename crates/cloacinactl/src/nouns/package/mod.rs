@@ -114,7 +114,8 @@ enum PackageVerb {
     /// fidius-pack the source directory into a .cloacina archive.
     Pack {
         dir: PathBuf,
-        /// Output path (default: <dir>/<name>.cloacina).
+        /// Output path (default: <name>-<version>.cloacina in the
+        /// current folder).
         #[arg(long)]
         out: Option<PathBuf>,
         /// Sign the archive with this key file and write the signature

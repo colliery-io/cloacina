@@ -80,3 +80,14 @@ jobs:
       # The task starts its own Postgres with docker compose.
       - name: CLI e2e (cloacinactl against a live server)
         run: angreal test e2e cli
+
+      # CLOACINA-T-1604: the commands of service tutorial 01, against the
+      # Postgres that the step above started.
+      - name: Service tutorial 01 (server, compiler of a tenant, package load)
+        run: angreal test e2e service-tutorial
+
+      # CLOACINA-T-1605: the compose files of deploy/docker-compose, as the
+      # docs page shows them, with the release images that they name. Only
+      # `cloacinactl` is of this run.
+      - name: Compose files (a Rust and a Python package, an agent, a provider)
+        run: angreal test e2e compose

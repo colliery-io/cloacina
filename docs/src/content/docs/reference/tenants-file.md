@@ -191,7 +191,7 @@ tenants:
         max_agents: 4
         cpu_limit: 2
         memory_limit: 8Gi
-        image: ghcr.io/colliery-io/cloacina-agent:0.13.2
+        image: ghcr.io/colliery-io/cloacina-agent:0.15.0
         service_account_name: payments-etl
         service_account_annotations:
           eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/payments-etl

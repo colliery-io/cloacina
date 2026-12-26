@@ -57,6 +57,7 @@ serde_json = "1.0"
 The file has **no** `[lib] crate-type`, no `[features]` section, no `build.rs` and no build-dependencies.
 At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]` and the `packaged` feature.
 A package has only the dependencies above and your workflow source.
+For the crates that need a `build.rs`, see [`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 :::
 
 Next to `Cargo.toml` is `package.toml`, the package manifest. The server reads it at upload:
@@ -153,6 +154,14 @@ Make sure that the compiler from tutorial 01 runs. Then upload the package:
 ```bash
 cloacinactl package upload data-pipeline-0.1.0.cloacina --tenant acme
 ```
+
+The command prints the package ID. A line that starts with
+`warning: the runs of this package are held to priority 5 or lower` is the
+[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of your key, not an error.
+
+If the build fails, correct the source and raise the version in
+`package.toml` and in `Cargo.toml`. Then pack and upload again. The server
+refuses a second upload of a version whose build failed.
 
 The compiler claims the pending row, runs the cargo build with the added settings, and writes the result back.
 To watch it, run this command:

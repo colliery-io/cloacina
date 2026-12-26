@@ -247,8 +247,8 @@ use proc_macro::TokenStream;
 ///
 /// # Function signature
 ///
-/// - The function has a context parameter of type `&mut Context<Value>`,
-///   named `context`, `_context` or a name that starts with `context`.
+/// - The first parameter is the context, of type `&mut Context<Value>`. It
+///   can have any name.
 /// - It returns `Result<(), E>`. `Result<()>` with one type argument reads
 ///   as `Result<(), TaskError>`.
 /// - It is `async` or synchronous.

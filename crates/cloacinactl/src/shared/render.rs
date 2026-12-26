@@ -113,6 +113,18 @@ pub(crate) fn object(body: &Value, format: OutputFormat) -> Result<(), CliError>
     Ok(())
 }
 
+/// The longest cell of the generic table on a terminal. A UUID, an RFC 3339
+/// time and a namespaced task name fit. Output that is not a terminal (a
+/// pipe, a file) gets each cell in full.
+const TERMINAL_CELL_MAX: usize = 48;
+
+/// The cell limit of this run: [`TERMINAL_CELL_MAX`] on a terminal, none
+/// elsewhere.
+pub(crate) fn cell_limit() -> Option<usize> {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal().then_some(TERMINAL_CELL_MAX)
+}
+
 fn table(items: &[Value]) -> Result<(), CliError> {
     if items.is_empty() {
         println!("No items.");
@@ -121,34 +133,112 @@ fn table(items: &[Value]) -> Result<(), CliError> {
     // Infer columns from the first object's top-level keys.
     let first = items[0].as_object().cloned().unwrap_or_default();
     let columns: Vec<String> = first.keys().cloned().collect();
-    let widths: Vec<usize> = columns.iter().map(|c| c.len().max(8)).collect();
-
-    // Header
-    for (c, w) in columns.iter().zip(&widths) {
-        print!("{:<w$}  ", c.to_uppercase(), w = *w);
-    }
-    println!();
-
-    for item in items {
-        for (c, w) in columns.iter().zip(&widths) {
-            let cell = item
-                .get(c)
-                .map(|v| match v {
-                    Value::String(s) => truncate(s, *w),
-                    _ => truncate(&serde_json::to_string(v).unwrap_or_default(), *w),
-                })
-                .unwrap_or_else(|| "".into());
-            print!("{:<w$}  ", cell, w = *w);
-        }
-        println!();
-    }
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| {
+            columns
+                .iter()
+                .map(|c| item.get(c).map(cell_text).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    let headers: Vec<String> = columns.iter().map(|c| c.to_uppercase()).collect();
+    print!("{}", table_text(&headers, &rows, cell_limit()));
     Ok(())
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+/// The text of one cell: a string as it is, another value as JSON.
+pub(crate) fn cell_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        _ => serde_json::to_string(value).unwrap_or_default(),
+    }
+}
+
+/// A table with a header line. Each column is as wide as its longest cell
+/// (CLOACINA-T-1612), so a cell is cut only at `limit`.
+pub(crate) fn table_text(headers: &[String], rows: &[Vec<String>], limit: Option<usize>) -> String {
+    let cut = |cell: &String| match limit {
+        Some(max) => truncate(cell, max),
+        None => cell.clone(),
+    };
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(cut).collect())
+        .collect();
+    let widths: Vec<usize> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, header)| {
+            rows.iter()
+                .filter_map(|row| row.get(i))
+                .map(|cell| cell.chars().count())
+                .chain([header.chars().count()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        let text: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, w)| format!("{:<w$}", cell, w = *w))
+            .collect();
+        format!("{}\n", text.join("  ").trim_end())
+    };
+    let mut out = line(headers);
+    for row in &rows {
+        out.push_str(&line(row));
+    }
+    out
+}
+
+/// `s`, cut to `max` characters with `…` at the end when it is longer.
+pub(crate) fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}…", &s[..max - 1])
+        let kept: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{kept}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(cells: &[&str]) -> Vec<String> {
+        cells.iter().map(|c| c.to_string()).collect()
+    }
+
+    /// CLOACINA-T-1612: a column is as wide as its longest cell. The table
+    /// cut each cell to the width of its header before.
+    #[test]
+    fn a_column_is_as_wide_as_its_longest_cell() {
+        let headers = strings(&["ID", "EVENT_TYPE"]);
+        let rows = vec![
+            strings(&[
+                "7d8e9f0a-1b2c-3d4e-5f60-718293a4b5c6",
+                "task_retry_scheduled",
+            ]),
+            strings(&["1", "task_failed"]),
+        ];
+        assert_eq!(
+            table_text(&headers, &rows, None),
+            "ID                                    EVENT_TYPE\n\
+             7d8e9f0a-1b2c-3d4e-5f60-718293a4b5c6  task_retry_scheduled\n\
+             1                                     task_failed\n"
+        );
+    }
+
+    #[test]
+    fn a_cell_is_cut_only_at_the_limit() {
+        let headers = strings(&["DATA"]);
+        let rows = vec![strings(&["abcdefghij"]), strings(&["é–é–é–é–"])];
+        assert_eq!(
+            table_text(&headers, &rows, Some(6)),
+            "DATA\nabcde…\né–é–é…\n"
+        );
+        assert_eq!(truncate("abc", 3), "abc");
     }
 }

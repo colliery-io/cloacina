@@ -25,16 +25,16 @@ pub mod pass_data {
     use super::*;
 
     #[task]
-    pub async fn produce(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        ctx.insert("numbers", serde_json::json!([1, 2, 3]))?;
+    pub async fn produce(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        context.insert("numbers", serde_json::json!([1, 2, 3]))?;
         Ok(())
     }
 
     #[task(dependencies = ["produce"])]
-    pub async fn consume(ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let nums: Vec<i64> = ctx.get_required("numbers")?;
+    pub async fn consume(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        let nums: Vec<i64> = context.get_required("numbers")?;
         let sum: i64 = nums.iter().sum();
-        ctx.insert("sum", serde_json::json!(sum))?;
+        context.insert("sum", serde_json::json!(sum))?;
         Ok(())
     }
 }
@@ -80,16 +80,16 @@ pub mod diamond {
     use super::*;
 
     #[task]
-    pub async fn fetch(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn fetch(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["fetch"])]
-    pub async fn transform_a(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn transform_a(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["fetch"])]
-    pub async fn transform_b(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn transform_b(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 
     #[task(dependencies = ["transform_a", "transform_b"])]
-    pub async fn combine(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
+    pub async fn combine(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> { Ok(()) }
 }
 ```
 </TabItem>

@@ -33,6 +33,9 @@ value that you set. The macro puts its expansion behind the `packaged`
 feature. The shell also gives the runtime dependencies that it needs
 (`async-trait`, `chrono`, computation-graph types), so you do not add them.
 
+For the crates that need a `build.rs`, see
+[`cloacina-build` and `build.rs`](../cloacina-build/).
+
 Refer to the [migration guide](../../how-to/service/migrating-to-service-mode/)
 for the minimal package shell in context.
 

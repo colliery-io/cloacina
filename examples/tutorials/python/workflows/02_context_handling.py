@@ -17,7 +17,7 @@ Usage:
     python python_tutorial_02_context_handling.py
 
 Prerequisites:
-    pip install cloaca[sqlite]
+    pip install cloaca
 """
 
 import sys

@@ -193,6 +193,17 @@ pub fn DocPanel(
     }
 }
 
+/// A count cell that stays visually quiet at zero.
+#[component]
+pub fn CountCell(#[prop(into)] n: u64, color: &'static str) -> impl IntoView {
+    view! {
+        // The hue is the outcome (data); zero stays quiet.
+        <span class="app-count cl-tnum" style:color=if n == 0 { "var(--fainter)" } else { color }>
+            {n}
+        </span>
+    }
+}
+
 /// Last-N run dots for a workflow (React `RunCircles`): newest first, colored
 /// by status, capped at 7. Each dot is a link to its execution.
 #[component]
