@@ -26,6 +26,8 @@ from .suite import builds, rollout, workload
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
 TENANTS = ("team_a", "team_b")
+# The statuses of a run that ended.
+TERMINAL = ("Completed", "Failed", "Cancelled")
 AGENT_SECRET_KEY = "api-key"  # the key inside the actuator-made agent Secret
 # The tenant's environment Secret, optional, as the actuator names it for
 # each agent (`TENANT_ENV_SECRET_NAME`, CLOACINA-T-1290).
@@ -305,11 +307,11 @@ class PublishWorld:
         return k8s_ref
 
     def _registry_host(self):
-        from ..e2e.k8s_fleet import REGISTRY_HOST
+        from harness.k3s import REGISTRY_HOST
         return REGISTRY_HOST
 
     def _registry_k8s(self):
-        from ..e2e.k8s_fleet import REGISTRY_K8S
+        from harness.k3s import REGISTRY_K8S
         return REGISTRY_K8S
 
     def provision_tenants(self, compiler_ref, agent_ref=None):
@@ -490,7 +492,7 @@ class PublishWorld:
                 "replicas": 1,
                 "selector": {"matchLabels": {"app": name}},
                 "template": {
-                    # CLOACINA-T-1069: k8s_fleet.E2E_CLIENT_LABEL, which the
+                    # CLOACINA-T-1069: harness.k3s.E2E_CLIENT_LABEL, which the
                     # e2e values list in postgresql.networkPolicy.from.
                     "metadata": {"labels": {"app": name, "cloacina-e2e-client": "true"}},
                     "spec": {"containers": [{

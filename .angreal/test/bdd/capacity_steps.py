@@ -32,16 +32,16 @@ from __future__ import annotations
 import copy
 import json
 import re
-import socket
 import subprocess
 import time
 import urllib.request
 
 from .gherkin import StepRegistry
-from .standing_world import TERMINAL
+from .step_helpers import free_port, psql_rows, start_run, wait
 from .suite import workload
 from .suite.engine import parse_time
 from .suite.rules import capacity as rules
+from .world import TERMINAL
 
 steps = StepRegistry()
 
@@ -89,44 +89,14 @@ UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 # --- helpers ------------------------------------------------------------------
 
-def _wait(seconds, check, every=5):
-    """Call `check` until it gives something true, for at most `seconds`."""
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
-
-
-def _rows(world, sql):
-    """The rows of one SELECT in the deployment's postgres, as dictionaries."""
-    raw = world.psql(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql}) q;")
-    try:
-        return json.loads(raw) if raw else []
-    except json.JSONDecodeError as exc:
-        raise AssertionError(f"postgres did not answer with JSON: {raw[:300]}") from exc
-
-
 def _id_list(ids):
     for ident in ids:
         assert UUID.match(str(ident)), f"not an execution id: {ident!r}"
     return ", ".join(f"'{ident}'" for ident in ids)
 
 
-def _execute(world, workflow, context, priority=None):
-    """Start one run of a workflow of team A with its write key. Returns the answer."""
-    body = {"context": context}
-    if priority is not None:
-        body["priority"] = priority
-    _, answer = world.api("POST", f"/v1/tenants/{TEAM}/workflows/{workflow}/execute",
-                          key=world.keys[TEAM], body=body, expect=(200, 201, 202))
-    assert isinstance(answer, dict) and answer.get("execution_id"), f"no execution id: {answer}"
-    return answer
-
-
 def _start_holds(world, count, seconds, priority=None):
-    answers = [_execute(world, workload.HOLD_WORKFLOW, {"hold_seconds": seconds}, priority)
+    answers = [start_run(world, TEAM, workload.HOLD_WORKFLOW, {"hold_seconds": seconds}, priority)
                for _ in range(count)]
     world.scratch.setdefault("holds", []).extend(a["execution_id"] for a in answers)
     world.scratch.setdefault("answers", []).extend(answers)
@@ -136,7 +106,7 @@ def _start_holds(world, count, seconds, priority=None):
 
 def _run_rows(world, ids, extra=""):
     """One row for each task of the runs `ids` of team A."""
-    return _rows(world, (
+    return psql_rows(world, (
         "SELECT we.id AS run, we.status AS run_status, we.priority AS priority, "
         "te.id AS task, te.status, te.attempt, te.pool, te.created_at, te.started_at, "
         "te.completed_at, te.fleet_agent_id, "
@@ -148,13 +118,13 @@ def _run_rows(world, ids, extra=""):
         f"WHERE we.id IN ({_id_list(ids)}) ORDER BY te.created_at"))
 
 
-def _wait_ended(world, ids, timeout_s):
+def _rows_of_ended_runs(world, ids, timeout_s):
     def pending():
         rows = _run_rows(world, ids)
         ended = {row["run"] for row in rows if row.get("run_status") in TERMINAL}
         return [ident for ident in ids if ident not in ended]
 
-    _wait(timeout_s, lambda: not pending(), every=10)
+    wait(timeout_s, lambda: not pending(), every=10)
     still = pending()
     assert not still, f"{len(still)} of {len(ids)} runs had not ended after {timeout_s} s"
     return _run_rows(world, ids)
@@ -196,7 +166,7 @@ def _failures_since(world, since):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
     sql = rules.FAILURES_SQL.replace("{schema}", TEAM).replace(
         "now() - interval '3 hours'", f"'{stamp}'::timestamptz")
-    return [row for row in _rows(world, sql) if rules.PLANNED_FAILURE not in str(row.get("error"))]
+    return [row for row in psql_rows(world, sql) if rules.PLANNED_FAILURE not in str(row.get("error"))]
 
 
 # -- agents --
@@ -224,8 +194,8 @@ def _scale_to(world, count):
     raise AssertionError(f"{TEAM} did not reach a desired count of {count} agents")
 
 
-def _live_agents(world):
-    return _rows(world, rules.LIVE_AGENTS_SQL + f" AND tenant_id = '{TEAM}'")
+def _agent_rows(world):
+    return psql_rows(world, rules.LIVE_AGENTS_SQL + f" AND tenant_id = '{TEAM}'")
 
 
 def _clone_agent(world, name, pool, cpu, memory_mib):
@@ -278,11 +248,11 @@ def _wait_pool_agent(world, total_bytes, timeout_s=240):
     offered = offered_memory(total_bytes)
 
     def found():
-        return [row for row in _live_agents(world)
+        return [row for row in _agent_rows(world)
                 if rules.pool_of_agent(row.get("capabilities")) == POOL
                 and int(row.get("memory_bytes") or 0) == offered]
 
-    agents = _wait(timeout_s, found, every=5)
+    agents = wait(timeout_s, found, every=5)
     assert agents, (f"no live agent of {TEAM} in the pool {POOL} that offers {offered} bytes "
                     f"(a total of {total_bytes})")
     return agents[0]
@@ -290,15 +260,9 @@ def _wait_pool_agent(world, total_bytes, timeout_s=240):
 
 # -- metrics --
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _metrics_text(world):
     """/metrics of a server replica, through a port-forward of the metrics Service."""
-    port = _free_port()
+    port = free_port()
     service = f"svc/{world.release}-cloacina-server-metrics"
     forward = subprocess.Popen(["kubectl", "port-forward", service, f"{port}:9090", "-n", world.ns],
                                env=world._kube_env(), stdout=subprocess.DEVNULL,
@@ -364,7 +328,7 @@ def t_some_wait(world):
 @steps.then("no task of team A fails while its agents are full")
 def t_no_failure(world):
     ids = world.scratch["holds"]
-    _wait_ended(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
+    _rows_of_ended_runs(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
     failed = _failures_since(world, world.scratch["burst_started"] - 5)
     for row in failed:
         world.note(f"failed: {row.get('kind')} {row.get('workflow')}/{row.get('task')} at "
@@ -375,7 +339,7 @@ def t_no_failure(world):
 @steps.then("every hold of team A completed")
 def t_completed(world):
     ids = world.scratch["holds"]
-    rows = _wait_ended(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
+    rows = _rows_of_ended_runs(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
     wrong = [f"{row['run']} is {row.get('run_status')}" for row in rows
              if row.get("run_status") != "Completed"]
     assert not wrong, "; ".join(wrong)
@@ -401,15 +365,15 @@ def g_limit_up(world):
 @steps.when("team A gets one more agent")
 def w_more_agent(world):
     _scale_to(world, workload.AGENTS_PER_TENANT + 1)
-    have = _wait(240, lambda: len(_live_agents(world)) > workload.AGENTS_PER_TENANT, every=5)
+    have = wait(240, lambda: len(_agent_rows(world)) > workload.AGENTS_PER_TENANT, every=5)
     assert have, f"{TEAM} did not get a live agent more within 240 s"
-    world.note(f"{TEAM} has {len(_live_agents(world))} live agents")
+    world.note(f"{TEAM} has {len(_agent_rows(world))} live agents")
 
 
 @steps.then("more holds of team A ran at once than its first agents have slots")
 def t_more_at_once(world):
     ids = world.scratch["holds"]
-    rows = _wait_ended(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
+    rows = _rows_of_ended_runs(world, ids, _drain_seconds(len(ids), workload.HOLD_SECONDS))
     most = _most_at_once(rows)
     world.note(f"at most {most} holds ran at once; the first agents have {SLOTS} slots")
     assert most > SLOTS, f"at most {most} holds ran at once: the new agent took none"
@@ -449,7 +413,7 @@ def t_others_on_time(world):
     for tenant in OTHER_TEAMS:
         sql = rules.SCHEDULED_RUNS_SQL.replace("{schema}", tenant).replace(
             "se.scheduled_time > now() - interval '3 hours'", f"se.scheduled_time = '{stamp}'::timestamptz")
-        rows = {row.get("workflow"): row for row in _rows(world, sql)}
+        rows = {row.get("workflow"): row for row in psql_rows(world, sql)}
         for workflow in FIVE_MINUTE_JOBS:
             row = rows.get(workflow)
             if row is None:
@@ -496,14 +460,14 @@ def g_sized_packages(world):
 
 @steps.when("team A starts four runs of the sized task at once")
 def w_sized_runs(world):
-    answers = [_execute(world, SIZED_WORKFLOW, {"hold_seconds": 30}) for _ in range(SIZED_RUNS)]
+    answers = [start_run(world, TEAM, SIZED_WORKFLOW, {"hold_seconds": 30}) for _ in range(SIZED_RUNS)]
     world.scratch["sized"] = [answer["execution_id"] for answer in answers]
 
 
 @steps.then('each sized task ran on the agent of the pool "sized"')
 def t_sized_where(world):
     ids = world.scratch["sized"]
-    rows = _wait_ended(world, ids, 600)
+    rows = _rows_of_ended_runs(world, ids, 600)
     world.scratch["sized_rows"] = rows
     wrong = []
     for row in _run_rows(world, ids, extra=", c.value AS context"):
@@ -532,7 +496,7 @@ def t_sized_completed(world):
 
 @steps.when("team A starts a run of a task larger than any agent of its pool")
 def w_oversized(world):
-    answer = _execute(world, OVERSIZED_WORKFLOW, {})
+    answer = start_run(world, TEAM, OVERSIZED_WORKFLOW, {})
     world.scratch["oversized"] = [answer["execution_id"]]
     world.scratch["oversized_at"] = time.time()
 
@@ -578,7 +542,7 @@ def t_oversized_runs(world):
     _clone_agent(world, ROOMY_AGENT, POOL, "1", ROOMY_AGENT_MEMORY // MIB)
     try:
         _wait_pool_agent(world, ROOMY_AGENT_MEMORY)
-        rows = _wait_ended(world, world.scratch["oversized"], 300)
+        rows = _rows_of_ended_runs(world, world.scratch["oversized"], 300)
         row = _run_rows(world, world.scratch["oversized"], extra=", c.value AS context")[0]
         host = (_context(row).get("capacity_oversized_done") or {}).get("host") or ""
         world.note(f"the run is {rows[0].get('run_status')}, on {host or 'no host on record'}")
@@ -635,14 +599,14 @@ def g_capped_pool(world):
               body={"max_agents": CAPPED_MAX_AGENTS, "max_concurrency": CAPPED_SLOTS})
 
     def one_agent():
-        agents = [row for row in _live_agents(world)
+        agents = [row for row in _agent_rows(world)
                   if rules.pool_of_agent(row.get("capabilities")) == POOL]
         if len(agents) == CAPPED_MAX_AGENTS and all(
                 int(row.get("max_concurrency") or 0) == CAPPED_SLOTS for row in agents):
             return agents
         return None
 
-    agents = _wait(300, one_agent, every=5)
+    agents = wait(300, one_agent, every=5)
     assert agents, (f"the pool {POOL} of {TEAM} did not come to {CAPPED_MAX_AGENTS} live agent "
                     f"of {CAPPED_SLOTS} slot within 300 s")
     world.note(f"the pool {POOL}: agent {agents[0].get('agent_id')}, "
@@ -651,7 +615,7 @@ def g_capped_pool(world):
 
 @steps.when("team A starts two runs of the sized task at once")
 def w_capped_runs(world):
-    answers = [_execute(world, SIZED_WORKFLOW, {"hold_seconds": CAPPED_HOLD_SECONDS})
+    answers = [start_run(world, TEAM, SIZED_WORKFLOW, {"hold_seconds": CAPPED_HOLD_SECONDS})
                for _ in range(CAPPED_RUNS)]
     world.scratch["capped"] = [answer["execution_id"] for answer in answers]
 
@@ -665,7 +629,7 @@ def t_capped_one_waits(world):
         started = [row for row in rows if row.get("started_at")]
         return (started, rows) if started else None
 
-    found = _wait(120, split, every=5)
+    found = wait(120, split, every=5)
     assert found, f"no sized run of {TEAM} started within 120 s"
     started, rows = found
     waiting = [row for row in rows if not row.get("started_at")]
@@ -683,7 +647,7 @@ def t_capped_reason(world):
         why = _task_view(world, execution).get("wait_reason") or {}
         return why if why.get("code") == "pool_at_max" else None
 
-    why = _wait(HELD_BACK_WAIT_SECONDS, held_back, every=10) or (
+    why = wait(HELD_BACK_WAIT_SECONDS, held_back, every=10) or (
         _task_view(world, execution).get("wait_reason") or {})
     said = str(why.get("message") or "")
     world.note(f"the task view says: {why.get('code') or 'no code'}: {said or 'nothing'}")
@@ -702,11 +666,11 @@ def t_capped_cleared(world):
         return rows if rows and rows[0].get("started_at") else None
 
     timeout = CAPPED_HOLD_SECONDS + 180
-    assert _wait(timeout, placed, every=10), f"the waiting task did not start within {timeout} s"
+    assert wait(timeout, placed, every=10), f"the waiting task did not start within {timeout} s"
     why = _task_view(world, execution).get("wait_reason")
     world.note(f"once placed, the task view says: {why or 'no wait reason'}")
     assert not why, f"the placed task still has the wait reason {why}"
-    world.scratch["sized_rows"] = _wait_ended(world, world.scratch["capped"], timeout)
+    world.scratch["sized_rows"] = _rows_of_ended_runs(world, world.scratch["capped"], timeout)
 
 
 @steps.then('team A\'s pool "sized" goes back to its own settings')
@@ -757,7 +721,7 @@ def t_gauge(world):
 @steps.then("no hold at priority 9 started while a hold at priority 5 still waited")
 def t_order(world):
     ids = world.scratch["holds"]
-    rows = _wait_ended(world, ids, _drain_seconds(len(ids), 90))
+    rows = _rows_of_ended_runs(world, ids, _drain_seconds(len(ids), 90))
     found = rules.priority_inversions(rows)
     high = [parse_time(r.get("started_at")) for r in rows if r["run"] in world.scratch["high"]]
     low = [parse_time(r.get("started_at")) for r in rows if r["run"] in world.scratch["low"]]
@@ -786,7 +750,7 @@ def t_schedule_priority(world):
                 if run.get("trigger_origin") != "manual"
                 and (parse_time(run.get("started_at")) or 0) >= since]
 
-    runs = _wait(150, fired, every=10)
+    runs = wait(150, fired, every=10)
     assert runs, "the schedule started no run within 150 s"
     grant = runs[-1].get("priority") or {}
     world.note(f"the first fire runs at priority {grant}")

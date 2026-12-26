@@ -46,19 +46,25 @@ import uuid
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from .k8s_fleet import CHART_DIR, COMPOSE_FILE, HELM_HINT, _check_tool, _compose, _run, bring_up_cluster
+from harness.k3s import (
+    CHART_DIR,
+    COMPOSE_FILE,
+    HELM_HINT,
+    REGISTRY_K8S,
+    bring_up_cluster,
+    k3s_compose,
+)
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
+from harness.processes import require_tool, run
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
-SCRIPT = PROJECT_ROOT / "scripts" / "build_jobs_e2e.py"
+SCRIPT = REPO_ROOT / "scripts" / "build_jobs_e2e.py"
 STANDING_API_PORT = "6443"
-REGISTRY_K8S = "registry:5000"
 NS = "cloacina-e2e"
 RELEASE = "cloacina"
 MIN_FREE_GIB = 30
@@ -150,7 +156,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     for tool, hint in (("docker", "install Docker Desktop"), ("kubectl", "sudo port install kubectl"),
                        ("helm", HELM_HINT), ("openssl", "sudo port install openssl"),
                        ("cargo", "install rustup")):
-        _check_tool(tool, hint)
+        require_tool(tool, hint)
     api_port = os.environ.get("CLOACINA_K8S_API_PORT", "16443")
     registry_port = os.environ.get("CLOACINA_K8S_REGISTRY_PORT", "15050")
     forward_port = os.environ.get("CLOACINA_K8S_FORWARD_PORT", "18197")
@@ -180,44 +186,44 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     code = 1
     try:
         print("\n--- 1. cloacinactl and the images ---\n")
-        _run(["cargo", "build", "-p", "cloacinactl"], env=os.environ.copy())
-        target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT_ROOT / "target"))
+        run(["cargo", "build", "-p", "cloacinactl"], env=os.environ.copy())
+        target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "target"))
         cloacinactl = target / "debug" / "cloacinactl"
         if not skip_build:
-            _run(["docker", "build", "-t", server_image, "-f", str(PROJECT_ROOT / "Dockerfile"),
-                  str(PROJECT_ROOT)])
-            _run(["docker", "build", "-t", compiler_image,
-                  "-f", str(PROJECT_ROOT / "deploy" / "docker" / "compiler.Dockerfile"),
-                  str(PROJECT_ROOT)])
-            _run(["docker", "build", "-t", agent_image,
-                  "-f", str(PROJECT_ROOT / "docker" / "Dockerfile.agent"), str(PROJECT_ROOT)])
+            run(["docker", "build", "-t", server_image, "-f", str(REPO_ROOT / "Dockerfile"),
+                  str(REPO_ROOT)])
+            run(["docker", "build", "-t", compiler_image,
+                  "-f", str(REPO_ROOT / "deploy" / "docker" / "compiler.Dockerfile"),
+                  str(REPO_ROOT)])
+            run(["docker", "build", "-t", agent_image,
+                  "-f", str(REPO_ROOT / "docker" / "Dockerfile.agent"), str(REPO_ROOT)])
         print("\n--- 2. k3s and the registry ---\n")
         bring_up_cluster(project, hostdir, compose_env, kubeconfig)
         for image in (server_image, compiler_image, agent_image):
-            _run(["docker", "push", image])
+            run(["docker", "push", image])
 
         print("\n--- 3. helm install ---\n")
         key_file = hostdir / "bootstrap-key"
         kek_file = hostdir / "secret-kek"
         _write_private(key_file, secrets.token_hex(24))
         _write_private(kek_file, secrets.token_hex(32))
-        _run(["kubectl", "create", "namespace", NS], env=env)
-        _run(["kubectl", "create", "secret", "generic", "cloacina-bootstrap", "-n", NS,
+        run(["kubectl", "create", "namespace", NS], env=env)
+        run(["kubectl", "create", "secret", "generic", "cloacina-bootstrap", "-n", NS,
               f"--from-file=bootstrap-key={key_file}"], env=env)
-        _run(["kubectl", "create", "secret", "generic", "cloacina-secret-kek", "-n", NS,
+        run(["kubectl", "create", "secret", "generic", "cloacina-secret-kek", "-n", NS,
               f"--from-file=kek={kek_file}"], env=env)
         values = hostdir / "values.yaml"
         _write_private(values, _values(tag, secrets.token_hex(16)))
-        _run(["helm", "install", RELEASE, str(CHART_DIR), "-n", NS, "-f", str(values),
+        run(["helm", "install", RELEASE, str(CHART_DIR), "-n", NS, "-f", str(values),
               "--wait", "--timeout=8m"], env=env)
-        _run(["kubectl", "rollout", "status", f"deployment/{RELEASE}-cloacina-server", "-n", NS,
+        run(["kubectl", "rollout", "status", f"deployment/{RELEASE}-cloacina-server", "-n", NS,
               "--timeout=5m"], env=env)
 
         print(f"\n--- 4. scripts/build_jobs_e2e.py --checks {checks} ---\n")
         code = subprocess.run(
             [sys.executable, "-u", str(SCRIPT), "--key-file", str(key_file),
              "--cloacinactl", str(cloacinactl), "--checks", checks, "--port", forward_port],
-            env=env, cwd=str(PROJECT_ROOT), check=False).returncode
+            env=env, cwd=str(REPO_ROOT), check=False).returncode
         if code == 0:
             print_final_success(f"Build Jobs e2e on k3s: {checks} passed")
     finally:
@@ -228,8 +234,8 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
                   f"docker rmi {server_image} {compiler_image} {agent_image}")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v, the images ---\n")
-            _compose(["down", "-v"], project, env=compose_env)
-            _run(["docker", "rmi", "-f", server_image, compiler_image, agent_image], check=False)
+            k3s_compose(["down", "-v"], project, env=compose_env)
+            run(["docker", "rmi", "-f", server_image, compiler_image, agent_image], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()
     sys.exit(code)

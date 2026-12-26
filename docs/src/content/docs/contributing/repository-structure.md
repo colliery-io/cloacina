@@ -62,7 +62,7 @@ cloacina/
   rust-toolchain.toml              # Rust toolchain pin
   ruff.toml                        # Python lint rules
   .pre-commit-config.yaml          # Pre-commit hooks
-  .angreal/                        # Task automation (check, ci, demos, docs, helm, lint, performance, providers, release, services, test, ui)
+  .angreal/                        # Task automation: one folder per command group, and harness/ (the shared library)
   .github/                         # CI workflows
 ```
 

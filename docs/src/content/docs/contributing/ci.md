@@ -30,6 +30,8 @@ The job `Detect Changes` reads the files that the change touches. Then the scrip
 
 Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`, `scripts/` or `.angreal/`. Its two source checks read these folders. `scripts/check_old_codes.py` refuses a new old Metis code. `scripts/check_dead_code_allows.py` refuses a module-wide `allow(dead_code)`, and an item `allow(dead_code)` with no `//` reason. Each script has an allow-list of the current occurrences; `--update` writes it again.
 
+Quick Checks also runs the unit tests of the developer harness, and `.angreal/harness/structure.py`. That script checks the structure of the harness: no lane imports a second lane, and no test removes the volume of the development database. The rules are in `.angreal/README.md`.
+
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 
 The base branch of a pull request also decides some jobs. The jobs that build the Rust crates run for a pull request to `main` or to `develop`. The release gate runs for a pull request to `main` or to an integration branch (`burn-down-*`). The jobs that `ci.yml` calls run for each base branch.
@@ -261,7 +263,7 @@ To use the binaries in a new job:
 1. In `ci.yml`, add `debug-binaries` to the `needs` list of the job. In the script `ci-plan.sh`, add the output of the job to the condition of `debug_binaries`.
 2. Install libpq and Python 3.12 in the job. The binaries link the two libraries.
 3. Add the step `uses: ./.github/actions/prebuilt-binaries` after the checkout. The step puts the binaries in `target/debug` and sets `CLOACINA_PREBUILT_BINARIES=1`.
-4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/utils.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
+4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/harness/binaries.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
 
 ### The job `Python Wheel`
 

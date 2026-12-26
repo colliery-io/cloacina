@@ -18,25 +18,24 @@ import contextlib
 import json
 import subprocess
 import time
-import urllib.error
-import urllib.request
-from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
+from harness.api import request
+from harness.demo_stack import (
+    DEMO_BOOTSTRAP_KEY,
+    DEMO_COMPOSE_FILE,
+    DEMO_URL,
+    demo_compose,
+    wait_demo_server,
+)
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
 
 test = angreal.command_group(name="test", about="Cloacina test suites (unit, integration, e2e, soak)")
 soak = angreal.command_group(name="soak", about="sustained-load soak tests")
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.demo.yml"
-
-# The demo stack's published surface (docker/docker-compose.demo.yml).
-BASE_URL = "http://localhost:8080"
 WS_HOST = "localhost"
 WS_PORT = 8080
-BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"
 TENANT = "public"
 
 # Demo fixtures the load loop targets (examples/fixtures/*). Package name →
@@ -56,38 +55,6 @@ REQUIRED_PACKAGES = [
 ]
 
 
-def api_request(method, url, token=None, data=None, files=None):
-    """Make an HTTP request and return (status_code, json_body)."""
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    if files:
-        # Multipart upload
-        boundary = "----CloacinaSoakTest"
-        body = f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"package.cloacina\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode()
-        body += files
-        body += f"\r\n--{boundary}--\r\n".encode()
-        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    elif data is not None:
-        body = json.dumps(data).encode()
-        headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    else:
-        req = urllib.request.Request(url, headers=headers, method=method)
-
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        try:
-            body = json.loads(e.read())
-        except Exception:
-            body = {"error": str(e)}
-        return e.code, body
-
-
 class PersistentWebSocket:
     """Persistent WebSocket connection for high-throughput event injection."""
 
@@ -99,7 +66,7 @@ class PersistentWebSocket:
         self.sock = _socket.create_connection((host, port), timeout=timeout)
         ws_key = _base64.b64encode(_os.urandom(16)).decode()
 
-        request = (
+        upgrade = (
             f"GET {path}?token={token} HTTP/1.1\r\n"
             f"Host: {host}:{port}\r\n"
             f"Upgrade: websocket\r\n"
@@ -108,7 +75,7 @@ class PersistentWebSocket:
             f"Sec-WebSocket-Version: 13\r\n"
             f"\r\n"
         )
-        self.sock.sendall(request.encode())
+        self.sock.sendall(upgrade.encode())
 
         response = b""
         while b"\r\n\r\n" not in response:
@@ -165,18 +132,13 @@ class PersistentWebSocket:
 # Demo-stack lifecycle (shared infra — CLOACINA-T-0675)
 # ---------------------------------------------------------------------------
 
-def _compose(*args, check=True, capture=False):
-    cmd = ["docker", "compose", "-f", str(COMPOSE_FILE), *args]
-    return subprocess.run(cmd, cwd=REPO_ROOT, check=check, capture_output=capture, text=True)
-
-
 def _kafka_create_topic(topic):
     """Create a Kafka topic via the CLI inside the broker container."""
     try:
-        _compose("exec", "-T", "kafka",
+        demo_compose("exec", "-T", "kafka",
                  "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092",
                  "--create", "--topic", topic, "--partitions", "1",
-                 "--replication-factor", "1", "--if-not-exists", capture=True)
+                 "--replication-factor", "1", "--if-not-exists", check=True, capture=True)
         return True
     except Exception as e:
         print(f"  WARNING: failed to create topic '{topic}': {e}")
@@ -189,7 +151,7 @@ class KafkaProducer:
 
     def __init__(self, topic):
         self.proc = subprocess.Popen(
-            ["docker", "compose", "-f", str(COMPOSE_FILE), "exec", "-T", "kafka",
+            ["docker", "compose", "-f", str(DEMO_COMPOSE_FILE), "exec", "-T", "kafka",
              "/opt/kafka/bin/kafka-console-producer.sh",
              "--bootstrap-server", "localhost:9092", "--topic", topic],
             cwd=REPO_ROOT, stdin=subprocess.PIPE,
@@ -211,22 +173,10 @@ class KafkaProducer:
             self.proc.kill()
 
 
-def _wait_health(timeout_s=180):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        with contextlib.suppress(Exception):
-            s, _ = api_request("GET", f"{BASE_URL}/health")
-            if s == 200:
-                return True
-        time.sleep(2)
-    raise RuntimeError(f"server /health not ready within {timeout_s}s")
-
-
 def _server_alive():
     """True while the demo server container is up (soak crash-guard)."""
     try:
-        r = _compose("ps", "--status", "running", "--format", "{{.Service}}",
-                     check=False, capture=True)
+        r = demo_compose("ps", "--status", "running", "--format", "{{.Service}}", capture=True)
         return "server" in (r.stdout or "")
     except Exception:
         return True  # don't false-positive a crash on a transient docker hiccup
@@ -238,8 +188,8 @@ def _wait_for_fixtures(timeout_s=600):
     deadline = time.time() + timeout_s
     last = {}
     while time.time() < deadline:
-        s, body = api_request("GET", f"{BASE_URL}/v1/tenants/{TENANT}/workflows",
-                              token=BOOTSTRAP_KEY)
+        s, body = request("GET", f"{DEMO_URL}/v1/tenants/{TENANT}/workflows",
+                              token=DEMO_BOOTSTRAP_KEY)
         if s == 200:
             present = {w["package_name"] for w in body.get("items", [])}
             last = present
@@ -259,7 +209,7 @@ def _wait_for_graphs(expected_names, timeout_s=300):
     deadline = time.time() + timeout_s
     last = []
     while time.time() < deadline:
-        s, body = api_request("GET", f"{BASE_URL}/v1/health/graphs", token=BOOTSTRAP_KEY)
+        s, body = request("GET", f"{DEMO_URL}/v1/health/graphs", token=DEMO_BOOTSTRAP_KEY)
         if s == 200:
             present = [g["name"] for g in body.get("items", [])]
             last = present
@@ -308,16 +258,17 @@ def server(minutes=None):
         raise SystemExit("--minutes must be > 0")
 
     print_section_header("Server Soak Test (demo stack)")
-    print(f"  Compose: {COMPOSE_FILE}")
+    print(f"  Compose: {DEMO_COMPOSE_FILE}")
     print(f"  Operational-soak duration: {soak_duration}s ({soak_duration / 60:.1f} min)")
 
-    token = BOOTSTRAP_KEY
+    token = DEMO_BOOTSTRAP_KEY
 
     # Step 1: bring up the shared demo stack (server + compiler + ui + postgres
     # + fixtures + seed harness). cloaca + the real fixtures come baked in.
     print_section_header("Step 1: Bring up demo stack (build + seed)")
-    _compose("up", "-d", "--build")
-    _wait_health()
+    demo_compose("up", "-d", "--build", check=True)
+    if not wait_demo_server(timeout_s=180):
+        raise RuntimeError("server /health not ready within 180s")
     print("  Server healthy ✓")
 
     # Step 2: wait for the seeded fixtures to build + load.
@@ -329,8 +280,8 @@ def server(minutes=None):
 
     # Step 3: regression assertions (CLOACINA-T-0674) against the shared artifacts.
     print_section_header("Step 3: Regression assertions (T-0672/0673)")
-    s, detail = api_request(
-        "GET", f"{BASE_URL}/v1/tenants/{TENANT}/workflows/demo-py-workflow", token=token)
+    s, detail = request(
+        "GET", f"{DEMO_URL}/v1/tenants/{TENANT}/workflows/demo-py-workflow", token=token)
     assert s == 200, f"Python workflow detail GET failed: {s} {detail}"
     assert detail.get("workflow_name") == PYTHON_WORKFLOW, detail
     assert detail.get("tasks"), f"expected non-empty Python tasks: {detail}"
@@ -339,7 +290,7 @@ def server(minutes=None):
     print(f"  Python tasks/task_graph persisted ✓ ({len(detail['tasks'])} tasks, T-0672)")
 
     for graph_name, _acc in (RUST_CG, PYTHON_CG, KAFKA_CG):
-        s, gd = api_request("GET", f"{BASE_URL}/v1/health/graphs/{graph_name}", token=token)
+        s, gd = request("GET", f"{DEMO_URL}/v1/health/graphs/{graph_name}", token=token)
         assert s == 200, f"CG {graph_name} GET failed: {s} {gd}"
         topo = gd.get("topology") or {}
         assert topo.get("nodes"), f"expected {graph_name} topology nodes: {gd}"
@@ -364,7 +315,7 @@ def server(minutes=None):
     }
 
     def ws_ticket():
-        s, b = api_request("POST", f"{BASE_URL}/v1/auth/ws-ticket", token=token)
+        s, b = request("POST", f"{DEMO_URL}/v1/auth/ws-ticket", token=token)
         return b.get("ticket", "") if s == 200 else ""
 
     def ws_worker(accumulator, counter_key, period):
@@ -423,7 +374,7 @@ def server(minutes=None):
     while time.time() - soak_start < soak_duration:
         iteration += 1
         try:
-            s, _ = api_request("GET", f"{BASE_URL}/health")
+            s, _ = request("GET", f"{DEMO_URL}/health")
             if s == 200:
                 stats["health_ok"] += 1
                 consecutive_health_fail = 0
@@ -433,9 +384,9 @@ def server(minutes=None):
 
             if iteration % 3 == 0:
                 stats["rust_triggered"] += 1
-                s, _ = api_request(
-                    "POST", f"{BASE_URL}/v1/tenants/{TENANT}/workflows/{RUST_WORKFLOW}/execute",
-                    token=token, data={"context": {"iteration": iteration}})
+                s, _ = request(
+                    "POST", f"{DEMO_URL}/v1/tenants/{TENANT}/workflows/{RUST_WORKFLOW}/execute",
+                    token=token, body={"context": {"iteration": iteration}})
                 if s in (200, 202):
                     stats["rust_accepted"] += 1
                 else:
@@ -443,24 +394,24 @@ def server(minutes=None):
 
             if iteration % 5 == 0:
                 stats["py_triggered"] += 1
-                s, _ = api_request(
-                    "POST", f"{BASE_URL}/v1/tenants/{TENANT}/workflows/{PYTHON_WORKFLOW}/execute",
-                    token=token, data={"context": {"iteration": iteration, "lang": "python"}})
+                s, _ = request(
+                    "POST", f"{DEMO_URL}/v1/tenants/{TENANT}/workflows/{PYTHON_WORKFLOW}/execute",
+                    token=token, body={"context": {"iteration": iteration, "lang": "python"}})
                 if s in (200, 202):
                     stats["py_accepted"] += 1
                 else:
                     stats["api_errors"] += 1
 
             if iteration % 4 == 0:
-                s, _ = api_request(
-                    "GET", f"{BASE_URL}/v1/tenants/{TENANT}/workflows", token=token)
+                s, _ = request(
+                    "GET", f"{DEMO_URL}/v1/tenants/{TENANT}/workflows", token=token)
                 if s == 200:
                     stats["list_queries"] += 1
                 else:
                     stats["api_errors"] += 1
 
             if iteration % 7 == 0:
-                s, _ = api_request("GET", f"{BASE_URL}/v1/health/graphs", token=token)
+                s, _ = request("GET", f"{DEMO_URL}/v1/health/graphs", token=token)
                 if s == 200:
                     stats["cg_health_ok"] += 1
                 else:
@@ -499,7 +450,7 @@ def server(minutes=None):
 
     # Step 5: final health + summary.
     print_section_header("Step 5: Final health check")
-    s, _ = api_request("GET", f"{BASE_URL}/health")
+    s, _ = request("GET", f"{DEMO_URL}/health")
     assert s == 200, f"server unhealthy at end: {s}"
     print("  Server healthy ✓")
     print_section_header("Soak summary")
@@ -511,6 +462,6 @@ def server(minutes=None):
 
     print_section_header("Teardown")
     print("  Leaving the demo stack UP (shared with the demo). Tear down with:")
-    print(f"    docker compose -f {COMPOSE_FILE} down")
+    print(f"    docker compose -f {DEMO_COMPOSE_FILE} down")
 
     print_final_success(f"Server soak passed ({soak_duration / 60:.1f} min)")

@@ -7,11 +7,9 @@ Supports unit tests, integration tests, cloacinactl tests, and macro tests.
 
 import subprocess
 import sys
-from pathlib import Path
 
 import angreal  # type: ignore
-
-PROJECT_ROOT = Path(angreal.get_root()).parent
+from harness.paths import REPO_ROOT
 
 
 def run_cmd(cmd, description, env=None, check=True, cwd=None):
@@ -20,7 +18,7 @@ def run_cmd(cmd, description, env=None, check=True, cwd=None):
     print(f"  $ {' '.join(cmd)}")
     result = subprocess.run(
         cmd,
-        cwd=str(cwd or PROJECT_ROOT),
+        cwd=str(cwd or REPO_ROOT),
         env=env,
         capture_output=False,
         check=False,
@@ -167,7 +165,7 @@ def coverage(html=False, json=False, skip_integration=False, skip_cloacinactl=Fa
             "--output-dir", "target/llvm-cov/html",
         ]
         run_cmd(html_cmd, "Generating HTML report")
-        html_path = PROJECT_ROOT / "target" / "llvm-cov" / "html" / "index.html"
+        html_path = REPO_ROOT / "target" / "llvm-cov" / "html" / "index.html"
         print(f"\n  HTML report: {html_path}")
         # Open in browser
         subprocess.run(["open", str(html_path)], check=False)
@@ -179,7 +177,7 @@ def coverage(html=False, json=False, skip_integration=False, skip_cloacinactl=Fa
             "--output-path", "target/llvm-cov/coverage.json",
         ]
         run_cmd(json_cmd, "Generating JSON report")
-        print(f"\n  JSON report: {PROJECT_ROOT / 'target' / 'llvm-cov' / 'coverage.json'}")
+        print(f"\n  JSON report: {REPO_ROOT / 'target' / 'llvm-cov' / 'coverage.json'}")
 
     # Always print text summary
     run_cmd(

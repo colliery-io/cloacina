@@ -52,36 +52,32 @@ Tunable via env (defaults in parens):
   CLOACINA_SOAK_FLEET_ACTUATOR_CYCLE_S      provision/deprovision period (15)
 """
 
-import contextlib
-import json
 import os
-import re
-import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-# Strip ANSI color codes so substring log checks are reliable (the server
-# colorizes tracing fields, e.g. `actuator\x1b[0m=\x1b[0mdocker`).
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
+from harness.api import Api, request, status_of
+from harness.demo_stack import (
+    DEMO_BOOTSTRAP_KEY,
+    DEMO_COMPOSE_FILE,
+    DEMO_URL,
+    FLEET_OVERRIDE,
+    demo_compose,
+    managed_agents,
+    remove_managed_agents,
+    wait_demo_server,
+)
+from harness.fleet_api import fleet_counts, set_desired
+from harness.metrics import metric, scrape
+from harness.output import print_final_success, print_section_header
+from harness.processes import without_colours
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 soak = angreal.command_group(name="soak", about="sustained-load soak tests")
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.demo.yml"
-FLEET_OVERRIDE = REPO_ROOT / "docker" / "docker-compose.demo.fleet.yml"
-
-BASE_URL = "http://localhost:8080"
-BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"
 
 # Steady, loaded fleet (a real demo tenant with a compiled workflow).
 STEADY_TENANT = "acme"
@@ -89,142 +85,17 @@ STEADY_WORKFLOW = "acme_billing"
 # Scratch tenant we churn (provision/deprovision) — no workflows, just spawns.
 CHURN_TENANT = "soakfleet"
 
-MANAGED_LABEL = "label=cloacina.managed"
-
 DURATION_S = int(os.environ.get("CLOACINA_SOAK_FLEET_ACTUATOR_DURATION_S", "120"))
 STEADY = int(os.environ.get("CLOACINA_SOAK_FLEET_ACTUATOR_STEADY", "2"))
 CHURN = int(os.environ.get("CLOACINA_SOAK_FLEET_ACTUATOR_CHURN", "2"))
 CYCLE_S = int(os.environ.get("CLOACINA_SOAK_FLEET_ACTUATOR_CYCLE_S", "15"))
 
 
-# ---------------------------------------------------------------------------
-# compose + REST + metric helpers (mirrors soak/server.py + soak/fleet.py)
-# ---------------------------------------------------------------------------
-
-def _compose_files(soak_override):
-    return ["-f", str(COMPOSE_FILE), "-f", str(FLEET_OVERRIDE), "-f", str(soak_override)]
+API = Api(DEMO_URL, DEMO_BOOTSTRAP_KEY)
 
 
-def _compose(soak_override, *args, check=True, capture=False):
-    cmd = ["docker", "compose", *_compose_files(soak_override), *args]
-    return subprocess.run(cmd, cwd=REPO_ROOT, check=check, capture_output=capture, text=True)
-
-
-def _api(method, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"{BASE_URL}{path}", method=method, data=data)
-    req.add_header("Authorization", f"Bearer {BOOTSTRAP_KEY}")
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw, code = resp.read().decode(), resp.status
-    except urllib.error.HTTPError as exc:
-        raw, code = exc.read().decode(), exc.code
-    try:
-        body = json.loads(raw) if raw else None
-    except json.JSONDecodeError:
-        body = raw
-    return code, body
-
-
-def _ready_code():
-    try:
-        with urllib.request.urlopen(f"{BASE_URL}/ready", timeout=5) as r:
-            return r.status
-    except urllib.error.HTTPError as exc:
-        return exc.code
-    except Exception:
-        return 0
-
-
-def _wait_health(timeout_s=240):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        with contextlib.suppress(Exception):
-            code, _ = _api("GET", "/health")
-            if code == 200:
-                return True
-        time.sleep(2)
-    return False
-
-
-def _scrape_metrics():
-    try:
-        with urllib.request.urlopen(f"{BASE_URL}/metrics", timeout=5) as r:
-            return r.read().decode()
-    except Exception:
-        return ""
-
-
-def _metric(text, name):
-    for line in text.splitlines():
-        if line.startswith("#"):
-            continue
-        if line.startswith((name + " ", name + "{")):
-            try:
-                return float(line.rsplit(None, 1)[-1])
-            except (ValueError, IndexError):
-                pass
-    return 0.0
-
-
-def _fleet(tenant):
-    code, body = _api("GET", f"/v1/tenants/{tenant}/fleet")
-    if code == 200 and isinstance(body, dict):
-        return body.get("desired_count", 0), body.get("actual_count", 0)
-    return None, None
-
-
-def _set_desired(tenant, target):
-    """Drive a tenant's desired_count to `target` via the +1/-1 provision API."""
-    desired, _ = _fleet(tenant)
-    if desired is None:
-        return
-    while desired < target:
-        code, _ = _api("POST", f"/v1/tenants/{tenant}/fleet/provision")
-        if code == 409:
-            break
-        desired += 1
-    while desired > target:
-        _api("POST", f"/v1/tenants/{tenant}/fleet/deprovision")
-        desired -= 1
-
-
-def _managed_count():
-    out = subprocess.run(
-        ["docker", "ps", "-q", "--filter", MANAGED_LABEL],
-        capture_output=True, text=True, check=False,
-    ).stdout.split()
-    return len(out)
-
-
-def _managed_count_for(tenants):
-    """Count running managed containers belonging to the given tenants only.
-
-    The demo also runs its own `public`/default realm (which may carry a
-    leftover desired_count row in a reused DB volume), so convergence is scoped
-    to the tenants THIS soak controls rather than every managed container.
-    """
-    total = 0
-    for t in tenants:
-        out = subprocess.run(
-            ["docker", "ps", "-q", "--filter", MANAGED_LABEL,
-             "--filter", f"label=cloacina.tenant={t}"],
-            capture_output=True, text=True, check=False,
-        ).stdout.split()
-        total += len(out)
-    return total
-
-
-def _reap_managed():
-    out = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", MANAGED_LABEL],
-        capture_output=True, text=True, check=False,
-    ).stdout.split()
-    if out:
-        subprocess.run(["docker", "rm", "-f", *out], check=False)
-    return len(out)
+def _compose(soak_override, *args, check=False, capture=False):
+    return demo_compose(*args, overrides=(FLEET_OVERRIDE, soak_override), check=check, capture=capture)
 
 
 def _agent_key_count(soak_override):
@@ -234,7 +105,7 @@ def _agent_key_count(soak_override):
             soak_override, "exec", "-T", "postgres",
             "psql", "-U", "cloacina", "-d", "cloacina", "-tAc",
             "SELECT count(*) FROM cloacina_global.api_keys WHERE name LIKE 'agent:%'",
-            check=False, capture=True,
+            capture=True,
         )
         return int((r.stdout or "0").strip() or "0")
     except Exception:
@@ -243,8 +114,8 @@ def _agent_key_count(soak_override):
 
 def _server_log_since(soak_override, since="0s"):
     r = _compose(soak_override, "logs", "server", "--since", since,
-                 check=False, capture=True)
-    return _ANSI.sub("", (r.stdout or "") + (r.stderr or ""))
+                 capture=True)
+    return without_colours((r.stdout or "") + (r.stderr or ""))
 
 
 @test()
@@ -272,7 +143,7 @@ def fleet_actuator(duration=None, no_build=False):
     dur = int(duration) if duration else DURATION_S
 
     print_section_header("Fleet Control-Plane Soak (Docker actuator)")
-    print(f"  compose: {COMPOSE_FILE.name} + {FLEET_OVERRIDE.name}")
+    print(f"  compose: {DEMO_COMPOSE_FILE.name} + {FLEET_OVERRIDE.name}")
     print(f"  config:  duration={dur}s steady={STEADY} churn=±{CHURN} cycle={CYCLE_S}s")
 
     # Extra override: deterministic convergence (autoscaler off, fast reconcile).
@@ -293,8 +164,8 @@ def fleet_actuator(duration=None, no_build=False):
         up = ["up", "-d"]
         if not no_build:
             up.append("--build")
-        _compose(soak_override, *up)
-        if not _wait_health():
+        _compose(soak_override, *up, check=True)
+        if not wait_demo_server(timeout_s=240):
             raise RuntimeError("server /health not ready")
         print("  server healthy ✓ (actuator=docker)")
 
@@ -312,7 +183,7 @@ def fleet_actuator(duration=None, no_build=False):
         deadline = time.time() + 600
         have_wf = False
         while time.time() < deadline:
-            code, body = _api("GET", f"/v1/tenants/{STEADY_TENANT}/workflows")
+            code, body = API.request("GET", f"/v1/tenants/{STEADY_TENANT}/workflows", expect=None)
             if code == 200 and isinstance(body, dict):
                 names = {w.get("workflow_name") for w in body.get("items", [])}
                 if STEADY_WORKFLOW in names:
@@ -326,41 +197,35 @@ def fleet_actuator(duration=None, no_build=False):
 
         # --- provision steady fleet + create churn tenant ------------------
         print_section_header("Step 3: provision steady fleet + churn tenant")
-        _set_desired(STEADY_TENANT, STEADY)
+        set_desired(API, STEADY_TENANT, STEADY)
         # create the scratch churn tenant (POST /v1/tenants takes a JSON body).
         # Tolerate "already exists": a fresh DB returns 201; a reused demo volume
         # returns 409 OR 400 (the Postgres schema is already present). Verify the
         # tenant is usable afterwards via GET /fleet.
-        req = urllib.request.Request(
-            f"{BASE_URL}/v1/tenants", method="POST",
-            data=json.dumps({"name": CHURN_TENANT}).encode())
-        req.add_header("Authorization", f"Bearer {BOOTSTRAP_KEY}")
-        req.add_header("Content-Type", "application/json")
-        try:
-            urllib.request.urlopen(req, timeout=60).read()
-        except urllib.error.HTTPError as exc:
-            if exc.code not in (200, 201, 409, 400):
-                raise
-        code, _ = _api("GET", f"/v1/tenants/{CHURN_TENANT}/fleet")
+        request(
+            "POST", f"{DEMO_URL}/v1/tenants", DEMO_BOOTSTRAP_KEY, {"name": CHURN_TENANT},
+            timeout_s=60, expect=(200, 201, 400, 409),
+        )
+        code, _ = API.request("GET", f"/v1/tenants/{CHURN_TENANT}/fleet", expect=None)
         if code != 200:
             raise RuntimeError(f"churn tenant {CHURN_TENANT} not usable (GET fleet -> {code})")
-        _set_desired(CHURN_TENANT, 0)  # start churn tenant at 0
+        set_desired(API, CHURN_TENANT, 0)  # start churn tenant at 0
 
         # wait for the steady fleet to converge to STEADY managed agents
         deadline = time.time() + 90
         while time.time() < deadline:
-            d, a = _fleet(STEADY_TENANT)
+            d, a = fleet_counts(API, STEADY_TENANT)
             if a is not None and a >= STEADY:
                 break
             time.sleep(3)
-        d, a = _fleet(STEADY_TENANT)
+        d, a = fleet_counts(API, STEADY_TENANT)
         print(f"  steady {STEADY_TENANT}: desired={d} actual={a}; "
-              f"managed containers={_managed_count()}")
+              f"managed containers={len(managed_agents())}")
 
         # --- baselines -----------------------------------------------------
-        m0 = _scrape_metrics()
-        evicted0 = _metric(m0, "cloacina_fleet_agents_evicted_total")
-        reassigned0 = _metric(m0, "cloacina_fleet_work_reassigned_total")
+        m0 = scrape(f"{DEMO_URL}/metrics")
+        evicted0 = metric(m0, "cloacina_fleet_agents_evicted_total")
+        reassigned0 = metric(m0, "cloacina_fleet_work_reassigned_total")
         keys0 = _agent_key_count(soak_override)
         print(f"  baseline: evicted={evicted0:.0f} reassigned={reassigned0:.0f} "
               f"agent_keys={keys0}")
@@ -382,68 +247,69 @@ def fleet_actuator(duration=None, no_build=False):
 
             # workflow load on the steady fleet (real fleet work). The execute
             # endpoint needs a JSON context body.
-            code, _ = _api("POST",
-                           f"/v1/tenants/{STEADY_TENANT}/workflows/{STEADY_WORKFLOW}/execute",
-                           body={"context": {"soak": submits}})
+            code, _ = API.request(
+                "POST", f"/v1/tenants/{STEADY_TENANT}/workflows/{STEADY_WORKFLOW}/execute",
+                {"context": {"soak": submits}}, expect=None,
+            )
             if code in (200, 202):
                 submits += 1
 
             # provision/deprovision the churn tenant on CYCLE_S
             if now - last_cycle >= CYCLE_S:
                 if churn_high:
-                    _set_desired(CHURN_TENANT, 0)
+                    set_desired(API, CHURN_TENANT, 0)
                 else:
-                    _set_desired(CHURN_TENANT, CHURN)
+                    set_desired(API, CHURN_TENANT, CHURN)
                     spawn_ops += CHURN
                 churn_high = not churn_high
                 last_cycle = now
 
             # sample every 3s
             if now - last_sample >= 3:
-                rc = _ready_code()
+                rc = status_of(f"{DEMO_URL}/ready")
                 if rc != 200:
                     ready_fail += 1
-                ds, as_ = _fleet(STEADY_TENANT)
+                ds, as_ = fleet_counts(API, STEADY_TENANT)
                 if as_ is not None and ds is not None and as_ < ds:
                     steady_drift += 1
-                max_managed = max(max_managed, _managed_count())
+                max_managed = max(max_managed, len(managed_agents()))
                 last_sample = now
                 if now - last_print >= 12:
-                    text = _scrape_metrics()
+                    text = scrape(f"{DEMO_URL}/metrics")
                     print(f"  [{int(deadline - now)}s left] submits={submits} "
-                          f"steady(acme) d={ds} a={as_} managed={_managed_count()} "
-                          f"evicted={_metric(text, 'cloacina_fleet_agents_evicted_total'):.0f} "
-                          f"reassigned={_metric(text, 'cloacina_fleet_work_reassigned_total'):.0f} "
+                          f"steady(acme) d={ds} a={as_} managed={len(managed_agents())} "
+                          f"evicted={metric(text, 'cloacina_fleet_agents_evicted_total'):.0f} "
+                          f"reassigned={metric(text, 'cloacina_fleet_work_reassigned_total'):.0f} "
                           f"ready={rc}")
                     last_print = now
             time.sleep(0.2)
 
         # --- settle: drive churn tenant to 0 + let reconcile converge ------
         print_section_header("Step 5: settle + converge")
-        _set_desired(CHURN_TENANT, 0)
+        set_desired(API, CHURN_TENANT, 0)
         # wait > reconcile interval (10s) for actual→desired to settle. Scope to
         # the soak's own tenants (acme + churn); the demo's public realm is
-        # excluded (see _managed_count_for).
+        # excluded because a reused volume can keep its desired count.
         soak_tenants = (STEADY_TENANT, CHURN_TENANT)
         settle_deadline = time.time() + 90
         sum_desired = None
         managed = None
         while time.time() < settle_deadline:
-            ds_steady, _ = _fleet(STEADY_TENANT)
-            ds_churn, _ = _fleet(CHURN_TENANT)
+            ds_steady, _ = fleet_counts(API, STEADY_TENANT)
+            ds_churn, _ = fleet_counts(API, CHURN_TENANT)
             sum_desired = (ds_steady or 0) + (ds_churn or 0)
-            managed = _managed_count_for(soak_tenants)
+            managed = sum(len(managed_agents(tenant)) for tenant in soak_tenants)
             if managed == sum_desired:
                 break
             time.sleep(3)
         print(f"  converged: managed(acme+churn)={managed} sum_desired={sum_desired} "
-              f"(total managed incl. demo public={_managed_count()})")
+              f"(total managed incl. demo public={len(managed_agents())})")
 
         # --- final metrics + checks ----------------------------------------
         print_section_header("Step 6: control-plane stability checks")
-        mf = _scrape_metrics()
-        evicted = _metric(mf, "cloacina_fleet_agents_evicted_total")
-        reassigned = _metric(mf, "cloacina_fleet_work_reassigned_total")
+        mf = scrape(f"{DEMO_URL}/metrics")
+        evicted = metric(mf, "cloacina_fleet_agents_evicted_total")
+        reassigned = metric(mf, "cloacina_fleet_work_reassigned_total")
         keysf = _agent_key_count(soak_override)
         logs = _server_log_since(soak_override, since=f"{dur + 180}s")
 
@@ -516,9 +382,9 @@ def fleet_actuator(duration=None, no_build=False):
     finally:
         print_section_header("Teardown")
         try:
-            _compose(soak_override, "down", check=False)
+            _compose(soak_override, "down")
         except Exception as exc:
             print(f"  (compose down error: {exc})")
-        reaped = _reap_managed()
+        reaped = remove_managed_agents()
         print(f"  reaped {reaped} actuator-managed agent container(s)")
         print("  (the demo stack + its volumes are removed; managed agents reaped)")

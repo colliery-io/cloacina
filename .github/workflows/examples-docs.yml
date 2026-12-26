@@ -149,7 +149,7 @@ jobs:
   # CLOACINA-T-1374: one build of the cloaca wheel with the default features
   # for a run. `Python Tutorial Tests` and the example `python-workflow` (in
   # one of the shards) install it and do not run maturin. The command is the
-  # one of `_build_and_install_cloaca_unified` (.angreal/test/_python_utils.py).
+  # one of `install_cloaca` (.angreal/harness/wheel.py).
   # The python legs of the integration tests do not use this wheel: each
   # builds a wheel with the features of one backend.
   # -----------------------------------------------------------------------
@@ -472,7 +472,7 @@ jobs:
       # gets more findings than docs/ste-baseline.json, and no Rust file gets
       # more doc comment findings than docs/ste-baseline-source.json.
       - name: STE check
-        run: python3 .angreal/ste_check.py
+        run: python3 .angreal/docs/ste_check.py
 
       # Each env variable, audit action and API error code has a docs row
       # (CLOACINA-T-1275).

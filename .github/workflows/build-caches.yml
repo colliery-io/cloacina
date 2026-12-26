@@ -88,7 +88,7 @@ jobs:
         run: echo "Exact hit on ${{ matrix.key }}. Nothing to build, nothing to save."
 
       # The lanes build the wheel with `maturin build --release` from
-      # crates/cloacina-python (.angreal/test/_python_utils.py). pip runs
+      # crates/cloacina-python (.angreal/harness/wheel.py). pip runs
       # outside the checkout (see .github/actions/install-angreal).
       - name: Install maturin
         if: matrix.key == 'cloacina-wheel' && steps.cache.outputs.cache-hit != 'true'
