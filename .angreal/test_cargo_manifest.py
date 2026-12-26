@@ -1,11 +1,16 @@
 """Tests of cargo_manifest.py.
 
-Run: python3 -m unittest discover -s .angreal -p 'test_cargo_manifest.py'
+    python3 -I .angreal/test_cargo_manifest.py
+
+Standard library only. Quick Checks of ci.yml runs it (CLOACINA-T-1658).
 """
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cargo_manifest import is_standalone_workspace, is_template_manifest
 

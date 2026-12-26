@@ -688,6 +688,16 @@ jobs:
       - name: UI e2e database choice tests
         run: python3 -I scripts/tests/test_ui_e2e_database.py
 
+      # CLOACINA-T-1658: the tests of the angreal task code that needs no
+      # `angreal` import, and the check that a workflow step runs each test
+      # file under `.angreal/` and `scripts/tests/`.
+      - name: Angreal task code tests, and each test file is run
+        run: |
+          python3 -I .angreal/test_cargo_steps.py
+          python3 -I .angreal/test_cargo_manifest.py
+          python3 -I scripts/tests/test_check_test_files_run.py
+          python3 scripts/check_test_files_run.py
+
       # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh) and
       # the script that runs a CI run again when the label `full-ci` is added.
       - name: CI plan tests

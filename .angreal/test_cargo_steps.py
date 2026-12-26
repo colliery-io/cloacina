@@ -1,14 +1,19 @@
 """Tests of cargo_steps.py.
 
-Run: python3 -m unittest discover -s .angreal -p 'test_cargo_steps.py'
+    python3 -I .angreal/test_cargo_steps.py
+
+Standard library only. Quick Checks of ci.yml runs it (CLOACINA-T-1658).
 """
 
 import errno
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cargo_steps import (
     DEFAULT_TIMEOUT_MINUTES,
