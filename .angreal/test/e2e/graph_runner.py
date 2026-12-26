@@ -2,44 +2,7 @@
 
 One live stack from `harness/fleet_stack.py` (a server with no single trust runs its
 reactors on agents), and the fixture `demo-routing-rust` (reactor `market_maker_reactor`, socket
-accumulators `orderbook` and `pricing`).
-
-1. An agent connects: the server gives it the reactor at epoch 1, and its
-   worker loads the package library.
-2. Events are injected through the server. Each is acked only after the
-   server has stored a checkpoint that covers it; the reactor fires and its
-   firings are written.
-3. A second agent connects and the first is killed. The server gives the
-   reactor to the second at epoch 2. An event injected while the reactor had
-   no live owner is not lost: it is acked by the second agent.
-
-4. The reactor API answers from what the owner agent reports: the reactor,
-   its owner agent and epoch, its graph and its accumulators with their
-   health and counters, its last fires, and a manual fire that reaches the
-   agent. A pause and a resume sent on the reactor's WebSocket reach the
-   agent too (CLOACINA-T-1321). The server's `/metrics` shows the fires the
-   worker counted (CLOACINA-T-1367).
-
-5. A Python package (`demo-py-graph`): its reactor and graph run in a worker
-   of their own on the agent, and an injected event fires the Python graph.
-   A Python polling accumulator (`tenant-code-polling-py`) polls in its
-   reactor's worker, and its value fires the graph.
-
-6. A Rust package with polling accumulators (`tenant-code-polling-rust`,
-   CLOACINA-T-1378): the worker of its reactor runs each poll function
-   through the package's plugin interface, and the values fire the graph. A
-   poll that panics and a poll that passes its time limit do not stop the
-   worker: the next interval polls again. After the failover the Python and
-   the Rust polling accumulators start from their checkpoint on the second
-   agent and poll there.
-
-7. A reactor that a member of a native provider runs
-   (`tenant-code-member-rust`, CLOACINA-T-1382): the member decides in the
-   worker when the reactor fires. One value does not fire it; two do. A
-   Python stream accumulator on a member of the same provider
-   (`tenant-code-stream-py`): the source runs in the worker and its values
-   fire the graph. The server runs neither member, and on Linux its process
-   maps do not have the provider library.
+accumulators `orderbook` and `pricing`). `STEPS` lists the checks, in order.
 
 The owner and the epoch of the reactor are read with `psql`, and checked
 against what the API shows.
@@ -55,6 +18,9 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import angreal  # type: ignore
@@ -64,6 +30,7 @@ from harness.fleet_stack import FleetStack
 from harness.metrics import metric_sum
 from harness.output import print_final_success, print_section_header
 from harness.paths import FIXTURES, REPO_ROOT
+from harness.steps import run_steps
 from harness.waits import wait_for
 
 test = angreal.command_group(
@@ -284,6 +251,394 @@ def _check_poll_failover(
     )
 
 
+@dataclass
+class GraphLane:
+    """What the steps of the lane share."""
+
+    stack: FleetStack
+    # The first agent: its log and its id.
+    log_a: Path | None = None
+    agent_a: str = ""
+    # The second agent, from the failover on.
+    log_b: Path | None = None
+    agent_b: str = ""
+    # The firings of the reactor before the failover.
+    fired: int = 0
+    # The copy of the native provider that the fixtures name.
+    provider: Path | None = None
+
+
+@contextmanager
+def _lane() -> Iterator[GraphLane]:
+    """The stack. At the end it stops each process and drops its database."""
+    with FleetStack("graph-runner", 18094, 19014) as stack:
+        yield GraphLane(stack)
+
+
+def reactor_without_an_agent(lane: GraphLane) -> None:
+    """With no agent the reactor has no owner, and an event waits."""
+    stack = lane.stack
+    print("  publishing demo-routing-rust")
+    stack.compile_fixture("demo-routing-rust", timeout_s=1800.0)
+
+    # The package is loaded: the reactor has a row, and no owner.
+    row = wait_for("the reactor's row", lambda: stack.assignment(REACTOR))
+    assert row["agent"] is None and row["epoch"] == 0, row
+    # An event with no owner waits.
+    assert _inject(stack, "orderbook", ORDERBOOK) == 0
+    assert _events(stack) == {"pending": 1}, _events(stack)
+    listed = _reactor(stack)
+    assert listed and listed["health"] == {"state": "unassigned"}, listed
+    assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
+    assert sorted(listed["accumulators"]) == ["orderbook", "pricing"], listed
+    assert listed["bound_graphs"] == ["market_maker"], listed
+    print("  ok: with no agent the reactor is unassigned and an event waits")
+
+
+def reactor_on_the_first_agent(lane: GraphLane) -> None:
+    """An agent connects: it gets the reactor at epoch 1, and its worker runs."""
+    stack = lane.stack
+    # Each reactor holds one slot of its agent for as long as it runs.
+    log_a = lane.log_a = stack.start_agent(max_concurrency=8)
+    row = wait_for("the reactor to be given to the agent", lambda: (stack.assignment(REACTOR) or {}).get("agent") and stack.assignment(REACTOR))
+    assert row["epoch"] == 1, row
+    lane.agent_a = row["agent"]
+    wait_for("the worker of the first agent to run", lambda: "the reactor's worker runs" in log_a.read_text())
+    print(f"  ok: the reactor is on {lane.agent_a} at epoch 1 and its worker runs")
+
+
+def events_acked_after_a_checkpoint(lane: GraphLane) -> None:
+    """Each event is acked after a stored checkpoint, and the reactor fires."""
+    stack = lane.stack
+    assert _inject(stack, "pricing", PRICING) == 1
+    wait_for("the two events to be acked", lambda: _events(stack) == {"acked": 2}, timeout_s=60.0)
+    row = stack.assignment(REACTOR)
+    assert row["version"] > 0 and row["size"] > 0, row
+    fired = wait_for("a firing row", lambda: _firings(stack) or None, timeout_s=30.0)
+    print(f"  ok: both events acked; checkpoint {row['version']} of {row['size']} bytes stored; {fired} firing(s)")
+
+
+def reactor_api_and_manual_fire(lane: GraphLane) -> None:
+    """The API answers from the owner's report, and a manual fire reaches the agent."""
+    stack = lane.stack
+    # The API, from the owner's report.
+    listed = wait_for(
+        "the reactor's fires in the API",
+        lambda: (_reactor(stack) or {}).get("fires", 0) >= 1 and _reactor(stack),
+        timeout_s=30.0,
+    )
+    assert listed["health"] != {"state": "unassigned"} and not listed["paused"], listed
+    # CLOACINA-T-1321: the list names the owner agent and the epoch.
+    assert listed["owner_agent_id"] == lane.agent_a and listed["epoch"] == 1, listed
+    assert listed["reported_at"] and listed["health"].get("state") != "stale", listed
+    graph = stack.api("GET", "/v1/health/graphs/market_maker")
+    assert graph["reactor"] == REACTOR and graph["fires"] >= 1, graph
+    accumulators = {a["name"]: a for a in stack.api("GET", "/v1/health/accumulators")["items"]}
+    assert accumulators["pricing"]["reactor"] == REACTOR, accumulators
+    assert accumulators["pricing"]["events_total"] >= 1, accumulators["pricing"]
+    fires = stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
+    assert fires and fires[0]["ok"], fires
+    # CLOACINA-T-1367: the worker's metrics come to the server's /metrics.
+    counted = wait_for(
+        "the reactor's fires in the server's /metrics",
+        lambda: _metric_fires(stack) >= 1 and _metric_fires(stack),
+        timeout_s=30.0,
+    )
+    print(f"  ok: the server's /metrics shows {counted:.0f} fire(s) of the reactor on the agent")
+    # A manual fire goes to the agent and shows as one.
+    before = listed["fires"]
+    stack.api("POST", f"/v1/health/reactors/{REACTOR}/fire", {"mode": "force_fire"})
+    wait_for(
+        "the manual fire in the API",
+        lambda: any(
+            f.get("manual") for f in stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
+        ),
+        timeout_s=30.0,
+    )
+    # CLOACINA-T-1400: the count comes with a report of the agent, so wait for it.
+    counted = _wait_fires_above(stack, before, "the manual fire is not in the reactor's count")
+    lane.fired = _firings(stack)
+    print(
+        "  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran "
+        f"({lane.fired} firings; the count went from {before} to {counted})"
+    )
+
+
+def pause_and_resume(lane: GraphLane) -> None:
+    """A pause and a resume go to the owner agent (CLOACINA-T-1321)."""
+    stack = lane.stack
+    assert _reactor_command(stack, "pause") == {"type": "paused"}
+    wait_for("the agent's report to say the reactor is paused", lambda: _reactor(stack)["paused"], timeout_s=30.0)
+    assert _reactor_command(stack, "resume") == {"type": "resumed"}
+    wait_for(
+        "the agent's report to say the reactor runs again",
+        lambda: not _reactor(stack)["paused"],
+        timeout_s=30.0,
+    )
+    print("  ok: a pause and a resume on the reactor's socket reached the agent")
+
+
+def python_reactor(lane: GraphLane) -> None:
+    """A Python package: its reactor runs in a worker of its own on the agent."""
+    stack = lane.stack
+    print("  publishing demo-py-graph")
+    stack.compile_fixture("demo-py-graph", timeout_s=900.0)
+    wait_for(
+        "the Python reactor to be given to the agent",
+        lambda: (stack.assignment(PY_REACTOR) or {}).get("agent") == lane.agent_a,
+    )
+    wait_for(
+        "the Python reactor's worker to report",
+        lambda: (_reactor(stack, PY_REACTOR) or {}).get("health") not in (
+            None, {"state": "unassigned"}, {"state": "starting"}
+        ),
+        timeout_s=120.0,
+    )
+    assert _inject(stack, "py_alpha", {"bid": 100.0, "ask": 100.5}) == 1
+    py = wait_for(
+        "the Python graph to fire",
+        lambda: (_reactor(stack, PY_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, PY_REACTOR),
+        timeout_s=60.0,
+    )
+    assert py["bound_graphs"] == ["demo_py_graph"], py
+    print(f"  ok: the Python reactor runs on the agent and fired {py['fires']} time(s)")
+    # CLOACINA-T-1534: the graph detail of a reactor on an agent has the docs.
+    detail = stack.api("GET", "/v1/health/graphs/demo_py_graph")
+    assert "Demo Python computation graph" in (detail.get("graph_doc") or ""), detail
+    docs = {(d["kind"], d["name"]): d for d in detail["node_docs"]}
+    assert "the latest bid and ask" in (docs[("accumulator", "py_alpha")]["doc_what"] or ""), docs
+    assert ("reactor", PY_REACTOR) in docs, docs
+    print("  ok: the graph detail of the Python graph on the agent has its docs")
+
+
+def python_polling_accumulator(lane: GraphLane) -> None:
+    """A Python polling accumulator polls in the worker of its reactor."""
+    stack = lane.stack
+    log_a = lane.log_a
+    print("  publishing tenant-code-polling-py")
+    stack.compile_fixture("tenant-code-polling-py", timeout_s=900.0)
+    polled = wait_for(
+        "the polled value to fire the graph",
+        lambda: (_reactor(stack, POLL_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, POLL_REACTOR),
+        timeout_s=180.0,
+    )
+    assert "TENANT_CODE_ACCUMULATOR_MARK" in log_a.read_text(), "the poll function ran in the agent's worker"
+    assert "TENANT_CODE_ACCUMULATOR_MARK" not in stack.log_text("server.log")
+    print(f"  ok: the Python polling accumulator polled on the agent and fired the graph {polled['fires']} time(s)")
+
+
+def rust_polling_accumulators(lane: GraphLane) -> None:
+    """Rust polling accumulators poll through the plugin interface (CLOACINA-T-1378)."""
+    stack = lane.stack
+    log_a = lane.log_a
+    print("  publishing tenant-code-polling-rust")
+    stack.compile_fixture("tenant-code-polling-rust", timeout_s=1800.0)
+    rust_polled = wait_for(
+        "the value of a Rust poll to fire the graph",
+        lambda: (_reactor(stack, RUST_POLL_REACTOR) or {}).get("fires", 0) >= 1
+        and _reactor(stack, RUST_POLL_REACTOR),
+        timeout_s=180.0,
+    )
+    assert rust_polled["bound_graphs"] == ["tenant_code_polling_rs"], rust_polled
+    assert RUST_POLL_MARK in log_a.read_text(), "the Rust poll function ran in the agent's worker"
+    assert RUST_POLL_MARK not in stack.log_text("server.log")
+    print(
+        "  ok: the Rust polling accumulator polled on the agent and fired the graph "
+        f"{rust_polled['fires']} time(s)"
+    )
+    # A poll that panics (`tc_flaky`, each odd poll) and a poll that
+    # passes its time limit (`tc_slow`, the first poll, limit 1 s): the
+    # next interval polls again and gives a value, in the same worker.
+    wait_for(
+        "the failed poll of tc_flaky in the agent's log",
+        lambda: _lines(log_a, "Polling accumulator 'tc_flaky' poll failed"),
+        timeout_s=60.0,
+    )
+    wait_for(
+        "the poll of tc_slow past its limit in the agent's log",
+        lambda: _lines(log_a, "Polling accumulator 'tc_slow' poll failed", "time limit of 1000 ms"),
+        timeout_s=60.0,
+    )
+    flaky = wait_for(
+        "a value of tc_flaky after its failed poll",
+        lambda: stack.accumulator("tc_flaky").get("events_total", 0) >= 1 and stack.accumulator("tc_flaky"),
+        timeout_s=60.0,
+    )
+    slow = wait_for(
+        "a value of tc_slow after the poll that passed its limit",
+        lambda: stack.accumulator("tc_slow").get("events_total", 0) >= 1 and stack.accumulator("tc_slow"),
+        timeout_s=60.0,
+    )
+    assert flaky["reactor"] == RUST_POLL_REACTOR and slow["reactor"] == RUST_POLL_REACTOR, (flaky, slow)
+    runs = _lines(log_a, "the reactor's worker runs", RUST_POLL_REACTOR)
+    assert len(runs) == 1, f"the worker of the reactor started {len(runs)} time(s): {runs}"
+    print(
+        "  ok: a poll that panicked and a poll past its time limit gave no value; the next polls did "
+        f"(tc_flaky {flaky['events_total']}, tc_slow {slow['events_total']} value(s)); the worker ran on"
+    )
+
+
+def native_reactor_member(lane: GraphLane) -> None:
+    """A member of a native provider decides when its reactor fires (CLOACINA-T-1382)."""
+    stack = lane.stack
+    log_a = lane.log_a
+    provider = lane.provider = _stage_provider(stack)
+    print("  publishing tenant-code-member-rust")
+    _publish_with_provider(stack, "tenant-code-member-rust", provider, timeout_s=1800.0)
+    wait_for(
+        "the member reactor to be given to the agent",
+        lambda: (stack.assignment(MEMBER_REACTOR) or {}).get("agent") == lane.agent_a,
+    )
+    wait_for(
+        "the member reactor's worker to report",
+        lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("health") not in (
+            None, {"state": "unassigned"}, {"state": "starting"}
+        ),
+        timeout_s=120.0,
+    )
+    # One value: the member (`required = 2`) says no. The reactor's own
+    # criteria, `when_any`, would fire here.
+    assert _inject(stack, "tm_alpha", {"value": 1.0}) == 1
+    wait_for(
+        "the member to decide with one value held",
+        lambda: _lines(log_a, MEMBER_MARK, '"held": 1', '"fire": false'),
+        timeout_s=60.0,
+    )
+    time.sleep(5.0)
+    assert _reactor(stack, MEMBER_REACTOR).get("fires", 0) == 0, _reactor(stack, MEMBER_REACTOR)
+    # Two values: the member says yes, and the reactor fires.
+    assert _inject(stack, "tm_beta", {"value": 2.0}) == 1
+    member = wait_for(
+        "the member reactor to fire with two values held",
+        lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, MEMBER_REACTOR),
+        timeout_s=60.0,
+    )
+    assert _lines(log_a, MEMBER_MARK, '"held": 2', '"fire": true'), "the member decided the firing"
+    assert member["bound_graphs"] == ["tenant_code_member"], member
+    assert MEMBER_MARK not in stack.log_text("server.log")
+    print(
+        "  ok: the native reactor member ran in the agent's worker: no firing with one value, "
+        f"{member['fires']} firing(s) with two"
+    )
+
+
+def python_stream_on_a_native_member(lane: GraphLane) -> None:
+    """A Python stream accumulator reads from a member of the same provider."""
+    stack = lane.stack
+    log_a = lane.log_a
+    print("  publishing tenant-code-stream-py")
+    _publish_with_provider(stack, "tenant-code-stream-py", lane.provider, timeout_s=1800.0)
+    stream = wait_for(
+        "the values of the stream source to fire the Python graph",
+        lambda: (_reactor(stack, STREAM_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, STREAM_REACTOR),
+        timeout_s=240.0,
+    )
+    ticks = wait_for(
+        "the 3 values of the stream source at the accumulator",
+        lambda: stack.accumulator("tc_ticks").get("events_total", 0) >= 3 and stack.accumulator("tc_ticks"),
+        timeout_s=60.0,
+    )
+    assert ticks["reactor"] == STREAM_REACTOR, ticks
+    assert stream["bound_graphs"] == ["tenant_code_stream"], stream
+    assert STREAM_MARK in log_a.read_text(), "the stream source ran in the agent's worker"
+    assert STREAM_MARK not in stack.log_text("server.log")
+    print(
+        f"  ok: the Python stream accumulator took {ticks['events_total']} value(s) of its source in the "
+        f"agent's worker and its reactor fired {stream['fires']} time(s)"
+    )
+
+
+def server_has_no_provider_library(lane: GraphLane) -> None:
+    """The maps of the server do not have the provider library; those of a worker do."""
+    stack = lane.stack
+    if not Path("/proc/self/maps").exists():
+        print("  not checked on this platform: the process maps of the server (no /proc)")
+    else:
+        server_maps = _maps(stack.server.pid)
+        assert server_maps, f"the maps of the server {stack.server.pid} cannot be read"
+        assert not _has_provider_library(server_maps), f"the server {stack.server.pid} has the provider library"
+        holders = _processes_with_provider_library()
+        can_sudo = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
+        if holders:
+            print(
+                f"  ok: the provider library is in the maps of {len(holders)} worker process(es) "
+                f"and not in the maps of the server ({stack.server.pid})"
+            )
+        elif can_sudo:
+            raise AssertionError("no process has the provider library in its maps: the check reads nothing")
+        else:
+            print(
+                "  ok: the provider library is not in the maps of the server; "
+                "not checked: the maps of a worker (they need sudo)"
+            )
+
+
+def failover_to_the_second_agent(lane: GraphLane) -> None:
+    """The first agent is killed: the reactors move at epoch 2, and no event is lost."""
+    stack = lane.stack
+    log_b = lane.log_b = stack.start_agent(max_concurrency=8)
+    stack.agent_procs[0].kill()
+    stack.agent_procs[0].wait(timeout=10)
+    killed_at = time.time()
+    # Injected while the reactor's owner is dead.
+    _inject(stack, "pricing", {"mid_price": 101.0})
+    row = wait_for(
+        "the reactor to move to the second agent",
+        lambda: (stack.assignment(REACTOR) or {}).get("epoch") == 2 and stack.assignment(REACTOR),
+        timeout_s=180.0,
+    )
+    assert row["agent"] and row["agent"] != lane.agent_a, row
+    wait_for("the worker of the second agent to run", lambda: "the reactor's worker runs" in log_b.read_text())
+    print(f"  ok: the reactor moved to {row['agent']} at epoch 2, {time.time() - killed_at:.0f} s after the kill")
+    wait_for("the third event to be acked", lambda: _events(stack) == {"acked": 3}, timeout_s=60.0)
+    assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
+    wait_for("the fourth event to be acked", lambda: _events(stack) == {"acked": 4}, timeout_s=60.0)
+    wait_for(
+        f"a firing on the second agent (there were {lane.fired} before the failover)",
+        lambda: _firings(stack) > lane.fired and _firings(stack),
+        timeout_s=30.0,
+    )
+    after = stack.assignment(REACTOR)
+    assert after["agent"] == row["agent"] and after["epoch"] == 2, after
+    listed = _reactor(stack)
+    assert listed["owner_agent_id"] == row["agent"] and listed["epoch"] == 2, listed
+    moved = wait_for(
+        "the Python reactor to move too",
+        lambda: (stack.assignment(PY_REACTOR) or {}).get("epoch") == 2 and stack.assignment(PY_REACTOR),
+        timeout_s=60.0,
+    )
+    assert moved["agent"] == row["agent"], moved
+    lane.agent_b = row["agent"]
+    print(f"  ok: no event lost; {_firings(stack)} firing(s); checkpoint of {after['size']} bytes from the second agent")
+
+
+def polling_accumulators_after_the_failover(lane: GraphLane) -> None:
+    """Each polling accumulator starts on the second agent from its checkpoint."""
+    stack = lane.stack
+    for language, reactor, accumulator, mark in (
+        ("Python", POLL_REACTOR, "tc_poll", "TENANT_CODE_ACCUMULATOR_MARK"),
+        ("Rust", RUST_POLL_REACTOR, "tc_rate", RUST_POLL_MARK),
+    ):
+        _check_poll_failover(stack, lane.log_b, lane.agent_b, language, reactor, accumulator, mark)
+
+
+STEPS = (
+    reactor_without_an_agent,
+    reactor_on_the_first_agent,
+    events_acked_after_a_checkpoint,
+    reactor_api_and_manual_fire,
+    pause_and_resume,
+    python_reactor,
+    python_polling_accumulator,
+    rust_polling_accumulators,
+    native_reactor_member,
+    python_stream_on_a_native_member,
+    server_has_no_provider_library,
+    failover_to_the_second_agent,
+    polling_accumulators_after_the_failover,
+)
+
+
 @test()
 @e2e()
 @angreal.command(
@@ -298,311 +653,5 @@ def _check_poll_failover(
 )
 def graph_runner():
     print_section_header("graph runner: a reactor on an agent, with failover")
-    with FleetStack("graph-runner", 18094, 19014) as stack:
-        print("  publishing demo-routing-rust")
-        stack.compile_fixture("demo-routing-rust", timeout_s=1800.0)
-
-        # The package is loaded: the reactor has a row, and no owner.
-        row = wait_for("the reactor's row", lambda: stack.assignment(REACTOR))
-        assert row["agent"] is None and row["epoch"] == 0, row
-        # An event with no owner waits.
-        assert _inject(stack, "orderbook", ORDERBOOK) == 0
-        assert _events(stack) == {"pending": 1}, _events(stack)
-        listed = _reactor(stack)
-        assert listed and listed["health"] == {"state": "unassigned"}, listed
-        assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
-        assert sorted(listed["accumulators"]) == ["orderbook", "pricing"], listed
-        assert listed["bound_graphs"] == ["market_maker"], listed
-        print("  ok: with no agent the reactor is unassigned and an event waits")
-
-        # 1. An agent: the reactor is placed and its worker runs.
-        # Each reactor holds one slot of its agent for as long as it runs.
-        log_a = stack.start_agent(max_concurrency=8)
-        row = wait_for("the reactor to be given to the agent", lambda: (stack.assignment(REACTOR) or {}).get("agent") and stack.assignment(REACTOR))
-        assert row["epoch"] == 1, row
-        agent_a = row["agent"]
-        wait_for("the worker of the first agent to run", lambda: "the reactor's worker runs" in log_a.read_text())
-        print(f"  ok: the reactor is on {agent_a} at epoch 1 and its worker runs")
-
-        # 2. Events: acked after a stored checkpoint; the reactor fires.
-        assert _inject(stack, "pricing", PRICING) == 1
-        wait_for("the two events to be acked", lambda: _events(stack) == {"acked": 2}, timeout_s=60.0)
-        row = stack.assignment(REACTOR)
-        assert row["version"] > 0 and row["size"] > 0, row
-        fired = wait_for("a firing row", lambda: _firings(stack) or None, timeout_s=30.0)
-        print(f"  ok: both events acked; checkpoint {row['version']} of {row['size']} bytes stored; {fired} firing(s)")
-
-        # The API, from the owner's report.
-        listed = wait_for(
-            "the reactor's fires in the API",
-            lambda: (_reactor(stack) or {}).get("fires", 0) >= 1 and _reactor(stack),
-            timeout_s=30.0,
-        )
-        assert listed["health"] != {"state": "unassigned"} and not listed["paused"], listed
-        # CLOACINA-T-1321: the list names the owner agent and the epoch.
-        assert listed["owner_agent_id"] == agent_a and listed["epoch"] == 1, listed
-        assert listed["reported_at"] and listed["health"].get("state") != "stale", listed
-        graph = stack.api("GET", "/v1/health/graphs/market_maker")
-        assert graph["reactor"] == REACTOR and graph["fires"] >= 1, graph
-        accumulators = {a["name"]: a for a in stack.api("GET", "/v1/health/accumulators")["items"]}
-        assert accumulators["pricing"]["reactor"] == REACTOR, accumulators
-        assert accumulators["pricing"]["events_total"] >= 1, accumulators["pricing"]
-        fires = stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
-        assert fires and fires[0]["ok"], fires
-        # CLOACINA-T-1367: the worker's metrics come to the server's /metrics.
-        counted = wait_for(
-            "the reactor's fires in the server's /metrics",
-            lambda: _metric_fires(stack) >= 1 and _metric_fires(stack),
-            timeout_s=30.0,
-        )
-        print(f"  ok: the server's /metrics shows {counted:.0f} fire(s) of the reactor on the agent")
-        # A manual fire goes to the agent and shows as one.
-        before = listed["fires"]
-        stack.api("POST", f"/v1/health/reactors/{REACTOR}/fire", {"mode": "force_fire"})
-        wait_for(
-            "the manual fire in the API",
-            lambda: any(
-                f.get("manual") for f in stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
-            ),
-            timeout_s=30.0,
-        )
-        # CLOACINA-T-1400: the count comes with a report of the agent, so wait for it.
-        counted = _wait_fires_above(stack, before, "the manual fire is not in the reactor's count")
-        fired = _firings(stack)
-        print(
-            "  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran "
-            f"({fired} firings; the count went from {before} to {counted})"
-        )
-
-        # CLOACINA-T-1321: a pause and a resume go to the owner agent, and
-        # the worker's report says what the reactor did with them.
-        assert _reactor_command(stack, "pause") == {"type": "paused"}
-        wait_for("the agent's report to say the reactor is paused", lambda: _reactor(stack)["paused"], timeout_s=30.0)
-        assert _reactor_command(stack, "resume") == {"type": "resumed"}
-        wait_for(
-            "the agent's report to say the reactor runs again",
-            lambda: not _reactor(stack)["paused"],
-            timeout_s=30.0,
-        )
-        print("  ok: a pause and a resume on the reactor's socket reached the agent")
-
-        # 5. A Python package: its reactor in a worker of its own.
-        print("  publishing demo-py-graph")
-        stack.compile_fixture("demo-py-graph", timeout_s=900.0)
-        wait_for(
-            "the Python reactor to be given to the agent",
-            lambda: (stack.assignment(PY_REACTOR) or {}).get("agent") == agent_a,
-        )
-        wait_for(
-            "the Python reactor's worker to report",
-            lambda: (_reactor(stack, PY_REACTOR) or {}).get("health") not in (
-                None, {"state": "unassigned"}, {"state": "starting"}
-            ),
-            timeout_s=120.0,
-        )
-        assert _inject(stack, "py_alpha", {"bid": 100.0, "ask": 100.5}) == 1
-        py = wait_for(
-            "the Python graph to fire",
-            lambda: (_reactor(stack, PY_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, PY_REACTOR),
-            timeout_s=60.0,
-        )
-        assert py["bound_graphs"] == ["demo_py_graph"], py
-        print(f"  ok: the Python reactor runs on the agent and fired {py['fires']} time(s)")
-        # CLOACINA-T-1534: the graph detail of a reactor on an agent has the docs.
-        detail = stack.api("GET", "/v1/health/graphs/demo_py_graph")
-        assert "Demo Python computation graph" in (detail.get("graph_doc") or ""), detail
-        docs = {(d["kind"], d["name"]): d for d in detail["node_docs"]}
-        assert "the latest bid and ask" in (docs[("accumulator", "py_alpha")]["doc_what"] or ""), docs
-        assert ("reactor", PY_REACTOR) in docs, docs
-        print("  ok: the graph detail of the Python graph on the agent has its docs")
-
-        # A Python polling accumulator: it polls in the worker of its reactor.
-        print("  publishing tenant-code-polling-py")
-        stack.compile_fixture("tenant-code-polling-py", timeout_s=900.0)
-        polled = wait_for(
-            "the polled value to fire the graph",
-            lambda: (_reactor(stack, POLL_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, POLL_REACTOR),
-            timeout_s=180.0,
-        )
-        assert "TENANT_CODE_ACCUMULATOR_MARK" in log_a.read_text(), "the poll function ran in the agent's worker"
-        assert "TENANT_CODE_ACCUMULATOR_MARK" not in stack.log_text("server.log")
-        print(f"  ok: the Python polling accumulator polled on the agent and fired the graph {polled['fires']} time(s)")
-
-        # 6. Rust polling accumulators (CLOACINA-T-1378): each poll function
-        # runs in the worker of the reactor, through the plugin interface.
-        print("  publishing tenant-code-polling-rust")
-        stack.compile_fixture("tenant-code-polling-rust", timeout_s=1800.0)
-        rust_polled = wait_for(
-            "the value of a Rust poll to fire the graph",
-            lambda: (_reactor(stack, RUST_POLL_REACTOR) or {}).get("fires", 0) >= 1
-            and _reactor(stack, RUST_POLL_REACTOR),
-            timeout_s=180.0,
-        )
-        assert rust_polled["bound_graphs"] == ["tenant_code_polling_rs"], rust_polled
-        assert RUST_POLL_MARK in log_a.read_text(), "the Rust poll function ran in the agent's worker"
-        assert RUST_POLL_MARK not in stack.log_text("server.log")
-        print(
-            "  ok: the Rust polling accumulator polled on the agent and fired the graph "
-            f"{rust_polled['fires']} time(s)"
-        )
-        # A poll that panics (`tc_flaky`, each odd poll) and a poll that
-        # passes its time limit (`tc_slow`, the first poll, limit 1 s): the
-        # next interval polls again and gives a value, in the same worker.
-        wait_for(
-            "the failed poll of tc_flaky in the agent's log",
-            lambda: _lines(log_a, "Polling accumulator 'tc_flaky' poll failed"),
-            timeout_s=60.0,
-        )
-        wait_for(
-            "the poll of tc_slow past its limit in the agent's log",
-            lambda: _lines(log_a, "Polling accumulator 'tc_slow' poll failed", "time limit of 1000 ms"),
-            timeout_s=60.0,
-        )
-        flaky = wait_for(
-            "a value of tc_flaky after its failed poll",
-            lambda: stack.accumulator("tc_flaky").get("events_total", 0) >= 1 and stack.accumulator("tc_flaky"),
-            timeout_s=60.0,
-        )
-        slow = wait_for(
-            "a value of tc_slow after the poll that passed its limit",
-            lambda: stack.accumulator("tc_slow").get("events_total", 0) >= 1 and stack.accumulator("tc_slow"),
-            timeout_s=60.0,
-        )
-        assert flaky["reactor"] == RUST_POLL_REACTOR and slow["reactor"] == RUST_POLL_REACTOR, (flaky, slow)
-        runs = _lines(log_a, "the reactor's worker runs", RUST_POLL_REACTOR)
-        assert len(runs) == 1, f"the worker of the reactor started {len(runs)} time(s): {runs}"
-        print(
-            "  ok: a poll that panicked and a poll past its time limit gave no value; the next polls did "
-            f"(tc_flaky {flaky['events_total']}, tc_slow {slow['events_total']} value(s)); the worker ran on"
-        )
-
-        # 7. A reactor that a native provider member runs (CLOACINA-T-1382).
-        provider = _stage_provider(stack)
-        print("  publishing tenant-code-member-rust")
-        _publish_with_provider(stack, "tenant-code-member-rust", provider, timeout_s=1800.0)
-        wait_for(
-            "the member reactor to be given to the agent",
-            lambda: (stack.assignment(MEMBER_REACTOR) or {}).get("agent") == agent_a,
-        )
-        wait_for(
-            "the member reactor's worker to report",
-            lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("health") not in (
-                None, {"state": "unassigned"}, {"state": "starting"}
-            ),
-            timeout_s=120.0,
-        )
-        # One value: the member (`required = 2`) says no. The reactor's own
-        # criteria, `when_any`, would fire here.
-        assert _inject(stack, "tm_alpha", {"value": 1.0}) == 1
-        wait_for(
-            "the member to decide with one value held",
-            lambda: _lines(log_a, MEMBER_MARK, '"held": 1', '"fire": false'),
-            timeout_s=60.0,
-        )
-        time.sleep(5.0)
-        assert _reactor(stack, MEMBER_REACTOR).get("fires", 0) == 0, _reactor(stack, MEMBER_REACTOR)
-        # Two values: the member says yes, and the reactor fires.
-        assert _inject(stack, "tm_beta", {"value": 2.0}) == 1
-        member = wait_for(
-            "the member reactor to fire with two values held",
-            lambda: (_reactor(stack, MEMBER_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, MEMBER_REACTOR),
-            timeout_s=60.0,
-        )
-        assert _lines(log_a, MEMBER_MARK, '"held": 2', '"fire": true'), "the member decided the firing"
-        assert member["bound_graphs"] == ["tenant_code_member"], member
-        assert MEMBER_MARK not in stack.log_text("server.log")
-        print(
-            "  ok: the native reactor member ran in the agent's worker: no firing with one value, "
-            f"{member['fires']} firing(s) with two"
-        )
-
-        # A Python stream accumulator on a native provider member.
-        print("  publishing tenant-code-stream-py")
-        _publish_with_provider(stack, "tenant-code-stream-py", provider, timeout_s=1800.0)
-        stream = wait_for(
-            "the values of the stream source to fire the Python graph",
-            lambda: (_reactor(stack, STREAM_REACTOR) or {}).get("fires", 0) >= 1 and _reactor(stack, STREAM_REACTOR),
-            timeout_s=240.0,
-        )
-        ticks = wait_for(
-            "the 3 values of the stream source at the accumulator",
-            lambda: stack.accumulator("tc_ticks").get("events_total", 0) >= 3 and stack.accumulator("tc_ticks"),
-            timeout_s=60.0,
-        )
-        assert ticks["reactor"] == STREAM_REACTOR, ticks
-        assert stream["bound_graphs"] == ["tenant_code_stream"], stream
-        assert STREAM_MARK in log_a.read_text(), "the stream source ran in the agent's worker"
-        assert STREAM_MARK not in stack.log_text("server.log")
-        print(
-            f"  ok: the Python stream accumulator took {ticks['events_total']} value(s) of its source in the "
-            f"agent's worker and its reactor fired {stream['fires']} time(s)"
-        )
-
-        # The server loads neither member: its process maps do not have the
-        # provider library, and the maps of a worker have.
-        if not Path("/proc/self/maps").exists():
-            print("  not checked on this platform: the process maps of the server (no /proc)")
-        else:
-            server_maps = _maps(stack.server.pid)
-            assert server_maps, f"the maps of the server {stack.server.pid} cannot be read"
-            assert not _has_provider_library(server_maps), f"the server {stack.server.pid} has the provider library"
-            holders = _processes_with_provider_library()
-            can_sudo = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode == 0
-            if holders:
-                print(
-                    f"  ok: the provider library is in the maps of {len(holders)} worker process(es) "
-                    f"and not in the maps of the server ({stack.server.pid})"
-                )
-            elif can_sudo:
-                raise AssertionError("no process has the provider library in its maps: the check reads nothing")
-            else:
-                print(
-                    "  ok: the provider library is not in the maps of the server; "
-                    "not checked: the maps of a worker (they need sudo)"
-                )
-
-        # 3. Failover: a second agent, the first is killed.
-        log_b = stack.start_agent(max_concurrency=8)
-        stack.agent_procs[0].kill()
-        stack.agent_procs[0].wait(timeout=10)
-        killed_at = time.time()
-        # Injected while the reactor's owner is dead.
-        _inject(stack, "pricing", {"mid_price": 101.0})
-        row = wait_for(
-            "the reactor to move to the second agent",
-            lambda: (stack.assignment(REACTOR) or {}).get("epoch") == 2 and stack.assignment(REACTOR),
-            timeout_s=180.0,
-        )
-        assert row["agent"] and row["agent"] != agent_a, row
-        wait_for("the worker of the second agent to run", lambda: "the reactor's worker runs" in log_b.read_text())
-        print(f"  ok: the reactor moved to {row['agent']} at epoch 2, {time.time() - killed_at:.0f} s after the kill")
-        wait_for("the third event to be acked", lambda: _events(stack) == {"acked": 3}, timeout_s=60.0)
-        assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
-        wait_for("the fourth event to be acked", lambda: _events(stack) == {"acked": 4}, timeout_s=60.0)
-        wait_for(
-            f"a firing on the second agent (there were {fired} before the failover)",
-            lambda: _firings(stack) > fired and _firings(stack),
-            timeout_s=30.0,
-        )
-        after = stack.assignment(REACTOR)
-        assert after["agent"] == row["agent"] and after["epoch"] == 2, after
-        listed = _reactor(stack)
-        assert listed["owner_agent_id"] == row["agent"] and listed["epoch"] == 2, listed
-        moved = wait_for(
-            "the Python reactor to move too",
-            lambda: (stack.assignment(PY_REACTOR) or {}).get("epoch") == 2 and stack.assignment(PY_REACTOR),
-            timeout_s=60.0,
-        )
-        assert moved["agent"] == row["agent"], moved
-        print(f"  ok: no event lost; {_firings(stack)} firing(s); checkpoint of {after['size']} bytes from the second agent")
-
-        # CLOACINA-T-1378: across the failover a Rust polling accumulator
-        # behaves as a Python one. Each starts on the second agent from the
-        # last value in the checkpoint, and polls there.
-        for language, reactor, accumulator, mark in (
-            ("Python", POLL_REACTOR, "tc_poll", "TENANT_CODE_ACCUMULATOR_MARK"),
-            ("Rust", RUST_POLL_REACTOR, "tc_rate", RUST_POLL_MARK),
-        ):
-            _check_poll_failover(stack, log_b, row["agent"], language, reactor, accumulator, mark)
-
+    run_steps(_lane(), STEPS)
     print_final_success("graph runner e2e passed")

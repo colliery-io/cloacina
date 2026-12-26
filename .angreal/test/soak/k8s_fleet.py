@@ -68,6 +68,9 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -90,6 +93,7 @@ from harness.k3s import (
 from harness.metrics import metric, scrape
 from harness.output import flush_each_line, print_final_success, print_section_header
 from harness.processes import require_tool, stop_process
+from harness.steps import run_steps
 from harness.waits import wait_http
 
 test = angreal.command_group(
@@ -133,10 +137,6 @@ DISK_FLOOR = float(os.environ.get("CLOACINA_SOAK_K8S_DISK_FLOOR", "12"))
 
 POSTGRES_DEPLOY = f"deploy/{RELEASE}-postgresql"
 SERVER_DEPLOY = f"deploy/{RELEASE}-cloacina-server"
-
-# Graceful-abort signalling: the handler sets a reason; the main loop and the
-# finally block both honour it.
-_ABORT = {"reason": None, "force_teardown": False}
 
 
 # ---------------------------------------------------------------------------
@@ -324,9 +324,392 @@ def _reap_tenant_namespaces():
         kubectl(["delete", "namespace", ns, "--wait=false"], KUBECONFIG, check=False)
 
 
-# ---------------------------------------------------------------------------
-# the command
-# ---------------------------------------------------------------------------
+@dataclass
+class SoakLane:
+    """What the steps of the soak share."""
+
+    log: DurableLog
+    duration_s: int
+    snapshot_s: int
+    disk_floor: float
+    reuse_cluster: bool
+    skip_build: bool
+    # Why the soak stops early: a signal or the disk. The load loop and the
+    # verdict read it.
+    abort_reason: str | None = None
+    # The tear down removes the platform even with `--no-teardown`.
+    force_teardown: bool = False
+    aborted: bool = False
+
+    # The port-forwards of the server and of its metrics Service.
+    forwards: list = field(default_factory=list)
+    base: str | None = None
+    metrics_base: str = ""
+
+    # The values before the load.
+    evicted0: float = 0.0
+    reassigned0: float = 0.0
+    keys0: int = 0
+
+    # What the load loop counted.
+    snapshots: int = 0
+    ready_failures: int = 0
+    # Samples where a steady tenant has fewer agents than it asks for.
+    drift_samples: int = 0
+    worst_drift: list = field(default_factory=list)
+    crashloop_samples: int = 0
+    # The agents that the churn asked for.
+    spawn_ops: int = 0
+    churn_high: bool = False
+
+    def fleet(self, tenant: str) -> tuple:
+        """The desired and the actual agents of a tenant."""
+        return fleet_counts(_api(self.base), tenant)
+
+    def scale(self, tenant: str, desired: int) -> int:
+        """Set the desired agents of a tenant."""
+        return set_desired(_api(self.base), tenant, desired)
+
+    def fleet_metrics(self) -> tuple[float, float]:
+        """The evicted agents and the reassigned work, from `/metrics`."""
+        text = scrape(f"{self.metrics_base}/metrics")
+        return (
+            metric(text, "cloacina_fleet_agents_evicted_total"),
+            metric(text, "cloacina_fleet_work_reassigned_total"),
+        )
+
+
+@contextmanager
+def _platform(lane: SoakLane, no_teardown: bool) -> Iterator[SoakLane]:
+    """k3s, a registry and the server from the chart, with its real RBAC. The
+    tear down scales each tenant to 0, and removes the platform."""
+    # SIGTERM/SIGINT -> graceful abort.
+    def _on_signal(signum, _frame):
+        lane.abort_reason = f"signal-{signal.Signals(signum).name}"
+        print(f"\n  !! {lane.abort_reason} received — aborting gracefully")
+    try:
+        signal.signal(signal.SIGINT, _on_signal)
+        signal.signal(signal.SIGTERM, _on_signal)
+    except ValueError:
+        # not the main thread (unusual invocation) — fall back to KeyboardInterrupt
+        print("  (signal handlers unavailable off main thread; SIGINT still aborts)")
+
+    compose_env = os.environ.copy()
+    compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(PLATFORM_DIR)
+    try:
+        print_section_header("Platform (k3s + registry + server, real RBAC)")
+        bring_up_cluster(PROJECT, PLATFORM_DIR, compose_env, KUBECONFIG, reuse=lane.reuse_cluster)
+        _server_ref, agent_ref = prepare_images(TAG, lane.skip_build or lane.reuse_cluster)
+        helm_deploy_server(
+            KUBECONFIG, PLATFORM_DIR, server_values(TAG, agent_ref),
+            release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY, reuse=lane.reuse_cluster,
+        )
+        yield lane
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        lane.log.write({"event": "ERROR", "ts": _now_iso(), "error": repr(exc)})
+        raise
+    finally:
+        # graceful scale-to-0 always (idempotent, protects against leaked agents)
+        if lane.base is not None:
+            print_section_header("Teardown")
+            _scale_all_to_zero(lane.base)
+        for forward in lane.forwards:
+            stop_process(forward)
+        if lane.force_teardown:
+            _reap_tenant_namespaces()
+
+        torn_down = lane.force_teardown or not no_teardown
+        if torn_down:
+            print(f"  tearing down platform (project={PROJECT})"
+                  + (" [forced: disk-pressure]" if lane.force_teardown else ""))
+            try:
+                k3s_compose(["down", "-v"], PROJECT, env=compose_env)
+            except Exception as exc:
+                print(f"  (compose down error: {exc})")
+            shutil.rmtree(PLATFORM_DIR, ignore_errors=True)
+        else:
+            print(f"  --no-teardown: platform left UP (tenants scaled to 0).\n"
+                  f"    KUBECONFIG={KUBECONFIG}\n"
+                  f"    kubectl --kubeconfig {KUBECONFIG} get pods -A\n"
+                  f"    reuse next run: angreal test soak k8s-fleet --reuse-cluster\n"
+                  f"    teardown: docker compose -f {COMPOSE_FILE} -p {PROJECT} down -v "
+                  f"&& rm -rf {PLATFORM_DIR}")
+        lane.log.write({"event": "end", "ts": _now_iso(), "aborted": lane.aborted, "torn_down": torn_down})
+        lane.log.close()
+        print(f"  DURABLE LOG: {lane.log.path}")
+
+
+def server_and_metrics_answer(lane: SoakLane) -> None:
+    """The server is ready, and its metrics Service answers, through port-forwards."""
+    forward, lane.base = start_port_forward(KUBECONFIG, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
+    lane.forwards.append(forward)
+    if not wait_http(f"{lane.base}/ready", interval_s=1, request_timeout_s=2, timeout_s=90, proc=forward):
+        print(server_logs(KUBECONFIG, RELEASE, NS))
+        raise RuntimeError("server /ready never became healthy via port-forward")
+    print("  server /ready healthy ✓ (actuator=kubernetes, fleet RBAC)")
+    # The chart serves /metrics on a Service of its own.
+    forward, lane.metrics_base = start_port_forward(
+        KUBECONFIG, NS, f"{RELEASE}-cloacina-server-metrics", METRICS_FWD_PORT, service_port=9090
+    )
+    lane.forwards.append(forward)
+    if not wait_http(f"{lane.metrics_base}/metrics", interval_s=1, request_timeout_s=2, timeout_s=30, proc=forward):
+        raise RuntimeError("the metrics Service never answered via port-forward")
+
+
+def steady_fleets_start(lane: SoakLane) -> None:
+    """Make the tenants, and give each steady tenant its agents."""
+    for t in ALL_TENANTS:
+        _ensure_tenant(lane.base, t)
+    for t in STEADY_TENANTS:
+        lane.scale(t, STEADY)
+    lane.scale(CHURN_TENANT, 0)
+
+    # wait for steady fleets to converge (actual>=desired) before we start
+    # counting eviction drift — initial pod spin-up is not drift.
+    print("  waiting for steady fleets to converge...")
+    conv_deadline = time.time() + 240
+    while time.time() < conv_deadline:
+        if all((lane.fleet(t)[1] or 0) >= STEADY for t in STEADY_TENANTS):
+            break
+        time.sleep(5)
+    for t in STEADY_TENANTS:
+        d, a = lane.fleet(t)
+        print(f"    {t}: desired={d} actual={a}")
+
+
+def baselines(lane: SoakLane) -> None:
+    """Write down the counters before the load."""
+    lane.evicted0, lane.reassigned0 = lane.fleet_metrics()
+    lane.keys0 = _api_key_count()
+    lane.log.write({"event": "baseline", "ts": _now_iso(), "evicted": lane.evicted0,
+                    "reassigned": lane.reassigned0, "api_keys": lane.keys0})
+    print(f"  baseline: evicted={lane.evicted0:.0f} reassigned={lane.reassigned0:.0f} "
+          f"api_keys={lane.keys0}")
+
+
+def _flip_churn(lane: SoakLane) -> None:
+    """Give the churn tenant its agents, or take them away."""
+    if lane.churn_high:
+        lane.scale(CHURN_TENANT, 0)
+    else:
+        lane.spawn_ops += lane.scale(CHURN_TENANT, CHURN)
+    lane.churn_high = not lane.churn_high
+
+
+def _count_faults(lane: SoakLane, snap: dict) -> None:
+    """Add the faults of one snapshot to the counts of the lane."""
+    if snap["ready"] != 200:
+        lane.ready_failures += 1
+    # eviction drift on the STEADY fleets (desired held at STEADY)
+    for t in STEADY_TENANTS:
+        d, a = snap["fleet"][t].get("desired"), snap["fleet"][t].get("actual")
+        if d is not None and a is not None and a < d:
+            lane.drift_samples += 1
+            if len(lane.worst_drift) < 20:
+                lane.worst_drift.append({"tenant": t, "desired": d, "actual": a})
+    # CrashLoop across any tenant
+    if any(k["pods"]["CrashLoopBackOff"] > 0 for k in snap["k8s"]["tenants"].values()):
+        lane.crashloop_samples += 1
+
+
+def _snapshot(lane: SoakLane, elapsed_s: int) -> dict:
+    """One line of the durable log: the state of the server, the fleets, the
+    cluster and the disk."""
+    ready = status_of(f"{lane.base}/ready")
+    roster = _roster_by_tenant(lane.base)
+    fleet_state = {t: dict(zip(("desired", "actual"), lane.fleet(t))) for t in ALL_TENANTS}
+    k8s = {t: _tenant_k8s(t) for t in ALL_TENANTS}
+    tenant_ns = _tenant_namespaces()
+    evicted, reassigned = lane.fleet_metrics()
+    return {
+        "event": "snapshot", "ts": _now_iso(),
+        "elapsed_s": elapsed_s, "ready": ready,
+        "agents_by_tenant": roster,
+        "agents_total": sum(roster.values()),
+        "fleet": fleet_state,
+        "k8s": {"tenant_namespaces": len(tenant_ns), "tenants": k8s},
+        "metrics": {"evicted": evicted, "reassigned": reassigned},
+        "api_keys": _api_key_count(),
+        "leader": _leader_holder(),
+        "disk_free_pct": _disk_free_pct(),
+    }
+
+
+def sustained_load_and_churn(lane: SoakLane) -> None:
+    """Hold the steady fleets and flip the churn tenant, with a snapshot each
+    time. A full disk or a signal stops the loop."""
+    print(f"  for {lane.duration_s}s")
+    start = time.time()
+    deadline = start + lane.duration_s
+    next_snap = start  # snapshot immediately, then every snapshot_s
+    while time.time() < deadline and not lane.abort_reason:
+        now = time.time()
+        if now < next_snap:
+            time.sleep(min(1.0, next_snap - now))
+            continue
+        next_snap = now + lane.snapshot_s
+
+        _flip_churn(lane)
+        snap = _snapshot(lane, int(now - start))
+        _count_faults(lane, snap)
+        lane.log.write(snap)
+        lane.snapshots += 1
+        disk = snap["disk_free_pct"]
+        print(f"  [{int(deadline - now)}s left] ready={snap['ready']} "
+              f"agents={snap['agents_total']} ns={snap['k8s']['tenant_namespaces']} "
+              f"evicted={snap['metrics']['evicted']:.0f} reassigned={snap['metrics']['reassigned']:.0f} "
+              f"keys={snap['api_keys']} disk_free={disk:.0f}% drift={lane.drift_samples}")
+
+        # --- DISK-SAFETY abort ---
+        if 0 <= disk < lane.disk_floor:
+            lane.abort_reason = "disk-pressure"
+            lane.force_teardown = True
+            lane.log.write({"event": "ABORT", "ts": _now_iso(), "reason": "disk-pressure",
+                            "disk_free_pct": disk, "disk_floor_pct": lane.disk_floor,
+                            "last_good": snap})
+            print(f"\n  !! ABORT: disk-pressure ({disk:.0f}% < {lane.disk_floor}%) — "
+                  f"scaling to 0 + reaping + tearing down to protect the machine")
+
+
+def churn_settles(lane: SoakLane) -> None:
+    """Stop the churn, and wait until the replicas are what each tenant asks for."""
+    if lane.abort_reason:
+        print(f"  skipped: the soak aborted ({lane.abort_reason})")
+        return
+    lane.scale(CHURN_TENANT, 0)
+    settle_deadline = time.time() + 120
+    while time.time() < settle_deadline:
+        if all(_tenant_k8s(t)["deploy_spec"] == (lane.fleet(t)[0] or 0) for t in ALL_TENANTS):
+            break
+        time.sleep(5)
+
+
+def _final_state(lane: SoakLane) -> dict:
+    """The state of the fleets, the cluster and the server log after the load."""
+    k8s = {t: _tenant_k8s(t) for t in ALL_TENANTS}
+    evicted, reassigned = lane.fleet_metrics()
+    keys = _api_key_count()
+    key_delta = (keys - lane.keys0) if (keys >= 0 and lane.keys0 >= 0) else None
+    # orphan accumulation: a Deployment/Secret count > 1 per namespace means
+    # stale managed objects piling up.
+    orphans = []
+    for t, k in k8s.items():
+        if k["deployments"] > 1:
+            orphans.append(f"{t}:{k['deployments']} deployments")
+        if k["secrets"] > 1:
+            orphans.append(f"{t}:{k['secrets']} secrets")
+    return {
+        "sum_desired": sum((lane.fleet(t)[0] or 0) for t in ALL_TENANTS),
+        "sum_replicas": sum(k["deploy_spec"] for k in k8s.values()),
+        "tenant_namespaces": len(_tenant_namespaces()),
+        "orphans": orphans,
+        # pods stuck Pending at the end (post-settle Pending is a real problem)
+        "stuck_pending": [t for t, k in k8s.items() if k["pods"]["Pending"] > 0],
+        "evicted": evicted,
+        "reassigned": reassigned,
+        "keys": keys,
+        "key_delta": key_delta,
+        "keys_per_spawn": (key_delta / lane.spawn_ops) if (key_delta is not None and lane.spawn_ops) else None,
+        "log_errors": [ln for ln in server_logs(KUBECONFIG, RELEASE, NS, tail=4000).splitlines()
+                       if ("tenant reconcile failed" in ln
+                           or "is forbidden" in ln
+                           or "fleet leadership" in ln and "failed" in ln
+                           or (" ERROR " in ln and "fleet" in ln.lower()))],
+    }
+
+
+def _problems(lane: SoakLane, end: dict) -> list[str]:
+    """Each reason to fail the soak, from the counts of the load and `end`."""
+    problems = []
+    if lane.drift_samples > 0:
+        problems.append(f"eviction drift: steady fleet actual<desired in "
+                        f"{lane.drift_samples} sample(s) — a loaded healthy agent was lost")
+    if abs(end["sum_replicas"] - end["sum_desired"]) > 1:
+        problems.append(f"non-convergence: {end['sum_replicas']} managed replicas vs "
+                        f"{end['sum_desired']} sum(desired_count)")
+    # we churn ONE scratch tenant, so the namespace set should never exceed the
+    # tenants we control
+    if end["tenant_namespaces"] > len(ALL_TENANTS):
+        problems.append(f"orphaned namespaces accumulated: {end['tenant_namespaces']} "
+                        f"cloacina-tenant-* ns > {len(ALL_TENANTS)} controlled tenants")
+    if end["orphans"]:
+        problems.append("orphaned managed objects: " + ", ".join(end["orphans"]))
+    if lane.ready_failures > 0:
+        problems.append(f"/ready unhealthy in {lane.ready_failures} sample(s)")
+    if end["reassigned"] - lane.reassigned0 != 0:
+        problems.append(f"work reassigned: +{end['reassigned'] - lane.reassigned0:.0f}")
+    if end["log_errors"]:
+        problems.append(f"reconcile/leader-loop errors in server log "
+                        f"({len(end['log_errors'])}); first: {end['log_errors'][0][:200]}")
+    if lane.crashloop_samples > 0:
+        problems.append(f"pods CrashLoopBackOff in {lane.crashloop_samples} sample(s)")
+    if end["stuck_pending"]:
+        problems.append(f"pods stuck Pending after settle: {end['stuck_pending']}")
+    if end["keys_per_spawn"] is not None and end["keys_per_spawn"] > 3.0:
+        problems.append(f"pathological key growth: {end['key_delta']} keys / ~{lane.spawn_ops} "
+                        f"spawns ({end['keys_per_spawn']:.1f}/spawn)")
+    return problems
+
+
+def verdict(lane: SoakLane) -> None:
+    """Write the SUMMARY line, and fail when the soak aborted or found a problem."""
+    end = _final_state(lane)
+    problems = _problems(lane, end)
+    per_spawn = end["keys_per_spawn"]
+    lane.log.write({
+        "event": "SUMMARY", "ts": _now_iso(),
+        "aborted": bool(lane.abort_reason), "abort_reason": lane.abort_reason,
+        "duration_s": lane.duration_s, "snapshots": lane.snapshots,
+        "steady_eviction_drift_samples": lane.drift_samples,
+        "worst_drift": lane.worst_drift,
+        "convergence": {"managed_replicas": end["sum_replicas"], "sum_desired": end["sum_desired"]},
+        "tenant_namespaces": end["tenant_namespaces"], "controlled_tenants": len(ALL_TENANTS),
+        "orphan_objects": end["orphans"],
+        "ready_failures": lane.ready_failures,
+        "evicted": {"start": lane.evicted0, "end": end["evicted"], "delta": end["evicted"] - lane.evicted0},
+        "reassigned": {"start": lane.reassigned0, "end": end["reassigned"],
+                       "delta": end["reassigned"] - lane.reassigned0},
+        "api_keys": {"start": lane.keys0, "end": end["keys"], "delta": end["key_delta"],
+                     "spawn_ops": lane.spawn_ops, "per_spawn": per_spawn},
+        "crashloop_samples": lane.crashloop_samples, "stuck_pending": end["stuck_pending"],
+        "reconcile_leader_errors": len(end["log_errors"]),
+        "problems": problems,
+        "verdict": "FAIL" if (problems or lane.abort_reason) else "PASS",
+    })
+
+    print(f"  snapshots={lane.snapshots} drift={lane.drift_samples} "
+          f"convergence(managed={end['sum_replicas']}==desired={end['sum_desired']}) "
+          f"ns={end['tenant_namespaces']}/{len(ALL_TENANTS)} ready_fail={lane.ready_failures}")
+    print(f"  evicted {lane.evicted0:.0f}->{end['evicted']:.0f} (churn raises this — informational) "
+          f"reassigned delta={end['reassigned'] - lane.reassigned0:.0f}")
+    print(f"  api_keys {lane.keys0}->{end['keys']} (delta {end['key_delta']}, ~{per_spawn}"
+          f"{'' if per_spawn is None else '/spawn'} over {lane.spawn_ops} spawns)")
+    print(f"  reconcile/leader errors={len(end['log_errors'])} crashloop={lane.crashloop_samples} "
+          f"stuck_pending={end['stuck_pending']}")
+
+    if lane.abort_reason:
+        lane.aborted = True
+        raise SystemExit(
+            f"SOAK ABORTED ({lane.abort_reason}). Summary + last-good state in {lane.log.path}")
+    if problems:
+        raise AssertionError(
+            "K8s fleet-actuator soak instability:\n  - " + "\n  - ".join(problems))
+    print(f"  the actuator converged (managed={end['sum_replicas']}==desired={end['sum_desired']}), no eviction "
+          f"drift on the steady fleets, no work reassignment, /ready healthy, no orphaned ns/objects; "
+          f"key growth ~{per_spawn}/spawn")
+
+
+STEPS = (
+    server_and_metrics_answer,
+    steady_fleets_start,
+    baselines,
+    sustained_load_and_churn,
+    churn_settles,
+    verdict,
+)
+
 
 @test()
 @soak()
@@ -366,342 +749,29 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
     require_tool("kubectl", "sudo port install kubectl")
     require_tool("helm", "sudo port install kubernetes-helm")
 
-    dur = int(duration) if duration else DURATION_S
-    snap_s = int(snapshot_interval) if snapshot_interval else 60
-    floor = float(disk_floor) if disk_floor else DISK_FLOOR
-
     PLATFORM_DIR.mkdir(parents=True, exist_ok=True)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    log_path = RUNS_DIR / f"k8s-soak-{ts}.log"
-    log = DurableLog(log_path)
+    lane = SoakLane(
+        log=DurableLog(RUNS_DIR / f"k8s-soak-{ts}.log"),
+        duration_s=int(duration) if duration else DURATION_S,
+        snapshot_s=int(snapshot_interval) if snapshot_interval else 60,
+        disk_floor=float(disk_floor) if disk_floor else DISK_FLOOR,
+        reuse_cluster=bool(reuse_cluster),
+        skip_build=bool(skip_build),
+    )
 
     print_section_header("Kubernetes Fleet-Actuator SOAK (real chart RBAC)")
-    print(f"  duration={dur}s ({dur / 3600:.2f}h)  snapshot={snap_s}s  disk-floor={floor}%")
+    print(f"  duration={lane.duration_s}s ({lane.duration_s / 3600:.2f}h)  snapshot={lane.snapshot_s}s  "
+          f"disk-floor={lane.disk_floor}%")
     print(f"  steady tenants={STEADY_TENANTS} @ {STEADY} agents each; churn={CHURN_TENANT} ±{CHURN}")
-    print(f"  DURABLE LOG: {log_path}")
-    print(f"  platform: project={PROJECT} kubeconfig={KUBECONFIG} reuse={reuse_cluster}")
+    print(f"  DURABLE LOG: {lane.log.path}")
+    print(f"  platform: project={PROJECT} kubeconfig={KUBECONFIG} reuse={lane.reuse_cluster}")
+    lane.log.write({"event": "start", "ts": _now_iso(), "duration_s": lane.duration_s,
+                    "snapshot_interval_s": lane.snapshot_s, "disk_floor_pct": lane.disk_floor,
+                    "steady_tenants": STEADY_TENANTS, "steady": STEADY,
+                    "churn_tenant": CHURN_TENANT, "churn": CHURN,
+                    "reuse_cluster": lane.reuse_cluster, "no_teardown": bool(no_teardown)})
 
-    log.write({"event": "start", "ts": _now_iso(), "duration_s": dur,
-               "snapshot_interval_s": snap_s, "disk_floor_pct": floor,
-               "steady_tenants": STEADY_TENANTS, "steady": STEADY,
-               "churn_tenant": CHURN_TENANT, "churn": CHURN,
-               "reuse_cluster": bool(reuse_cluster), "no_teardown": bool(no_teardown)})
-
-    # SIGTERM/SIGINT -> graceful abort.
-    def _on_signal(signum, _frame):
-        _ABORT["reason"] = f"signal-{signal.Signals(signum).name}"
-        print(f"\n  !! {_ABORT['reason']} received — aborting gracefully")
-    try:
-        signal.signal(signal.SIGINT, _on_signal)
-        signal.signal(signal.SIGTERM, _on_signal)
-    except ValueError:
-        # not the main thread (unusual invocation) — fall back to KeyboardInterrupt
-        print("  (signal handlers unavailable off main thread; SIGINT still aborts)")
-
-    compose_env = os.environ.copy()
-    compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(PLATFORM_DIR)
-
-    fwd = None
-    metrics_fwd = None
-    base = None
-    verdict = {}
-    aborted = False
-    try:
-        # --- platform bring-up (or re-attach) ------------------------------
-        print_section_header("Step 1: platform (k3s + registry + server, real RBAC)")
-        bring_up_cluster(PROJECT, PLATFORM_DIR, compose_env, KUBECONFIG, reuse=reuse_cluster)
-        _server_ref, agent_ref = prepare_images(TAG, skip_build or reuse_cluster)
-        helm_deploy_server(
-            KUBECONFIG, PLATFORM_DIR, server_values(TAG, agent_ref),
-            release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY, reuse=reuse_cluster,
-        )
-
-        print_section_header("Step 2: port-forward + readiness")
-        fwd, base = start_port_forward(KUBECONFIG, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
-        if not wait_http(f"{base}/ready", interval_s=1, request_timeout_s=2, timeout_s=90, proc=fwd):
-            print(server_logs(KUBECONFIG, RELEASE, NS))
-            raise RuntimeError("server /ready never became healthy via port-forward")
-        print("  server /ready healthy ✓ (actuator=kubernetes, fleet RBAC)")
-        metrics_fwd, metrics_base = start_port_forward(
-            KUBECONFIG, NS, f"{RELEASE}-cloacina-server-metrics", METRICS_FWD_PORT, service_port=9090
-        )
-        if not wait_http(f"{metrics_base}/metrics", interval_s=1, request_timeout_s=2, timeout_s=30, proc=metrics_fwd):
-            raise RuntimeError("the metrics Service never answered via port-forward")
-
-        # --- seed tenants + provision the steady fleets --------------------
-        print_section_header("Step 3: seed tenants + provision steady fleets")
-        for t in ALL_TENANTS:
-            _ensure_tenant(base, t)
-        for t in STEADY_TENANTS:
-            set_desired(_api(base), t, STEADY)
-        set_desired(_api(base), CHURN_TENANT, 0)
-
-        # wait for steady fleets to converge (actual>=desired) before we start
-        # counting eviction drift — initial pod spin-up is not drift.
-        print("  waiting for steady fleets to converge...")
-        conv_deadline = time.time() + 240
-        while time.time() < conv_deadline:
-            ok = all((fleet_counts(_api(base), t)[1] or 0) >= STEADY for t in STEADY_TENANTS)
-            if ok:
-                break
-            time.sleep(5)
-        for t in STEADY_TENANTS:
-            d, a = fleet_counts(_api(base), t)
-            print(f"    {t}: desired={d} actual={a}")
-
-        # --- baselines -----------------------------------------------------
-        m0 = scrape(f"{metrics_base}/metrics")
-        evicted0 = metric(m0, "cloacina_fleet_agents_evicted_total")
-        reassigned0 = metric(m0, "cloacina_fleet_work_reassigned_total")
-        keys0 = _api_key_count()
-        log.write({"event": "baseline", "ts": _now_iso(), "evicted": evicted0,
-                   "reassigned": reassigned0, "api_keys": keys0})
-        print(f"  baseline: evicted={evicted0:.0f} reassigned={reassigned0:.0f} "
-              f"api_keys={keys0}")
-
-        # --- sustained churn + snapshots -----------------------------------
-        print_section_header(f"Step 4: sustained load + churn ({dur}s)")
-        ready_fail = 0
-        drift_samples = 0          # steady tenant actual<desired (post-convergence)
-        worst_drift = []           # (tenant, desired, actual) at drift
-        crashloop_samples = 0
-        spawn_ops = 0              # cumulative agents asked to spawn via churn
-        max_ns = 0
-        snapshots = 0
-        churn_high = False
-        last_good = None
-        start = time.time()
-        deadline = start + dur
-        next_snap = start  # snapshot immediately, then every snap_s
-
-        while time.time() < deadline:
-            if _ABORT["reason"]:
-                break
-            now = time.time()
-            if now < next_snap:
-                time.sleep(min(1.0, next_snap - now))
-                continue
-            next_snap = now + snap_s
-
-            # flip the churn tenant each snapshot tick (provision <-> deprovision)
-            if churn_high:
-                set_desired(_api(base), CHURN_TENANT, 0)
-            else:
-                moved = set_desired(_api(base), CHURN_TENANT, CHURN)
-                spawn_ops += moved
-            churn_high = not churn_high
-
-            # --- gather snapshot -------------------------------------------
-            ready = status_of(f"{base}/ready")
-            if ready != 200:
-                ready_fail += 1
-            roster = _roster_by_tenant(base)
-            fleet_state = {t: dict(zip(("desired", "actual"), fleet_counts(_api(base), t)))
-                           for t in ALL_TENANTS}
-            k8s = {t: _tenant_k8s(t) for t in ALL_TENANTS}
-            tenant_ns = _tenant_namespaces()
-            max_ns = max(max_ns, len(tenant_ns))
-            mtext = scrape(f"{metrics_base}/metrics")
-            evicted = metric(mtext, "cloacina_fleet_agents_evicted_total")
-            reassigned = metric(mtext, "cloacina_fleet_work_reassigned_total")
-            keys = _api_key_count()
-            leader = _leader_holder()
-            disk = _disk_free_pct()
-
-            # eviction drift on the STEADY fleets (desired held at STEADY)
-            for t in STEADY_TENANTS:
-                d = fleet_state[t].get("desired")
-                a = fleet_state[t].get("actual")
-                if d is not None and a is not None and a < d:
-                    drift_samples += 1
-                    if len(worst_drift) < 20:
-                        worst_drift.append({"tenant": t, "desired": d, "actual": a})
-            # CrashLoop across any tenant
-            if any(k8s[t]["pods"]["CrashLoopBackOff"] > 0 for t in ALL_TENANTS):
-                crashloop_samples += 1
-
-            snap = {
-                "event": "snapshot", "ts": _now_iso(),
-                "elapsed_s": int(now - start), "ready": ready,
-                "agents_by_tenant": roster,
-                "agents_total": sum(roster.values()),
-                "fleet": fleet_state,
-                "k8s": {"tenant_namespaces": len(tenant_ns), "tenants": k8s},
-                "metrics": {"evicted": evicted, "reassigned": reassigned},
-                "api_keys": keys,
-                "leader": leader,
-                "disk_free_pct": disk,
-            }
-            log.write(snap)
-            last_good = snap
-            snapshots += 1
-            print(f"  [{int(deadline - now)}s left] ready={ready} "
-                  f"agents={snap['agents_total']} ns={len(tenant_ns)} "
-                  f"evicted={evicted:.0f} reassigned={reassigned:.0f} "
-                  f"keys={keys} disk_free={disk:.0f}% drift={drift_samples}")
-
-            # --- DISK-SAFETY abort -----------------------------------------
-            if disk >= 0 and disk < floor:
-                _ABORT["reason"] = "disk-pressure"
-                _ABORT["force_teardown"] = True
-                log.write({"event": "ABORT", "ts": _now_iso(), "reason": "disk-pressure",
-                           "disk_free_pct": disk, "disk_floor_pct": floor,
-                           "last_good": last_good})
-                print(f"\n  !! ABORT: disk-pressure ({disk:.0f}% < {floor}%) — "
-                      f"scaling to 0 + reaping + tearing down to protect the machine")
-                break
-
-        # --- settle churn to 0 + converge ----------------------------------
-        if not _ABORT["reason"]:
-            print_section_header("Step 5: settle + converge")
-            set_desired(_api(base), CHURN_TENANT, 0)
-            settle_deadline = time.time() + 120
-            while time.time() < settle_deadline:
-                conv = all(
-                    (_tenant_k8s(t)["deploy_spec"]) == (fleet_counts(_api(base), t)[0] or 0)
-                    for t in ALL_TENANTS)
-                if conv:
-                    break
-                time.sleep(5)
-
-        # --- VERDICT -------------------------------------------------------
-        print_section_header("Step 6: verdict")
-        sum_desired = sum((fleet_counts(_api(base), t)[0] or 0) for t in ALL_TENANTS)
-        sum_replicas = sum(_tenant_k8s(t)["deploy_spec"] for t in ALL_TENANTS)
-        tenant_ns = _tenant_namespaces()
-        mf = scrape(f"{metrics_base}/metrics")
-        evicted_f = metric(mf, "cloacina_fleet_agents_evicted_total")
-        reassigned_f = metric(mf, "cloacina_fleet_work_reassigned_total")
-        keys_f = _api_key_count()
-        logs = server_logs(KUBECONFIG, RELEASE, NS, tail=4000)
-        log_errors = [ln for ln in logs.splitlines()
-                      if ("tenant reconcile failed" in ln
-                          or "is forbidden" in ln
-                          or "fleet leadership" in ln and "failed" in ln
-                          or (" ERROR " in ln and "fleet" in ln.lower()))]
-        # orphan accumulation: we churn ONE scratch tenant, so the namespace set
-        # should never exceed the tenants we control (3); a Deployment/Secret
-        # count > 1 per namespace means stale managed objects piling up.
-        orphan_objs = []
-        for t in ALL_TENANTS:
-            k = _tenant_k8s(t)
-            if k["deployments"] > 1:
-                orphan_objs.append(f"{t}:{k['deployments']} deployments")
-            if k["secrets"] > 1:
-                orphan_objs.append(f"{t}:{k['secrets']} secrets")
-        # pods stuck Pending at the end (post-settle Pending is a real problem)
-        stuck_pending = [t for t in ALL_TENANTS if _tenant_k8s(t)["pods"]["Pending"] > 0]
-
-        key_delta = (keys_f - keys0) if (keys_f >= 0 and keys0 >= 0) else None
-        per_spawn = (key_delta / spawn_ops) if (key_delta is not None and spawn_ops) else None
-
-        problems = []
-        if drift_samples > 0:
-            problems.append(f"eviction drift: steady fleet actual<desired in "
-                            f"{drift_samples} sample(s) — a loaded healthy agent was lost")
-        if abs(sum_replicas - sum_desired) > 1:
-            problems.append(f"non-convergence: {sum_replicas} managed replicas vs "
-                            f"{sum_desired} sum(desired_count)")
-        if len(tenant_ns) > len(ALL_TENANTS):
-            problems.append(f"orphaned namespaces accumulated: {len(tenant_ns)} "
-                            f"cloacina-tenant-* ns > {len(ALL_TENANTS)} controlled tenants")
-        if orphan_objs:
-            problems.append("orphaned managed objects: " + ", ".join(orphan_objs))
-        if ready_fail > 0:
-            problems.append(f"/ready unhealthy in {ready_fail} sample(s)")
-        if reassigned_f - reassigned0 != 0:
-            problems.append(f"work reassigned: +{reassigned_f - reassigned0:.0f}")
-        if log_errors:
-            problems.append(f"reconcile/leader-loop errors in server log "
-                            f"({len(log_errors)}); first: {log_errors[0][:200]}")
-        if crashloop_samples > 0:
-            problems.append(f"pods CrashLoopBackOff in {crashloop_samples} sample(s)")
-        if stuck_pending:
-            problems.append(f"pods stuck Pending after settle: {stuck_pending}")
-        if per_spawn is not None and per_spawn > 3.0:
-            problems.append(f"pathological key growth: {key_delta} keys / ~{spawn_ops} "
-                            f"spawns ({per_spawn:.1f}/spawn)")
-
-        verdict = {
-            "event": "SUMMARY", "ts": _now_iso(),
-            "aborted": bool(_ABORT["reason"]), "abort_reason": _ABORT["reason"],
-            "duration_s": dur, "snapshots": snapshots,
-            "steady_eviction_drift_samples": drift_samples,
-            "worst_drift": worst_drift,
-            "convergence": {"managed_replicas": sum_replicas, "sum_desired": sum_desired},
-            "tenant_namespaces": len(tenant_ns), "controlled_tenants": len(ALL_TENANTS),
-            "orphan_objects": orphan_objs,
-            "ready_failures": ready_fail,
-            "evicted": {"start": evicted0, "end": evicted_f, "delta": evicted_f - evicted0},
-            "reassigned": {"start": reassigned0, "end": reassigned_f,
-                           "delta": reassigned_f - reassigned0},
-            "api_keys": {"start": keys0, "end": keys_f, "delta": key_delta,
-                         "spawn_ops": spawn_ops, "per_spawn": per_spawn},
-            "crashloop_samples": crashloop_samples, "stuck_pending": stuck_pending,
-            "reconcile_leader_errors": len(log_errors),
-            "problems": problems,
-            "verdict": "FAIL" if (problems or _ABORT["reason"]) else "PASS",
-        }
-        log.write(verdict)
-
-        print(f"  snapshots={snapshots} drift={drift_samples} "
-              f"convergence(managed={sum_replicas}==desired={sum_desired}) "
-              f"ns={len(tenant_ns)}/{len(ALL_TENANTS)} ready_fail={ready_fail}")
-        print(f"  evicted {evicted0:.0f}->{evicted_f:.0f} (churn raises this — informational) "
-              f"reassigned delta={reassigned_f - reassigned0:.0f}")
-        print(f"  api_keys {keys0}->{keys_f} (delta {key_delta}, ~{per_spawn}"
-              f"{'' if per_spawn is None else '/spawn'} over {spawn_ops} spawns)")
-        print(f"  reconcile/leader errors={len(log_errors)} crashloop={crashloop_samples} "
-              f"stuck_pending={stuck_pending}")
-
-        if _ABORT["reason"]:
-            aborted = True
-            raise SystemExit(
-                f"SOAK ABORTED ({_ABORT['reason']}). Summary + last-good state in {log_path}")
-        if problems:
-            raise AssertionError(
-                "K8s fleet-actuator soak instability:\n  - " + "\n  - ".join(problems))
-
-        print_final_success(
-            f"K8s fleet-actuator soak STABLE over {dur}s: actuator converged "
-            f"(managed={sum_replicas}==desired={sum_desired}), no eviction drift on the "
-            f"steady fleets, no work reassignment, /ready healthy, no orphaned ns/objects; "
-            f"key growth ~{per_spawn}/spawn. Durable log: {log_path}")
-
-    except SystemExit:
-        raise
-    except BaseException as exc:
-        log.write({"event": "ERROR", "ts": _now_iso(), "error": repr(exc)})
-        raise
-    finally:
-        # graceful scale-to-0 always (idempotent, protects against leaked agents)
-        if base is not None:
-            print_section_header("Teardown")
-            _scale_all_to_zero(base)
-        stop_process(fwd)
-        stop_process(metrics_fwd)
-
-        force_td = _ABORT["force_teardown"]
-        if force_td:
-            _reap_tenant_namespaces()
-
-        if no_teardown and not force_td:
-            print(f"  --no-teardown: platform left UP (tenants scaled to 0).\n"
-                  f"    KUBECONFIG={KUBECONFIG}\n"
-                  f"    kubectl --kubeconfig {KUBECONFIG} get pods -A\n"
-                  f"    reuse next run: angreal test soak k8s-fleet --reuse-cluster\n"
-                  f"    teardown: docker compose -f {COMPOSE_FILE} -p {PROJECT} down -v "
-                  f"&& rm -rf {PLATFORM_DIR}")
-        else:
-            print(f"  tearing down platform (project={PROJECT})"
-                  + (" [forced: disk-pressure]" if force_td else ""))
-            try:
-                k3s_compose(["down", "-v"], PROJECT, env=compose_env)
-            except Exception as exc:
-                print(f"  (compose down error: {exc})")
-            shutil.rmtree(PLATFORM_DIR, ignore_errors=True)
-        log.write({"event": "end", "ts": _now_iso(),
-                   "aborted": aborted, "torn_down": bool(not (no_teardown and not force_td))})
-        log.close()
-        print(f"  DURABLE LOG: {log_path}")
+    run_steps(_platform(lane, bool(no_teardown)), STEPS)
+    print_final_success(f"K8s fleet-actuator soak STABLE over {lane.duration_s}s. Durable log: {lane.log.path}")
