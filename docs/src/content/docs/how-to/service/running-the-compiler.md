@@ -48,6 +48,32 @@ loads each package from what the compiler stored in the database.
    another address, add `--addr <ADDR>` with the `--bind` of that compiler.
    The status counts the packages of the tenant that the compiler builds.
 
+### The Rust toolchain of the builds
+
+A Rust package needs `rustc` 1.100 or later, the version that the Cloacina
+crates need. The compiler runs the `cargo` and the `rustc` of its `PATH`.
+With rustup, that is the default toolchain of the machine.
+
+At start the compiler runs `rustc --version`:
+
+- If the toolchain is new enough, the log has the line
+  `the Rust toolchain of the builds` with the version.
+- If the toolchain is older, the log has a warning with the version that the
+  compiler found and the version that it needs. The compiler still starts,
+  because a Python package needs no `rustc`. Each build of a Rust package
+  then fails, and the build error starts with
+  `the Rust toolchain of the compiler is too old`.
+- If the compiler finds no `rustc`, the log has a warning with the cause.
+
+To set the toolchain of one compiler, give it `RUSTUP_TOOLCHAIN`. The
+default toolchain of the machine does not change:
+
+```bash
+RUSTUP_TOOLCHAIN=1.100.0 cloacinactl compiler start --bind 127.0.0.1:9000 --database-url "$DATABASE_URL"
+```
+
+The release image has its own toolchain.
+
 With Docker Compose, `deploy/docker-compose/cloacina.yml` starts PostgreSQL,
 the server and the compiler: see
 [Run Cloacina with Docker Compose](../run-with-docker-compose/).
