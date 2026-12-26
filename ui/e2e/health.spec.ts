@@ -240,6 +240,82 @@ test("no agents on a server that does not report where tasks run claims neither"
   await expect(overviewComponentItems(page)).toHaveCount(0);
 });
 
+/** The section "Builds by tenant" of the Components tab (CLOACINA-T-1634). */
+const COMPILER_STATUS = "**/v1/compiler/status";
+
+test("a platform admin sees the builds of each tenant, and a tenant with no build stands out", async ({
+  page,
+}) => {
+  // A status with two tenants: one builds, one has packages that wait.
+  await page.route(COMPILER_STATUS, (route) =>
+    route.fulfill({
+      json: {
+        status: "building",
+        pending: 3,
+        building: 1,
+        seconds_since_heartbeat: 2,
+        last_success_at: null,
+        last_failure_at: null,
+        tenants: [
+          { tenant: "public", pending: 1, building: 1 },
+          { tenant: "acme", pending: 2, building: 0 },
+        ],
+      },
+    }),
+  );
+  await seedConnection(page);
+  await page.goto(HEALTH);
+
+  const section = page.getByTestId("health-tenant-builds");
+  await expect(section.getByRole("heading", { name: /^Builds by tenant/ })).toBeVisible();
+  await expect(section.locator('[data-testid^="tenant-builds-"]')).toHaveCount(2);
+
+  const cells = (tenant: string) => section.getByTestId(`tenant-builds-${tenant}`).locator("td");
+  await expect(cells("public")).toHaveText(["public", "building", "1", "1"]);
+  await expect(section.getByTestId("tenant-builds-public")).toHaveAttribute("data-tone", "busy");
+  // Packages wait and no build runs: the warning tone.
+  await expect(cells("acme")).toHaveText(["acme", "backlogged", "2", "0"]);
+  await expect(section.getByTestId("tenant-builds-acme")).toHaveAttribute("data-tone", "warn");
+  // The component rows stay as they are.
+  await expect(page.locator('[data-testid^="health-row-"]')).toHaveCount(COMPONENT_ROWS.length);
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("the builds section has one row for each tenant of the compiler status, and none when it is empty", async ({
+  page,
+}) => {
+  const answer = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/v1/compiler/status" && r.ok(),
+  );
+  await seedConnection(page);
+  await page.goto(HEALTH);
+
+  const tenants = ((await (await answer).json()).tenants ?? []) as { tenant: string }[];
+  await expect(page.getByTestId("health-row-compiler")).toBeVisible({ timeout: 20_000 });
+  const section = page.getByTestId("health-tenant-builds");
+  if (tenants.length === 0) {
+    await expect(section).toHaveCount(0);
+  } else {
+    await expect(section.locator('[data-testid^="tenant-builds-"]')).toHaveCount(tenants.length);
+  }
+});
+
+test("a tenant admin does not ask for the compiler status of all tenants", async ({ page }) => {
+  // The route is for a platform admin. A tenant key reads the counts of its
+  // own tenant in the compiler row.
+  let asked = 0;
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/v1/compiler/status") asked += 1;
+  });
+  await seedConnection(page, { apiKey: ACME_ADMIN_KEY, tenant: ACME_TENANT });
+  await page.goto(HEALTH);
+
+  await expect(page.getByTestId("health-row-compiler")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("health-tenant-builds")).toHaveCount(0);
+  expect(asked).toBe(0);
+});
+
 test("tenant-admin scales the agent fleet up then down @smoke", async ({ page }) => {
   // Connect as the acme tenant-admin (API-key path).
   await page.goto("/connect");

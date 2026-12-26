@@ -117,7 +117,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and each row has `build_status`. Without the parameter the list is as
   before. `GET /v1/tenants/{tenant_id}/workflows/{name}` and its `/source`
   route now find such a package by its name; before, they answered 404.
-- **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
+- **The web UI shows the builds of each tenant** (CLOACINA-T-1634). The
+  Health page showed the build counts of one tenant only. For a platform
+  admin, its Components tab now has "Builds by tenant": each tenant of
+  `tenants` in `GET /v1/compiler/status`, with its packages that wait and
+  that build. A tenant whose packages wait while no build runs shows
+  `backlogged` in the warning colour. The pages also show the name of a
+  packaged cron trigger where they showed `cron` and the expression.
+
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
   `cloacina`, which is not the type that `#[trigger]` returns. The pages now
