@@ -441,13 +441,12 @@ def _ui_e2e(smoke: bool, visual: bool, update_baselines: bool, database: LaneDat
     _build()
     if database.owned:
         _start_postgres()
+        _fresh_database()
     # The visual run has no OIDC: an SSO tab would change the shot of the
     # connect screen.
     with_oidc = not _visual_run(visual)
     if with_oidc:
         _start_dex()
-    if database.owned:
-        _fresh_database()
 
     with tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp:
         home = Path(tmp)
