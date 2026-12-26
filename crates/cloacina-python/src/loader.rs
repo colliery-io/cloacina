@@ -344,6 +344,10 @@ impl WorkflowImport {
         // CLOACINA-T-1224: drop subscriptions an earlier import left
         // (one that failed, or a module imported outside a load).
         let _ = crate::workflow::drain_workflow_reactor_subscriptions();
+        // CLOACINA-T-1642: the same for triggers. Without this, a trigger
+        // of an import that raised, or of a computation graph module, would
+        // become a trigger of this package.
+        drop(crate::trigger::drain_python_triggers());
         push_workflow_context(context.clone());
         let import_result = py.import(self.entry_module.as_str());
         pop_workflow_context();

@@ -102,10 +102,20 @@ running entry and replaces only the parts that failed.
 ## Failures
 
 A load that fails at any step is not recorded as loaded. The schedule rows
-it made are removed, so a failed load leaves no schedule firing. The
-triggers that the import of a Python package registered are removed too. A row that
+it made are removed, so a failed load leaves no schedule firing. A row that
 existed before the load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
+
+The import of a Python package registers its tasks, its workflow, its
+triggers and its reactors. When the load fails, in the import or after it,
+each of them is removed. So no run starts on the code of a version that did
+not load, and the next version has only its own tasks.
+
+When the load of a new version fails, no version of the package is loaded.
+The registry retired the earlier version when the new one was built, and the
+pass unloaded it before the load. The reconciler tries the load again on
+each pass. To put the earlier version back in service, run
+`cloacinactl package activate <NAME> <VERSION>`.
 
 A computation graph that does not load fails the package load, and the
 version is refused: its build status becomes `failed` with the reason in

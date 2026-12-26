@@ -298,22 +298,29 @@ fn manifest_migration_hint(raw: &str) -> &'static str {
     }
 }
 
-/// Removes from the runtime what the import of a refused Python package
-/// registered (CLOACINA-T-1229).
-fn unregister_python_import(
-    runtime: &Runtime,
-    loaded: &crate::python_runtime::LoadedPythonWorkflow,
-    view: &PackageLoadView,
-) {
-    for ns in &loaded.task_namespaces {
-        runtime.unregister_task(ns);
-    }
-    runtime.unregister_workflow(&loaded.workflow_name);
-    for reactor in &view.reactors {
-        runtime.unregister_reactor(&reactor.name);
-    }
-    for trigger in &view.triggers {
-        runtime.unregister_trigger(&trigger.name);
+/// What the runtime held before the import of a Python package
+/// (CLOACINA-T-1631, CLOACINA-T-1642). The import puts the tasks, the
+/// workflow, the triggers, the reactors and the graph of the package into the
+/// runtime. When the load fails,
+/// [`undo_python_import`](RegistryReconciler::undo_python_import) takes out
+/// each one that is not in this record.
+struct RuntimeBeforeImport {
+    tasks: std::collections::HashSet<TaskNamespace>,
+    workflows: std::collections::HashSet<String>,
+    triggers: std::collections::HashSet<String>,
+    reactors: std::collections::HashSet<String>,
+    graphs: std::collections::HashSet<String>,
+}
+
+impl RuntimeBeforeImport {
+    fn of(runtime: &Runtime) -> Self {
+        Self {
+            tasks: runtime.task_namespaces().into_iter().collect(),
+            workflows: runtime.workflow_names().into_iter().collect(),
+            triggers: runtime.trigger_names().into_iter().collect(),
+            reactors: runtime.reactor_names().into_iter().collect(),
+            graphs: runtime.computation_graph_names().into_iter().collect(),
+        }
     }
 }
 
@@ -565,25 +572,70 @@ impl RegistryReconciler {
         let library = self
             .select_library(&metadata, loaded_workflow.compiled_data.clone())
             .await?;
-        // CLOACINA-T-1631: the import of a Python package puts its triggers
-        // into the runtime. A load that fails after the import takes them
-        // out again. If they stayed, the load of the next version would not
-        // see them as new, and would register no schedule for them.
-        let python_triggers_before =
-            (input.manifest.language == "python").then(|| self.snapshot_runtime_registries().1);
+        // CLOACINA-T-1631, CLOACINA-T-1642: the import of a Python package
+        // puts its parts into the runtime. A load that fails takes them out
+        // again. A trigger that stayed would not be new to the load of the
+        // next version, which would register no schedule for it. A workflow
+        // that stayed could start a run on the code of the failed version,
+        // and the next version would take in each task that stayed.
+        let before_import = self
+            .runtime
+            .as_deref()
+            .filter(|_| input.manifest.language == "python")
+            .map(RuntimeBeforeImport::of);
         let loaded = self
             .load_parts_and_record(&input, &library, created_schedule_ids)
             .await;
         if loaded.is_err()
-            && let (Some(before), Some(runtime)) = (python_triggers_before, &self.runtime)
+            && let Some(before) = &before_import
         {
-            for name in runtime.trigger_names() {
-                if !before.contains(&name) {
-                    runtime.unregister_trigger(&name);
-                }
-            }
+            self.undo_python_import(before, &metadata).await;
         }
         loaded
+    }
+
+    /// Takes out of the runtime each part that the import of a Python package
+    /// registered, after its load failed (CLOACINA-T-1642). A part that
+    /// `before` has stays: the import did not add it. A task comes out only
+    /// when it is of the tenant of this reconciler, because the tenants of a
+    /// server share the task registry. A reactor that the load started also
+    /// comes out of the graph scheduler.
+    async fn undo_python_import(&self, before: &RuntimeBeforeImport, metadata: &WorkflowMetadata) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        for name in runtime.workflow_names() {
+            if !before.workflows.contains(&name) {
+                runtime.unregister_workflow(&name);
+            }
+        }
+        for namespace in runtime.task_namespaces() {
+            if namespace.tenant_id == self.config.default_tenant_id
+                && !before.tasks.contains(&namespace)
+            {
+                runtime.unregister_task(&namespace);
+            }
+        }
+        for name in runtime.trigger_names() {
+            if !before.triggers.contains(&name) {
+                runtime.unregister_trigger(&name);
+            }
+        }
+        for name in runtime.computation_graph_names() {
+            if !before.graphs.contains(&name) {
+                runtime.unregister_computation_graph(&name);
+            }
+        }
+        let reactors: Vec<String> = runtime
+            .reactor_names()
+            .into_iter()
+            .filter(|name| !before.reactors.contains(name))
+            .collect();
+        self.unload_reactors_of_refused_load(metadata, &reactors)
+            .await;
+        for name in &reactors {
+            runtime.unregister_reactor(name);
+        }
     }
 
     /// The last load phases. They load the parts of the package by its
@@ -1077,16 +1129,9 @@ impl RegistryReconciler {
 
         // CLOACINA-T-1027: the decorators ran in the import, so the tasks
         // and their pools and requests are known now. Check before any
-        // schedule is registered. A refused package leaves no task behind.
-        if let Err(refused) = self
-            .check_task_placement(metadata, &loaded.task_namespaces)
-            .await
-        {
-            for ns in &loaded.task_namespaces {
-                cloacina_runtime.unregister_task(ns);
-            }
-            return Err(refused);
-        }
+        // schedule is registered.
+        self.check_task_placement(metadata, &loaded.task_namespaces)
+            .await?;
 
         // build_view_python walks the scoped Runtime to produce wire-format
         // reactor/trigger/graph metadata; the step helpers consume the view
@@ -1099,11 +1144,10 @@ impl RegistryReconciler {
             &input.manifest.accumulators,
         );
         // CLOACINA-T-1229: a reactor that only the import declares. The
-        // package is refused and what its import registered is removed.
+        // package is refused.
         if let Some(reason) = self.config.no_computation_graphs.as_deref()
             && let Some(what) = declared_graph_parts(&py_view)
         {
-            unregister_python_import(&cloacina_runtime, &loaded, &py_view);
             return Err(self.refuse_for_host(metadata, &what, reason).await);
         }
         created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &py_view).await?);
@@ -1323,7 +1367,7 @@ impl RegistryReconciler {
         // post-load view can drive cross-package contract validation.
         let (cg_pre_reactor_names, cg_pre_trigger_names, cg_pre_graph_names) =
             self.snapshot_runtime_registries();
-        let (maybe_decl, cloacina_runtime, cg_provider_root) = self
+        let (maybe_decl, cg_provider_root) = self
             .import_python_graph(input, graph_name, entry_module)
             .await?;
 
@@ -1383,16 +1427,15 @@ impl RegistryReconciler {
             graph_name,
             decl,
             cg_provider_root.as_deref(),
-            &cloacina_runtime,
             &cg_reactors,
         )
         .await
     }
 
     /// Imports the module of a Python graph package. Returns the declaration
-    /// of the graph, the runtime and the staged provider root. The
-    /// declaration has the input strategy of the manifest. It is `None` when
-    /// the import registered no graph of that name.
+    /// of the graph and the staged provider root. The declaration has the
+    /// input strategy of the manifest. It is `None` when the import
+    /// registered no graph of that name.
     async fn import_python_graph(
         &self,
         input: &LoadInput<'_>,
@@ -1401,7 +1444,6 @@ impl RegistryReconciler {
     ) -> Result<
         (
             Option<crate::computation_graph::scheduler::ComputationGraphDeclaration>,
-            Arc<Runtime>,
             Option<std::path::PathBuf>,
         ),
         RegistryError,
@@ -1476,19 +1518,18 @@ impl RegistryReconciler {
                 input.manifest.input_strategy.as_deref(),
             );
         }
-        Ok((maybe_decl, cloacina_runtime, cg_provider_root))
+        Ok((maybe_decl, cg_provider_root))
     }
 
     /// Gives the declaration of a Python graph to the graph scheduler. When
-    /// the scheduler refuses it, this removes the graph from the runtime and
-    /// refuses the package with the reason (CLOACINA-T-1153).
+    /// the scheduler refuses it, this refuses the package with the reason
+    /// (CLOACINA-T-1153).
     async fn schedule_python_graph(
         &self,
         metadata: &WorkflowMetadata,
         graph_name: &str,
         decl: crate::computation_graph::scheduler::ComputationGraphDeclaration,
         provider_root: Option<&std::path::Path>,
-        cloacina_runtime: &Arc<Runtime>,
         cg_reactors: &[String],
     ) -> Result<(), RegistryError> {
         let loaded = {
@@ -1512,7 +1553,6 @@ impl RegistryReconciler {
                 graph_name
             ),
             Err(e) => {
-                cloacina_runtime.unregister_computation_graph(graph_name);
                 return Err(self
                     .refuse_graph_load(metadata, cg_reactors, &graph_load_reason(graph_name, &e))
                     .await);

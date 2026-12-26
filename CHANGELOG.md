@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails after its import also leaves no trigger behind, so the version
   after it gets its schedules. Rust packages, poll triggers, and a server
   that runs tasks on agents did not have the fault.
+- **A Python package whose load fails leaves nothing in the runtime**
+  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a version whose load failed left its tasks and
+  its workflow in the runtime. A run of the workflow started and ran the code
+  of the version that did not load, and the next good version got each task
+  that only the failed version declared. A failed load now removes each
+  task, workflow, trigger and reactor that the import registered. A trigger
+  of an import that raised, or of a computation graph module, also no longer
+  becomes a trigger of the Python package that loads next.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
