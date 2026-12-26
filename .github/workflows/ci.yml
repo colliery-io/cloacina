@@ -578,6 +578,15 @@ jobs:
       - name: Behaviour suite unit tests
         run: python3 -I .angreal/test/bdd/suite/tests/run.py
 
+      # COLLIERY-I-0736: the developer harness gates this repository, so its
+      # library has unit tests, and its structure has checks: no lane imports a
+      # lane, only `services` and `purge` remove the dev volume, and the root
+      # task file has imports only (.angreal/README.md). Stdlib only.
+      - name: Harness unit tests and structure
+        run: |
+          python3 -I .angreal/harness/tests/run.py
+          python3 -I .angreal/harness/structure.py
+
       # CLOACINA-T-1087: a migration leaves the previous minor's server
       # working (no drop, rename, NOT NULL without default or unique index
       # without a `-- compat:` line). Stdlib-only script.

@@ -8,39 +8,64 @@ for the full command surface.
 
 ```
 .angreal/
-├── task_*.py          # root registrars; angreal auto-loads these by regex
-├── test/              # `angreal test …`     — unit, integration, macros,
-│   ├── e2e/                                    auth, all, coverage,
-│   └── soak/                                   metrics-format, + nested
-│                                               `e2e {cli,compiler,ws}` and
-│                                               `soak {daemon,server}`
-├── lint/              # `angreal lint …`     — fmt, clippy,
-│                                               credential-logging, all
-├── ci/                # `angreal ci …`       — fast, full
-├── demos/
-│   ├── tutorials/
-│   │   ├── rust.py                          # `angreal demos tutorials rust NN` | `… rust all`
-│   │   └── python.py                        # `angreal demos tutorials python NN` | `… python all`
-│   └── features/                            # `angreal demos features <name>`; `demos matrix [--shards N]`
-├── performance.py     # `angreal performance …`
-├── task_check.py      # `angreal check …`     — static cargo checks
-├── task_services.py   # `angreal services …`  — up/down/reset/clean/purge
-├── task_docs.py       # `angreal docs …`
-├── task_project.py    # single registrar; imports every subpackage
-├── utils.py           # shared helpers (docker, example runners)
-└── docker-compose.yaml
+├── task_project.py    # the one root task file: it imports each package below
+├── harness/           # the shared library: no command, no `import angreal` on load
+│   └── tests/         # its unit tests
+├── test/              # `angreal test …`: unit, integration, macros, auth, coverage, …
+│   ├── e2e/           # `angreal test e2e …`: each lane against a live server
+│   ├── soak/          # `angreal test soak …`: each lane under a long load
+│   └── bdd/           # `angreal test bdd …`: the behaviour suite on Kubernetes
+│       └── suite/     # its checker: it runs on its own in the standing deployment
+├── demos/             # `angreal demos …`: tutorials, features, matrix
+├── lint/              # `angreal lint …`: fmt, clippy, credential-logging, all
+├── ci/                # `angreal ci …`: fast, full
+├── check/             # `angreal check …`: static cargo checks
+├── docs/              # `angreal docs …`: the site, the generated pages, the text checks
+├── helm/              # `angreal helm …`: lint, docs, test, fleet
+├── performance/       # `angreal performance …`
+├── providers/         # `angreal providers …`: the provider wave
+├── release/           # `angreal release …`, and the version lockstep script
+├── services/          # `angreal services …`: up, down, reset, clean, purge
+├── ui/                # `angreal ui …`: the demo stack of the web UI
+├── aws_emulator/      # `angreal aws-emulator …`
+├── purge/             # `angreal purge`
+├── files/             # compose files that a lane fills in
+└── docker-compose.yaml  # the dev services
 ```
 
-**Loader convention:** angreal auto-discovers files matching `task_*.py` at
-the root of `.angreal/`. Files inside subpackages (like `.angreal/test/unit.py`)
-are loaded via normal Python imports from `task_project.py`, so subpackage
-files do *not* need the `task_` prefix. Prefer subpackages/namespaces for
-grouping related commands; use root `task_*.py` only as a thin registrar.
+angreal loads each `task_*.py` at the root of `.angreal/` into one Python
+namespace, so a name of one file replaces the same name of a second file. For
+this reason `task_project.py` has imports only, and each command is in a
+package.
 
-angreal loads every root `task_*.py` into one Python namespace. A top-level
-name in one file replaces the same name from a file loaded before it, and a
-function looks the name up when it runs. Give module-level helpers a name that
-no other root task file uses.
+## The shared library
+
+A lane takes shared code from `harness/`, and never from a second lane.
+
+| Module                         | Has                                                       |
+| ------------------------------ | --------------------------------------------------------- |
+| `paths`                        | the folders of the repository                             |
+| `docker`                       | the dev services of `docker-compose.yaml`                 |
+| `postgres`                     | a database for each run                                   |
+| `processes`                    | start, stop, free ports, tails of logs                    |
+| `waits`                        | wait for a condition or an HTTP answer                    |
+| `api`, `metrics`, `fleet_api`  | requests to the server, and its `/metrics`                |
+| `binaries`, `cargo`, `wheel`   | build the programs, run cargo, install the Python package |
+| `cloacinactl`                  | run the CLI: profile, upload, build, run                  |
+| `fixtures`                     | stage a package of `examples/fixtures`                    |
+| `services`                     | start a server or a compiler                              |
+| `fleet_stack`, `demo_stack`    | a server with agents; the compose stack of the demo       |
+| `k3s`                          | a k3s cluster in Docker, its images and the chart         |
+| `scenarios`                    | run one Python scenario, with its known interpreter exits |
+| `steps`                        | a long lane as a list of named steps                      |
+| `output`                       | headings                                                  |
+| `structure`                    | the checks of the rules on this page                      |
+
+The unit tests need the standard library only:
+
+```sh
+python3 -I .angreal/harness/tests/run.py
+```
 
 ## Flag conventions
 
@@ -96,9 +121,52 @@ missing, and stops none: use `angreal services down`.
 Two runs from one checkout share `target/` and the Python venv. For Python
 scenarios in two runs at the same time, use two checkouts.
 
+## Adding a lane
+
+1. Make `test/e2e/<lane>.py` (or `test/soak/<lane>.py`) and import it in
+   `test/__init__.py`.
+2. Take the database from `harness.postgres.run_database`, and the server, the
+   CLI and the waits from `harness/`. When a second lane needs a helper of the
+   first, move the helper to `harness/` with a unit test.
+3. Write a long lane as named steps. The set up is a context manager, and its
+   exit is the tear down. A step that fails names itself, and the tear down
+   runs after it:
+
+   ```python
+   @contextmanager
+   def _lane():
+       with run_database("my-lane") as database:
+           server = start_server(...)
+           try:
+               yield MyLane(database, server)
+           finally:
+               stop_process(server)
+
+   STEPS = (package_builds, workflow_runs)
+
+   run_steps(_lane(), STEPS)
+   ```
+
+4. Add the lane to a workflow, and its files to the path filter of that
+   workflow in `.github/workflows/ci.yml`.
+
+## What CI checks
+
+The job "Quick Checks" runs `python3 -I .angreal/harness/structure.py` and
+both suites of unit tests (`harness/tests/run.py`,
+`test/bdd/suite/tests/run.py`). `structure.py` fails when:
+
+- a module imports a module that registers a command (`__init__.py`, `ci/` and
+  each `all.py` may);
+- a BDD step file imports a second step file;
+- code outside `services/` and `purge/` removes the volume of the dev Postgres;
+- a root task file has more than imports, or two root task files have one name
+  in common.
+
 ## Adding a command
 
-1. Put it in the right subpackage (create one if the group doesn't exist).
+1. Put it in the package of its group. For a new group, make a package and import
+   it in `task_project.py`.
 2. Register it under its command group(s):
 
    ```python
