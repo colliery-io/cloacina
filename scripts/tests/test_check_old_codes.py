@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-import check_old_codes as check  # noqa: E402
+import check_old_codes as check
 
 # Made from two parts, so that this file has no old code.
 CODE = "CLOACI-" + "T-0001"
@@ -72,13 +72,28 @@ class OldCodes(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("providers/p/CHANGELOG.md: 2 (allowed 1)", out)
 
-    def test_fewer_codes_pass_and_ask_for_an_update(self) -> None:
+    def test_fewer_codes_fail_and_ask_for_an_update(self) -> None:
         self.write(".angreal/task.py", f"{CODE} {OTHER}\n")
         self.run_check("--update")
         self.write(".angreal/task.py", f"{CODE}\n")
         code, out = self.run_check()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
+        self.assertIn(".angreal/task.py: 1 (allowed 2)", out)
         self.assertIn("--update", out)
+        self.assertEqual(self.run_check("--update")[0], 0)
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_a_file_of_the_allow_list_with_no_code_fails(self) -> None:
+        self.write("docs/page.md", f"{CODE}\n")
+        self.run_check("--update")
+        self.write("docs/page.md", "no code\n")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("docs/page.md: 0 (allowed 1)", out)
+
+    def test_the_allow_list_of_the_repository_is_equal_to_the_files(self) -> None:
+        self.assertEqual(check.count_codes(check.ROOT),
+                         check.read_allowlist(check.ROOT))
 
     def test_other_folders_and_ignored_files_are_not_read(self) -> None:
         self.write("README.md", f"{CODE}\n")

@@ -8,7 +8,9 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 documentation.workspace = true
-readme.workspace = true
+# The readme of the package folder, the same file that pyproject.toml names
+# (CLOACINA-T-1649). scripts/check_wheel_description.py fails when they differ.
+readme = "README.md"
 
 [lib]
 name = "cloacina_python"

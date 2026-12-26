@@ -129,6 +129,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cloacina_ui_e2e`, and drops only that one. The flag `--database-url` and
   the variable `CLOACINA_UI_E2E_DATABASE_URL` name a different database; the
   lane uses it as it is and drops nothing.
+- **No package manifest names an author email** (CLOACINA-T-1649). The
+  workspace manifest and the manifest of the Python client
+  (`cloacina-client`) named a personal address, and the OpenAPI
+  specification gave it as the contact. They now name the author only. The
+  change applies from the next release. A check now fails when a manifest
+  names an author email.
+- **The source distribution of `cloaca` builds with no readme warning**
+  (CLOACINA-T-1649). The crate `cloacina-python` named the readme of the
+  workspace and the Python manifest named the readme of the package folder.
+  The two now name the readme of the package folder.
 - **The release gate runs on a pull request into a `colliery-i-*` branch**
   (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
   branch, so a pull request into the branch of an initiative ran no release
