@@ -9,6 +9,13 @@ resolver = "2"
 [workspace.lints.clippy]
 cognitive_complexity = "warn"
 
+# CLOACINA-T-1669: file and line in a backtrace, and no more, for the crates
+# of the workspace. Full debug information makes a test build of cloacina 17
+# percent slower and its files twice as large. `test` inherits this. For the
+# local variables in a debugger: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 [workspace.package]
 version = "0.15.0"
 edition = "2024"
