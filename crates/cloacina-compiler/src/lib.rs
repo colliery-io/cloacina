@@ -78,6 +78,7 @@ pub mod schema_wait;
 mod sources;
 #[cfg(all(test, unix))]
 mod test_script;
+mod toolchain;
 
 pub use build::{BuildOutcome, execute_build};
 pub use cloacina_workflow_plugin::python_vendor::WheelSource;
@@ -140,6 +141,11 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
          (setrlimit hook is Linux-only per ADR-0005). The wall-clock \
          timeout from --build-timeout-s is the only resource bound."
     );
+
+    // CLOACINA-T-1643: a default `rustc` older than the Cloacina crates need
+    // fails each Rust build. Say so now; a compiler can still build Python
+    // packages, so this does not stop the start.
+    toolchain::check_at_start(&build::child_policy(&config)).await;
 
     let shutdown = CancellationToken::new();
 

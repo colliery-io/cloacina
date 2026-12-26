@@ -1463,8 +1463,15 @@ async fn cargo_build(
         // CLOACINA-T-0574: try to classify the failure as an offline/vendor
         // issue first so the operator gets an actionable error instead of
         // a 64 KiB stderr tail.
-        let reason = classify_offline_failure(&stderr)
-            .unwrap_or_else(|| cargo_build_failure_text(&stderr, MAX_ERR));
+        let reason = classify_offline_failure(&stderr).unwrap_or_else(|| {
+            let text = cargo_build_failure_text(&stderr, MAX_ERR);
+            // CLOACINA-T-1643: a `rustc` older than the crates need is a
+            // fault of the compiler's toolchain. Name it before cargo's text.
+            match crate::toolchain::classify_toolchain_failure(&stderr) {
+                Some(message) => format!("{message}\n{text}"),
+                None => text,
+            }
+        });
         return Err(BuildError::Failed {
             reason,
             exit_status: cargo_exit_status_code,
