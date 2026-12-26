@@ -44,9 +44,16 @@ static POSTGRES_FIXTURE: OnceCell<Arc<Mutex<TestFixture>>> = OnceCell::new();
 #[cfg(feature = "sqlite")]
 static SQLITE_FIXTURE: OnceCell<Arc<Mutex<TestFixture>>> = OnceCell::new();
 
-/// Default PostgreSQL connection URL
+/// The PostgreSQL database of the tests: `CLOACINA_TEST_DATABASE_URL`, or the
+/// database `cloacina` of the dev services when the variable is not set.
+///
+/// `angreal test integration` makes a database for each run and sets the
+/// variable, so two runs at the same time do not share data.
 #[cfg(feature = "postgres")]
-const DEFAULT_POSTGRES_URL: &str = "postgres://cloacina:cloacina@localhost:15432/cloacina";
+pub fn postgres_test_url() -> String {
+    std::env::var("CLOACINA_TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://cloacina:cloacina@localhost:15432/cloacina".to_string())
+}
 
 /// Get the test schema name from environment variable or generate a unique one
 /// This allows CI jobs to isolate their tests using different schemas
@@ -81,17 +88,12 @@ const DEFAULT_SQLITE_URL: &str = "file:cloacina_test?mode=memory&cache=shared";
 pub async fn get_or_init_postgres_fixture() -> Arc<Mutex<TestFixture>> {
     POSTGRES_FIXTURE
         .get_or_init(|| {
-            let db_url = DEFAULT_POSTGRES_URL.to_string();
+            let db_url = postgres_test_url();
             let schema = get_test_schema();
 
             // Use Database::new_with_schema for schema isolation
             // Pool size 10 + longer timeout to avoid exhaustion during long serial test runs
-            let db = Database::new_with_schema(
-                "postgres://cloacina:cloacina@localhost:15432",
-                "cloacina",
-                10,
-                Some(&schema),
-            );
+            let db = Database::new_with_schema(&db_url, "cloacina", 10, Some(&schema));
 
             info!(
                 "PostgreSQL test fixture initialized with schema: {}",
@@ -512,8 +514,7 @@ pub mod fixtures {
     #[serial]
     async fn test_migration_function_postgres() {
         let mut conn =
-            PgConnection::establish("postgres://cloacina:cloacina@localhost:15432/cloacina")
-                .expect("Failed to connect to database");
+            PgConnection::establish(&postgres_test_url()).expect("Failed to connect to database");
 
         // Test that our migration function works
         let result = cloacina::database::run_migrations_postgres(&mut conn);

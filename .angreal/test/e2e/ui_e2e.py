@@ -37,9 +37,10 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.docker import start_dev_services
+from harness.postgres import run_database
 
 from .._utils import print_final_success, print_section_header
-from .cli import _start_postgres
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -56,7 +57,6 @@ PREVIEW_URL = f"http://localhost:{PREVIEW_PORT}"
 BOOTSTRAP_KEY = "ui-e2e-bootstrap-key"
 # Tenants the lane creates (the acme auth specs connect into `acme`).
 LANE_TENANTS = ("acme",)
-DB_URL = "postgres://cloacina:cloacina@localhost:15432/cloacina"
 
 # CLOACINA-T-1644: the lane signs in through the Dex of the dev compose file
 # (`.angreal/dex-config.yaml`). The user `alice@acme.com` gets two tenants
@@ -105,36 +105,14 @@ def _run(cmd, cwd=PROJECT_ROOT, env=None):
     subprocess.run(cmd, check=True, cwd=str(cwd), env=env)
 
 
-def _fresh_database():
-    # Postgres can bounce during its init-restart window even after
-    # `pg_isready` passes, so the DROP/CREATE retries transient failures
-    # (exit 56). PR #145 hardened this copy first; CLOACINA-T-0806 lifted the
-    # pattern into the shared helper every lane now uses.
-    from .._utils import psql_retry
-
-    # Tenant roles are cluster-wide: DROP DATABASE leaves them behind, and the
-    # next run's `POST /v1/tenants` then fails at `CREATE USER` ("role already
-    # exists"), rolling back the tenant schema with it. Drop them with the
-    # database so each run starts from nothing. (CLOACINA-T-0937)
-    drop_roles = [a for t in LANE_TENANTS for a in ("-c", f"DROP ROLE IF EXISTS {t};")]
-    psql_retry(
-        [
-            "-c", "DROP DATABASE IF EXISTS cloacina WITH (FORCE);",
-            *drop_roles,
-            "-c", "CREATE DATABASE cloacina OWNER cloacina;",
-        ],
-        compose_file=str(COMPOSE_FILE),
-    )
-
-
 def _start_dex():
     """Make sure Dex runs with the config of this checkout, and answers.
 
-    `_start_postgres` starts each service of the compose file, Dex too. A Dex
-    that another checkout started reads the config file of that checkout,
+    A Dex that another checkout started reads the config file of that checkout,
     which can lack the callback of this lane: then this function makes the
     container again.
     """
+    start_dev_services("dex")
     knows_lane = subprocess.run(
         ["docker", "exec", DEX_CONTAINER, "grep", "-q", OIDC_REDIRECT_URI,
          "/etc/dex/config.yaml"],
@@ -436,15 +414,16 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
     # fresh CI checkout lacks.
     _build_ui()
     _build()
-    _start_postgres()
     # The visual run has no OIDC: an SSO tab would change the shot of the
     # connect screen.
     with_oidc = not _visual_run(visual)
     if with_oidc:
         _start_dex()
-    _fresh_database()
 
-    with tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp:
+    with (
+        run_database("ui-e2e") as database,
+        tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp,
+    ):
         home = Path(tmp)
         _pack_fixtures(home)
 
@@ -453,7 +432,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
             # CLOACINA-T-1075: tasks run in the server, no agents here.
             "--single-trust",
             "--home", str(home),
-            "--database-url", DB_URL,
+            "--database-url", database.url,
             "--bind", SERVER_BIND,
             "--bootstrap-key", BOOTSTRAP_KEY,
         ]
@@ -464,7 +443,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         compiler_cmd = [
             "target/debug/cloacina-compiler",
             "--home", str(home),
-            "--database-url", DB_URL,
+            "--database-url", database.url,
             "--bind", COMPILER_BIND,
             "--poll-interval-ms", "1000",
             "--cargo-target-dir", TARGET_DIR,

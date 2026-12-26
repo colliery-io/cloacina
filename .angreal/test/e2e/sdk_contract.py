@@ -28,9 +28,10 @@ import tempfile
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import run_database
 
 from .._utils import print_final_success, print_section_header
-from .cli import _build_binaries, _start_postgres, _wait_for_health
+from .cli import _build_binaries, _wait_for_health
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -45,26 +46,11 @@ SECRET_KEK = "c2RrLWNvbnRyYWN0LWtlay1hYmNkZWZnaGlqMTIzNCE="
 PROJECT_ROOT = Path(angreal.get_root()).parent
 
 
-def _fresh_database():
-    """Drop + recreate the `cloacina` database so prior state can't leak
-    into contract assertions (the server currently hardcodes the dbname —
-    CLOACINA-T-0649 — so isolation has to happen at this level). Retried via
-    the shared helper — the raw check=True call raced Postgres's
-    init-restart bounce (exit 56, CLOACINA-T-0806)."""
-    from .._utils import psql_retry
-
-    psql_retry([
-        "-c", "DROP DATABASE IF EXISTS cloacina WITH (FORCE);",
-        "-c", "CREATE DATABASE cloacina OWNER cloacina;",
-    ])
-
-
 @contextlib.contextmanager
 def _sdk_server():
-    """Build + boot cloacina-server on a fresh DB; yield (base_url, env)."""
+    """Build + boot cloacina-server on a database of this run; yield the env
+    of the contract suites."""
     _build_binaries()
-    _start_postgres()
-    _fresh_database()
 
     env = {
         **os.environ,
@@ -72,7 +58,7 @@ def _sdk_server():
         "CLOACINA_API_KEY": BOOTSTRAP_KEY,
     }
 
-    with tempfile.TemporaryDirectory() as home:
+    with run_database("sdk-contract") as database, tempfile.TemporaryDirectory() as home:
         stderr_log = open(Path(home) / "server-stderr.log", "wb")  # noqa: SIM115 - stays open for the subprocess
         server = subprocess.Popen(
             [
@@ -80,7 +66,7 @@ def _sdk_server():
                 # CLOACINA-T-1075: tasks run in the server, no agents here.
                 "--single-trust",
                 "--home", home,
-                "--database-url", "postgres://cloacina:cloacina@localhost:15432/cloacina",
+                "--database-url", database.url,
                 "--bind", BIND,
                 "--bootstrap-key", BOOTSTRAP_KEY,
             ],

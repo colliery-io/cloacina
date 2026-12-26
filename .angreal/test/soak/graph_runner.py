@@ -50,7 +50,7 @@ import urllib.error
 import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
-from ..e2e._fleet_stack import DB_URL, FleetStack
+from ..e2e._fleet_stack import FleetStack
 from ..e2e.compiler import FIXTURES, _poll_build_status, _stage_fixture, _upload
 
 test = angreal.command_group(
@@ -74,35 +74,25 @@ PY_REACTOR = "demo_py_graph_rx"
 REACTORS = (SEQ_REACTOR, PY_REACTOR)
 
 
-def _sql(query: str) -> list[list[str]]:
-    out = subprocess.run(
-        ["psql", DB_URL, "-At", "-F", "\t", "-c", query],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return [line.split("\t") for line in out.splitlines() if line]
-
-
-def _owners() -> dict[str, tuple[str | None, int]]:
+def _owners(stack: FleetStack) -> dict[str, tuple[str | None, int]]:
     """Each reactor's owner agent and epoch."""
-    rows = _sql(
+    rows = stack.database.rows(
         "select reactor_name, coalesce(agent_id, ''), epoch from cloacina_global.reactor_assignments"
     )
     return {name: (agent or None, int(epoch)) for name, agent, epoch in rows}
 
 
-def _open_events() -> int:
+def _open_events(stack: FleetStack) -> int:
     return int(
-        _sql(
+        stack.database.rows(
             "select count(*) from cloacina_global.delivery_outbox "
             "where kind like 'agent_reactor_event:%' and delivery_state <> 'acked'"
         )[0][0]
     )
 
 
-def _firings(reactor: str) -> int:
-    return int(_sql(f"select count(*) from reactor_firings where reactor_name = '{reactor}'")[0][0])
+def _firings(stack: FleetStack, reactor: str) -> int:
+    return int(stack.database.rows(f"select count(*) from reactor_firings where reactor_name = '{reactor}'")[0][0])
 
 
 def _publish_sequential(stack: FleetStack) -> None:
@@ -135,7 +125,7 @@ def _running(stack: FleetStack, reported_since: float | None = None) -> bool:
         return False
     if reported_since is None:
         return True
-    fresh = _sql(
+    fresh = stack.database.rows(
         "select count(*) from cloacina_global.reactor_assignments "
         f"where agent_id is not null and status_at > to_timestamp({reported_since:.3f}) at time zone 'utc'"
     )
@@ -206,7 +196,7 @@ def graph_runner():
         while not _running(stack):
             assert time.time() < deadline, f"the reactors did not start: {_reactors(stack)}"
             time.sleep(1.0)
-        start_owners = _owners()
+        start_owners = _owners(stack)
         print(f"  ok: both reactors run: {start_owners}")
 
         injector = _Injector(stack)
@@ -225,7 +215,7 @@ def graph_runner():
                 turn += 1
                 began = time.time()
                 if kind == "agent":
-                    owner = _owners().get(SEQ_REACTOR, (None, 0))[0]
+                    owner = _owners(stack).get(SEQ_REACTOR, (None, 0))[0]
                     victim = _agent_proc(stack, owner)
                     if victim is not None:
                         victim.kill()
@@ -235,7 +225,7 @@ def graph_runner():
                 elif kind == "worker":
                     # Every worker of the agent that owns the sequential
                     # reactor: its reactors' workers.
-                    owner = _owners().get(SEQ_REACTOR, (None, 0))[0]
+                    owner = _owners(stack).get(SEQ_REACTOR, (None, 0))[0]
                     proc = _agent_proc(stack, owner)
                     workers = _children(proc.pid) if proc is not None else []
                     assert workers, f"the owner agent {owner} has no worker process to kill"
@@ -265,16 +255,16 @@ def graph_runner():
         print_section_header("Drain")
         print(f"  injected: {injector.sent}; not taken while the server was down: {injector.refused}")
         deadline = time.time() + DRAIN_S
-        while _open_events() > 0:
-            assert time.time() < deadline, f"{_open_events()} event(s) still open after {DRAIN_S:.0f} s"
+        while _open_events(stack) > 0:
+            assert time.time() < deadline, f"{_open_events(stack)} event(s) still open after {DRAIN_S:.0f} s"
             time.sleep(2.0)
         print("  ok: every injected event is acked")
 
         # One firing row at least for each event of the sequential reactor.
         deadline = time.time() + 60
-        while _firings(SEQ_REACTOR) < injector.sent[SEQ_REACTOR] and time.time() < deadline:
+        while _firings(stack, SEQ_REACTOR) < injector.sent[SEQ_REACTOR] and time.time() < deadline:
             time.sleep(2.0)
-        fired = _firings(SEQ_REACTOR)
+        fired = _firings(stack, SEQ_REACTOR)
         assert fired >= injector.sent[SEQ_REACTOR], (
             f"{SEQ_REACTOR}: {fired} firing(s) for {injector.sent[SEQ_REACTOR]} event(s): events were lost"
         )
@@ -282,11 +272,11 @@ def graph_runner():
             f"  ok: {SEQ_REACTOR}: {fired} firing(s) for {injector.sent[SEQ_REACTOR]} event(s) "
             f"({fired - injector.sent[SEQ_REACTOR]} fired again after a disruption)"
         )
-        assert injector.sent[PY_REACTOR] == 0 or _firings(PY_REACTOR) >= 1
+        assert injector.sent[PY_REACTOR] == 0 or _firings(stack, PY_REACTOR) >= 1
 
         # One live owner each; the epochs rose only with the killed agents.
         assert _running(stack), _reactors(stack)
-        owners = _owners()
+        owners = _owners(stack)
         for name in REACTORS:
             agent, epoch = owners[name]
             assert agent, f"{name} has no owner: {owners}"

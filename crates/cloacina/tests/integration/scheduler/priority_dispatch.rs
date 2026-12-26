@@ -127,7 +127,7 @@ async fn drop_schema(database: &Database, schema: &str) {
 async fn postgres_dispatches_a_pass_in_priority_order_and_a_new_pass_waits() {
     let schema = format!("t1123_order_{}", uuid::Uuid::new_v4().simple());
     let database = Database::new_with_schema(
-        "postgres://cloacina:cloacina@localhost:15432",
+        &crate::fixtures::postgres_test_url(),
         "cloacina",
         5,
         Some(&schema),

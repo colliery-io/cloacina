@@ -69,13 +69,32 @@ Currently marked destructive:
 - `services purge`   — wipes docker volumes, all `target/` dirs, Python venvs
 - `services clean`   — wipes docker volumes + `target/` dirs
 - `services reset`   — restart; with `--clean`, removes volumes
-- `demos tutorials python <NN>` — with `--backend postgres`, removes volumes
-  from the shared compose stack during cleanup
-- `demos tutorials python all` — same cleanup whenever postgres is in scope
-  (the default `--backend both`); builds ONE cloaca wheel for every tutorial
+- `demos tutorials python <NN>` and `all` — marked before each run had its own
+  database; they remove no volume now
 
-Test tasks that bring up docker for the duration of a run and tear it down
-on exit are not marked destructive — that is their documented lifecycle.
+## The dev Postgres and its volume
+
+Only `angreal services` (`down --volumes`, `reset --clean`, `clean`, `purge`)
+and `angreal purge` remove the volumes of `docker-compose.yaml`. A test or a
+demo never does.
+
+A lane that needs Postgres makes a database of its own and drops it at the end,
+after a failure too:
+
+```python
+from harness.postgres import run_database
+
+with run_database("my-lane") as database:
+    start_server(database.url)
+```
+
+So two runs at the same time do not share data, and the database `cloacina`
+stays as it is. A run that is killed prints the name of its database first, and
+the next run of the same lane drops it. A run starts the services that are
+missing, and stops none: use `angreal services down`.
+
+Two runs from one checkout share `target/` and the Python venv. For Python
+scenarios in two runs at the same time, use two checkouts.
 
 ## Adding a command
 

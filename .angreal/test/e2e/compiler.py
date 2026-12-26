@@ -32,6 +32,7 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import RunDatabase, run_database
 
 from .._utils import print_final_success, print_section_header
 
@@ -62,36 +63,6 @@ def _build_binaries():
     print("Building cloacina-server + cloacina-compiler + cloacinactl (debug)...")
     for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl"):
         subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)
-
-
-def _start_postgres():
-    # Reset the container + volume so each run gets a fresh DB; otherwise
-    # register_workflow's content-hash dedup returns stale rows from prior
-    # runs (e.g. a previous failed build with the same fixture bytes).
-    subprocess.run(
-        ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "down", "-v"],
-        cwd=REPO_ROOT,
-        check=False,
-    )
-    # The down above only frees 15432 if OUR dev stack held it. The dev stack
-    # publishes postgres on 15432 (NOT the postgres default 5432) precisely so
-    # it can't collide with other projects' databases; if something still holds
-    # it, fail with a remedy instead of docker's opaque port-bind error.
-    if not _port_free(15432):
-        raise RuntimeError(
-            "port 15432 is held by another process — check `lsof -iTCP:15432 "
-            "-sTCP:LISTEN` / `docker ps`, stop whatever owns it, and re-run."
-        )
-    subprocess.run(
-        ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d", "postgres"],
-        cwd=REPO_ROOT,
-        check=True,
-    )
-    # CLOACINA-T-0806: consecutive-success readiness so the follow-on psql
-    # can't race the init-restart bounce (exit 56).
-    from .._utils import wait_for_postgres_stable
-
-    wait_for_postgres_stable(cwd=REPO_ROOT)
 
 
 def _wait_http(
@@ -138,23 +109,6 @@ def _assert_ports_free(*ports: int):
             raise RuntimeError(
                 f"port {p} is already in use — kill the stale process before re-running."
             )
-
-
-def _psql(sql: str) -> str:
-    r = subprocess.run(
-        [
-            "docker", "compose",
-            "-f", ".angreal/docker-compose.yaml",
-            "exec", "-T", "postgres",
-            "psql", "-U", "cloacina", "-d", "cloacina",
-            "-tA", "-c", sql,
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return r.stdout.strip()
 
 
 def _kill(proc: subprocess.Popen | None):
@@ -433,6 +387,7 @@ def _poll_execution_status(
 
 
 def _poll_instance_fire(
+    database: RunDatabase,
     workflow_name: str,
     instance_name: str,
     timeout_s: float = 120.0,
@@ -452,7 +407,7 @@ def _poll_instance_fire(
     """
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        rows = _psql(
+        rows = database.text(
             "SELECT we.id::text || '|' || c.value "
             "FROM public.workflow_executions we "
             "JOIN public.contexts c ON c.id = we.context_id "
@@ -514,10 +469,13 @@ def compiler(version_deps=False):
             "crates.io never contacted)"
         )
     _build_binaries()
-    _start_postgres()
-    _assert_ports_free(18083, 19003)
+    with run_database("compiler") as database:
+        _compiler_scenarios(version_deps, database)
 
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
+
+def _compiler_scenarios(version_deps: bool, database: RunDatabase):
+    """Run every compiler check against a server and a compiler on `database`."""
+    _assert_ports_free(18083, 19003)
     bootstrap_key = "test-bootstrap-compiler-e2e"
     server_bind = "127.0.0.1:18083"
     compiler_bind = "127.0.0.1:19003"
@@ -539,7 +497,7 @@ def compiler(version_deps=False):
                 # CLOACINA-T-1075: tasks run in the server, no agents here.
                 "--single-trust",
                 "--home", str(home),
-                "--database-url", db_url,
+                "--database-url", database.url,
                 "--bind", server_bind,
                 "--bootstrap-key", bootstrap_key,
                 "--verbose",
@@ -563,7 +521,7 @@ def compiler(version_deps=False):
         compiler_argv = [
             "target/debug/cloacina-compiler",
             "--home", str(home),
-            "--database-url", db_url,
+            "--database-url", database.url,
             "--bind", compiler_bind,
             "--poll-interval-ms", "500",
             "--cargo-target-dir", str(shared_target),
@@ -670,7 +628,7 @@ def compiler(version_deps=False):
             home, "compiler-happy-rust", rename_to="compiler-stale-rust"
         )
         stale_id = _upload(home, stale_dir)
-        _psql(
+        database.text(
             f"UPDATE public.workflow_packages "
             f"SET build_status='building', "
             f"    build_claimed_at = NOW() - INTERVAL '10 minutes' "
@@ -780,7 +738,7 @@ def compiler(version_deps=False):
         print("  ok: instance listed (and the rejected one was never stored)")
 
         inst_exec_id, ctx = _poll_instance_fire(
-            "instance_params_workflow", "e2e_prod", timeout_s=120.0
+            database, "instance_params_workflow", "e2e_prod", timeout_s=120.0
         )
         print(f"  instance fired: execution {inst_exec_id}")
 
@@ -819,7 +777,7 @@ def compiler(version_deps=False):
             home,
             "instance", "delete", "instance_params_workflow", "e2e_prod",
         )
-        remaining = _psql(
+        remaining = database.text(
             "SELECT count(*) FROM public.schedules "
             "WHERE workflow_name = 'instance_params_workflow' "
             "AND instance_name = 'e2e_prod';"
@@ -855,7 +813,7 @@ def compiler(version_deps=False):
         saw_deferred = False
         deadline = time.time() + 30.0
         while time.time() < deadline:
-            sub = _psql(
+            sub = database.text(
                 "SELECT COALESCE(sub_status,'') FROM public.task_executions "
                 f"WHERE workflow_execution_id = '{defer_exec}';"
             ).strip()
@@ -885,7 +843,7 @@ def compiler(version_deps=False):
         # was told a real task-execution id (not an empty string), and it
         # resumed after the deferral rather than erroring out of it.
         ctx = json.loads(
-            _psql(
+            database.text(
                 "SELECT c.value FROM public.contexts c "
                 "JOIN public.workflow_executions we ON we.context_id = c.id "
                 f"WHERE we.id = '{defer_exec}';"
@@ -921,15 +879,15 @@ def compiler(version_deps=False):
             f"upgrade should yield a new package_id; got {upgrade_id!r} "
             f"same as v1 {happy_id!r}"
         )
-        v1_row = _psql(
+        v1_row = database.text(
             f"SELECT superseded FROM public.workflow_packages WHERE id = '{happy_id}';"
         )
-        v2_row = _psql(
+        v2_row = database.text(
             f"SELECT superseded FROM public.workflow_packages WHERE id = '{upgrade_id}';"
         )
         assert v1_row.strip() in ("t", "true"), f"v1 should be superseded, got {v1_row!r}"
         assert v2_row.strip() in ("f", "false"), f"v2 should be active, got {v2_row!r}"
-        active_count = _psql(
+        active_count = database.text(
             "SELECT COUNT(*) FROM public.workflow_packages "
             "WHERE package_name = 'compiler-happy-rust' AND NOT superseded;"
         )
@@ -953,10 +911,10 @@ def compiler(version_deps=False):
         assert rollback_id != happy_id and rollback_id != upgrade_id, (
             f"rollback should yield a fresh package_id; got {rollback_id!r}"
         )
-        v2_after = _psql(
+        v2_after = database.text(
             f"SELECT superseded FROM public.workflow_packages WHERE id = '{upgrade_id}';"
         )
-        rollback_row = _psql(
+        rollback_row = database.text(
             f"SELECT superseded FROM public.workflow_packages WHERE id = '{rollback_id}';"
         )
         assert v2_after.strip() in ("t", "true"), (
@@ -965,7 +923,7 @@ def compiler(version_deps=False):
         assert rollback_row.strip() in ("f", "false"), (
             f"rollback row should be active, got {rollback_row!r}"
         )
-        active_count = _psql(
+        active_count = database.text(
             "SELECT COUNT(*) FROM public.workflow_packages "
             "WHERE package_name = 'compiler-happy-rust' AND NOT superseded;"
         )
@@ -1016,7 +974,7 @@ def compiler(version_deps=False):
                 f"losing upload must report PackageExists, got: {loser!r}"
             )
 
-        active_count = _psql(
+        active_count = database.text(
             "SELECT COUNT(*) FROM public.workflow_packages "
             "WHERE package_name = 'compiler-concurrent-rust' AND NOT superseded;"
         )
@@ -1024,7 +982,7 @@ def compiler(version_deps=False):
             f"exactly one active row expected after concurrent upload, "
             f"got {active_count!r}"
         )
-        total_count = _psql(
+        total_count = database.text(
             "SELECT COUNT(*) FROM public.workflow_packages "
             "WHERE package_name = 'compiler-concurrent-rust';"
         )

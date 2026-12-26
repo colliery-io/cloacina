@@ -1,3 +1,4 @@
+import contextlib
 import os
 import shutil
 import subprocess
@@ -5,7 +6,7 @@ import sys
 from pathlib import Path
 
 import angreal  # type: ignore
-from utils import docker_clean, docker_down, docker_up
+from harness.postgres import RunDatabase, run_database
 
 from ._python_utils import (
     TestAggregator,
@@ -256,7 +257,6 @@ def integration(
     venv_path = project_root / venv_name
     py_venv = None
     py_aggregator = TestAggregator()
-    python_failures = 0
 
     if not skip_python:
         try:
@@ -275,30 +275,49 @@ def integration(
                 shutil.rmtree(venv_path, ignore_errors=True)
             raise
 
-    if not skip_docker and run_postgres:
-        # Start Docker services for PostgreSQL
-        print_section_header("Starting Docker services")
-        docker_down()
-        docker_clean()
-        exit_code = docker_up()
-        if exit_code != 0:
-            raise RuntimeError("Docker setup failed")
-        # Wait for services to be ready. CLOACINA-T-0806: a blind sleep(30)
-        # let one lane fire psql inside Postgres's init-restart bounce (exit
-        # 56, run 28125071912) — require consecutive pg_isready successes
-        # instead (also usually much faster than 30s).
-        print("Waiting for PostgreSQL to be stably ready...")
-        from ._utils import wait_for_postgres_stable
+    if run_postgres:
+        print_section_header("Making the database of this run")
+        # `--skip-docker`: the caller runs Postgres. The run still has its own
+        # database there.
+        run = run_database("integration", services=(), start=not skip_docker)
+    else:
+        run = contextlib.nullcontext()
 
-        wait_for_postgres_stable()
+    with run as database:
+        _run_backends(
+            backends_to_run, cargo_features, is_default_features, filter, python_file,
+            skip_rust, py_venv, py_aggregator, database,
+        )
 
+    # COLLIERY-I-0139: clean the venv ONLY on success. On failure it must
+    # survive — CI's core-dump analysis step needs the (unstripped) cloaca .so
+    # inside it to symbolize backtraces.
+    if py_venv is not None and venv_path.exists():
+        print(f"\nCleaning up Python test environment: {venv_name}")
+        shutil.rmtree(venv_path, ignore_errors=True)
+
+
+def _run_backends(
+    backends, cargo_features, is_default_features, filter, python_file,
+    skip_rust, py_venv, py_aggregator, database: RunDatabase | None,
+):
+    """Run the Rust layer and the Python layer of each backend. `py_venv`:
+    None skips the Python layer. `database`: the Postgres database of the run,
+    None when no backend needs one."""
+    test_env = os.environ.copy()
+    if database is not None:
+        test_env["CLOACINA_TEST_DATABASE_URL"] = database.url
+        # The server's lib tests read this one when they compile, so each run
+        # compiles that test binary again.
+        test_env["CLOACINA_SERVER_TEST_DATABASE_URL"] = database.url
+    python_failures = 0
     try:
         # Build feature flags - use --no-default-features for non-default feature sets
         feature_args = ["--features", cargo_features]
         if not is_default_features:
             feature_args = ["--no-default-features"] + feature_args
 
-        for backend_name in backends_to_run:
+        for backend_name in backends:
             if skip_rust:
                 print_section_header(
                     f"Skipping {backend_name.title()} Rust integration tests (--skip-rust)"
@@ -312,7 +331,7 @@ def integration(
                     cargo_cmd += ["--", "--test-threads=1", "--nocapture", "sqlite"]
                 if filter:
                     cargo_cmd.append(filter)
-                subprocess.run(cargo_cmd, check=True)
+                subprocess.run(cargo_cmd, check=True, env=test_env)
 
             # cloacina-server lib tests (CLOACINA-T-0636). These are DB-backed
             # router/handler/metrics tests living in cloacina-server's lib
@@ -325,17 +344,18 @@ def integration(
                 if filter:
                     server_cmd.append(filter)
                 server_cmd += ["--", "--test-threads=1"]
-                subprocess.run(server_cmd, check=True)
+                subprocess.run(server_cmd, check=True, env=test_env)
 
-            if not skip_python:
+            if py_venv is not None:
                 print_section_header(f"Running {backend_name.title()} Python pytest scenarios")
                 ok = run_pytest_scenarios(
                     venv=py_venv,
-                    project_root=project_root,
+                    project_root=Path(angreal.get_root()).parent,
                     backend_name=backend_name,
                     aggregator=py_aggregator,
                     filter=filter,
                     file=python_file,
+                    database=database if backend_name == "postgres" else None,
                 )
                 if not ok:
                     python_failures += 1
@@ -346,19 +366,6 @@ def integration(
             raise RuntimeError(f"{failed} Python pytest scenario file(s) failed")
 
         print_final_success("All integration tests passed!")
-
-        # COLLIERY-I-0139: clean the venv ONLY on success. On failure it must
-        # survive — CI's core-dump analysis step needs the (unstripped)
-        # cloaca .so inside it to symbolize backtraces; the old finally-block
-        # cleanup was exactly why every nightly segfault core came out
-        # symbol-less.
-        if py_venv is not None and venv_path.exists():
-            print(f"\nCleaning up Python test environment: {venv_name}")
-            shutil.rmtree(venv_path, ignore_errors=True)
     except subprocess.CalledProcessError as e:
         print(f"Integration tests failed with error: {e}", file=sys.stderr)
         raise RuntimeError(f"Integration tests failed with return code {e.returncode}")
-    finally:
-        if not skip_docker and run_postgres:
-            docker_down()
-            docker_clean()

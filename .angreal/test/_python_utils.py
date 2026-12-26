@@ -7,6 +7,7 @@ from pathlib import Path
 
 import angreal  #type: ignore
 from angreal.integrations.venv import VirtualEnv  # type: ignore
+from harness.postgres import RunDatabase
 
 # COLLIERY-I-0139: EMPTY by design — keep it that way.
 #
@@ -45,29 +46,20 @@ def run_pytest_scenarios(
     aggregator: "TestAggregator",
     filter: str | None = None,
     file: str | None = None,
+    database: RunDatabase | None = None,
 ) -> bool:
     """Run all (or filtered) tests/python/test_scenario_*.py against an already-built wheel.
 
     Caller is responsible for:
       - Building/installing the cloaca wheel into `venv` (use _build_and_install_cloaca_unified).
-      - Bringing up the database for `backend_name` (Docker postgres or local sqlite).
+      - For postgres, the `database` of the run.
 
-    For postgres, this resets the schema between scenario files via smart_postgres_reset
-    (falling back to docker restart). For sqlite, it deletes lingering *.db files.
+    For postgres, this makes the run's database empty before each scenario file.
+    For sqlite, it deletes lingering *.db files.
 
     Returns True if all scenarios passed, False otherwise. Per-file results are added
     to `aggregator`.
     """
-    import os
-    import time
-
-    from utils import (  # local import to avoid making this module depend on top-level utils at import time
-        check_postgres_container_health,
-        docker_down,
-        docker_up,
-        smart_postgres_reset,
-    )
-
     test_dir = project_root / "tests" / "python"
     if file:
         test_file_path = test_dir / file
@@ -85,6 +77,8 @@ def run_pytest_scenarios(
     pytest_exe = venv.path / "bin" / "pytest"
     env = os.environ.copy()
     env["CLOACA_BACKEND"] = backend_name
+    if database is not None:
+        env["CLOACINA_TEST_DATABASE_URL"] = database.url
 
     all_passed = True
     file_results = []
@@ -93,18 +87,8 @@ def run_pytest_scenarios(
         print(f"\n--- pytest {test_file.name} ({backend_name}) ---", flush=True)
 
         if backend_name == "postgres":
-            if smart_postgres_reset():
-                print("PostgreSQL state reset")
-            else:
-                print("Fast reset failed, restarting Docker...")
-                docker_down(remove_volumes=True)
-                docker_up()
-                time.sleep(10)
-                if not check_postgres_container_health():
-                    print(f"PostgreSQL unhealthy for {test_file.name}")
-                    file_results.append((test_file.name, False))
-                    all_passed = False
-                    continue
+            database.reset()
+            print("PostgreSQL state reset")
         elif backend_name == "sqlite":
             for db_file in project_root.glob("*.db*"):
                 try:

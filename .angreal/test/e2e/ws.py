@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import angreal  # type: ignore
+from harness.postgres import run_database
 
 from .._utils import print_final_success, print_section_header
 
@@ -30,29 +31,6 @@ def find_server_binary():
     if not binary.exists():
         raise FileNotFoundError(f"Server binary not found at {binary}.")
     return str(binary)
-
-
-def start_postgres():
-    """Start Postgres via docker-compose."""
-    subprocess.run(
-        ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d"],
-        check=True,
-    )
-    # CLOACINA-T-0806: consecutive-success readiness — a single pg_isready pass
-    # can land inside the init-restart bounce (exit 56).
-    from .._utils import wait_for_postgres_stable
-
-    wait_for_postgres_stable()
-    print("  Postgres is ready.")
-
-
-def stop_postgres():
-    """Stop Postgres."""
-    subprocess.run(
-        ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "down", "-v"],
-        capture_output=True,
-        check=False,
-    )
 
 
 def api_request(method, url, token=None):
@@ -139,11 +117,14 @@ def ws_integration_test():
     server_binary = find_server_binary()
 
     print_section_header("Step 2: Start Postgres")
-    start_postgres()
+    with run_database("ws") as database:
+        return _ws_scenarios(server_binary, database.url)
 
+
+def _ws_scenarios(server_binary, db_url):
+    """Run every WebSocket check against a server on `db_url`."""
     base_url = "http://127.0.0.1:18081"
     ws_base = "http://127.0.0.1:18081"
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
     test_home = Path("target/ws-integration-test")
     if test_home.exists():
         import shutil
@@ -289,4 +270,3 @@ def ws_integration_test():
             server_proc.send_signal(signal.SIGTERM)
             server_proc.wait(timeout=10)
             print("  Server stopped.")
-        stop_postgres()
