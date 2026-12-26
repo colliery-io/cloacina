@@ -5,7 +5,7 @@
 # use it compile with the same settings.
 #
 # No debug information for third-party crates in debug builds. With it the
-# image was 20 GB on disk; the crates of this repository keep it. A
+# image was 20 GB on disk; the crates of this repository have line tables. A
 # backtrace into a third-party crate shows function names and no line
 # numbers.
 [profile.dev.package."*"]

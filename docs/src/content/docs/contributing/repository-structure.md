@@ -164,6 +164,12 @@ timeouts apart from the failures. In CI scripts, use the angreal tasks.
 
 ## Development problems
 
+**A debugger shows no local variables.** A debug build has line tables only:
+a backtrace shows the function, the file and the line. For one build with
+full debug information, set the variable `CARGO_PROFILE_DEV_DEBUG=full`
+before the cargo command. That build compiles the crates of the workspace
+again.
+
 **Pre-commit hooks refuse a commit.** The hooks of `.pre-commit-config.yaml`
 include `fmt`, `cargo-check`, `insert-license` (the Apache 2.0 header of
 `LICENSE-HEADER.txt` on each `.rs` file), `cargo-machete`, `ruff`,
