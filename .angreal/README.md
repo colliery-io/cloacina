@@ -26,6 +26,7 @@ for the full command surface.
 ├── providers/         # `angreal providers …`: the provider wave
 ├── release/           # `angreal release …`, and the version lockstep script
 ├── services/          # `angreal services …`: up, down, reset, clean, purge
+├── build_times/       # `angreal build-times …`: the build times, here and in CI
 ├── ui/                # `angreal ui …`: the demo stack of the web UI
 ├── aws_emulator/      # `angreal aws-emulator …`
 ├── purge/             # `angreal purge`
@@ -57,6 +58,7 @@ A lane takes shared code from `harness/`, and never from a second lane.
 | `fleet_stack`, `demo_stack`    | a server with agents; the compose stack of the demo       |
 | `k3s`                          | a k3s cluster in Docker, its images and the chart         |
 | `scenarios`                    | run one Python scenario, with its known interpreter exits |
+| `build_times`                  | tables from `cargo --timings` and from a CI run           |
 | `steps`                        | a long lane as a list of named steps                      |
 | `output`                       | headings                                                  |
 | `structure`                    | the checks of the rules on this page                      |

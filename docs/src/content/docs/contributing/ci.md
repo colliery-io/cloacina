@@ -293,3 +293,12 @@ The DuckDB provider compiles DuckDB from the C++ source in the crate `libduckdb-
 That job takes the image `duckdb`, which has DuckDB compiled from the same crate, and compiles no C++. The provider that a release ships does not change: it compiles DuckDB from the source.
 
 With no image, the job compiles DuckDB two times. One debug build is for `cargo clippy` and `cargo test`. One release build is for the package of the certify harness. The step sets `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`. Without it, cargo compiles the crates that a build script uses with different settings in `cargo clippy` and in `cargo test`. Then the build script of `libduckdb-sys` runs one time for each command.
+
+## Measure the build times
+
+Two commands measure the build times. Use them before and after a change to a build or to a CI job.
+
+- `angreal build-times ci <run>` reads a CI run that is complete. `<run>` is the number in the URL of the run. The command prints the time of each job, its time in the queue, and its slow steps. It also prints each step that compiles the crate `cloacina`. The command uses `gh`. It does not see a compile that runs in a pod.
+- `angreal build-times local` does a clean build of all the crates, then a clean build of the tests of `cloacina` and `cloacina-server`. It prints the time of each crate and the slowest units with their features. It uses its own target folder and removes the folder at the end. It needs 35 GiB of free disk.
+
+Stop the other builds before you use `angreal build-times local`. The command prints the load average, so that you can compare two results.
