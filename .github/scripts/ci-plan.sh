@@ -89,11 +89,12 @@ if $is_pr; then
 fi
 
 # The release gate: a pull request to main or to an integration branch, and
-# the merge queue.
+# the merge queue. An integration branch is `burn-down-*`, or `colliery-i-*`:
+# the branch of an initiative (CLOACINA-T-1648).
 gate_base=$in_queue
 if $is_pr; then
   case "$BASE_REF" in
-    main | burn-down-*) gate_base=true ;;
+    main | burn-down-* | colliery-i-*) gate_base=true ;;
   esac
 fi
 
