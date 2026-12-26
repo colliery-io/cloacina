@@ -369,10 +369,9 @@ name = "{name}"
 version = "0.1.0"
 edition = "2024"
 
-# CLOACI-T-0737: this is the WHOLE shell. The compiler injects the cdylib
-# crate-type + `packaged` feature at build; the macros route their runtime
-# companions (async-trait, chrono, computation-graph) through the crates
-# below — no build.rs, no cloacina-build, no four-crate ceremony.
+# These are all the dependencies that a package needs. The compiler adds the
+# cdylib crate type and the `packaged` feature at build. The package needs no
+# build.rs.
 [dependencies]
 {graph_deps}cloacina-workflow = {{ version = "{ver}", features = ["packaged", "macros"] }}
 cloacina-workflow-plugin = "{ver}"
@@ -626,6 +625,100 @@ mod tests {
         let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(lib.contains("cloacina_workflow_plugin::package!()"));
         assert!(lib.contains("pub mod my_workflow_wf"));
+    }
+
+    /// Each file of each scaffold, as `(path, text)`.
+    fn scaffold_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scaffold_files(&path, out);
+            } else {
+                let text = fs::read_to_string(&path).unwrap();
+                out.push((path, text));
+            }
+        }
+    }
+
+    /// CLOACINA-T-1611: no file of a new package carries a work code of
+    /// this project (`CLOACINA-T-0737`, `CLOACI-T-0737`, `COLLIERY-I-0118`).
+    #[test]
+    fn no_scaffold_carries_a_work_code() {
+        let tmp = TempDir::new().unwrap();
+        for (l, lang) in [ScaffoldLang::Python, ScaffoldLang::Rust]
+            .into_iter()
+            .enumerate()
+        {
+            for (k, kind) in [
+                ScaffoldKind::Workflow,
+                ScaffoldKind::Graph,
+                ScaffoldKind::Cron,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                run(
+                    "jobs",
+                    lang,
+                    kind,
+                    Some(&tmp.path().join(format!("{l}-{k}"))),
+                )
+                .unwrap();
+            }
+        }
+        let mut files = Vec::new();
+        scaffold_files(tmp.path(), &mut files);
+        assert!(files.len() >= 15, "{} files", files.len());
+        for (path, text) in files {
+            let code = text.as_bytes().windows(7).find(|w| {
+                w[0] == b'-'
+                    && w[1].is_ascii_uppercase()
+                    && w[2] == b'-'
+                    && w[3..].iter().all(u8::is_ascii_digit)
+            });
+            assert!(
+                code.is_none(),
+                "{} carries a work code: {}",
+                path.display(),
+                String::from_utf8_lossy(code.unwrap_or_default())
+            );
+        }
+    }
+
+    /// CLOACINA-T-1611: the Python scaffolds write no `language`. The
+    /// workflow and cron scaffolds write no `entry_module` either. Each one
+    /// validates, because the resolver reads both from the layout.
+    #[test]
+    fn each_python_scaffold_validates_with_its_inferred_keys() {
+        let tmp = TempDir::new().unwrap();
+        for (k, kind) in [
+            ScaffoldKind::Workflow,
+            ScaffoldKind::Graph,
+            ScaffoldKind::Cron,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = tmp.path().join(format!("jobs-{k}"));
+            run("data-pipeline", ScaffoldLang::Python, kind, Some(&dir)).unwrap();
+            let written = fs::read_to_string(dir.join("package.toml")).unwrap();
+            assert!(!written.contains("language"), "{written}");
+            assert_eq!(
+                written.contains("entry_module"),
+                kind == ScaffoldKind::Graph,
+                "{written}"
+            );
+
+            let meta = crate::nouns::package::manifest::read_metadata(&dir).unwrap();
+            assert_eq!(meta.language, "python");
+            let entry = if kind == ScaffoldKind::Graph {
+                "data_pipeline.graph"
+            } else {
+                "data_pipeline.tasks"
+            };
+            assert_eq!(meta.entry_module.as_deref(), Some(entry));
+            crate::nouns::package::validate::run(&dir, None).unwrap();
+        }
     }
 
     #[test]

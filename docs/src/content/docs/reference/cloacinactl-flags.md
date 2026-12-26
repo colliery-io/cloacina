@@ -262,7 +262,7 @@ fidius-pack the source directory into a .cloacina archive.
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
 | <a id="cloacinactl-package-pack-dir"></a>`<DIR>` | — | — | Required. |
-| <a id="cloacinactl-package-pack--out"></a>`--out <OUT>` | — | — | Output path (default: &lt;dir&gt;/&lt;name&gt;.cloacina). |
+| <a id="cloacinactl-package-pack--out"></a>`--out <OUT>` | — | — | Output path (default: &lt;name&gt;-&lt;version&gt;.cloacina in the current folder). |
 | <a id="cloacinactl-package-pack--sign"></a>`--sign <KEY_FILE>` | — | — | Sign the archive with this key file and write the signature beside it, as &lt;archive&gt;.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm ed25519`) that only its owner can read. The key stays on this machine. |
 | <a id="cloacinactl-package-pack--no-source"></a>`--no-source` | — | — | Do not record the source of the package. By default, a package packed in a git checkout gets `[metadata] source`: the remote URL with no credentials, the commit, the package folder in the repository, and whether the working tree has changes that are not committed. |
 | <a id="cloacinactl-package-pack--max-unpacked-bytes"></a>`--max-unpacked-bytes <MAX_UNPACKED_BYTES>` | `CLOACINA_MAX_UNPACKED_BYTES` | `524288000` | The largest size, in bytes, that a package archive may unpack to. A larger package is refused. Use the value of the server and the agents. Default: 524288000 (500 MiB). |

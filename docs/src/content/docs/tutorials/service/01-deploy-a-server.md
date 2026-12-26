@@ -174,6 +174,12 @@ cloacinactl package upload hello-world-0.1.0.cloacina --tenant acme
 # f47ac10b-...   (the package ID)
 ```
 
+With a tenant key, the upload also prints a line that starts with
+`warning: the runs of this package are held to priority 5 or lower`. The
+upload succeeded. The line tells the
+[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of the key. This package sets no priority, so the limit
+changes nothing.
+
 The compiler builds the package. Then the reconciler of the server loads it through its
 [load steps](../../../explanation/service/reconciler-pipeline/). The server log in the first terminal shows the load.
 
