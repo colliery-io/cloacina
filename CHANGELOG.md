@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The release gate runs on a pull request into a `colliery-i-*` branch**
+  (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
+  branch, so a pull request into the branch of an initiative ran no release
+  gate without the label `full-ci`.
 - **The `cloaca` package states the license Apache-2.0** (CLOACINA-T-1646).
   Its manifest said `MIT OR Apache-2.0` with an MIT classifier. The
   workspace and the `LICENSE` file say Apache-2.0, and that is the license
