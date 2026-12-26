@@ -233,6 +233,32 @@ async fn the_strict_check_rejects_a_tenant_schema_that_does_not_exist() {
     db.close();
 }
 
+/// `tenant_schema_exists` (CLOACINA-T-1626): `false` for a tenant schema that
+/// does not exist, also with the strict check on, and `true` on the same
+/// pool after the schema is made. A pool with no tenant schema gives `None`.
+#[tokio::test]
+#[serial]
+async fn a_tenant_pool_says_whether_its_schema_exists() {
+    let schema = new_name("t1626_later");
+    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema));
+
+    let prev = is_strict_search_path();
+    set_strict_search_path(true);
+    let absent = db.tenant_schema_exists().await;
+    set_strict_search_path(prev);
+    assert_eq!(absent, Ok(Some(false)));
+
+    admin_sql(&format!("CREATE SCHEMA {schema}"));
+    let present = db.tenant_schema_exists().await;
+    admin_sql(&format!("DROP SCHEMA {schema}"));
+    assert_eq!(present, Ok(Some(true)));
+    db.close();
+
+    let plain = Database::new_with_schema(BASE_URL, "cloacina", 1, None);
+    assert_eq!(plain.tenant_schema_exists().await, Ok(None));
+    plain.close();
+}
+
 /// The strict check on a tenant schema that exists: the checkout succeeds.
 #[tokio::test]
 #[serial]

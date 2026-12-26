@@ -30,6 +30,14 @@
 //!
 //! A schema that the compiler cannot read counts as behind, and the compiler
 //! waits for it. Examples are no database yet, or no grant.
+//!
+//! Before that check, a compiler with a tenant schema looks if the schema
+//! exists (CLOACINA-T-1626). PostgreSQL takes a `search_path` that names a
+//! schema that does not exist, and each table name then resolves in
+//! `public`. So without this look, the check above read `public` and passed,
+//! and the compiler built the packages of `public`. A standing compiler
+//! waits for its schema with no time limit, and logs the name each 30
+//! seconds. A one-shot compiler exits.
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -58,6 +66,119 @@ impl Default for WaitSettings {
             poll: Duration::from_secs(2),
             log_every: Duration::from_secs(30),
         }
+    }
+}
+
+/// What a compiler does when its tenant schema does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingSchema {
+    /// Wait for the schema, with no time limit: a standing compiler. An
+    /// operator can create the tenant after the compiler starts.
+    Wait,
+    /// Give an error at once: a one-shot compiler.
+    Fail,
+}
+
+/// What a compiler with no tenant schema yet does and says. The text is in
+/// the log and in `/v1/status`.
+pub fn missing_schema_message(schema: &str) -> String {
+    format!(
+        "the schema '{schema}' of --tenant-schema does not exist. The compiler builds nothing \
+         until the tenant exists: create the tenant (cloacinactl tenant create {schema}), or \
+         start the compiler with the correct name"
+    )
+}
+
+/// Wait until the tenant schema `schema` of `database` exists
+/// (CLOACINA-T-1626). `on_missing` runs one time, when the first read finds
+/// no schema: the status route takes its state from it.
+///
+/// `Err` comes at once with [`MissingSchema::Fail`] when the schema does not
+/// exist. It also comes when the database gives no answer for the whole
+/// `settings.limit`.
+pub async fn wait_for_tenant_schema(
+    database: &Database,
+    schema: &str,
+    missing: MissingSchema,
+    settings: &WaitSettings,
+    on_missing: impl FnOnce(),
+) -> Result<(), String> {
+    wait_until_exists(schema, missing, settings, on_missing, || async {
+        database
+            .tenant_schema_exists()
+            .await
+            .map(|present| present.unwrap_or(true))
+    })
+    .await
+}
+
+/// [`wait_for_tenant_schema`] with `exists` in place of the database. The
+/// tests give it.
+pub async fn wait_until_exists<F, Fut>(
+    schema: &str,
+    missing: MissingSchema,
+    settings: &WaitSettings,
+    on_missing: impl FnOnce(),
+    mut exists: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<bool, String>>,
+{
+    let started = Instant::now();
+    let mut on_missing = Some(on_missing);
+    let mut unread_since: Option<Instant> = None;
+    let mut last_log: Option<Instant> = None;
+    loop {
+        match exists().await {
+            Ok(true) => {
+                if on_missing.is_none() {
+                    info!(
+                        tenant_schema = %schema,
+                        waited_s = started.elapsed().as_secs(),
+                        "the tenant schema exists now; the compiler goes on with its start"
+                    );
+                }
+                return Ok(());
+            }
+            Ok(false) => {
+                unread_since = None;
+                let message = missing_schema_message(schema);
+                if missing == MissingSchema::Fail {
+                    return Err(format!("the compiler does not start: {message}"));
+                }
+                if let Some(first) = on_missing.take() {
+                    first();
+                }
+                if last_log.is_none_or(|at| at.elapsed() >= settings.log_every) {
+                    warn!(
+                        tenant_schema = %schema,
+                        waited_s = started.elapsed().as_secs(),
+                        "waiting for the tenant schema: {message}"
+                    );
+                    last_log = Some(Instant::now());
+                }
+            }
+            Err(e) => {
+                let since = *unread_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= settings.limit {
+                    return Err(format!(
+                        "the compiler does not start: the database does not say if the schema \
+                         '{schema}' exists ({e}). Waited {} s",
+                        since.elapsed().as_secs()
+                    ));
+                }
+                if last_log.is_none_or(|at| at.elapsed() >= settings.log_every) {
+                    warn!(
+                        tenant_schema = %schema,
+                        limit_s = settings.limit.as_secs(),
+                        "waiting for the database to say if the tenant schema exists: {e}"
+                    );
+                    last_log = Some(Instant::now());
+                }
+            }
+        }
+        tokio::time::sleep(settings.poll).await;
     }
 }
 
@@ -189,6 +310,108 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 1, "no wait");
         assert!(
             error.contains("0.15.0") && error.contains("0.13.0"),
+            "{error}"
+        );
+    }
+
+    /// CLOACINA-T-1626: a standing compiler waits for a tenant schema that
+    /// does not exist, says so one time, and starts when the schema appears.
+    #[tokio::test]
+    async fn a_missing_tenant_schema_is_waited_for_and_then_the_compiler_starts() {
+        let reads = AtomicUsize::new(0);
+        let told = AtomicUsize::new(0);
+        let result = wait_until_exists(
+            "acme",
+            MissingSchema::Wait,
+            &quick(),
+            || {
+                told.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                let n = reads.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(n >= 3) }
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    /// The wait for a missing tenant schema has no time limit: the compiler
+    /// still waits after `limit`.
+    #[tokio::test]
+    async fn the_wait_for_a_missing_tenant_schema_has_no_time_limit() {
+        let settings = quick();
+        let wait = wait_until_exists(
+            "acme",
+            MissingSchema::Wait,
+            &settings,
+            || {},
+            || async { Ok(false) },
+        );
+        let still_waits = tokio::time::timeout(settings.limit * 3, wait).await;
+        assert!(still_waits.is_err(), "the wait ended: {still_waits:?}");
+    }
+
+    /// A schema that exists needs one read, and `on_missing` does not run.
+    #[tokio::test]
+    async fn a_tenant_schema_that_exists_needs_one_read() {
+        let reads = AtomicUsize::new(0);
+        let result = wait_until_exists(
+            "acme",
+            MissingSchema::Wait,
+            &quick(),
+            || panic!("the schema exists"),
+            || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                async { Ok(true) }
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// A one-shot compiler does not wait: the error names the schema.
+    #[tokio::test]
+    async fn a_one_shot_compiler_stops_at_once_on_a_missing_tenant_schema() {
+        let reads = AtomicUsize::new(0);
+        let error = wait_until_exists(
+            "acme",
+            MissingSchema::Fail,
+            &quick(),
+            || panic!("a one-shot compiler has no status route"),
+            || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                async { Ok(false) }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "no wait");
+        assert!(
+            error.contains("the schema 'acme' of --tenant-schema does not exist"),
+            "{error}"
+        );
+    }
+
+    /// A database that never answers stops the compiler at the limit.
+    #[tokio::test]
+    async fn a_database_with_no_answer_stops_the_compiler_at_the_limit() {
+        let started = Instant::now();
+        let error = wait_until_exists(
+            "acme",
+            MissingSchema::Wait,
+            &quick(),
+            || panic!("the database gave no answer"),
+            || async { Err("connection refused".to_string()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(
+            error.contains("connection refused") && error.contains("'acme'"),
             "{error}"
         );
     }

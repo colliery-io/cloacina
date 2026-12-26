@@ -271,6 +271,15 @@ source trees. Then replace the vendor folder and restart the compiler.
 The compiler runs no migration. Only the server migrates. At start the
 compiler reads its schema:
 
+- If the schema of `--tenant-schema` does not exist, the compiler waits for
+  it and builds nothing. It logs `waiting for the tenant schema`, with the
+  name, at WARN every 30 seconds, and `/v1/status` answers
+  `"status": "waiting_for_schema"`. The wait has no time limit: you can
+  start the compiler before you create the tenant. When the tenant exists,
+  the compiler goes on with no restart. If the name is wrong, stop the
+  compiler and start it with the correct name. A compiler in a
+  [one-shot mode](../../../reference/cli/#one-shot-modes-of-cloacina-compiler)
+  does not wait: it exits with code `1`.
 - If the schema has some migrations of the compiler binary missing, the
   compiler logs `waiting for the server to migrate the schema` every 30
   seconds. After 10 minutes it exits with an error.
@@ -903,6 +912,11 @@ across kernels.
 The compiler serves `/health`, `/v1/status` and `/metrics` on `--bind`
 (default `127.0.0.1:9000`), or `/metrics` on `--metrics-bind`. The
 [Metrics Catalog](../../../reference/metrics-catalog/#compiler-metrics) lists
-the metrics. If `cloacina_compiler_sweep_resets_total` goes up all the time,
+the metrics. `/v1/status` has a `status` field: `ok` with the counts of the
+tenant, `starting` before the compiler has read its schema,
+`waiting_for_schema` while the schema of `--tenant-schema` does not exist,
+and `degraded` with an `error` when the compiler cannot read its tables.
+`/health` answers `ok` in each of these states.
+If `cloacina_compiler_sweep_resets_total` goes up all the time,
 compilers crash or builds hang. `--log-retention-days` sets how many daily
 log files the compiler keeps (default 14; `0` keeps all).

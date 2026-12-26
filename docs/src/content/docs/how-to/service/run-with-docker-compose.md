@@ -394,6 +394,11 @@ A package of a tenant that has no compiler stays `pending`, and
 `cloacinactl package inspect <package_id> --tenant acme` says so after one
 minute.
 
+You can also start the compiler before you create the tenant. The compiler
+then waits: its log says `waiting for the tenant schema` every 30 seconds,
+and it builds nothing. It starts to build when the tenant exists, with no
+restart.
+
 In the stack with an agent, each tenant also needs its own agent, because an
 agent takes the tasks of the tenant of its key. Make the key with
 `cloacinactl key create acme-agent --tenant acme --role agent`. Then add a

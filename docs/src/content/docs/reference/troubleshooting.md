@@ -424,6 +424,10 @@ The Workflows list of the web UI shows the package with the mark `pending`.
 
 **Fix:** run a compiler for the tenant of the package on the same database
 (`cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema <tenant>`).
+A compiler whose `--tenant-schema` names a tenant that does not exist builds
+nothing: its log says `waiting for the tenant schema`, and
+`cloacinactl compiler status` shows `status: waiting_for_schema`. Create the
+tenant, or start the compiler with the correct name.
 Each tenant needs its own compiler, `public` too: see
 [How many compilers a deployment runs](../../how-to/service/running-the-compiler/#how-many-compilers-a-deployment-runs).
 In the Helm chart, `compiler.enabled` is `false` by default: set it to `true`.

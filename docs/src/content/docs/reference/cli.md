@@ -329,7 +329,7 @@ service.
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | The compiler wrote the result, or it had nothing to do. A failed build also gives `0`: read the row to see the result. |
-| `1` | The compiler cannot open, read or write the database. |
+| `1` | The compiler cannot open, read or write the database, or the schema of `--tenant-schema` does not exist. |
 | `2` | A flag is not correct, for example `--build-id` and `--maintenance` together. |
 
 :::caution
