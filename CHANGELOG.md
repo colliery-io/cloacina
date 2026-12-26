@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The tutorials and the first-package page explain the warning
     `the runs of this package are held to priority 5 or lower` of
     `package upload`.
+- **`angreal test ui-e2e` does not drop the database `cloacina`**
+  (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
+  of the dev Postgres (host port 15432) on each run, so it destroyed the
+  data of other work on the same machine. It now uses its own database,
+  `cloacina_ui_e2e`, and drops only that one. The flag `--database-url` and
+  the variable `CLOACINA_UI_E2E_DATABASE_URL` name a different database; the
+  lane uses it as it is and drops nothing.
 - **The release gate runs on a pull request into a `colliery-i-*` branch**
   (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
   branch, so a pull request into the branch of an initiative ran no release
@@ -69,6 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails after its import also leaves no trigger behind, so the version
   after it gets its schedules. Rust packages, poll triggers, and a server
   that runs tasks on agents did not have the fault.
+- **A Python package whose load fails leaves nothing in the runtime**
+  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a version whose load failed left its tasks and
+  its workflow in the runtime. A run of the workflow started and ran the code
+  of the version that did not load, and the next good version got each task
+  that only the failed version declared. A failed load now removes each
+  task, workflow, trigger and reactor that the import registered. A trigger
+  of an import that raised, or of a computation graph module, also no longer
+  becomes a trigger of the Python package that loads next.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
@@ -133,7 +149,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and each row has `build_status`. Without the parameter the list is as
   before. `GET /v1/tenants/{tenant_id}/workflows/{name}` and its `/source`
   route now find such a package by its name; before, they answered 404.
-- **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
+- **The web UI shows the builds of each tenant** (CLOACINA-T-1634). The
+  Health page showed the build counts of one tenant only. For a platform
+  admin, its Components tab now has "Builds by tenant": each tenant of
+  `tenants` in `GET /v1/compiler/status`, with its packages that wait and
+  that build. A tenant whose packages wait while no build runs shows
+  `backlogged` in the warning colour. The pages also show the name of a
+  packaged cron trigger where they showed `cron` and the expression.
+
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
   `cloacina`, which is not the type that `#[trigger]` returns. The pages now

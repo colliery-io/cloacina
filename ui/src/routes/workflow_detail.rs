@@ -38,7 +38,7 @@ use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use cloacina_api_types::ExecutionTasksResponse;
 
 use crate::auth::{client_for, use_auth};
-use crate::components::{DocPanel, NoDocs, RunWorkflowModal, doc_text, task_doc};
+use crate::components::{CountCell, DocPanel, NoDocs, RunWorkflowModal, doc_text, task_doc};
 use crate::data::poll_resource;
 use crate::markdown::Markdown;
 use crate::nav::{UrlTabs, url_tabs, use_url_tab, workflow_label};
@@ -154,17 +154,6 @@ fn aggregate_tasks(resps: &[ExecutionTasksResponse]) -> Vec<TaskAgg> {
             }
         })
         .collect()
-}
-
-/// A count cell that stays visually quiet at zero.
-#[component]
-fn CountCell(n: u32, color: &'static str) -> impl IntoView {
-    view! {
-        // The hue is the outcome (data); zero stays quiet.
-        <span class="app-count cl-tnum" style:color=if n == 0 { "var(--fainter)" } else { color }>
-            {n}
-        </span>
-    }
 }
 
 #[component]
