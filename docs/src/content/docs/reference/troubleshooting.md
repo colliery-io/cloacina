@@ -419,6 +419,7 @@ content of a package that the compiler built before starts as `success`.
 After one minute, `cloacinactl package inspect <package_id>` shows a
 `Pending` line (`pending_reason` in the JSON output) that names the tenant.
 The workflow page of the web UI shows the same text in a "Pending" notice.
+The Workflows list of the web UI shows the package with the mark `pending`.
 
 **Fix:** run a compiler for the tenant of the package on the same database
 (`cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema <tenant>`).

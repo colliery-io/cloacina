@@ -86,6 +86,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The web UI says why a package is still pending** (CLOACINA-T-1617). The
   workflow page did not show `pending_reason`. It now shows it as a "Pending"
   notice under the header.
+- **The web UI shows a package whose first version has no build**
+  (CLOACINA-T-1636). Such a package was not in the Workflows list, and its
+  page said "Workflow not found". The list now shows it with its build state
+  (`pending`, `building` or `failed`), and the row opens its page. The
+  "Pending" notice shows the reason as a sentence, with the command in the
+  code face. For this, `GET /v1/tenants/{tenant_id}/workflows` takes
+  `include_unbuilt=true`, which adds the packages with no version in service,
+  and each row has `build_status`. Without the parameter the list is as
+  before. `GET /v1/tenants/{tenant_id}/workflows/{name}` and its `/source`
+  route now find such a package by its name; before, they answered 404.
 - **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from

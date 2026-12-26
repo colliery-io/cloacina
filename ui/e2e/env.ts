@@ -30,17 +30,18 @@ const STORAGE_KEY = "cloacina.connection";
  * on every navigation, so it survives reloads of the page. It seeds this
  * page only: a tab that a test opens from a link has its own sessionStorage,
  * and takes the connection from this page as in a served build
- * (CLOACINA-T-1569).
+ * (CLOACINA-T-1569). `connection` names another key and tenant than those of
+ * the lane.
  */
-export async function seedConnection(page: Page): Promise<void> {
+export async function seedConnection(
+  page: Page,
+  connection: { apiKey: string; tenant: string } = { apiKey: API_KEY, tenant: TENANT },
+): Promise<void> {
   await page.addInitScript(
     ([key, value]) => {
       window.sessionStorage.setItem(key, value);
     },
-    [STORAGE_KEY, JSON.stringify({ serverUrl: SERVER_URL, apiKey: API_KEY, tenant: TENANT })] as [
-      string,
-      string,
-    ],
+    [STORAGE_KEY, JSON.stringify({ serverUrl: SERVER_URL, ...connection })] as [string, string],
   );
 }
 
