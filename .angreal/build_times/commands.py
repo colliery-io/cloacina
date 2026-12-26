@@ -20,8 +20,9 @@ BUILDS = {
     "build": ["build", "--workspace"],
     "test": ["test", "--no-run", "-p", "cloacina", "-p", "cloacina-server"],
 }
-# The build takes about 12 GiB (2026-12-26). The rest keeps the disk above 20 GiB.
-FREE_GIB = 35
+# The larger build, of the tests, takes 19 GiB (2026-12-26). The rest keeps the
+# disk above 20 GiB.
+FREE_GIB = 40
 
 
 def _load() -> str:
@@ -56,7 +57,7 @@ def _measure(name: str, crates: set[str], top: int) -> None:
     name="local",
     about="time a clean workspace build and a clean test build, for each crate",
     when_to_use=["measuring a change of the build", "finding the crate that a build waits for"],
-    when_not_to_use=["while other builds run: they change the times", "with less than 35 GiB of free disk"],
+    when_not_to_use=["while other builds run: they change the times", "with less than 40 GiB of free disk"],
 )
 @angreal.argument(name="only", long="only", takes_value=True, required=False, help="one of the two: build or test")
 @angreal.argument(name="top", python_type="int", long="top", takes_value=True, required=False, help="how many units to list (default 25)")
