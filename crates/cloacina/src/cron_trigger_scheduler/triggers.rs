@@ -17,7 +17,8 @@
 //! The trigger check of the scheduler loop.
 //!
 //! On each tick, the loop polls each enabled trigger whose poll interval has
-//! passed. A poll runs off the loop. When the trigger fires, the scheduler
+//! passed. It does not poll a trigger whose workflow is not in the runtime
+//! (CLOACINA-T-1641). A poll runs off the loop. When the trigger fires, the scheduler
 //! hands off a run of its workflow, and of each other workflow that the
 //! trigger fires. This module also holds the trigger API of the scheduler.
 
@@ -41,6 +42,15 @@ const TRIGGER_COMPLETION_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// How many status reads in a row may fail before the completion accounting
 /// of a trigger-fired run gives up and leaves the row open (CLOACINA-T-1019).
 const TRIGGER_COMPLETION_MAX_READ_ERRORS: u32 = 20;
+
+/// A trigger that is due and waits for its workflow (CLOACINA-T-1641).
+#[derive(Clone)]
+pub(super) struct WaitingTrigger {
+    /// When the scheduler first found the trigger due with no workflow.
+    since: Instant,
+    /// The wait passed its limit, and the schedule row has the reason.
+    reported: bool,
+}
 
 /// Takes a trigger schedule out of the set of polls in flight when its poll
 /// task ends, also when the task panics (CLOACINA-T-1077).
@@ -103,6 +113,8 @@ impl Scheduler {
         }
 
         let now = Instant::now();
+        self.triggers_waiting
+            .retain(|id, _| schedules.iter().any(|schedule| schedule.id == *id));
 
         for schedule in schedules {
             let trigger_name = schedule
@@ -125,6 +137,20 @@ impl Scheduler {
             if !should_poll {
                 continue;
             }
+
+            // No poll for a workflow that this runner does not know
+            // (CLOACINA-T-1641), as for a cron fire (CLOACINA-T-1041). The
+            // load of a package writes the schedule row of a trigger and
+            // registers the trigger before the workflow, and a runner that
+            // starts has the row before the package. A fire taken then
+            // cannot start its run and is lost. The trigger stays due: the
+            // loop looks at it again on each tick, and polls it once the
+            // workflow is loaded.
+            if self.runtime.get_workflow(&schedule.workflow_name).is_none() {
+                self.wait_for_workflow(&schedule, &trigger_name, now).await;
+                continue;
+            }
+            self.triggers_waiting.remove(&schedule.id);
 
             // CLOACINA-T-1077: a poll still running at its next interval is
             // not started again; the next interval is skipped.
@@ -184,6 +210,40 @@ impl Scheduler {
         }
 
         Ok(())
+    }
+
+    /// Notes that a due trigger waits for its workflow (CLOACINA-T-1641).
+    ///
+    /// The first tick of a wait logs a warning. A wait is normal for the time
+    /// of a package load. A wait longer than `trigger_poll_timeout` is not a
+    /// load. The scheduler then logs an error once and writes the reason on
+    /// the schedule row, where the trigger list shows it. The trigger still
+    /// waits. The first poll after the workflow loads clears the reason.
+    async fn wait_for_workflow(&mut self, schedule: &Schedule, trigger_name: &str, now: Instant) {
+        let limit = self.config.trigger_poll_timeout;
+        let waiting = self.triggers_waiting.entry(schedule.id).or_insert_with(|| {
+            warn!(
+                "Trigger '{}' is due but its workflow '{}' is not loaded; it is not polled",
+                trigger_name, schedule.workflow_name
+            );
+            WaitingTrigger {
+                since: now,
+                reported: false,
+            }
+        });
+        if waiting.reported || now.duration_since(waiting.since) < limit {
+            return;
+        }
+        waiting.reported = true;
+        let reason = format!(
+            "workflow '{}' is not loaded; the trigger is not polled",
+            schedule.workflow_name
+        );
+        error!(
+            "Trigger '{}' waited {:?} for its workflow: {}",
+            trigger_name, limit, reason
+        );
+        self.record_poll_error(schedule, Some(reason)).await;
     }
 
     /// Record the reason a poll gave no answer, or clear the one of an
