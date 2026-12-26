@@ -62,6 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A compiler with an old default `rustc` says so** (CLOACINA-T-1643). A
+  compiler that runs as a local process (`cloacinactl compiler start`) uses
+  the `cargo` and the `rustc` of its `PATH`. With a default toolchain older
+  than the Cloacina crates need (1.100), each Rust build failed with only
+  the cargo error.
+  - At start the compiler runs `rustc --version` and logs a warning with
+    the version it found and the version it needs. It still starts: Python
+    packages build.
+  - The build error of such a Rust build now starts with `the Rust toolchain
+    of the compiler is too old`, and says how to set the toolchain
+    (`RUSTUP_TOOLCHAIN` in the environment of the compiler).
+  - The compiler how-to has a part "The Rust toolchain of the builds".
 - **A compiler whose tenant schema does not exist waits for it, and no
   longer builds the packages of `public`** (CLOACINA-T-1626). A compiler
   started with `--tenant-schema <name>` before the tenant existed, or with a

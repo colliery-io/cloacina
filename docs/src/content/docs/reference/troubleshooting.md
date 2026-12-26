@@ -439,6 +439,22 @@ nothing: its log says `waiting for the tenant schema`, and
 `cloacinactl compiler status` shows `status: waiting_for_schema`. Create the
 tenant, or start the compiler with the correct name.
 
+### A Rust build fails: the Rust toolchain of the compiler is too old
+
+**Symptom:** each Rust package fails to build, and Python packages build.
+The build error of `cloacinactl package inspect <package_id>` starts with
+`the Rust toolchain of the compiler is too old`. The log of the compiler has
+a warning with the same cause from its start.
+
+**Cause:** the compiler runs the `cargo` and the `rustc` of its `PATH`, and
+that `rustc` is older than the Cloacina crates need. This occurs with a
+compiler that runs as a local process (`cloacinactl compiler start`). The
+release image has its own toolchain.
+
+**Fix:** start the compiler with a newer toolchain: see
+[The Rust toolchain of the builds](../../how-to/service/running-the-compiler/#the-rust-toolchain-of-the-builds).
+Then raise the version of the package and upload it again.
+
 ### The fleet executor runs nothing
 
 **Symptom:** with the fleet executor (the default), executions start but no
