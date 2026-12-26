@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`cloacina-server` refuses a database URL that is not PostgreSQL at
+  once** (CLOACINA-T-1629). A server that got a SQLite URL tried the
+  database for the whole `--database-wait-timeout-s` (60 s by default) and
+  then told the operator to check that Postgres is up. It now exits at start
+  with `cloacina-server needs a PostgreSQL database: the database URL must
+  start with postgres:// or postgresql://`. The comment in `Dockerfile` that
+  said the server build has SQLite and Kafka features is corrected.
 - **`cloacinactl package`: path dependencies, a second upload of a failed
   version, and the docs of the scaffold** (CLOACINA-T-1611).
   - `package validate`, `pack` and `publish` refuse a Rust package with a
