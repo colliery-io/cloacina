@@ -19,6 +19,9 @@ Orchestrates the full stack and drives the SPA with Playwright:
   postgres (fresh DB) → cloacina-server (CORS) → cloacina-compiler
   → build + serve the SPA → seed the workload (CLOACINA-T-0660) → Playwright.
 
+The database is the lane's own (`cloacina_ui_e2e` in the compose Postgres), or
+one that the caller names: see `.angreal/ui_e2e_database.py` (CLOACINA-T-1637).
+
 The seed harness writes its execution IDs to a summary file which we forward
 to Playwright (E2E_*), so the specs can open the in-flight + failed runs
 directly. `--smoke` runs just the @smoke subset (the PR gate); the full suite
@@ -30,6 +33,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -37,6 +41,7 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from ui_e2e_database import LANE_DATABASE, VARIABLE, LaneDatabase, choose, reset_sql
 
 from .._utils import print_final_success, print_section_header
 from .cli import _start_postgres
@@ -56,7 +61,6 @@ PREVIEW_URL = f"http://localhost:{PREVIEW_PORT}"
 BOOTSTRAP_KEY = "ui-e2e-bootstrap-key"
 # Tenants the lane creates (the acme auth specs connect into `acme`).
 LANE_TENANTS = ("acme",)
-DB_URL = "postgres://cloacina:cloacina@localhost:15432/cloacina"
 TARGET_DIR = str(PROJECT_ROOT / "target")
 
 FIXTURES_DIR = PROJECT_ROOT / "examples" / "fixtures"
@@ -98,25 +102,24 @@ def _run(cmd, cwd=PROJECT_ROOT, env=None):
 
 
 def _fresh_database():
+    """Drop and create the lane's own database. No other database."""
     # Postgres can bounce during its init-restart window even after
     # `pg_isready` passes, so the DROP/CREATE retries transient failures
     # (exit 56). PR #145 hardened this copy first; CLOACINA-T-0806 lifted the
     # pattern into the shared helper every lane now uses.
     from .._utils import psql_retry
 
-    # Tenant roles are cluster-wide: DROP DATABASE leaves them behind, and the
-    # next run's `POST /v1/tenants` then fails at `CREATE USER` ("role already
-    # exists"), rolling back the tenant schema with it. Drop them with the
-    # database so each run starts from nothing. (CLOACINA-T-0937)
-    drop_roles = [a for t in LANE_TENANTS for a in ("-c", f"DROP ROLE IF EXISTS {t};")]
-    psql_retry(
-        [
-            "-c", "DROP DATABASE IF EXISTS cloacina WITH (FORCE);",
-            *drop_roles,
-            "-c", "CREATE DATABASE cloacina OWNER cloacina;",
-        ],
-        compose_file=str(COMPOSE_FILE),
-    )
+    try:
+        psql_retry(reset_sql(LANE_TENANTS), compose_file=str(COMPOSE_FILE))
+    except subprocess.CalledProcessError as error:
+        print(
+            (error.stderr or b"").decode(errors="replace")
+            + f"The lane could not make its database `{LANE_DATABASE}` empty. If a "
+            "tenant role of the lane is in use by a different database of this "
+            "Postgres, run the lane on a Postgres of its own: --database-url.",
+            file=sys.stderr, flush=True,
+        )
+        raise
 
 
 def _wait_http(url, timeout_s=60, proc=None):
@@ -397,7 +400,7 @@ def _tenant_names() -> set:
         return {t["name"] for t in json.loads(resp.read())["items"]}
 
 
-def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -> int:
+def _ui_e2e(smoke: bool, visual: bool, update_baselines: bool, database: LaneDatabase) -> int:
     if visual:
         label = "visual baselines" if update_baselines else "visual suite"
     else:
@@ -408,8 +411,9 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
     # fresh CI checkout lacks.
     _build_ui()
     _build()
-    _start_postgres()
-    _fresh_database()
+    if database.owned:
+        _start_postgres()
+        _fresh_database()
 
     with tempfile.TemporaryDirectory(prefix="cloacina-ui-e2e-") as tmp:
         home = Path(tmp)
@@ -420,7 +424,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
             # CLOACINA-T-1075: tasks run in the server, no agents here.
             "--single-trust",
             "--home", str(home),
-            "--database-url", DB_URL,
+            "--database-url", database.url,
             "--bind", SERVER_BIND,
             "--bootstrap-key", BOOTSTRAP_KEY,
         ]
@@ -431,7 +435,7 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         compiler_cmd = [
             "target/debug/cloacina-compiler",
             "--home", str(home),
-            "--database-url", DB_URL,
+            "--database-url", database.url,
             "--bind", COMPILER_BIND,
             "--poll-interval-ms", "1000",
             "--cargo-target-dir", TARGET_DIR,
@@ -494,10 +498,22 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
         "runs the Playwright acceptance suite against it. Full suite by "
         "default; --smoke runs the @smoke subset for the PR gate; --visual "
         "runs the @visual pixel suite in each theme (--update-baselines "
-        "refreshes its images)."
+        "refreshes its images). The database is the lane's own, "
+        f"`{LANE_DATABASE}` in the compose Postgres, or the one that "
+        f"--database-url or {VARIABLE} names."
     ),
     when_to_use=["validating the UI end-to-end", "release validation", "nightly"],
     when_not_to_use=["unit testing", "running without docker/node"],
+    tool=angreal.ToolDescription(
+        "Builds the UI and the debug binaries, then runs a server, a compiler and "
+        "Playwright. With no database address, it starts the compose Postgres "
+        f"(host port 15432), drops and creates the database `{LANE_DATABASE}` "
+        "there, and drops the role `acme` when no other database uses it. It "
+        "does not touch the database `cloacina` or any other database. With "
+        f"--database-url or {VARIABLE}, it uses that database as it is and drops "
+        "nothing: give it an empty database on a Postgres that has no role `acme`.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="smoke", long="smoke", help="run only the @smoke subset (PR gate)",
@@ -513,8 +529,26 @@ def _ui_e2e(smoke: bool, visual: bool = False, update_baselines: bool = False) -
     help="with --visual: write new baseline images instead of asserting",
     required=False, takes_value=False, is_flag=True,
 )
-def ui_e2e(smoke: bool = False, visual: bool = False, update_baselines: bool = False):
-    return _ui_e2e(smoke, visual, update_baselines)
+@angreal.argument(
+    name="database_url", long="database-url",
+    help=(
+        "an empty PostgreSQL database for the run; the lane does not drop it "
+        f"(default: {VARIABLE}, then the lane's own database `{LANE_DATABASE}`)"
+    ),
+    required=False,
+)
+def ui_e2e(
+    smoke: bool = False,
+    visual: bool = False,
+    update_baselines: bool = False,
+    database_url: str | None = None,
+):
+    try:
+        database = choose(database_url, os.environ)
+    except ValueError as error:
+        print(f"angreal test ui-e2e: {error}", file=sys.stderr, flush=True)
+        return 2
+    return _ui_e2e(smoke, visual, update_baselines, database)
 
 
 @test()

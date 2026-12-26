@@ -223,6 +223,7 @@ jobs:
               - 'clients/typescript/**'
               - 'docs/public/openapi.json'
               - '.angreal/test/e2e/ui_e2e.py'
+              - '.angreal/ui_e2e_database.py'
             # CLOACI-T-0917: CI guard scripts (credential-logging, version
             # lockstep, publish tiers) must at minimum re-run quick-checks
             # when they change.
@@ -656,6 +657,11 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_package_license.py
           python3 scripts/check_package_license.py
+
+      # CLOACINA-T-1637: `angreal test ui-e2e` drops only its own database,
+      # or uses the one that the caller names. The lane itself runs nightly.
+      - name: UI e2e database choice tests
+        run: python3 -I scripts/tests/test_ui_e2e_database.py
 
       # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh) and
       # the script that runs a CI run again when the label `full-ci` is added.
