@@ -49,7 +49,6 @@ static SQLITE_FIXTURE: OnceCell<Arc<Mutex<TestFixture>>> = OnceCell::new();
 ///
 /// `angreal test integration` makes a database for each run and sets the
 /// variable, so two runs at the same time do not share data.
-#[cfg(feature = "postgres")]
 pub fn postgres_test_url() -> String {
     std::env::var("CLOACINA_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://cloacina:cloacina@localhost:15432/cloacina".to_string())
