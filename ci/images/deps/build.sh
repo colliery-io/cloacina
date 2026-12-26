@@ -37,9 +37,8 @@ cp "$(dirname "$0")/cargo-config.toml" "$cargo_home/config.toml"
 
 # Debug Binaries, the e2e jobs that build their own binaries, OpenAPI Spec
 # Drift.
-for package in cloacina-server cloacina-compiler cloacinactl cloacina-agent; do
-  group cargo build -p "$package"
-done
+group cargo build --bin cloacina-server --bin cloacina-compiler \
+  --bin cloacinactl --bin cloacina-agent
 
 # Integration Tests (rust, postgres), Server Tests (sqlite feature). Unit
 # Tests, the Feature Builds and Integration Tests (rust, sqlite) do not take

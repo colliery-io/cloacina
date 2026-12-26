@@ -190,7 +190,7 @@ def _current_release(tag, skip_build, build):
         _push(f"{REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, REPO_ROOT)
         refs[name] = f"{REGISTRY_K8S}/{name}:{tag}"
     target = Path(os.environ.get("CARGO_TARGET_DIR") or (REPO_ROOT / "target"))
-    run(["cargo", "build", "-p", "cloacinactl"])
+    run(["cargo", "build", "--bin", "cloacinactl"])
     return Release(label="this tree", version=build,
                    server_repository=f"{REGISTRY_K8S}/cloacina-server", server_tag=tag,
                    agent_ref=refs["cloacina-agent"], compiler_ref=refs["cloacina-compiler"],

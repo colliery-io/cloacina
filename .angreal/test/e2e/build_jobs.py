@@ -186,7 +186,7 @@ def build_jobs(no_cleanup=False, skip_build=False, tag="build-jobs-e2e", checks=
     code = 1
     try:
         print("\n--- 1. cloacinactl and the images ---\n")
-        run(["cargo", "build", "-p", "cloacinactl"], env=os.environ.copy())
+        run(["cargo", "build", "--bin", "cloacinactl"], env=os.environ.copy())
         target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "target"))
         cloacinactl = target / "debug" / "cloacinactl"
         if not skip_build:

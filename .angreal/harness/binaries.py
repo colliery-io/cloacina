@@ -41,15 +41,17 @@ def prebuilt_binaries(*names: str) -> bool:
 
 
 def build_binaries(*names: str) -> None:
-    """Build the binaries of the named packages, or take the prebuilt ones.
+    """Build the named binaries, or take the prebuilt ones.
 
-    One `cargo build` for each package, so cargo does not unify their features.
+    `--bin` and no `-p`: cargo takes the features of the whole workspace, as
+    in the release images. So the binaries share one compile of cloacina, and
+    a binary is the same alone and with the others (CLOACINA-T-1671).
     """
     if prebuilt_binaries(*names):
         return
     print(f"Building {' + '.join(names)} ({PROFILE})...", flush=True)
-    for name in names:
-        subprocess.run(["cargo", "build", *PROFILE_ARGS, "-p", name], cwd=REPO_ROOT, check=True)
+    bins = [arg for name in names for arg in ("--bin", name)]
+    subprocess.run(["cargo", "build", *PROFILE_ARGS, *bins], cwd=REPO_ROOT, check=True)
 
 
 def compiler_cargo_flags() -> list[str]:

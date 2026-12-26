@@ -127,10 +127,8 @@ def _build():
     print("Building cloacina-server (embedded-ui) + cloacina-compiler + cloacinactl…")
     # COLLIERY-I-0129: the embedded UI is THE deployment path — the harness runs
     # the SPA from the server binary itself (no vite preview, one origin).
-    _run(["cargo", "build", "-p", "cloacina-server", "--features", "embedded-ui"])
-    # Separate invocation: the trio + embedded-ui in ONE cargo call trips a
-    # feature-unification clash in cloacina-python (both pass individually).
-    _run(["cargo", "build", "-p", "cloacina-compiler", "-p", "cloacinactl"])
+    _run(["cargo", "build", "--features", "embedded-ui",
+          "--bin", "cloacina-server", "--bin", "cloacina-compiler", "--bin", "cloacinactl"])
 
 
 def _pack_fixtures(home: Path):
