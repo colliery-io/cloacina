@@ -137,7 +137,8 @@ impl Default for SchedulerConfig {
 ///
 /// The scheduler runs one loop that:
 /// 1. Ticks at `trigger_base_poll_interval` (default 1 s), and on each tick
-///    checks the enabled triggers, with the poll interval of each trigger
+///    checks the enabled triggers, with the poll interval of each trigger. It
+///    polls a trigger only when the runtime has its workflow
 /// 2. Also on the tick, polls reactor subscriptions and prunes old reactor
 ///    firings, each at its own interval
 /// 3. Wakes at the next due cron fire time (at most `cron_poll_interval`
@@ -171,6 +172,9 @@ pub struct Scheduler {
     runtime: Arc<Runtime>,
     /// The time of the last poll of each trigger (by trigger name).
     last_poll_times: HashMap<String, Instant>,
+    /// The triggers that are due and wait for their workflow
+    /// (CLOACINA-T-1641), by schedule id. Only the loop reads it.
+    triggers_waiting: HashMap<UniversalUuid, triggers::WaitingTrigger>,
     /// Wakes the timer-driven cron loop when schedules change (register,
     /// enable/disable, delete). So a new schedule fires on time, and does not
     /// wait for the backstop (CLOACINA-T-0743). The cron registrar and the runner
@@ -249,6 +253,7 @@ impl Scheduler {
             cron_held: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
             backfill_held: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
             last_poll_times: HashMap::new(),
+            triggers_waiting: HashMap::new(),
             last_reactor_poll: None,
             last_reactor_prune: None,
             predicate_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),

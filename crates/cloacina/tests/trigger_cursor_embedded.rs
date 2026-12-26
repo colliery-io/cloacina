@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use cloacina::models::schedule::NewSchedule;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::trigger;
+use cloacina::{Context, TaskError, task, trigger, workflow};
 use cloacina_workflow::TriggerResult;
 use serde_json::{Value, json};
 
@@ -48,11 +48,27 @@ pub async fn count_polls(
     Ok((TriggerResult::Skip, Some(json!({ "polls": n }))))
 }
 
+/// The workflow of the trigger. The scheduler polls a trigger only when
+/// the runtime has its workflow (CLOACINA-T-1641).
+#[workflow(
+    name = "cursor_count_wf",
+    description = "The workflow that the trigger names"
+)]
+pub mod cursor_count_wf {
+    use super::*;
+
+    #[task(id = "nothing", dependencies = [])]
+    pub async fn nothing(_context: &mut Context<Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_trigger_that_counts_its_polls_in_the_cursor_sees_1_2_3() {
     // The macro registers the trigger; `Runtime::new` reads the registrations.
     let runtime = Arc::new(cloacina::Runtime::new());
     assert!(runtime.get_trigger("count_polls").is_some());
+    assert!(runtime.get_workflow("cursor_count_wf").is_some());
 
     let dir = tempfile::tempdir().expect("temp dir");
     let url = format!("sqlite://{}", dir.path().join("cursor.db").display());
