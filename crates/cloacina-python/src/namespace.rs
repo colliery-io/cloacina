@@ -39,6 +39,10 @@ impl PyTaskNamespace {
 
     /// Reads a `TaskNamespace` from the string form
     /// `"tenant::package::workflow::task"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `namespace_str` is not in this form.
     #[staticmethod]
     pub fn from_string(namespace_str: &str) -> PyResult<Self> {
         cloacina::TaskNamespace::from_string(namespace_str)

@@ -33,6 +33,10 @@ use diesel::prelude::*;
 
 impl<'a> TaskExecutionDAL<'a> {
     /// Store the output of `attempt` of a task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the insert fails.
     pub async fn record_attempt_output(
         &self,
         task_execution_id: UniversalUuid,
@@ -60,6 +64,10 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// The outputs of one task, in attempt order; with `attempt`, of that
     /// attempt only.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn attempt_outputs(
         &self,
         task_execution_id: UniversalUuid,
@@ -85,6 +93,10 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Delete up to `limit` output rows recorded before `cutoff`. Returns the
     /// count of deleted rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query or the delete fails.
     pub async fn delete_attempt_outputs_older_than(
         &self,
         cutoff: UniversalTimestamp,

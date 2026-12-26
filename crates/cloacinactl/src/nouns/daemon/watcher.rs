@@ -59,7 +59,8 @@ impl PackageWatcher {
         let last_signal = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
 
         let handler_last_signal = last_signal.clone();
-        // Cognitive complexity 34 (limit 25): CLOACINA-T-1558 splits this closure.
+        // Cognitive complexity 34 (limit 25), 6 with no tracing macro calls. Clippy
+        // counts the branches in each macro expansion; a split only hides the count.
         #[allow(clippy::cognitive_complexity)]
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             match res {

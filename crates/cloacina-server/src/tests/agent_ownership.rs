@@ -35,6 +35,7 @@ use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentKeyReplenishRequest, AgentOutcome,
     AgentRegisterRequest, AgentResultRequest, AgentUndecodableRequest, EphemeralKeyEntry,
 };
+use cloacina_service_dal::ServiceDal;
 
 /// A key of `tenant` (not a platform admin), as the auth layer gives it.
 fn tenant_key(tenant: &str) -> AuthenticatedKey {

@@ -239,6 +239,10 @@ pub fn undeclared_binding(
 /// A package that is not in the database refuses each binding, because its
 /// grant at run time is empty. The function returns `Err` when it cannot read
 /// the package row.
+///
+/// # Errors
+///
+/// Returns a `RegistryError` when the read of the active package row fails.
 pub async fn undeclared_run_binding(
     dal: &DAL,
     package_name: &str,
@@ -275,12 +279,17 @@ pub async fn undeclared_run_binding(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) struct SecretRefusal {
+    /// The tenant of the task.
     pub tenant: String,
+    /// The name of the package of the task.
     pub package: String,
+    /// The version of the package, when the grant names one.
     pub version: Option<String>,
     /// The namespaced task name.
     pub task: String,
+    /// The id of the workflow execution of the task.
     pub workflow_execution_id: String,
+    /// The id of the task execution.
     pub task_execution_id: String,
     /// The name of the stored secret that the task asked for.
     pub secret: String,
@@ -296,6 +305,7 @@ pub(crate) struct SecretRefusal {
 #[async_trait]
 #[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) trait SecretRefusalRecorder: Send + Sync {
+    /// Writes a record of `refusal`.
     async fn record(&self, refusal: &SecretRefusal);
 }
 
@@ -351,6 +361,8 @@ impl std::fmt::Debug for DeclaredSecretResolver {
 }
 
 impl DeclaredSecretResolver {
+    /// Makes a resolver that answers through `inner` only the names that `grant`
+    /// permits. The other arguments go into the record of each refusal.
     pub fn new(
         inner: Arc<dyn SecretResolver>,
         grant: SecretGrant,
@@ -369,6 +381,7 @@ impl DeclaredSecretResolver {
         }
     }
 
+    /// Returns the resolver as a trait object.
     pub fn into_arc(self) -> Arc<dyn SecretResolver> {
         Arc::new(self)
     }

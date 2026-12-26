@@ -20,6 +20,7 @@
 //! the other router tests.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 async fn post_json(
     state: &AppState,

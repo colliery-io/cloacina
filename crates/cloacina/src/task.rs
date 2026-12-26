@@ -410,6 +410,10 @@ impl TaskRegistry {
     ///
     /// * `Ok(())` - If registration succeeds
     /// * `Err(RegistrationError)` - If the namespace is already taken
+    ///
+    /// # Errors
+    /// Returns `InvalidTaskId` when the task id of `namespace` is empty.
+    /// Returns `DuplicateTaskId` when the registry has a task with this namespace.
     pub fn register<T: Task + 'static>(
         &mut self,
         namespace: TaskNamespace,
@@ -434,6 +438,10 @@ impl TaskRegistry {
     }
 
     /// Register a task in an `Arc` in the registry (for internal use)
+    ///
+    /// # Errors
+    /// Returns `InvalidTaskId` when the task id of `namespace` is empty.
+    /// Returns `DuplicateTaskId` when the registry has a task with this namespace.
     pub fn register_arc(
         &mut self,
         namespace: TaskNamespace,
@@ -495,6 +503,10 @@ impl TaskRegistry {
     ///
     /// * `Ok(())` - If all dependencies are valid
     /// * `Err(ValidationError)` - If validation fails
+    ///
+    /// # Errors
+    /// Returns `MissingDependency` when a dependency is not a registered task.
+    /// Returns `CyclicDependency` when the dependencies form a cycle.
     pub fn validate_dependencies(&self) -> Result<(), ValidationError> {
         // Check for missing dependencies
         for (namespace, task) in &self.tasks {
@@ -562,6 +574,11 @@ impl TaskRegistry {
     ///
     /// * `Ok(Vec<TaskNamespace>)` - Task namespaces in topological order
     /// * `Err(ValidationError)` - If dependencies are invalid or cycles exist
+    ///
+    /// # Errors
+    /// Returns the error of [`validate_dependencies`](Self::validate_dependencies) when the
+    /// dependencies are not valid.
+    /// Returns `InvalidGraph` when the sort cannot order each task.
     pub fn topological_sort(&self) -> Result<Vec<TaskNamespace>, ValidationError> {
         // First validate dependencies
         self.validate_dependencies()?;

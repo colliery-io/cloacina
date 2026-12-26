@@ -128,6 +128,11 @@ pub fn generate_ephemeral_keypair() -> EphemeralKeypair {
 /// and the secret name.
 ///
 /// Send only `(enc, ciphertext)` on the wire. Do not send the plaintext.
+///
+/// # Errors
+///
+/// Returns `EnvelopeError::InvalidPublicKey` when `recipient_public_key` is not
+/// an X25519 public key. Returns `EnvelopeError::Wrap` when the HPKE seal fails.
 pub fn wrap(
     recipient_public_key: &[u8],
     plaintext: &[u8],
@@ -152,6 +157,11 @@ pub fn wrap(
 ///
 /// `aad` must be the same as the value given to [`wrap`], or the AEAD open
 /// fails. A wrong key, a changed ciphertext or a different aad gives an error.
+///
+/// # Errors
+///
+/// Returns `EnvelopeError::InvalidEncappedKey` when `enc` is not an encapsulated
+/// key. Returns `EnvelopeError::Unwrap` when the HPKE open fails.
 pub fn unwrap(
     recipient_private_key: &EphemeralPrivateKey,
     enc: &[u8],

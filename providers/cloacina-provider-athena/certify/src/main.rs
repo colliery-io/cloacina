@@ -39,29 +39,24 @@
 // `#[workflow]` emits `cfg(feature = "packaged")` arms; this crate has none.
 #![allow(unexpected_cfgs)]
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use cloacina::models::schedule::NewSchedule;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
-};
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
 use cloacina::{Context, TaskError, WorkflowExecutor, WorkflowStatus, task, trigger, workflow};
 use serde_json::{Value, json};
+
+#[path = "../../../certify-shared/runner.rs"]
+mod runner;
+use runner::{certify_main, fail, run, stage_provider, start_runner, wait_for};
 
 const PROVIDER: &str = "cloacina-provider-athena";
 const BUCKET: &str = "certify-athena";
 
 /// The fire context of each `on_new_orders` run, in order.
 static FIRES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
 
 #[workflow(name = "setup", description = "Make the database and the table")]
 pub mod setup {
@@ -191,21 +186,6 @@ pub mod on_new_orders {
 )]
 pub struct NewOrders;
 
-/// Package a provider as a native provider and unpack it into `providers`.
-fn stage_provider(work: &Path, providers: &Path, name: &str) {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(name);
-    let archive = work.join(format!("{name}.cloacina"));
-    let mut opts = ProviderPackageOptions::new_native(crate_dir);
-    opts.output = Some(archive.clone());
-    opts.release = true;
-    println!("==> Packaging {name} as a native provider (release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package {name}: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack {name}: {e}")));
-}
-
 /// Sends one SigV4-signed S3 request with curl and the emulator's CA.
 fn s3(args: &[&str], path: &str) -> Result<String, String> {
     let endpoint = std::env::var("AWS_ENDPOINT_URL")
@@ -251,58 +231,28 @@ fn put_orders(name: &str, csv: &str) {
     .unwrap_or_else(|e| fail(format!("put data/orders/{name}: {e}")));
 }
 
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(true)
-        .trigger_base_poll_interval(Duration::from_millis(100))
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
-async fn run(runner: &DefaultRunner, name: &str) -> Context<Value> {
-    match runner.execute(name, Context::new()).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if Instant::now() > deadline {
-            fail(format!("timed out waiting for {what}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 async fn certify() {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers, PROVIDER);
-    stage_provider(work.path(), &providers, "cloacina-provider-s3");
+    stage_provider(work.path(), &providers, PROVIDER, ProviderRuntime::Native);
+    stage_provider(
+        work.path(),
+        &providers,
+        "cloacina-provider-s3",
+        ProviderRuntime::Native,
+    );
     set_provider_search_path(&providers);
     make_bucket();
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
 
-    let out = run(&runner, "setup").await;
+    let out = run(&runner, "setup", Context::new()).await;
     if out.get("state") != Some(&json!("SUCCEEDED")) {
         fail(format!("setup: state {:?}", out.get("state")));
     }
     println!("ok   setup: run_query made the database and the table (DDL)");
 
-    let out = run(&runner, "report").await;
+    let out = run(&runner, "report", Context::new()).await;
     let q = out.get("query").cloned().unwrap_or_default();
     let id = q["query_execution_id"]
         .as_str()
@@ -399,13 +349,5 @@ async fn certify() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify());
-    println!("CERTIFIED: {PROVIDER}");
+    certify_main(PROVIDER, certify());
 }

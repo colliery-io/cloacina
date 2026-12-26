@@ -28,8 +28,9 @@
 use super::support::{all_migrations, dal, make_state_tenant};
 use super::*;
 
-use cloacina::dal::unified::{DeclarationStatus, TenantDeclarationRow};
 use cloacina::database::{DatabaseAdmin, POSTGRES_MIGRATIONS};
+use cloacina_service_dal::ServiceDal;
+use cloacina_service_dal::{DeclarationStatus, TenantDeclarationRow};
 use diesel::connection::SimpleConnection;
 use diesel::migration::Migration;
 use diesel::pg::{Pg, PgConnection};

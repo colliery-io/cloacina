@@ -33,6 +33,7 @@ use crate::run_alerts::{self, RunOutcome};
 use diesel::prelude::*;
 
 /// Statuses after which a workflow execution never changes again.
+#[cfg_attr(feature = "server-internal", visibility::make(pub))]
 pub(crate) const TERMINAL_EXECUTION_STATUSES: [&str; 3] = ["Completed", "Failed", "Cancelled"];
 
 /// Filter for `WorkflowExecutionDAL::list_filtered`. CLOACINA-T-0594 /
@@ -74,6 +75,11 @@ pub struct IdPrefix {
 impl IdPrefix {
     /// Reads a prefix: 1 to 32 hex digits, with or without the dashes of an
     /// id, in either case. The error says what is wrong in words.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when the prefix has no hex digit, or more than 32 hex digits.
+    /// Also returns an error text when it has a character that is not a hex digit or a dash.
     pub fn parse(prefix: &str) -> Result<Self, String> {
         let digits: String = prefix.chars().filter(|c| *c != '-').collect();
         if digits.is_empty() {
@@ -110,7 +116,9 @@ impl IdPrefix {
 /// The failed task of an execution in the list (CLOACINA-T-1575).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedFailedTask {
+    /// The id of the failed task execution.
     pub task_id: UniversalUuid,
+    /// The name of the failed task.
     pub task_name: String,
     /// The task's last error.
     pub last_error: Option<String>,
@@ -119,7 +127,9 @@ pub struct ListedFailedTask {
 /// The waiting task of an execution in the list (CLOACINA-T-1575).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedWaitingTask {
+    /// The id of the waiting task execution.
     pub task_id: UniversalUuid,
+    /// The name of the waiting task.
     pub task_name: String,
     /// The wait reason code.
     pub wait_reason: String,
@@ -133,6 +143,7 @@ pub struct ListedWaitingTask {
 /// (CLOACINA-T-1575).
 #[derive(Debug, Clone)]
 pub struct ListedExecution {
+    /// The record of the workflow execution.
     pub execution: WorkflowExecutionRecord,
     /// The task that failed first, when one failed.
     pub failed_task: Option<ListedFailedTask>,
@@ -144,7 +155,9 @@ pub struct ListedExecution {
 /// (CLOACINA-T-1575).
 #[derive(Debug, Clone)]
 pub struct ExecutionListPage {
+    /// The executions of this page.
     pub executions: Vec<ListedExecution>,
+    /// The count of all executions that match the filter.
     pub total: i64,
 }
 
@@ -268,6 +281,7 @@ pub struct WorkflowExecutionDAL<'a> {
 }
 
 impl<'a> WorkflowExecutionDAL<'a> {
+    /// Creates a `WorkflowExecutionDAL` that uses the given `DAL`.
     pub fn new(dal: &'a DAL) -> Self {
         Self { dal }
     }
@@ -276,6 +290,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// This operation is transactional: one transaction writes the workflow
     /// record and the execution event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn create(
         &self,
         new_execution: NewWorkflowExecution,
@@ -335,6 +353,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(execution.into())
     }
 
+    /// Gets a workflow execution by its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no workflow execution has this id.
     pub async fn get_by_id(
         &self,
         id: UniversalUuid,
@@ -346,6 +369,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(execution.into())
     }
 
+    /// Gets the workflow executions whose status is `Pending` or `Running`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_active_executions(
         &self,
     ) -> Result<Vec<WorkflowExecutionRecord>, ValidationError> {
@@ -359,6 +387,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(executions.into_iter().map(Into::into).collect())
     }
 
+    /// Writes `status` as the status of a workflow execution, and writes now as its `updated_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_status(
         &self,
         id: UniversalUuid,
@@ -382,6 +415,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// routes that start a run call it right after the create, to mark an
     /// operator run as `"manual"`. It is best-effort metadata: a failure does
     /// not stop the run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn set_trigger_origin(
         &self,
         id: UniversalUuid,
@@ -404,6 +441,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// When the server switched on run-finished notices for completed runs
     /// (`run_alerts`), the same transaction also writes the notice row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn mark_completed(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         self.mark_completed_with_notice(id, run_alerts::is_enabled(RunOutcome::Completed))
             .await
@@ -470,6 +511,12 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
+    /// Gets the `workflow_version` of the newest execution of `workflow_name`, by `started_at`.
+    /// Returns `None` when the workflow has no execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_last_version(
         &self,
         workflow_name: &str,
@@ -494,6 +541,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// When the server switched on run-finished notices for failed runs
     /// (`run_alerts`), the same transaction also writes the notice row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn mark_failed(
         &self,
         id: UniversalUuid,
@@ -566,6 +617,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// Cancels a workflow execution ([`cancel_run`](Self::cancel_run)), and
     /// drops what the cancel did. A run that has ended, or that does not
     /// exist, stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `cancel_run`.
     pub async fn cancel(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         self.cancel_run(id).await.map(|_| ())
     }
@@ -586,6 +641,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// The answer lists the fleet dispatches that were open, so the caller
     /// can tell each agent to stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn cancel_run(
         &self,
         id: UniversalUuid,
@@ -739,6 +798,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// any version of the package yet. That is a run whose first task did not
     /// go out yet. Each ends `Cancelled`, with `reason` as its error, in one
     /// transaction. Returns how many runs the call cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn cancel_package_runs(
         &self,
         package_name: &str,
@@ -813,6 +876,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// This operation is transactional: one transaction writes the status
     /// update and the execution event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn pause(
         &self,
         id: UniversalUuid,
@@ -866,6 +933,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// This operation is transactional: one transaction writes the status
     /// update and the execution event.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
@@ -907,6 +978,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
+    /// Writes `final_context_id` as the `context_id` of a workflow execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn update_final_context(
         &self,
         id: UniversalUuid,
@@ -925,6 +1001,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
+    /// Gets up to `limit` workflow executions, newest `started_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn list_recent(
         &self,
@@ -952,6 +1033,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// execution comes with its failed task and the task that waits. It
     /// makes three queries for any page size: the page, the count, and the
     /// tasks of the page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the three queries fails.
     pub async fn list_filtered(
         &self,
         filter: ExecutionListFilter,

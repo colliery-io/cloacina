@@ -697,6 +697,13 @@ impl DefaultRunnerConfigBuilder {
     /// Builds and validates the configuration.
     ///
     /// Returns an error if any configuration value is out of bounds.
+    ///
+    /// # Errors
+    /// Returns `ConfigError::Invalid` when `max_concurrent_tasks` or `db_pool_size` is 0.
+    /// Returns `ConfigError::Invalid` when `scheduler_poll_interval` is under 10 ms.
+    /// Returns `ConfigError::Invalid` when `stale_claim_threshold` is not above
+    /// `heartbeat_interval`.
+    /// Returns `ConfigError::Invalid` when `cron_max_catchup_executions` is over 1000.
     pub fn build(self) -> Result<DefaultRunnerConfig, ConfigError> {
         if self.config.max_concurrent_tasks == 0 {
             return Err(ConfigError::Invalid(
@@ -868,6 +875,15 @@ impl DefaultRunnerBuilder {
     }
 
     /// Builds the DefaultRunner
+    ///
+    /// # Errors
+    /// Returns `Configuration` when the URL is missing or not valid, or the schema name is not
+    /// valid.
+    /// Returns `Configuration` when the call names a schema and the database is not PostgreSQL.
+    /// Returns `Configuration` when the setup of the schema fails.
+    /// Returns `DatabaseConnection` when the migrations fail.
+    /// Returns `Executor` when the task scheduler cannot start, or an error when a background
+    /// service cannot start.
     pub async fn build(self) -> Result<DefaultRunner, WorkflowExecutionError> {
         let database_url =
             self.database_url

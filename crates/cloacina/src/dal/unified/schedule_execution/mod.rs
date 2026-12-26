@@ -79,6 +79,11 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Creates a new schedule execution record in the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection.
+    /// Also returns an error when the insert fails, or when the read of the new row fails.
     pub async fn create(
         &self,
         new_execution: NewScheduleExecution,
@@ -112,6 +117,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Retrieves a schedule execution by its ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no schedule execution has this id.
     pub async fn get_by_id(&self, id: UniversalUuid) -> Result<ScheduleExecution, ValidationError> {
         let result: UnifiedScheduleExecution = crate::interact_on_backend!(self.dal, |conn| {
             schedule_executions::table.find(id).first(conn)
@@ -121,6 +130,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Lists schedule executions for a given schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn list_by_schedule(
         &self,
         schedule_id: UniversalUuid,
@@ -141,6 +154,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Marks a schedule execution as completed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn complete(
         &self,
@@ -163,6 +180,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Checks if a schedule has an active (not completed) execution with the given context hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn has_active_execution(
         &self,
         schedule_id: UniversalUuid,
@@ -183,6 +204,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Updates the workflow execution ID for a schedule execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn update_workflow_execution_id(
         &self,
@@ -204,6 +229,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Finds lost executions: started more than `older_than_minutes` ago, and not completed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn find_lost_executions(
         &self,
         older_than_minutes: i32,
@@ -249,6 +278,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     ///   give the row to a second service. The owner beats while it works.
     ///   Thus a stale beat is a true death signal, and a crashed service
     ///   never locks a handoff forever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn claim_for_recovery(
         &self,
@@ -288,6 +321,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Refreshes the heartbeat of the recovery claim, only while this caller owns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn recovery_heartbeat(
         &self,
         id: UniversalUuid,
@@ -315,6 +352,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Releases a recovery claim of this caller. No-op if another owner holds it now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn release_recovery_claim(
         &self,
         id: UniversalUuid,
@@ -345,6 +386,11 @@ impl<'a> ScheduleExecutionDAL<'a> {
     /// schedule whose recovery always fails. Callers hold the recovery claim,
     /// so no other attempt races the read-back. The increment still runs in
     /// SQL, in a transaction, so the value cannot go down.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the transaction fails.
+    /// The transaction fails, for example, when no schedule execution has this id.
     pub async fn increment_recovery_attempts(
         &self,
         id: UniversalUuid,
@@ -374,6 +420,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
 
     /// Resets the durable recovery attempt count. Callers use it after a
     /// successful re-fire. It replaces the clear of the old entry in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn reset_recovery_attempts(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         crate::interact_on_backend!(self.dal, |conn| {
@@ -389,6 +439,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Gets the latest execution for a given schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn get_latest_by_schedule(
         &self,
         schedule_id: UniversalUuid,
@@ -406,6 +460,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
     }
 
     /// Gets the execution statistics since `since`, for monitoring and alerts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the count queries fails.
     pub async fn get_execution_stats(
         &self,
         since: DateTime<Utc>,

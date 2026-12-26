@@ -46,6 +46,7 @@ pub use cloacina_api_types::resources::{MAX_POOL_NAME_LEN, Quantity, validate_po
 
 use super::ActuatorError;
 use super::kubernetes::AgentResources;
+use cloacina_service_dal::ServiceDal;
 
 /// The maximum number of agents for a pool other than `default`.
 pub const MAX_POOL_AGENTS: u32 = 1000;
@@ -387,6 +388,10 @@ pub fn pool_agent_count(settings: &AgentPoolSettings, stored: Option<u32>) -> u3
 /// server. The function compares a request with the limit that applies,
 /// whether the pool sets it or not. The error is one plain sentence that
 /// names the field.
+///
+/// # Errors
+///
+/// Returns a sentence that names the field, at the first setting that is not valid.
 pub fn validate(
     pool: &str,
     settings: &AgentPoolSettings,
@@ -535,6 +540,10 @@ pub fn validate(
 /// that this server does not know. Thus a server rolled back to an older
 /// release loads a row that a newer server stored (CLOACINA-T-1162). A known
 /// field with a wrong value, or text that is not JSON, is still an error.
+///
+/// # Errors
+///
+/// Returns a message when the text is not JSON, or a known field has a wrong value.
 pub fn parse_stored(text: &str) -> Result<AgentPoolSettings, String> {
     serde_json::from_str::<AgentPoolSettingsInfo>(text)
         .map(AgentPoolSettings::from)
@@ -560,6 +569,11 @@ fn with_default_pool(
 /// has no row), then the others by name. Text that does not parse is an
 /// error. The caller must not use the defaults instead, because they resize
 /// the agents.
+///
+/// # Errors
+///
+/// Returns a message when the read of the rows fails, or the text of a pool
+/// does not parse.
 pub async fn load_pools(
     database: &Database,
     tenant_id: &str,
@@ -626,6 +640,7 @@ pub struct DalPoolSource {
 }
 
 impl DalPoolSource {
+    /// Makes the source on the database `database`.
     pub fn new(database: Database) -> Self {
         Self { database }
     }

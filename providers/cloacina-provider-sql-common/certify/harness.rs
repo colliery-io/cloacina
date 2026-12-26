@@ -31,118 +31,39 @@
 //!    runner stops and a new runner starts on the same database; the next
 //!    fire has only the order added after the restart.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cloacina::models::schedule::NewSchedule;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, ProviderRuntime, package_constructor_provider,
+use cloacina::Context;
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
+use cloacina::runner::DefaultRunner;
+use serde_json::json;
+
+// The steps that all the certify harnesses share (CLOACINA-T-1586).
+#[path = "../../certify-shared/runner.rs"]
+mod runner;
+pub use runner::fail;
+use runner::{
+    certify_main, run, schedule_trigger, stage_provider, start_runner, stored_cursor, wait_for,
 };
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::{Context, WorkflowExecutor, WorkflowStatus};
-use serde_json::{Value, json};
 
 /// Each `on_new_orders` run's order ids, in order.
 pub static NEW_ORDER_FIRES: Mutex<Vec<Vec<i64>>> = Mutex::new(Vec::new());
 /// The count of `on_flag` runs.
 pub static FLAG_FIRES: Mutex<u32> = Mutex::new(0);
 
-pub fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
-
-/// Package the provider as a native provider and unpack it into `providers`.
-fn stage_provider(work: &std::path::Path, providers: &PathBuf, provider: &str) {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let archive = work.join(format!("{provider}.cloacina"));
-    let opts = ProviderPackageOptions {
-        crate_dir,
-        output: Some(archive.clone()),
-        sign_key: None,
-        manifest_bin: "emit_manifest".to_string(),
-        release: true,
-        runtime: ProviderRuntime::Native,
-    };
-    println!("==> Packaging {provider} as a native provider (release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack: {e}")));
-    set_provider_search_path(providers);
-}
-
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(true)
-        .trigger_base_poll_interval(Duration::from_millis(100))
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
 /// Schedules both triggers (an upsert keeps a stored cursor). Gives the id of
 /// the `NewOrders` schedule row.
 async fn schedule_triggers(runner: &DefaultRunner) -> cloacina::database::UniversalUuid {
     let mut new_orders = None;
     for (trigger, wf) in [("FlagRaised", "on_flag"), ("NewOrders", "on_new_orders")] {
-        let row = runner
-            .dal()
-            .schedule()
-            .upsert_trigger(NewSchedule::trigger(
-                trigger,
-                wf,
-                Duration::from_millis(200),
-            ))
-            .await
-            .unwrap_or_else(|e| fail(format!("schedule {trigger}: {e}")));
+        let id = schedule_trigger(runner, trigger, wf).await;
         if trigger == "NewOrders" {
-            new_orders = Some(row.id);
+            new_orders = Some(id);
         }
     }
     new_orders.unwrap()
-}
-
-/// The cursor stored on the schedule row.
-async fn stored_cursor(
-    runner: &DefaultRunner,
-    id: cloacina::database::UniversalUuid,
-) -> Option<Value> {
-    let row = runner
-        .dal()
-        .schedule()
-        .get_by_id(id)
-        .await
-        .unwrap_or_else(|e| fail(format!("schedule row: {e}")));
-    row.trigger_cursor_value()
-        .unwrap_or_else(|e| fail(format!("cursor: {e}")))
-}
-
-async fn run(runner: &DefaultRunner, name: &str, ctx: Context<Value>) -> Context<Value> {
-    match runner.execute(name, ctx).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if Instant::now() > deadline {
-            fail(format!("timed out waiting for {what}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 async fn add_order(runner: &DefaultRunner, id: i64, customer: &str) {
@@ -155,11 +76,12 @@ async fn add_order(runner: &DefaultRunner, id: i64, customer: &str) {
 async fn certify(provider: &str) {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers, provider);
+    stage_provider(work.path(), &providers, provider, ProviderRuntime::Native);
+    set_provider_search_path(&providers);
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
 
     // ---- First runner ----
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
 
     run(&runner, "setup", Context::new()).await;
     println!("ok   setup: execute made the tables");
@@ -233,7 +155,7 @@ async fn certify(provider: &str) {
     println!("ok   new_rows fired on order 4; the runner stopped");
 
     // ---- Second runner, same database ----
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
     let new_orders = schedule_triggers(&runner).await;
     let cursor = stored_cursor(&runner, new_orders).await;
     if cursor != Some(json!({ "last": 4 })) {
@@ -260,13 +182,5 @@ async fn certify(provider: &str) {
 /// Runs the certify steps of `provider` on a new runtime, and prints
 /// `CERTIFIED` when each step passes. A failed step exits with code 1.
 pub fn certify_provider(provider: &str) {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify(provider));
-    println!("CERTIFIED: {provider}");
+    certify_main(provider, certify(provider));
 }

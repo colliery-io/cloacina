@@ -52,9 +52,11 @@ pub const REACTOR_JOB_CAPABILITY: &str = "job:reactor";
 /// Start one reactor on the agent, as its owner at `epoch`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorStartPacket {
+    /// The version of the agent protocol of the packet.
     pub protocol_version: u32,
     /// The tenant scope (as in `WorkPacket::tenant_id`).
     pub tenant_id: Option<String>,
+    /// The name of the reactor.
     pub reactor_name: String,
     /// The epoch of the owner. The server refuses a checkpoint of an older epoch.
     /// The agent ignores a start whose epoch is not above the one it runs.
@@ -84,6 +86,7 @@ pub struct ReactorStartPacket {
 /// of the manifest that the load needs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorPackagePart {
+    /// The name of the package.
     pub package_name: String,
     /// The build of the package.
     pub artifact: ArtifactRef,
@@ -141,6 +144,7 @@ pub fn reactor_hold_recipient(reactor: &str) -> String {
 /// the server stores a checkpoint that includes the event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactorEventPacket {
+    /// The name of the accumulator that gets the event.
     pub accumulator: String,
     /// The base64 of the event's bytes.
     pub data: String,

@@ -73,6 +73,11 @@ pub const BACKFILL_ID_KEY: &str = "backfill_id";
 /// must set both:
 /// each an RFC 3339 timestamp, `interval_end` after `interval_start`. The
 /// error is a message for the caller.
+///
+/// # Errors
+/// Returns a message when an interval key is not an RFC 3339 string.
+/// Returns a message when the context has only one of the two keys.
+/// Returns a message when `interval_end` is not after `interval_start`.
 pub fn validate_interval_keys(
     context: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
@@ -113,28 +118,48 @@ pub fn validate_interval_keys(
 /// Errors from the construction or use of a workflow instance.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowInstanceError {
+    /// A supplied param that the workflow does not declare. The value is the param name.
     #[error("unknown param '{0}' — the workflow does not declare it")]
     UnknownParam(String),
+    /// A required param with no value and no default. The value is the param name.
     #[error("required param '{0}' was not supplied and has no default")]
     MissingParam(String),
+    /// A declared secret with no binding. The value is the secret name.
     #[error("{}", missing_secret_ref_message(.0))]
     MissingSecretRef(String),
+    /// A param with the name of a reserved scheduler key. The value is the param name.
     #[error("param '{0}' conflicts with the reserved scheduler key of the same name")]
     ReservedParam(String),
+    /// A param that failed the check against its schema.
     #[error("param '{name}' failed schema validation: {message}")]
-    InvalidParam { name: String, message: String },
+    InvalidParam {
+        /// The name of the param.
+        name: String,
+        /// The text of the schema error.
+        message: String,
+    },
+    /// An encrypted param bound to a literal value, not a secret reference. The value is the
+    /// param name.
     #[error(
         "param '{0}' is declared as an encrypted secret and must be bound with a \
          {{\"$secret\": \"name\"}} reference, not a literal value"
     )]
     SecretRequiresRef(String),
+    /// A plain param bound to a secret reference. The value is the param name.
     #[error(
         "param '{0}' is not declared as a secret but was bound with a \
          {{\"$secret\": \"name\"}} reference"
     )]
     UnexpectedSecretRef(String),
+    /// A param with a secret reference of a bad form.
     #[error("param '{name}' has a malformed secret reference: {message}")]
-    MalformedSecretRef { name: String, message: String },
+    MalformedSecretRef {
+        /// The name of the param.
+        name: String,
+        /// The text that says what is wrong with the reference.
+        message: String,
+    },
+    /// The params did not serialize to JSON. The value is the error text.
     #[error("serialization: {0}")]
     Serialization(String),
 }
@@ -166,6 +191,9 @@ pub const SECRET_REF_MARKER: &str = "$secret";
 /// - `Err(message)` when the value *looks like* a secret reference but has
 ///   a bad form: it has `$secret`, but not as a lone non-empty string key.
 ///   This gives a clear error, not a silent wrong route.
+///
+/// # Errors
+/// Returns a message when the value has a `$secret` key but is not a valid reference.
 pub fn secret_ref_target(value: &serde_json::Value) -> Result<Option<String>, String> {
     let serde_json::Value::Object(map) = value else {
         return Ok(None);
@@ -192,6 +220,7 @@ pub fn secret_ref_target(value: &serde_json::Value) -> Result<Option<String>, St
 /// (COLLIERY-I-0115 decision #1). Build it with [`WorkflowInstanceBuilder`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowInstance {
+    /// The name of the workflow of this instance.
     pub workflow_name: String,
     /// Fully-resolved params, validated against the declared slots: each
     /// supplied param, and the default of each omitted param that has one
@@ -223,6 +252,9 @@ impl WorkflowInstance {
 
     /// The params of the instance as a `Context`-ready JSON object string.
     /// The register call stores it on the schedule row.
+    ///
+    /// # Errors
+    /// Returns `Serialization` when the params do not serialize to JSON.
     pub fn params_json(&self) -> Result<String, WorkflowInstanceError> {
         serde_json::to_string(&self.params)
             .map_err(|e| WorkflowInstanceError::Serialization(e.to_string()))
@@ -240,6 +272,9 @@ pub struct WorkflowInstanceBuilder {
 impl WorkflowInstanceBuilder {
     /// Bind a param value. Values must be serde-serializable data — you can
     /// bind a path, a mode, an ID; not a live handle (decision #1).
+    ///
+    /// # Errors
+    /// Returns `Serialization` when `value` does not serialize to JSON.
     pub fn param(
         mut self,
         name: impl Into<String>,
@@ -258,6 +293,12 @@ impl WorkflowInstanceBuilder {
     /// - required (no default) and omitted → error
     /// - omitted with default → default snapshotted NOW (decision #3)
     /// - param named like a reserved scheduler key → error
+    ///
+    /// # Errors
+    /// Returns `UnknownParam` or `ReservedParam` for a bad supplied or declared name.
+    /// Returns `MalformedSecretRef`, `SecretRequiresRef` or `UnexpectedSecretRef` for a bad
+    /// secret binding.
+    /// Returns `MissingSecretRef` or `MissingParam` when a value is missing and has no default.
     pub fn build(self, declared: &[InputSlot]) -> Result<WorkflowInstance, WorkflowInstanceError> {
         for name in self.supplied.keys() {
             if !declared.iter().any(|s| &s.name == name) {
@@ -322,6 +363,11 @@ impl WorkflowInstanceBuilder {
 /// reserved key always wins. The caller uses `Context::update` semantics, so
 /// bound params override a payload from a trigger (OQ-3). The cron and
 /// trigger fire paths both use this function.
+///
+/// # Errors
+/// Returns a message when `params_json` is not a JSON object, or a param uses the reserved
+/// secret-reference key.
+/// Returns a message when a secret reference has a bad form, or a context insert fails.
 pub fn merge_instance_params(
     context: &mut crate::Context<serde_json::Value>,
     params_json: &str,

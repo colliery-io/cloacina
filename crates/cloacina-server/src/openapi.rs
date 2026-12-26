@@ -171,6 +171,8 @@ impl Modify for BodyErrorAddon {
     }
 }
 
+/// The OpenAPI document of the server: its info, its paths, its schemas and
+/// its tags. [`openapi_json`] serializes it.
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -222,6 +224,7 @@ impl Modify for BodyErrorAddon {
         crate::routes::package_sources::set_package_source,
         crate::routes::package_sources::delete_package_source,
         crate::routes::session::refresh,
+        crate::routes::session::memberships,
         crate::routes::session::logout,
         crate::routes::session::whoami,
         crate::routes::tenants::create_tenant,

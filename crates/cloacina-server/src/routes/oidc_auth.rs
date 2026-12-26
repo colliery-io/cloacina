@@ -39,17 +39,19 @@ use crate::AppState;
 use crate::identity::{DEFAULT_MINTED_KEY_TTL, mint_for_principal};
 use crate::routes::error::ApiError;
 use crate::routes::session::oidc_session_max_age;
+use cloacina_service_dal::ServiceDal;
 
 /// One tenant membership of an OIDC login: a key for one tenant that the
-/// identity maps to.
+/// identity maps to. The callback and `/v1/auth/memberships` answer a list
+/// of them.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct OidcMembership {
     /// The plaintext key. The server shows it only this once.
-    key: String,
+    pub(crate) key: String,
     /// The tenant of the key.
-    tenant: String,
+    pub(crate) tenant: String,
     /// The role of the key.
-    role: String,
+    pub(crate) role: String,
 }
 
 fn oidc_disabled() -> axum::response::Response {
@@ -92,10 +94,14 @@ pub async fn oidc_login(State(state): State<AppState>) -> impl IntoResponse {
     axum::response::Redirect::to(&start.auth_url).into_response()
 }
 
+/// The query parameters of `GET /v1/auth/callback`, from the identity provider.
 #[derive(Debug, Deserialize)]
 pub struct CallbackQuery {
+    /// The authorization code from the identity provider.
     pub code: Option<String>,
+    /// The state of the login that `/v1/auth/oidc/login` started.
     pub state: Option<String>,
+    /// The error from the identity provider, if any.
     pub error: Option<String>,
 }
 
@@ -121,7 +127,8 @@ pub struct CallbackQuery {
         (status = 501, description = "The server has no OIDC login. Codes: `oidc_disabled`.", body = cloacina_api_types::ErrorBody),
     ),
 )]
-// Cognitive complexity 46 (limit 25): CLOACINA-T-1559 splits this function.
+// Cognitive complexity 46 (limit 25), 11 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub async fn oidc_callback(
     State(state): State<AppState>,

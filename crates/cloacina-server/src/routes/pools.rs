@@ -59,6 +59,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::tenants_file::guard::{self, Write};
+use cloacina_service_dal::ServiceDal;
 
 /// The pools of a tenant, `default` first. `default` is always present.
 async fn load_pools(

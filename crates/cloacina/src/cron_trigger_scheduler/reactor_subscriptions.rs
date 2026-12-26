@@ -55,11 +55,16 @@ impl Scheduler {
     /// firings and dispatches workflows. It is public, so integration tests can
     /// drive the loop deterministically, with no wait for the background tick.
     /// Operators can also start an immediate poll in ad-hoc scripts.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs a failed list of the subscriptions, and each
+    /// failed subscription.
     pub async fn poll_reactor_subscriptions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_process_reactor_subscriptions().await
     }
 
-    // Cognitive complexity 26 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_process_reactor_subscriptions(
         &self,

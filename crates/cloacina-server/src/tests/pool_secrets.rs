@@ -20,6 +20,7 @@
 //! A bad name, a reserved Secret and a path outside the root get a 400.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 const POOL_URI: &str = "/v1/tenants/public/pools/t1510-secrets";
 

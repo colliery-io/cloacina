@@ -52,8 +52,15 @@ use tracing::{debug, info, warn};
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// `GET /v1/ws/delivery/{recipient}`: the substrate delivery subscription.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key may not open `recipient`, or when the key
+/// has no tenant and is not an admin key. Returns 500 when the roster lookup
+/// fails, or when the tenant database of an agent connection does not open.
 #[utoipa::path(
     get,
     path = "/v1/ws/delivery/{recipient}",
@@ -175,7 +182,8 @@ fn connection_tenant(auth: &AuthenticatedKey) -> Result<Option<String>, ApiError
 }
 
 /// The state machine of one connection.
-// Cognitive complexity 79 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 79 (limit 25), 23 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn handle_delivery_socket(
     mut socket: WebSocket,
@@ -551,13 +559,14 @@ async fn owned_reactor_event(
 /// (CLOACINA-T-1379). The first compares the owner and the epoch of the global
 /// row. The second compares the epoch of the checkpoint row in the tenant's
 /// schema, in the statement that writes it. The second compare holds across a
-/// takeover between the two: see [`cloacina::dal::unified::reactor_checkpoints`].
+/// takeover between the two: see [`cloacina_service_dal::reactor_checkpoints`].
 ///
 /// The checkpoint goes through the tenant's pool. The server then writes the
 /// firings of a stored checkpoint for the tenant's subscribed workflows, in the
 /// same schema. On an error, the answer says that the server stored nothing
 /// (version 0). The agent then sends the checkpoint again.
-// Cognitive complexity 51 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 51 (limit 25), 9 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn reactor_checkpoint_frame(
     text: &str,
@@ -700,7 +709,8 @@ async fn reactor_metrics_frame(
 }
 
 /// Parses one client frame and acts on it.
-// Cognitive complexity 64 (limit 25): CLOACINA-T-1560 splits this function.
+// Cognitive complexity 64 (limit 25), 8 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn handle_client_frame(text: &str, dal: &DAL, scope: &DeliveryScope) -> FrameOutcome {
     // Each inbound client frame, truncated, at debug: a reactor sends a

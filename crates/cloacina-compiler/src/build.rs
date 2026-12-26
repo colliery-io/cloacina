@@ -437,7 +437,8 @@ pub(crate) async fn unpack_claimed(
     })
 }
 
-// Cognitive complexity 34 (limit 25): CLOACINA-T-1555 splits this function.
+// Cognitive complexity 34 (limit 25), 13 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn run_build(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
@@ -1286,7 +1287,8 @@ async fn run_cargo_fetch(
     Ok(())
 }
 
-// Cognitive complexity 42 (limit 25): CLOACINA-T-1555 splits this function.
+// Cognitive complexity 42 (limit 25), 14 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 async fn cargo_build(
     package_id: uuid::Uuid,

@@ -31,6 +31,10 @@ use std::collections::HashMap;
 
 impl<'a> TaskExecutionDAL<'a> {
     /// The errors of the failed attempts of one task, in attempt order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn attempt_errors(
         &self,
         task_id: UniversalUuid,
@@ -50,6 +54,10 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// The errors of the failed attempts of every task of a workflow
     /// execution, by task execution id, each list in attempt order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn attempt_errors_for_workflow(
         &self,
         workflow_execution_id: UniversalUuid,

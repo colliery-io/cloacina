@@ -26,12 +26,12 @@
 use std::collections::HashSet;
 
 use cloacina::dal::DAL;
-use cloacina::dal::unified::FleetAgent;
-#[cfg(feature = "postgres")]
-use cloacina::dal::unified::PoolScaleState;
 use cloacina::dal::unified::task_execution::{FleetPlacement, WaitingDemand};
 use cloacina::database::Database;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, agent_pool_of};
+use cloacina_service_dal::FleetAgent;
+#[cfg(feature = "postgres")]
+use cloacina_service_dal::PoolScaleState;
 use tracing::{info, warn};
 
 use super::{
@@ -39,6 +39,7 @@ use super::{
     decide_pool, pack_waiting,
 };
 use crate::agent_registry::{AgentLoad, fleet_load, free_slots};
+use cloacina_service_dal::ServiceDal;
 
 /// The slots of an agent whose pool sets no `max_concurrency`: the default of
 /// the agent (`--max-concurrency`).

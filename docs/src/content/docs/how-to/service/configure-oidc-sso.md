@@ -225,10 +225,40 @@ A change to the members of the tenants file needs no restart. See
 
 ## Memberships in many tenants
 
+A tenant can be a team, or a service whose workflows one service defines. The
+server makes no difference between them. To give a group access to a team
+tenant and to a service tenant, write one rule for each tenant:
+
+```text
+group:data-eng=data-eng:write;group:data-eng=svc-billing:read
+```
+
 When the allowlist maps an identity to more than one tenant, the server makes
-one key for each tenant. The UI then shows a tenant picker, and the tenant
-switcher gives the other tenants. See the
+one key for each tenant. Each key gives access to its tenant only. The UI then
+shows a tenant picker, and the tenant switcher gives the other tenants. See the
 [Security Model](../../../explanation/service/security-model/#multi-tenant-individuals).
+
+To get the keys of all the tenants of a sign-in again, send one key of the
+sign-in that has not expired:
+
+```bash
+curl -X POST -H "Authorization: Bearer $KEY" http://localhost:8080/v1/auth/memberships
+```
+
+The response is a list of `{key, tenant, role}`, one for each tenant that the
+current allowlist gives the identity:
+
+- Each key that the sign-in had before stops.
+- A tenant that the allowlist added after the sign-in gets a key.
+- A tenant that the allowlist removed gets no key.
+- The time limit of the sign-in session does not change.
+
+If two requests for one sign-in run at the same time, one of them can get
+`409` with the code `login_changed`. Send the request again with a key that
+has not expired.
+
+`POST /v1/auth/logout` with one key of a sign-in ends the keys of all the
+tenants of that sign-in.
 
 ## Try it locally
 

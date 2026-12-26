@@ -79,15 +79,21 @@ pub enum BuildRun {
     /// the `[metadata.build]` of the package (CLOACINA-T-1485). It is empty
     /// when the package declares none.
     Package {
+        /// The id of the row to build.
         id: Uuid,
+        /// The name of the package. It selects the target folder on the cache volume.
         name: String,
+        /// The `[metadata.build]` limits of the package.
         limits: BuildLimits,
     },
     /// Describes and checks the packages of the tenant:
     /// `cloacina-compiler --maintenance`. `limits`: the `[metadata.build]` of
     /// each package that the build can rebuild from kept source
     /// (CLOACINA-T-1485). The build gets the largest of each value.
-    Maintenance { limits: Vec<BuildLimits> },
+    Maintenance {
+        /// The `[metadata.build]` limits of each package that the build can rebuild.
+        limits: Vec<BuildLimits>,
+    },
 }
 
 /// Why a build ended without its result. It is the label of
@@ -111,6 +117,7 @@ pub enum FailureKind {
 }
 
 impl FailureKind {
+    /// Gives the label of the kind for `cloacina_build_jobs_failed_total`.
     pub fn label(self) -> &'static str {
         match self {
             FailureKind::Oom => "oom",
@@ -134,21 +141,29 @@ pub enum BuildState {
     /// `OOMKilled (exit 137), memory limit 6Gi`. When the compiler writes
     /// `failed`, the build ends here with exit 3 (CLOACINA-T-1503). Its row
     /// is not `building`, so the pass writes nothing on it.
-    Failed { kind: FailureKind, detail: String },
+    Failed {
+        /// Why the build ended without its result.
+        kind: FailureKind,
+        /// The reason as text.
+        detail: String,
+    },
 }
 
 /// One build of the actuator: a Job, or a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveBuild {
+    /// The tenant of the build.
     pub tenant_id: String,
     /// The name of the Job, or the id of the container.
     pub name: String,
     /// The row that it builds. `None`: a maintenance build.
     pub package_id: Option<Uuid>,
+    /// The state of the build.
     pub state: BuildState,
 }
 
 impl LiveBuild {
+    /// Returns `true` when the state of the build is `Running`.
     pub fn is_running(&self) -> bool {
         self.state == BuildState::Running
     }
@@ -157,7 +172,9 @@ impl LiveBuild {
 /// What the pass tells the actuator to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildStart {
+    /// The tenant of the build to start.
     pub tenant_id: String,
+    /// What the build does.
     pub run: BuildRun,
     /// The tenant has no live build. The actuator sets a new password on the
     /// build role of the tenant before it starts this build. It never does this
@@ -186,21 +203,27 @@ pub struct BuildQueue {
 /// The two caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildCaps {
+    /// The most live builds that one tenant can have.
     pub per_tenant: u32,
+    /// The most live builds in the cluster, over all tenants.
     pub cluster: u32,
 }
 
 /// The cap that a tenant waits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cap {
+    /// The tenant cap: `BuildCaps::per_tenant`.
     Tenant,
+    /// The cluster cap: `BuildCaps::cluster`.
     Cluster,
 }
 
 /// One start of the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedStart {
+    /// The tenant of the build to start.
     pub tenant_id: String,
+    /// `true` for a maintenance build, `false` for a package build.
     pub maintenance: bool,
 }
 
@@ -212,6 +235,36 @@ pub struct BuildPlan {
     /// The tenants with `pending` rows after the starts: how many rows, and the
     /// cap that they wait on.
     pub waiting: Vec<(String, u64, Cap)>,
+}
+
+/// The builds of the actuator. `None` when the list fails: the failure goes
+/// to the log, and the caller skips the pass.
+async fn list_builds(actuator: &dyn FleetActuator) -> Option<Vec<LiveBuild>> {
+    match actuator.list_builds().await {
+        Ok(b) => Some(b),
+        Err(e) => {
+            warn!(error = %e, "builds: list of the builds failed; pass skipped");
+            None
+        }
+    }
+}
+
+/// Logs each tenant whose builds wait on a cap, and sets the gauge of the
+/// builds that wait.
+fn report_waiting(waiting: &[(String, u64, Cap)], caps: &BuildCaps) {
+    let mut total = 0;
+    for (tenant, count, cap) in waiting {
+        total += count;
+        match cap {
+            Cap::Tenant => {
+                info!(tenant = %tenant, waiting = count, "build waits: tenant cap {}", caps.per_tenant)
+            }
+            Cap::Cluster => {
+                info!(tenant = %tenant, waiting = count, "build waits: cluster cap {}", caps.cluster)
+            }
+        }
+    }
+    metrics::gauge!("cloacina_builds_waiting").set(total as f64);
 }
 
 /// Plans the starts of one tick. Pure.
@@ -383,6 +436,7 @@ pub struct DalBuildRows {
 }
 
 impl DalBuildRows {
+    /// Makes the rows from the admin database and the cache of the tenant databases.
     pub fn new(
         admin: cloacina::database::Database,
         tenants: Arc<crate::TenantDatabaseCache>,
@@ -550,6 +604,7 @@ pub struct BuildPass {
 }
 
 impl BuildPass {
+    /// Makes a pass on `rows`, with no retry counts.
     pub fn new(rows: Arc<dyn BuildRows>) -> Self {
         Self {
             rows,
@@ -574,10 +629,122 @@ impl BuildPass {
         };
     }
 
+    /// Puts each `building` row that has no build in `listed` back to
+    /// `pending`. A read or a write that fails goes to the log, and the pass
+    /// goes on.
+    async fn release_rows_with_no_build(
+        &self,
+        queues: &[(String, BuildQueue)],
+        listed: &HashSet<Uuid>,
+    ) {
+        for (tenant, _) in queues {
+            let ids = match self.rows.building(tenant).await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: building rows read failed");
+                    continue;
+                }
+            };
+            for id in ids.into_iter().filter(|id| !listed.contains(id)) {
+                self.release_row(tenant, id).await;
+            }
+        }
+    }
+
+    /// Puts the `building` row `id` of `tenant`, which has no build, back to
+    /// `pending`. A write that fails goes to the log.
+    async fn release_row(&self, tenant: &str, id: Uuid) {
+        match self.rows.release(tenant, id).await {
+            Ok(true) => {
+                warn!(tenant = %tenant, package_id = %id, "builds: a building row had no build; back to pending");
+                metrics::counter!("cloacina_build_jobs_failed_total", "reason" => FailureKind::Gone.label())
+                    .increment(1);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                warn!(tenant = %tenant, package_id = %id, error = %e, "builds: release failed")
+            }
+        }
+    }
+
+    /// The run of a planned build of `tenant`: the maintenance build, or the
+    /// next pending package, which the function claims. `None` when no
+    /// package is pending or the claim fails.
+    async fn next_run(&self, tenant: &str, maintenance: bool) -> Option<BuildRun> {
+        if maintenance {
+            let limits = self.rows.maintenance_limits(tenant).await.unwrap_or_else(|e| {
+                warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; the defaults");
+                Vec::new()
+            });
+            Some(BuildRun::Maintenance { limits })
+        } else {
+            match self.rows.claim(tenant).await {
+                Ok(Some((id, name, limits))) => Some(BuildRun::Package { id, name, limits }),
+                Ok(None) => None,
+                Err(e) => {
+                    warn!(tenant = %tenant, error = %e, "builds: claim failed");
+                    None
+                }
+            }
+        }
+    }
+
+    /// Starts one planned build. A build that starts goes into `running`, and
+    /// the function gives true. A build that the actuator refuses fails its
+    /// row with the reason (CLOACINA-T-1485). A claimed row of a build that
+    /// did not start goes back to `pending` on the next tick.
+    async fn start_planned(
+        &self,
+        actuator: &dyn FleetActuator,
+        start: &BuildStart,
+        running: &mut Vec<LiveBuild>,
+    ) -> bool {
+        match actuator.start_build(start).await {
+            Ok(()) => {
+                info!(tenant = %start.tenant_id, run = ?start.run, "builds: build started");
+                metrics::counter!("cloacina_build_jobs_started_total").increment(1);
+                running.push(LiveBuild {
+                    tenant_id: start.tenant_id.clone(),
+                    name: String::new(),
+                    package_id: match start.run {
+                        BuildRun::Package { id, .. } => Some(id),
+                        BuildRun::Maintenance { .. } => None,
+                    },
+                    state: BuildState::Running,
+                });
+                true
+            }
+            // CLOACINA-T-1485: the package asks for more than a cap now.
+            // Its row fails with the reason; nothing tries it again.
+            Err(ActuatorError::BuildRefused(reason)) => {
+                if let BuildRun::Package { id, .. } = &start.run {
+                    self.refuse_build(&start.tenant_id, *id, &reason).await;
+                }
+                false
+            }
+            // A claimed row with no build goes back to `pending` on the
+            // next tick.
+            Err(e) => {
+                warn!(tenant = %start.tenant_id, run = ?start.run, error = %e, "builds: start failed");
+                false
+            }
+        }
+    }
+
+    /// Forgets the retries of the builds that are long gone, and ends each
+    /// listed build that does not run.
+    async fn end_listed_builds(&self, actuator: &dyn FleetActuator, builds: &[LiveBuild]) {
+        self.retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (_, at)| at.elapsed() < RETRY_MEMORY);
+        for build in builds.iter().filter(|b| !b.is_running()) {
+            self.end_build(actuator, build).await;
+        }
+    }
+
     /// One tick. It runs inside the fleet leader lock. Returns how many builds it
     /// started.
-    // Cognitive complexity 96 (limit 25): CLOACINA-T-1563 splits this function.
-    #[allow(clippy::cognitive_complexity)]
     pub async fn run(&self, actuator: &dyn FleetActuator) -> u32 {
         let Some(max_builds) = actuator.max_builds() else {
             return 0;
@@ -594,47 +761,16 @@ impl BuildPass {
             self.remove_old_compilers(actuator, &queues).await;
         }
 
-        let builds = match actuator.list_builds().await {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(error = %e, "builds: list of the builds failed; pass skipped");
-                return 0;
-            }
+        let Some(builds) = list_builds(actuator).await else {
+            return 0;
         };
-        self.retries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, (_, at)| at.elapsed() < RETRY_MEMORY);
-        for build in builds.iter().filter(|b| !b.is_running()) {
-            self.end_build(actuator, build).await;
-        }
+        self.end_listed_builds(actuator, &builds).await;
 
         // A `building` row with no build of its own goes back to `pending`.
         // An ended build that is still listed keeps its row: the next tick
         // ends it.
         let listed: HashSet<Uuid> = builds.iter().filter_map(|b| b.package_id).collect();
-        for (tenant, _) in &queues {
-            let ids = match self.rows.building(tenant).await {
-                Ok(ids) => ids,
-                Err(e) => {
-                    warn!(tenant = %tenant, error = %e, "builds: building rows read failed");
-                    continue;
-                }
-            };
-            for id in ids.into_iter().filter(|id| !listed.contains(id)) {
-                match self.rows.release(tenant, id).await {
-                    Ok(true) => {
-                        warn!(tenant = %tenant, package_id = %id, "builds: a building row had no build; back to pending");
-                        metrics::counter!("cloacina_build_jobs_failed_total", "reason" => FailureKind::Gone.label())
-                            .increment(1);
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        warn!(tenant = %tenant, package_id = %id, error = %e, "builds: release failed")
-                    }
-                }
-            }
-        }
+        self.release_rows_with_no_build(&queues, &listed).await;
 
         let mut running: Vec<LiveBuild> = builds.into_iter().filter(|b| b.is_running()).collect();
         let caps = BuildCaps {
@@ -642,71 +778,21 @@ impl BuildPass {
             cluster: max_builds,
         };
         let plan = plan_builds(&queues, &running, caps);
-        let mut waiting = 0;
-        for (tenant, count, cap) in &plan.waiting {
-            waiting += count;
-            match cap {
-                Cap::Tenant => {
-                    info!(tenant = %tenant, waiting = count, "build waits: tenant cap {}", caps.per_tenant)
-                }
-                Cap::Cluster => {
-                    info!(tenant = %tenant, waiting = count, "build waits: cluster cap {}", caps.cluster)
-                }
-            }
-        }
-        metrics::gauge!("cloacina_builds_waiting").set(waiting as f64);
+        report_waiting(&plan.waiting, &caps);
 
         let mut started = 0;
         for planned in plan.starts {
             let tenant = planned.tenant_id;
-            let run = if planned.maintenance {
-                let limits = self.rows.maintenance_limits(&tenant).await.unwrap_or_else(|e| {
-                    warn!(tenant = %tenant, error = %e, "builds: maintenance limits read failed; the defaults");
-                    Vec::new()
-                });
-                BuildRun::Maintenance { limits }
-            } else {
-                match self.rows.claim(&tenant).await {
-                    Ok(Some((id, name, limits))) => BuildRun::Package { id, name, limits },
-                    Ok(None) => continue,
-                    Err(e) => {
-                        warn!(tenant = %tenant, error = %e, "builds: claim failed");
-                        continue;
-                    }
-                }
+            let Some(run) = self.next_run(&tenant, planned.maintenance).await else {
+                continue;
             };
             let start = BuildStart {
                 new_credential: !running.iter().any(|b| b.tenant_id == tenant),
                 tenant_id: tenant.clone(),
                 run,
             };
-            match actuator.start_build(&start).await {
-                Ok(()) => {
-                    info!(tenant = %tenant, run = ?start.run, "builds: build started");
-                    metrics::counter!("cloacina_build_jobs_started_total").increment(1);
-                    started += 1;
-                    running.push(LiveBuild {
-                        tenant_id: tenant,
-                        name: String::new(),
-                        package_id: match start.run {
-                            BuildRun::Package { id, .. } => Some(id),
-                            BuildRun::Maintenance { .. } => None,
-                        },
-                        state: BuildState::Running,
-                    });
-                }
-                // CLOACINA-T-1485: the package asks for more than a cap now.
-                // Its row fails with the reason; nothing tries it again.
-                Err(ActuatorError::BuildRefused(reason)) => {
-                    if let BuildRun::Package { id, .. } = &start.run {
-                        self.refuse_build(&tenant, *id, &reason).await;
-                    }
-                }
-                // A claimed row with no build goes back to `pending` on the
-                // next tick.
-                Err(e) => {
-                    warn!(tenant = %tenant, run = ?start.run, error = %e, "builds: start failed")
-                }
+            if self.start_planned(actuator, &start, &mut running).await {
+                started += 1;
             }
         }
         metrics::gauge!("cloacina_builds_running").set(running.len() as f64);
@@ -735,7 +821,8 @@ impl BuildPass {
     /// Writes the end of a build on its row, then deletes the build. A build
     /// that ended with no result on its row and not by an OOM or the deadline
     /// builds again, at most [`MAX_BUILD_RETRIES`] times (CLOACINA-T-1591).
-    // Cognitive complexity 36 (limit 25): CLOACINA-T-1563 splits this function.
+    // Cognitive complexity 36 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn end_build(&self, actuator: &dyn FleetActuator, build: &LiveBuild) {
         let tenant = &build.tenant_id;

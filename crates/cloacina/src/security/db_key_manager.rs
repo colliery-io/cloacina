@@ -79,6 +79,12 @@ impl DbKeyManager {
     }
 
     /// Decodes an Ed25519 public key from PEM to raw bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `KeyError::InvalidPem` when the text is not PEM, or when the PEM tag
+    /// is not `PUBLIC KEY`. It also returns it when the DER length or prefix is
+    /// wrong.
     pub fn decode_public_key_pem(pem_str: &str) -> Result<Vec<u8>, KeyError> {
         let pem = pem::parse(pem_str).map_err(|e| KeyError::InvalidPem(e.to_string()))?;
 
@@ -550,6 +556,10 @@ impl DbKeyManager {
     /// [`KeyManager::list_trusted_keys`] gives the keys that a verification
     /// accepts: the live ones, with the keys from trust ACLs. This function
     /// gives the rows that the owner manages, so a revoked key stays visible.
+    ///
+    /// # Errors
+    ///
+    /// Returns `KeyError::Database` when the database query fails.
     pub async fn list_org_trusted_keys(
         &self,
         org_id: UniversalUuid,
@@ -576,6 +586,10 @@ impl DbKeyManager {
     /// owner of a trust ACL whose parent is in `org_ids`. It counts the ACLs
     /// whose parent is in `org_ids`. A revoked ACL keeps its child owner in
     /// the count, so the counts only grow.
+    ///
+    /// # Errors
+    ///
+    /// Returns `KeyError::Database` when a database query fails.
     pub async fn revoked_key_marker(
         &self,
         org_ids: &[UniversalUuid],

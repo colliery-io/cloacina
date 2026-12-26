@@ -62,27 +62,42 @@ mod postgres_impl {
     /// The errors of database administration.
     #[derive(Debug, thiserror::Error)]
     pub enum AdminError {
+        /// A Diesel error, for example of a failed query.
         #[error("Database error: {0}")]
         Database(#[from] diesel::result::Error),
 
+        /// The pool gave no connection. The text holds the pool error.
         #[error("Connection pool error: {0}")]
         Pool(String),
 
+        /// A statement or a transaction of an admin operation failed.
         #[error("SQL execution error: {message}")]
-        SqlExecution { message: String },
+        SqlExecution {
+            /// What failed, and the database error.
+            message: String,
+        },
 
+        /// A name, the layout mark or the schema layout does not allow the operation.
         #[error("Invalid configuration: {message}")]
-        InvalidConfig { message: String },
+        InvalidConfig {
+            /// What is wrong, in words.
+            message: String,
+        },
 
+        /// The schema name is not valid.
         #[error("Invalid schema name: {0}")]
         InvalidSchema(#[from] SchemaError),
 
+        /// The user name is not valid.
         #[error("Invalid username: {0}")]
         InvalidUsername(#[from] UsernameError),
 
         /// The tenant's database user exists already (CLOACINA-T-1035).
         #[error("tenant '{name}' already exists")]
-        TenantExists { name: String },
+        TenantExists {
+            /// The name of the database user that exists.
+            name: String,
+        },
     }
 
     /// Row of the "does this role exist" check in `create_tenant`.
@@ -130,6 +145,12 @@ mod postgres_impl {
     /// a Postgres role, or [`GLOBAL_SCHEMA`] (CLOACINA-T-1080).
     /// [`DatabaseAdmin::create_tenant`] and the tenants file
     /// (CLOACINA-T-1512) use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AdminError::InvalidSchema` when `name` is not a valid schema name.
+    /// Returns `AdminError::InvalidConfig` when `name` is `cloacina_global`.
+    /// Returns `AdminError::InvalidUsername` when `name` is not a valid user name.
     pub fn validate_tenant_name(name: &str) -> Result<(), AdminError> {
         validate_schema_name(name)?;
         // CLOACINA-T-1080: the schema of the global tables is no tenant.
@@ -160,6 +181,13 @@ mod postgres_impl {
         /// function takes the lock before the transaction starts
         /// (CLOACINA-T-1299). Two creates of one tenant at the same time make it
         /// once, and the other gets [`AdminError::TenantExists`].
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema`, `AdminError::InvalidConfig` or `AdminError::InvalidUsername` when a name is not valid.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::TenantExists` when the database user of the tenant exists.
+        /// Returns `AdminError::SqlExecution` when the migration lock, a statement or the transaction fails.
         pub async fn create_tenant(
             &self,
             tenant_config: TenantConfig,
@@ -362,6 +390,13 @@ mod postgres_impl {
         /// `REMOVE_LOCK_TIMEOUT` limits each lock wait. A lock that a
         /// different connection holds in the schema ends the call with an
         /// error, not with a wait that has no end.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` or `AdminError::InvalidUsername` when a name is not valid.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when a statement or the transaction fails.
+        /// A lock wait that goes past `REMOVE_LOCK_TIMEOUT` is such a failure.
         pub async fn remove_tenant(
             &self,
             schema_name: &str,
@@ -469,6 +504,11 @@ mod postgres_impl {
 
         /// Lists the tenant schemas: each schema that is not a system schema,
         /// `public` or `cloacina_global`.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the query fails.
         pub async fn list_tenant_schemas(&self) -> Result<Vec<String>, AdminError> {
             let conn = self
                 .database
@@ -513,6 +553,11 @@ mod postgres_impl {
         /// schema, so every tenant has it. A schema without it is not a
         /// tenant of this server (another application's schema in the same
         /// database) and is not in the list.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the query fails.
         pub async fn list_migrated_tenant_schemas(&self) -> Result<Vec<String>, AdminError> {
             let conn = self
                 .database
@@ -546,6 +591,11 @@ mod postgres_impl {
         /// Whether `schema_name` holds migrations: a schema with a
         /// `__diesel_schema_migrations` table, as in
         /// [`Self::list_migrated_tenant_schemas`] (CLOACINA-T-1093).
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the query fails.
         pub async fn is_migrated_tenant_schema(
             &self,
             schema_name: &str,
@@ -590,6 +640,12 @@ mod postgres_impl {
         /// migrations of the schema or none. A failure leaves the schema as it was.
         /// The `search_path` change is `SET LOCAL` and ends with the
         /// transaction: the connection belongs to the shared admin pool.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` when `schema_name` is not a valid schema name.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when a migration, a role statement or the transaction fails.
         pub async fn migrate_tenant_schema(&self, schema_name: &str) -> Result<usize, AdminError> {
             validate_schema_name(schema_name)?;
             let schema_name = schema_name.to_string();
@@ -680,6 +736,12 @@ mod postgres_impl {
     ///
     /// The function checks the tenant name as a schema name. The pool does
     /// not migrate the schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `DatabaseError` when the URL does not parse, or names no backend of this build.
+    /// It also returns a `DatabaseError` when `tenant` is not a valid schema name, or when the pool cannot start.
+    /// Returns `DatabaseError::InvalidRole` when the server role name is not valid.
     pub fn open_tenant_database(
         database_url: &str,
         tenant: &str,
@@ -718,7 +780,9 @@ mod postgres_impl {
     /// A build role and the password the server just gave it. The password
     /// is in no log and no `Debug` output.
     pub struct BuildCredential {
+        /// The name of the build role.
         pub role: String,
+        /// The new password of the build role, 32 random letters and digits.
         pub password: String,
     }
 
@@ -1070,11 +1134,16 @@ mod postgres_impl {
         /// The tables of [`SERVER_GLOBAL_TABLES`] that moved from `public`,
         /// and the outbox rows that moved to `cloacina_global.delivery_outbox`.
         Moved {
+            /// The names of the tables that moved, without a schema.
             tables: Vec<String>,
+            /// The count of outbox rows that moved.
             outbox_rows: usize,
         },
         /// The mark is one minor ahead of this binary: nothing changed.
-        PreviousMinor { written_by: String },
+        PreviousMinor {
+            /// The release that the mark names.
+            written_by: String,
+        },
     }
 
     #[derive(diesel::QueryableByName)]
@@ -1345,6 +1414,14 @@ mod postgres_impl {
         /// - The function compares the columns of the two outboxes (name, type,
         ///   nullability). A difference stops the start (CLOACINA-T-1163).
         /// - The function sets the mark to this release.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::InvalidConfig` when a tenant schema has the name `cloacina_global`.
+        /// It also returns `AdminError::InvalidConfig` when the layout mark is more than one minor ahead.
+        /// It also returns `AdminError::InvalidConfig` when a table is in both schemas, or when the two outboxes differ.
+        /// Returns `AdminError::SqlExecution` when the migration lock, a statement or the transaction fails.
         pub async fn split_global_schema(&self) -> Result<GlobalSplit, AdminError> {
             let conn = self
                 .database
@@ -1380,6 +1457,11 @@ mod postgres_impl {
         /// global table finds it in `cloacina_global` after the server moves
         /// it. As for any schema, the migrations run under the migration lock
         /// and the release check. Returns how many ran.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when a migration or the transaction fails.
         pub async fn migrate_public_schema(&self) -> Result<usize, AdminError> {
             let conn = self
                 .database
@@ -1410,6 +1492,12 @@ mod postgres_impl {
         /// tenant create and with each migration run. `public` gets it at
         /// each server start, after the global tables move to
         /// `cloacina_global` (`split_global_at_start` in cloacina-server).
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` when `schema_name` is not `public` and not a valid schema name.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the migration lock, a role statement or the transaction fails.
         pub async fn ensure_server_role(&self, schema_name: &str) -> Result<(), AdminError> {
             validate_build_schema(schema_name)?;
             let schema_name = schema_name.to_string();
@@ -1436,6 +1524,12 @@ mod postgres_impl {
         /// its grants, under the migration lock (CLOACINA-T-1063). For
         /// `public` and for a tenant schema. The server runs it for `public`
         /// at start; a tenant schema gets it with each migration run.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` when `schema_name` is not `public` and not a valid schema name.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the migration lock, a role statement or the transaction fails.
         pub async fn ensure_build_role(&self, schema_name: &str) -> Result<(), AdminError> {
             validate_build_schema(schema_name)?;
             let schema_name = schema_name.to_string();
@@ -1461,6 +1555,12 @@ mod postgres_impl {
         /// makes it first. The server keeps the password nowhere. The caller
         /// writes it only where the tenant's compiler reads it. The caller sets
         /// a new one at each start of that compiler.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` when `schema_name` is not `public` and not a valid schema name.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the migration lock, a role statement, the password change or the transaction fails.
         pub async fn issue_build_password(
             &self,
             schema_name: &str,
@@ -1600,6 +1700,12 @@ mod postgres_impl {
         /// transaction (CLOACINA-T-1095). Safe to run again. The server calls
         /// it during tenant removal, after the actuator has removed the
         /// tenant's agents and before [`DatabaseAdmin::remove_tenant`].
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::InvalidSchema` when `schema_name` is not a valid schema name.
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when a delete or the transaction fails.
         pub async fn remove_tenant_fleet_rows(&self, schema_name: &str) -> Result<(), AdminError> {
             validate_schema_name(schema_name)?;
             let conn = self

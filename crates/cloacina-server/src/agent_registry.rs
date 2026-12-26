@@ -43,10 +43,11 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use cloacina::dal::unified::{FleetAgent, FleetAgentRegistration};
 use cloacina::error::ValidationError;
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 use cloacina_fleet_protocol::EphemeralKeyEntry;
+use cloacina_service_dal::ServiceDal;
+use cloacina_service_dal::{FleetAgent, FleetAgentRegistration};
 
 pub struct AgentRegistry {
     /// The admin (public-schema) database. The roster is global to the server,

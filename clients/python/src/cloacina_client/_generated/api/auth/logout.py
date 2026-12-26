@@ -66,7 +66,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | LogoutResponse]:
     """Log out
 
-     Revokes the caller's key and forgets its refresh state.
+     Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes
+    the key of each other tenant of that login.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -91,7 +92,8 @@ def sync(
 ) -> ErrorBody | LogoutResponse | None:
     """Log out
 
-     Revokes the caller's key and forgets its refresh state.
+     Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes
+    the key of each other tenant of that login.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -112,7 +114,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | LogoutResponse]:
     """Log out
 
-     Revokes the caller's key and forgets its refresh state.
+     Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes
+    the key of each other tenant of that login.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,7 +138,8 @@ async def asyncio(
 ) -> ErrorBody | LogoutResponse | None:
     """Log out
 
-     Revokes the caller's key and forgets its refresh state.
+     Revokes the caller's key and forgets its refresh state. For a key of an OIDC login, it also revokes
+    the key of each other tenant of that login.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

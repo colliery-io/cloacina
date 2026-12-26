@@ -42,29 +42,27 @@
 // `#[workflow]` emits `cfg(feature = "packaged")` arms; this crate has none.
 #![allow(unexpected_cfgs)]
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cloacina::models::schedule::NewSchedule;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
-};
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::{Context, TaskError, WorkflowExecutor, WorkflowStatus, task, trigger, workflow};
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
+use cloacina::runner::DefaultRunner;
+use cloacina::{Context, TaskError, task, trigger, workflow};
 use serde_json::{Value, json};
+
+#[path = "../../../certify-shared/runner.rs"]
+mod runner;
+use runner::{
+    certify_main, fail, run, schedule_trigger, stage_provider, start_runner, stored_cursor,
+    wait_for,
+};
 
 const PROVIDER: &str = "cloacina-provider-glue";
 const DATABASE: &str = "certify_glue";
 
 /// The fire context of each `on_schema_change` run, in order.
 static FIRES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
 
 #[workflow(name = "catalog", description = "Make the database and the table")]
 pub mod catalog {
@@ -224,19 +222,6 @@ pub mod on_schema_change {
 )]
 pub struct SchemaChanges;
 
-/// Package the provider as a native provider and unpack it into `providers`.
-fn stage_provider(work: &Path, providers: &Path) {
-    let crate_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let archive = work.join(format!("{PROVIDER}.cloacina"));
-    let mut opts = ProviderPackageOptions::new_native(crate_dir);
-    opts.output = Some(archive.clone());
-    opts.release = true;
-    println!("==> Packaging {PROVIDER} as a native provider (release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack: {e}")));
-}
-
 /// Sends one SigV4-signed Glue call with curl and the emulator's CA.
 fn glue(action: &str, body: &str) -> String {
     let endpoint = std::env::var("AWS_ENDPOINT_URL")
@@ -258,52 +243,13 @@ fn glue(action: &str, body: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(true)
-        .trigger_base_poll_interval(Duration::from_millis(100))
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
-/// Schedules `SchemaChanges` (an upsert keeps a stored cursor). Gives the id
-/// of its schedule row.
-async fn schedule_trigger(runner: &DefaultRunner) -> cloacina::database::UniversalUuid {
-    runner
-        .dal()
-        .schedule()
-        .upsert_trigger(NewSchedule::trigger(
-            "SchemaChanges",
-            "on_schema_change",
-            Duration::from_millis(200),
-        ))
-        .await
-        .unwrap_or_else(|e| fail(format!("schedule SchemaChanges: {e}")))
-        .id
-}
-
 /// The `version_id` of the cursor stored on the schedule row.
 async fn stored_version(
     runner: &DefaultRunner,
     id: cloacina::database::UniversalUuid,
 ) -> Option<Value> {
-    let row = runner
-        .dal()
-        .schedule()
-        .get_by_id(id)
+    stored_cursor(runner, id)
         .await
-        .unwrap_or_else(|e| fail(format!("schedule row: {e}")));
-    row.trigger_cursor_value()
-        .unwrap_or_else(|e| fail(format!("cursor: {e}")))
         .map(|c| c["version_id"].clone())
 }
 
@@ -327,28 +273,10 @@ async fn wait_for_version(
     }
 }
 
-async fn run(runner: &DefaultRunner, name: &str, ctx: Context<Value>) -> Context<Value> {
-    match runner.execute(name, ctx).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
 async fn widen(runner: &DefaultRunner, column: Value) -> Context<Value> {
     let mut ctx = Context::new();
     ctx.insert("add_column", column).unwrap();
     run(runner, "widen", ctx).await
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if Instant::now() > deadline {
-            fail(format!("timed out waiting for {what}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 fn names(columns: Option<&Value>) -> Vec<String> {
@@ -365,11 +293,11 @@ fn names(columns: Option<&Value>) -> Vec<String> {
 async fn certify() {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers);
+    stage_provider(work.path(), &providers, PROVIDER, ProviderRuntime::Native);
     set_provider_search_path(&providers);
     glue("DeleteDatabase", &format!(r#"{{"Name":"{DATABASE}"}}"#));
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
 
     // ---- catalog, twice ----
     let out = run(&runner, "catalog", Context::new()).await;
@@ -401,7 +329,7 @@ async fn certify() {
     );
 
     // ---- schema_changed: the first poll ----
-    let id = schedule_trigger(&runner).await;
+    let id = schedule_trigger(&runner, "SchemaChanges", "on_schema_change").await;
     wait_for_version(&runner, id, &v0).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     if !FIRES.lock().unwrap().is_empty() {
@@ -470,8 +398,8 @@ async fn certify() {
     drop(runner);
 
     // ---- Second runner, same database ----
-    let runner = start_runner(&url).await;
-    let id = schedule_trigger(&runner).await;
+    let runner = start_runner(&url, true).await;
+    let id = schedule_trigger(&runner, "SchemaChanges", "on_schema_change").await;
     if stored_version(&runner, id).await.as_ref() != Some(&v1) {
         fail(format!(
             "the stored version after the restart is {:?}, want {v1}",
@@ -515,13 +443,5 @@ async fn certify() {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify());
-    println!("CERTIFIED: {PROVIDER}");
+    certify_main(PROVIDER, certify());
 }

@@ -197,7 +197,8 @@ impl Scheduler {
 
     /// Checks for due cron schedules and executes them. It runs the backfill
     /// pass first.
-    // Cognitive complexity 26 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn check_and_execute_cron_schedules(
         &self,
@@ -266,7 +267,8 @@ impl Scheduler {
     /// took. So with `run_all`, a backlog larger than `max_catchup_executions`,
     /// or larger than the limit, stays due. The next pass goes on with it,
     /// oldest first (CLOACINA-T-1020).
-    // Cognitive complexity 85 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 85 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn process_cron_schedule(
         &self,

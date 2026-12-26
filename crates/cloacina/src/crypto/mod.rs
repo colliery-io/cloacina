@@ -43,14 +43,13 @@ pub use signing::{
 
 /// Values that builds before the crypto crate upgrade (CLOACINA-T-0963) wrote.
 /// These tests pin them, so that a dependency upgrade cannot make stored data
-/// unreadable. The values are secrets and private keys (AES-256-GCM), password
-/// hashes (argon2id PHC), package signatures (Ed25519 over SHA-256) and API key
-/// hashes (SHA-256).
+/// unreadable. The values are secrets and private keys (AES-256-GCM), package
+/// signatures (Ed25519 over SHA-256) and API key hashes (SHA-256). The
+/// password hash test is in `cloacina-service-dal` (`local_accounts`).
 #[cfg(test)]
 mod stored_data_compat {
     const AES_KEY: [u8; 32] = [7u8; 32];
     const AES_CT: &str = "a0d039ef6fed8e6dde59526a8a967fca51c7c1d20af00e6fe9a2fabc7fe6327de633515f2fef05f81b51f371ce6ccc0815f342fd65";
-    const ARGON2_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$qQ9KbJArHa/1rkOGvTuFtQ$m936iDe0xF7jXmqPVnelEOGqSWIww8vcSjQgiImS61c";
     const PKG_HASH: &str = "c86c0785e5968d24080f79a3ea56498c6ce85911e1c8644f0f9fab490e254beb";
     const SIG: &str = "51aa8f78da361442de6da2721e38ffa550cf9576ffd3fdbb441395b123493efc013e13ad768e5ff5b1318ad2e2f2524dec47bea705d3d9ed41aa31530aeb2207";
     const PK: &str = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618";
@@ -62,15 +61,6 @@ mod stored_data_compat {
         let ct = hex::decode(AES_CT).unwrap();
         let pt = super::decrypt_bytes(&ct, &AES_KEY).expect("decrypts");
         assert_eq!(pt, b"cloacina stored secret v1");
-    }
-
-    // Local accounts exist only with the postgres feature.
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn password_hash_from_earlier_build_verifies() {
-        use crate::dal::unified::local_accounts::verify_password;
-        assert!(verify_password("correct horse battery staple", ARGON2_PHC));
-        assert!(!verify_password("wrong password", ARGON2_PHC));
     }
 
     #[test]

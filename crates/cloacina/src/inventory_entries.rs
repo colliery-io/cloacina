@@ -44,7 +44,9 @@ pub use cloacina_workflow_plugin::{
 /// Workflow entry emitted by `#[workflow]`. Stays in cloacina because
 /// `Workflow` is an engine-only runtime type.
 pub struct WorkflowEntry {
+    /// The name of the workflow.
     pub name: &'static str,
+    /// The function that builds the workflow.
     pub constructor: fn() -> Workflow,
 }
 inventory::collect!(WorkflowEntry);
@@ -57,8 +59,11 @@ inventory::collect!(WorkflowEntry);
 /// This gives it the same shape as a backend that registers at run time.
 pub type StreamBackendFactoryFn = fn(StreamConfig) -> StreamBackendFuture;
 
+/// An inventory entry for one stream backend: its type name and its factory.
 pub struct StreamBackendEntry {
+    /// The backend type name that the entry registers.
     pub type_name: &'static str,
+    /// The function that makes the backend.
     pub factory: StreamBackendFactoryFn,
 }
 inventory::collect!(StreamBackendEntry);

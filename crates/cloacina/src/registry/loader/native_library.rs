@@ -125,6 +125,12 @@ impl std::error::Error for NativeLoadError {
 }
 
 /// Open the native library at `path` and validate it with fidius.
+///
+/// # Errors
+///
+/// Returns a [`NativeLoadError`] when fidius does not load the library. For an
+/// ABI version mismatch, the error also holds the interface version that the
+/// loader reads.
 pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, NativeLoadError> {
     let path = path.as_ref();
     fidius_host::loader::load_library(path).map_err(|error| {

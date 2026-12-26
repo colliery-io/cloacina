@@ -25,16 +25,16 @@ Most Rust crates that use Cloacina do not need it.
 PyO3. The Python bindings are in that crate and not in `cloacina`: see
 [Python Runtime Architecture](../../explanation/embed/python-runtime-architecture/).
 In the repository, these crates have the build script: `cloacina-python`
-(for its tests), `cloacina-server`, `cloacina-compiler`, and `cloacinactl`
-when its `python` feature is on.
+(for its tests), `cloacina-server`, `cloacina-compiler`, `cloacina-agent`,
+and `cloacinactl` when its `python` feature is on.
 
 The crate that links the binary must have the build script. Cargo applies a
 linker argument from a build script only to the targets of the same package.
 Thus the build script of `cloacina-python` cannot set the argument for a
 binary of a different crate.
 
-The example crates in `examples/` have the same `build.rs`. They do not
-depend on `cloacina-python`, so they do not need the file.
+The example crates in `examples/` do not depend on `cloacina-python`, so
+they have no `build.rs`.
 
 ## The build script
 

@@ -24,6 +24,7 @@ use cloacina::database::universal_types::UniversalUuid;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::task_execution_metadata::NewTaskExecutionMetadata;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
+use cloacina_service_dal::ServiceDal;
 
 async fn key_of(state: &AppState, role: &str, tenant: Option<&str>) -> String {
     let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();

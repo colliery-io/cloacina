@@ -101,6 +101,15 @@ impl PyReactorSubscription {
 ///   member that decides when the reactor fires (CLOACINA-T-1292).
 ///
 /// A form with the wrong keywords raises `TypeError`.
+///
+/// # Errors
+///
+/// Returns a `TypeError` when the keywords do not match the form, or when the call has more than
+/// one positional argument.
+/// Returns a `TypeError` when the positional reactor name is not a string.
+/// Returns a `ValueError` when the reactor name is empty, or when `when` is empty.
+/// Returns an error when the provider member keywords are not valid, or when `reactor_decorator`
+/// fails.
 #[pyfunction]
 #[pyo3(name = "reactor", signature = (*args, name = None, accumulators = None, mode = None, when = None, from_ = None, constructor = None, config = None, grants = None, runtime = None))]
 #[allow(clippy::too_many_arguments)]

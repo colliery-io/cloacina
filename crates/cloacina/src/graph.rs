@@ -96,6 +96,9 @@ impl WorkflowGraph {
     }
 
     /// Add a dependency edge between tasks
+    ///
+    /// # Errors
+    /// Returns an error text when `from_task_id` or `to_task_id` is not a task of the graph.
     pub fn add_dependency(
         &mut self,
         from_task_id: &str,
@@ -138,6 +141,9 @@ impl WorkflowGraph {
     }
 
     /// Get topological ordering of tasks
+    ///
+    /// # Errors
+    /// Returns an error text when the graph has a cycle.
     pub fn topological_sort(&self) -> Result<Vec<String>, String> {
         match toposort(&self.graph, None) {
             Ok(indices) => Ok(indices
@@ -308,6 +314,9 @@ impl WorkflowGraph {
     }
 
     /// Create from serializable format
+    ///
+    /// # Errors
+    /// Returns an error text when an edge names a task that is not a node of `data`.
     pub fn from_serializable(data: &WorkflowGraphData) -> Result<Self, String> {
         let mut graph = WorkflowGraph::new();
 

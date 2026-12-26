@@ -80,6 +80,7 @@ pub struct AccumulatorDeliverySink {
 }
 
 impl AccumulatorDeliverySink {
+    /// Makes a sink that delivers into the accumulators of `registry`.
     pub fn new(registry: crate::reactor::endpoints::EndpointRegistry) -> Self {
         Self { registry }
     }
@@ -156,6 +157,12 @@ pub enum InjectOutcome {
 /// no peer exist. A missing accumulator then gives `AccumulatorNotFound`, and
 /// a full one gives `AccumulatorSendFailed`. A deployment with no peer must not
 /// hear that its event was "forwarded".
+///
+/// # Errors
+/// With no `dal`, returns `AccumulatorNotFound` or `AccumulatorSendFailed` when the local send
+/// fails.
+/// Returns `AccumulatorNotFound` when the write to the outbox fails.
+/// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
 pub async fn inject_event(
     registry: &crate::reactor::endpoints::EndpointRegistry,
     dal: Option<&crate::dal::unified::DAL>,

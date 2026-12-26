@@ -599,7 +599,7 @@ fn a_namespace_clash_with_a_database_tenant_is_an_error() {
 #[test]
 fn the_status_outcome_follows_the_stored_state() {
     use crate::routes::tenants_file::outcome_of;
-    use cloacina::dal::unified::tenant_declarations::TenantsFileState;
+    use cloacina_service_dal::tenant_declarations::TenantsFileState;
     let state = |applied: Option<&str>, errors: Option<&str>| TenantsFileState {
         applied_digest: applied.map(str::to_string),
         applied_at: None,

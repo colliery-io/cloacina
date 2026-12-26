@@ -1,0 +1,47 @@
+# The data access of the tables that only cloacina-server uses (CLOACINA-T-1587,
+# ADR CLOACINA-A-0026). cloacina-server depends on it, so it is released with
+# core, after `cloacina` and before `cloacina-server`.
+[package]
+name = "cloacina-service-dal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme.workspace = true
+description = "The data access of the cloacina-server tables. Internal to cloacina-server: no API promise."
+
+[features]
+default = ["postgres", "sqlite"]
+postgres = ["cloacina/postgres", "diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres"]
+sqlite = ["cloacina/sqlite", "diesel/sqlite", "deadpool-diesel/sqlite"]
+# The items that only the tests of this crate use.
+test-support = ["dep:visibility", "cloacina/test-support"]
+
+[dependencies]
+# `server-internal`: the DAL modules that core also uses (delivery outbox)
+# and the constant of the finished statuses.
+cloacina = { workspace = true, features = ["server-internal"] }
+cloacina-fleet-protocol = { workspace = true }
+# `clamp_priority`, for the priority ceiling of an API key.
+cloacina-api-types = { workspace = true }
+argon2 = { version = "0.6" }
+chrono = { version = "0.4", features = ["serde"] }
+deadpool = { version = "0.13" }
+deadpool-diesel = { version = "0.7" }
+diesel = { version = "2.1.0", features = ["chrono", "serde_json", "64-column-tables"] }
+serde_json.workspace = true
+uuid = { version = "1.0", features = ["serde", "v4", "v5"] }
+visibility = { version = "0.1", optional = true }
+
+[dev-dependencies]
+# The tests use the items of `test-support`.
+cloacina-service-dal = { path = ".", features = ["test-support"] }
+tempfile = "3.2"
+tokio = { version = "1.0", features = ["full"] }
+tracing = "0.1"
+
+[lints]
+workspace = true

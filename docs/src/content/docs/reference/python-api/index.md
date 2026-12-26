@@ -37,6 +37,14 @@ your own process.
 
 In a packaged workflow the server is the runner, so the host surface is not there.
 
+## Type stubs
+
+The wheel has the type stubs `cloaca/__init__.pyi` and the marker
+`cloaca/py.typed`. Thus mypy, pyright and editors see the types of each
+symbol above. The stubs give the classes of the host surface also for a
+wheel without the `postgres` feature. The Python test suite compares the
+stubs with the built module (mypy `stubtest`).
+
 `@cloaca.boundary_schema` is for Python only. It declares the typed shape of
 the boundary of a Python accumulator. In Rust, derive `schemars::JsonSchema`
 on the boundary type.

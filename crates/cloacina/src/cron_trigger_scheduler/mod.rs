@@ -295,7 +295,11 @@ impl Scheduler {
     /// at once on a cron change.
     ///
     /// The loop continues until a shutdown signal arrives.
-    // Cognitive complexity 71 (limit 25): CLOACINA-T-1550 splits this function.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs each failed check and goes on.
+    // Cognitive complexity 71 (limit 25), 22 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn run_polling_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(

@@ -1386,5 +1386,5 @@ pub mod unified {
 // imports from `schema::postgres::*` instead of the unified-types schema above.
 #[cfg(all(feature = "postgres", feature = "server-internal"))]
 pub mod postgres {
-    pub(crate) use super::postgres_schema::*;
+    pub use super::postgres_schema::*;
 }

@@ -87,6 +87,9 @@ impl std::error::Error for VarNotFound {}
 /// let broker = cloacina::var("KAFKA_BROKER")?;
 /// assert_eq!(broker, "localhost:9092");
 /// ```
+///
+/// # Errors
+/// Returns `VarNotFound` when the environment has no `CLOACINA_VAR_` variable for `name`.
 pub fn var(name: &str) -> Result<String, VarNotFound> {
     var_from(name, &env_lookup)
 }
@@ -130,6 +133,9 @@ pub fn var_or(name: &str, default: &str) -> String {
 /// let resolved = cloacina::var::resolve_template("broker={{ KAFKA_BROKER }}")?;
 /// assert_eq!(resolved, "broker=localhost:9092");
 /// ```
+///
+/// # Errors
+/// Returns each `VarNotFound` when one or more `{{ NAME }}` placeholders have no variable.
 pub fn resolve_template(input: &str) -> Result<String, Vec<VarNotFound>> {
     resolve_template_from(input, &env_lookup)
 }

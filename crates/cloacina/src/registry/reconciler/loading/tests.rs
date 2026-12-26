@@ -2449,9 +2449,7 @@ mod constructor_nodes {
                 .unwrap()
                 .replace("__WORKSPACE__", &root.display().to_string());
             std::fs::write(stage.join("Cargo.toml"), cargo).unwrap();
-            for f in ["build.rs", "package.toml"] {
-                std::fs::copy(fixture.join(f), stage.join(f)).unwrap();
-            }
+            std::fs::copy(fixture.join("package.toml"), stage.join("package.toml")).unwrap();
             std::fs::copy(fixture.join("src/lib.rs"), stage.join("src/lib.rs")).unwrap();
 
             // The inner build gets its own target folder, so a
@@ -2577,9 +2575,7 @@ mod constructor_nodes {
                 .unwrap()
                 .replace("__WORKSPACE__", &root.display().to_string());
             std::fs::write(stage.join("Cargo.toml"), cargo).unwrap();
-            for f in ["build.rs", "package.toml"] {
-                std::fs::copy(fixture.join(f), stage.join(f)).unwrap();
-            }
+            std::fs::copy(fixture.join("package.toml"), stage.join("package.toml")).unwrap();
             std::fs::copy(fixture.join("src/lib.rs"), stage.join("src/lib.rs")).unwrap();
             let target_dir = stage.join("target");
             let status = std::process::Command::new("cargo")

@@ -96,6 +96,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// One grouped read: task sizes are few distinct values, so the autoscaler
     /// packs groups, not rows. Sorted by pool, then by memory and CPU.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn waiting_demand_by_pool(&self) -> Result<Vec<WaitingDemand>, ValidationError> {
         let now = UniversalTimestamp::now();
         type Row = (Option<String>, Option<i64>, Option<i64>, i64);
@@ -157,6 +161,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// message changes. A row that the dispatcher put off for a cause that
     /// the max does not explain keeps its reason. Returns the count of rows
     /// that it writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn hold_back_waiting_tasks(
         &self,
         pool: &str,
@@ -230,6 +238,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// tasks of `pool` (CLOACINA-T-1167), because the pool can grow again. The
     /// next put-off of each task writes its own reason. Writes only the rows
     /// that have one. Returns the count of rows that it writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn clear_held_back_reasons(&self, pool: &str) -> Result<usize, ValidationError> {
         let now = UniversalTimestamp::now();
         let pool = pool.to_string();
@@ -279,6 +291,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// the task used. This call writes them with the placement, so the row
     /// holds what the selection used. This is also true for a row made before
     /// the columns existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn place_on_fleet_agent(
         &self,
         task_id: UniversalUuid,
@@ -314,6 +330,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Take a task off its agent: the placement lost a race. Idempotent.
     /// (The end of a dispatch needs no call: releasing the claim takes the
     /// task off its agent, see `release_runner_claim`.)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn clear_fleet_placement(
         &self,
         task_id: UniversalUuid,
@@ -335,6 +355,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// A row with no claim, or whose task has ended, is not in flight,
     /// whatever its `fleet_agent_id` says.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn fleet_placements(&self) -> Result<Vec<FleetPlacement>, ValidationError> {
         type Row = (UniversalUuid, Option<String>, Option<i64>, Option<i64>);
         let rows: Vec<Row> = crate::interact_on_backend!(self.dal, |conn| {
@@ -372,6 +396,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Reads no task rows: one grouped count, and for each group in it a
     /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the queries fails.
     pub async fn waiting_task_stats_by_pool_and_priority(
         &self,
     ) -> Result<Vec<PoolPriorityWaitingTasks>, ValidationError> {
@@ -458,6 +486,10 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Reads no task rows: one grouped count, and for each pool in it a
     /// one-column `ORDER BY … LIMIT 1` read for its earliest `waiting_since`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when one of the queries fails.
     pub async fn waiting_task_stats_by_pool(
         &self,
     ) -> Result<Vec<PoolWaitingTasks>, ValidationError> {

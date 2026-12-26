@@ -168,7 +168,11 @@ impl CronRecoveryService {
     ///
     /// This method starts an infinite loop. On each interval the loop checks for
     /// lost executions and recovers them, until a shutdown signal arrives.
-    // Cognitive complexity 36 (limit 25): CLOACINA-T-1550 splits this function.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs each failed check and goes on.
+    // Cognitive complexity 36 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub async fn run_recovery_loop(&mut self) -> Result<(), WorkflowExecutionError> {
         info!(
@@ -201,7 +205,8 @@ impl CronRecoveryService {
     }
 
     /// Checks for lost executions and attempts to recover them.
-    // Cognitive complexity 33 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 33 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn check_and_recover_lost_executions(&self) -> Result<(), WorkflowExecutionError> {
         debug!("Checking for lost cron executions");
@@ -238,7 +243,8 @@ impl CronRecoveryService {
     }
 
     /// Attempts to recover a single lost execution.
-    // Cognitive complexity 64 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 64 (limit 25), 8 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn recover_execution(
         &self,
@@ -420,7 +426,8 @@ impl CronRecoveryService {
     /// Recovery body that runs while this service holds the recovery claim of
     /// the row. It is a separate function, so `recover_execution` can release
     /// the claim on every exit path (CLOACINA-T-0926).
-    // Cognitive complexity 104 (limit 25): CLOACINA-T-1550 splits this function.
+    // Cognitive complexity 104 (limit 25), 13 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     async fn recover_claimed_execution(
         &self,
@@ -678,6 +685,9 @@ impl CronRecoveryService {
     /// handoff a fresh budget. CLOACINA-T-0926 moved the count from process memory
     /// to the audit row. So this now takes the execution to reset; it does not
     /// wipe a process-local cache.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the database update fails.
     pub async fn clear_recovery_attempts(
         &self,
         execution_id: UniversalUuid,
@@ -698,6 +708,10 @@ impl CronRecoveryService {
     /// Integration tests (and ad-hoc operator scripts) use it to drive the
     /// recovery logic deterministically, without a wait for the background
     /// `check_interval` tick (CLOACINA-T-0914).
+    ///
+    /// # Errors
+    /// Returns `ExecutionFailed` when the query for lost executions fails.
+    /// A failed recovery of one execution does not return an error: it logs it.
     pub async fn recover_lost_executions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_recover_lost_executions().await
     }

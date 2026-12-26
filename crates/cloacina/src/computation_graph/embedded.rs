@@ -57,6 +57,9 @@ impl EmbeddedGraph {
     /// CLOACINA-T-1380): one value 8 KiB, the queue of a `sequential`
     /// reactor 1 MiB. Use [`spawn_with_limits`](Self::spawn_with_limits) to
     /// change them.
+    ///
+    /// # Errors
+    /// Returns an error text when the scheduler cannot load the graph.
     pub async fn spawn(decl: ComputationGraphDeclaration) -> Result<Self, String> {
         Self::spawn_with_limits(decl, crate::reactor::limits::ReactorLimits::DEFAULT).await
     }
@@ -65,6 +68,9 @@ impl EmbeddedGraph {
     /// field of 0 turns that limit off;
     /// [`ReactorLimits::OFF`](crate::reactor::limits::ReactorLimits::OFF) turns all
     /// of them off.
+    ///
+    /// # Errors
+    /// Returns an error text when the scheduler cannot load the graph.
     pub async fn spawn_with_limits(
         decl: ComputationGraphDeclaration,
         limits: crate::reactor::limits::ReactorLimits,
@@ -82,12 +88,21 @@ impl EmbeddedGraph {
 
     /// Sends an event to an accumulator by name, as JSON. The bytes are the
     /// same as those of an inject on the server, over WebSocket or REST.
+    ///
+    /// # Errors
+    /// Returns an error text when `event` does not serialize to JSON.
+    /// Returns the error text of the registry when no accumulator has this name, or no channel
+    /// takes the bytes.
     pub async fn push(&self, accumulator: &str, event: &impl Serialize) -> Result<(), String> {
         let bytes = serde_json::to_vec(event).map_err(|e| e.to_string())?;
         self.push_raw(accumulator, bytes).await
     }
 
     /// Sends encoded event bytes to an accumulator by name.
+    ///
+    /// # Errors
+    /// Returns the error text of the registry when no accumulator has this name, or no channel
+    /// takes the bytes.
     pub async fn push_raw(&self, accumulator: &str, bytes: Vec<u8>) -> Result<(), String> {
         self.registry
             .send_to_accumulator(

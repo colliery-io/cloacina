@@ -66,6 +66,11 @@ fn to_py(py: Python, value: serde_json::Value) -> PyResult<Py<PyAny>> {
 ///
 /// The function wraps a bare condition (e.g. a `context_value(...)`) in
 /// `All`. A value that is not a valid trigger rule gives a clear error.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when `obj` cannot become JSON, or when the JSON is not a valid
+/// `TriggerRule`.
 pub fn parse_trigger_rules(py: Python, obj: &Py<PyAny>) -> PyResult<serde_json::Value> {
     let mut value: serde_json::Value = depythonize(obj.bind(py)).map_err(|e| {
         PyValueError::new_err(format!(
@@ -96,6 +101,11 @@ pub fn parse_trigger_rules(py: Python, obj: &Py<PyAny>) -> PyResult<serde_json::
 // ---- condition builders ----
 
 /// A context-value condition: `context_value("key", "Equals", value)`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when `value` cannot become JSON, or when `operator` is not a known
+/// operator.
 #[pyfunction]
 pub fn context_value(
     py: Python,
@@ -113,6 +123,11 @@ pub fn context_value(
     )
 }
 
+/// A condition that is true when the task `task_name` succeeded: `task_success("name")`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the dict cannot become a Python object.
 #[pyfunction]
 pub fn task_success(py: Python, task_name: String) -> PyResult<Py<PyAny>> {
     to_py(
@@ -121,6 +136,11 @@ pub fn task_success(py: Python, task_name: String) -> PyResult<Py<PyAny>> {
     )
 }
 
+/// A condition that is true when the task `task_name` failed: `task_failed("name")`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the dict cannot become a Python object.
 #[pyfunction]
 pub fn task_failed(py: Python, task_name: String) -> PyResult<Py<PyAny>> {
     to_py(
@@ -129,6 +149,12 @@ pub fn task_failed(py: Python, task_name: String) -> PyResult<Py<PyAny>> {
     )
 }
 
+/// A condition that is true when the task `task_name` has the `Skipped` state:
+/// `task_skipped("name")`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the dict cannot become a Python object.
 #[pyfunction]
 pub fn task_skipped(py: Python, task_name: String) -> PyResult<Py<PyAny>> {
     to_py(
@@ -151,6 +177,11 @@ fn combine(py: Python, kind: &str, conditions: Vec<Py<PyAny>>) -> PyResult<Py<Py
 }
 
 /// Run only if ALL conditions are true.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when a condition cannot become JSON, or when the dict cannot become a
+/// Python object.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn all_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
@@ -158,6 +189,11 @@ pub fn all_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
 }
 
 /// Run if ANY condition is true.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when a condition cannot become JSON, or when the dict cannot become a
+/// Python object.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn any_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
@@ -165,6 +201,11 @@ pub fn any_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
 }
 
 /// Run only if NO condition is true.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when a condition cannot become JSON, or when the dict cannot become a
+/// Python object.
 #[pyfunction]
 #[pyo3(signature = (*conditions))]
 pub fn none_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
@@ -172,6 +213,10 @@ pub fn none_of(py: Python, conditions: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
 }
 
 /// The default rule: always run.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the dict cannot become a Python object.
 #[pyfunction]
 pub fn always(py: Python) -> PyResult<Py<PyAny>> {
     to_py(py, serde_json::json!({ "type": "Always" }))

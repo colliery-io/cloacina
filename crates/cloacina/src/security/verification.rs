@@ -79,6 +79,7 @@ impl SecurityConfig {
 /// Each one is a hard failure: security has no "warnings".
 #[derive(Debug, Error)]
 pub enum VerificationError {
+    /// The hash in the signature does not match the hash of the package.
     #[error("Package has been tampered with: hash mismatch (expected {expected}, got {actual})")]
     TamperedPackage {
         /// The expected hash, from the signature.
@@ -87,6 +88,8 @@ pub enum VerificationError {
         actual: String,
     },
 
+    /// No trusted key of the owner matches the fingerprint of the signer. Offline,
+    /// the fingerprint does not match the given public key.
     #[error("Package signed by untrusted key: {fingerprint}")]
     UntrustedSigner {
         /// The fingerprint of the key that signed the package.
@@ -101,39 +104,48 @@ pub enum VerificationError {
         fingerprint: String,
     },
 
+    /// The signature does not decode as base64, or it does not verify with the
+    /// trusted key.
     #[error("Invalid signature: cryptographic verification failed")]
     InvalidSignature,
 
+    /// The database has no signature for the package hash.
     #[error("Signature not found for package (hash: {hash})")]
     SignatureNotFound {
         /// The hash of the package that has no signature.
         hash: String,
     },
 
+    /// The signature file does not read or parse, or it has an unknown version or
+    /// algorithm.
     #[error("Signature file malformed: {reason}")]
     MalformedSignature {
         /// What is wrong with the signature.
         reason: String,
     },
 
+    /// The read of the package file fails.
     #[error("Failed to read package file: {error}")]
     FileReadError {
         /// The IO error.
         error: String,
     },
 
+    /// The package hash does not decode from hex.
     #[error("Failed to compute package hash: {error}")]
     HashError {
         /// The error of the hash calculation.
         error: String,
     },
 
+    /// A database read of a signature fails.
     #[error("Database error: {error}")]
     DatabaseError {
         /// The database error.
         error: String,
     },
 
+    /// A read of the key manager fails.
     #[error("Key manager error: {error}")]
     KeyManagerError {
         /// The key manager error.
@@ -189,6 +201,20 @@ pub struct VerificationResult {
 /// # Returns
 ///
 /// `Ok(VerificationResult)` if verification succeeds, `Err(VerificationError)` otherwise.
+///
+/// # Errors
+///
+/// Returns `VerificationError::FileReadError` when the read of the package
+/// fails. Returns `VerificationError::SignatureNotFound` when the database has no
+/// signature for the hash, and `VerificationError::DatabaseError` when its read
+/// fails. Returns `VerificationError::MalformedSignature` when a signature file
+/// does not read or parse.
+///
+/// Returns `VerificationError::TamperedPackage` when the hash does not match.
+/// Returns `VerificationError::UntrustedSigner` when `org_id` has no trusted key
+/// with the fingerprint. Returns `VerificationError::InvalidSignature` when the
+/// signature does not verify. Returns `VerificationError::KeyManagerError` when
+/// the key read fails, and `VerificationError::HashError` when the hash is not hex.
 pub async fn verify_package<P: AsRef<Path>>(
     package_path: P,
     org_id: UniversalUuid,
@@ -318,6 +344,15 @@ pub async fn verify_package<P: AsRef<Path>>(
 /// `Ok(VerificationResult)` if the verification succeeds, with no
 /// `signer_name`. `Err(VerificationError)` if not. A signature from a
 /// different key gives [`VerificationError::UntrustedSigner`].
+///
+/// # Errors
+///
+/// Returns `VerificationError::FileReadError` when the read of the package
+/// fails. Returns `VerificationError::MalformedSignature` when the signature file
+/// does not read or parse. Returns `VerificationError::TamperedPackage` when the
+/// hash does not match. Returns `VerificationError::UntrustedSigner` when the
+/// fingerprint does not match `public_key`. Returns
+/// `VerificationError::InvalidSignature` when the signature does not verify.
 pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
     package_path: P,
     signature_path: S,
@@ -386,6 +421,10 @@ pub fn verify_package_offline<P: AsRef<Path>, S: AsRef<Path>>(
 ///
 /// Unlike [`verify_package`], [`SignatureSource::Auto`] reads the database
 /// only: there is no path for a `.sig` file.
+///
+/// # Errors
+///
+/// Returns the errors of [`verify_package_bytes_for_orgs`].
 pub async fn verify_package_bytes(
     package_data: &[u8],
     org_id: UniversalUuid,
@@ -415,6 +454,21 @@ pub async fn verify_package_bytes(
 /// empty list trusts no key.
 ///
 /// The failure lines of the audit log name the first owner in the list.
+///
+/// # Errors
+///
+/// Returns `VerificationError::SignatureNotFound` when the database has no
+/// signature for the hash, and `VerificationError::DatabaseError` when its read
+/// fails. Returns `VerificationError::MalformedSignature` when a signature file
+/// does not read or parse.
+///
+/// Returns `VerificationError::MalformedSignature` for an unknown format, and
+/// `VerificationError::TamperedPackage` when the hash does not match. Returns
+/// `VerificationError::RevokedSigner` or `VerificationError::UntrustedSigner`
+/// when no owner in the list holds the key live. Returns
+/// `VerificationError::InvalidSignature` when the signature does not verify.
+/// Returns `VerificationError::KeyManagerError` when a key manager read fails, and
+/// `VerificationError::HashError` when the hash is not hex.
 pub async fn verify_package_bytes_for_orgs(
     package_data: &[u8],
     org_ids: &[UniversalUuid],
@@ -459,6 +513,16 @@ pub async fn verify_package_bytes_for_orgs(
 /// 4. the signature verifies with that key ([`VerificationError::InvalidSignature`]).
 ///
 /// The result names the owner that trusted the key.
+///
+/// # Errors
+///
+/// Returns `VerificationError::MalformedSignature` for an unknown format, and
+/// `VerificationError::TamperedPackage` when the hash does not match. Returns
+/// `VerificationError::RevokedSigner` or `VerificationError::UntrustedSigner`
+/// when no owner in the list holds the key live. Returns
+/// `VerificationError::InvalidSignature` when the signature does not verify.
+/// Returns `VerificationError::KeyManagerError` when a key manager read fails, and
+/// `VerificationError::HashError` when the hash is not hex.
 pub async fn verify_detached_signature_for_orgs(
     package_data: &[u8],
     signature: &DetachedSignature,
@@ -483,6 +547,10 @@ pub async fn verify_detached_signature_for_orgs(
 /// `org_ids` count. The package passes when one row passes the checks of
 /// [`verify_detached_signature_for_orgs`]. If not, the error is the error of
 /// the last row, or [`VerificationError::SignatureNotFound`] with no row.
+///
+/// # Errors
+///
+/// Returns the errors of [`verify_stored_signature_hash_for_orgs`].
 pub async fn verify_stored_signature_for_orgs(
     package_data: &[u8],
     org_ids: &[UniversalUuid],
@@ -496,6 +564,12 @@ pub async fn verify_stored_signature_for_orgs(
 /// [`verify_stored_signature_for_orgs`] for a package with a known hash. It
 /// checks a loaded package again after a key revocation (CLOACINA-T-1119).
 /// It does not read the bytes again: it uses the hash from the load check.
+///
+/// # Errors
+///
+/// Returns `VerificationError::DatabaseError` when the read of the rows fails.
+/// Returns `VerificationError::SignatureNotFound` when there is no row.
+/// Otherwise it returns the error of the check of the last row.
 pub async fn verify_stored_signature_hash_for_orgs(
     package_hash: &str,
     org_ids: &[UniversalUuid],

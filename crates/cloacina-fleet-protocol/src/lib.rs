@@ -48,6 +48,11 @@
 //! a different target, which can crash with no clear cause. This check makes
 //! a wrong configuration easy to see.
 
+// CLOACINA-T-1585: CI fails on a public item with no doc, and on a
+// function that returns `Result` with no `# Errors` section.
+#![warn(missing_docs)]
+#![warn(clippy::missing_errors_doc)]
+
 use cloacina_api_types::RetryHint;
 use serde::{Deserialize, Serialize};
 
@@ -109,8 +114,14 @@ pub fn host_target_triple() -> String {
 // Registration: POST /v1/agent/register
 // ─────────────────────────────────────────────────────────────────────────
 
+/// The body of `POST /v1/agent/register`: an agent tells the server its
+/// capacity, its target and its keys.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRegisterRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
     /// An agent id that the caller chooses (for example, a hash of the host name
     /// and the pid). If `None`, the server gives a new id and returns it in
@@ -192,8 +203,10 @@ pub struct EphemeralKeyEntry {
     pub public_key_b64: String,
 }
 
+/// The answer to `POST /v1/agent/register`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentRegisterResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
     /// The id that the `FleetExecutor` uses for this agent. The agent MUST
     /// connect to the substrate WebSocket at
@@ -214,9 +227,17 @@ pub struct AgentRegisterResponse {
 // Heartbeat: POST /v1/agent/heartbeat
 // ─────────────────────────────────────────────────────────────────────────
 
+/// The body of `POST /v1/agent/heartbeat`. The agent sends it at the
+/// interval of the register response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHeartbeatRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
+    /// The id of the agent, as the register response gave it.
+    /// The server checks that the API key of the call holds this agent.
     pub agent_id: String,
     /// The number of work packets that this agent runs now.
     pub in_flight: u32,
@@ -288,8 +309,10 @@ pub const WARM_RETIRE_REASONS: &[&str] = &[
     "dead",
 ];
 
+/// The answer to `POST /v1/agent/heartbeat`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHeartbeatResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
     /// CLOACINA-T-0861 / D-5: the request of the server for more one-time keys.
     /// It is the number of new [`EphemeralKeyEntry`] values that the server asks
@@ -313,14 +336,22 @@ pub struct AgentHeartbeatResponse {
 /// agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentKeyReplenishRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
+    /// The id of the agent, as the register response gave it.
+    /// The server checks that the API key of the call holds this agent.
     pub agent_id: String,
     /// The new one-time public keys to add to the pool of the agent on the server.
     pub keys: Vec<EphemeralKeyEntry>,
 }
 
+/// The answer to `POST /v1/agent/keys`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentKeyReplenishResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
     /// The number of keys that the server added to the pool. It is 0 when the
     /// server does not know the agent, or the agent must register again.
@@ -338,10 +369,19 @@ pub struct AgentKeyReplenishResponse {
 /// `FleetExecutor` enqueues the outbox row that holds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkPacket {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
+    /// The id of the task execution, a UUID as a string.
+    /// The agent sends it back in `AgentResultRequest::task_execution_id`.
     pub task_execution_id: String,
+    /// The id of the workflow execution of the task, a UUID as a string.
     pub workflow_execution_id: String,
+    /// The full namespaced name of the task, for example
+    /// `public::pkg::wf::task`.
+    /// The agent parses the tenant and the task from it.
     pub task_name: String,
+    /// The attempt number of the task execution.
+    /// The agent sends it back in `AgentResultRequest::attempt`.
     pub attempt: i32,
     /// The merged dependency context that the task closure uses. The server
     /// resolves it before the dispatch, because the agent has no DAL. A later
@@ -495,6 +535,7 @@ impl AttemptOutput {
 /// agent does not stop it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CancelPacket {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
     /// The task of the dispatch, for the log of the agent.
     pub task_execution_id: String,
@@ -543,10 +584,19 @@ pub struct ArtifactRef {
 // Result report: POST /v1/agent/result
 // ─────────────────────────────────────────────────────────────────────────
 
+/// The body of `POST /v1/agent/result`: the outcome of one work packet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentResultRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
+    /// The id of the agent, as the register response gave it.
+    /// The server checks that the API key of the call holds this agent.
     pub agent_id: String,
+    /// The value of `WorkPacket::task_execution_id`, sent back.
+    /// The server refuses a value that is not a UUID.
     pub task_execution_id: String,
     /// The value of the work packet, sent back so that the server can refuse
     /// old reports. An example is a report of attempt N for a row that is at
@@ -556,7 +606,10 @@ pub struct AgentResultRequest {
     /// `None`: an agent of a release before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    /// The time in milliseconds that the agent took for the packet.
+    /// It is 0 for a refusal.
     pub duration_ms: u64,
+    /// What came of the packet: a success, a failure or a refusal.
     pub outcome: AgentOutcome,
     /// CLOACINA-T-1091: the end of the attempt output, outside the outcome.
     /// `None`: the attempt ran with no worker process (`inline`), a poll, or an
@@ -566,8 +619,10 @@ pub struct AgentResultRequest {
     pub output: Option<AttemptOutput>,
 }
 
+/// The answer to `POST /v1/agent/result`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentResultResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
 }
 
@@ -584,7 +639,13 @@ pub struct AgentResultResponse {
 /// the push, and the task waits until its time limit, as before.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentUndecodableRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
+    /// The id of the agent, as the register response gave it.
+    /// The server checks that the API key of the call holds this agent.
     pub agent_id: String,
     /// The `id` of the push frame: the delivery outbox row of the packet.
     pub push_id: i64,
@@ -595,8 +656,10 @@ pub struct AgentUndecodableRequest {
     pub agent_version: Option<String>,
 }
 
+/// The answer to `POST /v1/agent/undecodable`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentUndecodableResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
     pub protocol_version: u32,
 }
 
@@ -609,10 +672,17 @@ pub struct AgentUndecodableResponse {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentOutcome {
     /// The task closure returned an output context with no error.
-    Success { context: serde_json::Value },
+    Success {
+        /// The output context of the task, as JSON.
+        /// The server turns it into the stored context of the task.
+        context: serde_json::Value,
+    },
     /// The task closure returned an error.
     Failure {
+        /// The error message of the task closure.
         message: String,
+        /// The class of the failure. The server maps `Timeout` to a task
+        /// timeout.
         classification: FailureClassification,
         /// CLOACINA-T-1354: how the server retries the task, when the task
         /// gives a hint (the `RetryHint` of a provider member). `None`: only the
@@ -624,7 +694,10 @@ pub enum AgentOutcome {
     /// The agent did not run the work packet. See [`RefusalReason`] for how
     /// the server handles each reason.
     Refused {
+        /// Why the agent did not run the packet.
         reason: RefusalReason,
+        /// The detail of the refusal, in the words of the agent.
+        /// The server puts it in the message of the task error.
         message: String,
     },
 }

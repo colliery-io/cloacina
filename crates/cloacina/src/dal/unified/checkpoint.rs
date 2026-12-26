@@ -42,6 +42,7 @@ pub struct CheckpointDAL<'a> {
 }
 
 impl<'a> CheckpointDAL<'a> {
+    /// Creates a `CheckpointDAL` that uses the given `DAL`.
     pub fn new(dal: &'a DAL) -> Self {
         Self { dal }
     }
@@ -51,6 +52,10 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) an accumulator checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the upsert fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn save_checkpoint(
         &self,
@@ -90,6 +95,10 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load an accumulator checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn load_checkpoint(
         &self,
@@ -116,6 +125,10 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a boundary with sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the upsert fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn save_boundary(
         &self,
@@ -162,6 +175,10 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) reactor state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the upsert fails.
     pub async fn save_reactor_state(
         &self,
         graph_name: &str,
@@ -202,6 +219,10 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load reactor state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn load_reactor_state(
         &self,
         graph_name: &str,
@@ -229,6 +250,10 @@ impl<'a> CheckpointDAL<'a> {
     // ========================================================================
 
     /// Save (upsert) a state accumulator buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the upsert fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn save_state_buffer(
         &self,
@@ -271,6 +296,10 @@ impl<'a> CheckpointDAL<'a> {
     }
 
     /// Load a state accumulator buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn load_state_buffer(
         &self,
@@ -296,6 +325,10 @@ impl<'a> CheckpointDAL<'a> {
 #[cfg(any(test, feature = "test-support"))]
 impl<'a> CheckpointDAL<'a> {
     /// Load a boundary and its sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
     pub async fn load_boundary(
         &self,
         graph_name: &str,

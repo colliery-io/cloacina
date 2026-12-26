@@ -106,7 +106,8 @@ impl DefaultDispatcher {
 /// holds it cut to [`crate::task_logs::MAX_LOGGED_ERROR_CHARS`] characters
 /// (CLOACINA-T-1096). The full message is in a trace line, which an operator
 /// must turn on, and on the task execution row.
-// Cognitive complexity 37 (limit 25): CLOACINA-T-1553 splits this function.
+// Cognitive complexity 37 (limit 25), 2 with no tracing macro calls. Clippy
+// counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 fn log_result(event: &TaskReadyEvent, result: &super::types::ExecutionResult) {
     match result.status {

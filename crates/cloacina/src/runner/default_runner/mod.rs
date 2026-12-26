@@ -88,6 +88,9 @@ pub struct DefaultRunner {
 
 impl DefaultRunner {
     /// Creates a new default runner with default configuration
+    ///
+    /// # Errors
+    /// Returns an error when [`with_config`](Self::with_config) fails.
     pub async fn new(database_url: &str) -> Result<Self, WorkflowExecutionError> {
         Self::with_config(database_url, DefaultRunnerConfig::default()).await
     }
@@ -98,6 +101,10 @@ impl DefaultRunner {
     }
 
     /// Creates a new runner with PostgreSQL schema-based multi-tenancy
+    ///
+    /// # Errors
+    /// Returns `Configuration` when the schema name is not valid.
+    /// Returns an error when the build of the runner fails.
     pub async fn with_schema(
         database_url: &str,
         schema: &str,
@@ -110,6 +117,11 @@ impl DefaultRunner {
     }
 
     /// Creates a new runner with custom configuration
+    ///
+    /// # Errors
+    /// Returns `Configuration` when the database URL is not valid.
+    /// Returns `DatabaseConnection` when the migrations fail.
+    /// Returns an error when [`with_database`](Self::with_database) fails.
     pub async fn with_config(
         database_url: &str,
         config: DefaultRunnerConfig,
@@ -142,6 +154,9 @@ impl DefaultRunner {
     /// This path does NOT run migrations. The caller must migrate the schema
     /// first (the tenant-creation flow does this in
     /// `DatabaseAdmin::create_tenant`).
+    ///
+    /// # Errors
+    /// Returns an error when [`with_database_secrets`](Self::with_database_secrets) fails.
     pub async fn with_database(
         database: Database,
         config: DefaultRunnerConfig,
@@ -157,6 +172,10 @@ impl DefaultRunner {
     /// `TenantRunnerCache`) pass a tenant-scoped
     /// [`crate::security::SecretStoreResolver`]. `None` keeps the
     /// fail-closed "secrets backend not configured" behavior.
+    ///
+    /// # Errors
+    /// Returns `Executor` when the task scheduler cannot start.
+    /// Returns an error when a background service cannot start.
     pub async fn with_database_secrets(
         database: Database,
         config: DefaultRunnerConfig,
@@ -374,6 +393,9 @@ impl DefaultRunner {
 
     /// Gracefully shuts down the executor and its background services, and
     /// closes the runner's database connection pool.
+    ///
+    /// # Errors
+    /// Returns an error when [`shutdown_services`](Self::shutdown_services) fails.
     pub async fn shutdown(&self) -> Result<(), WorkflowExecutionError> {
         self.shutdown_services().await?;
         // Close the pool and wait for the connections in use to close, so a
@@ -397,6 +419,9 @@ impl DefaultRunner {
     /// leaves the database connection pool open (CLOACINA-T-1152). Use it
     /// for a runner on a `Database` that other code also uses. The pool
     /// closes when the code drops its last clone.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs each service that fails to stop.
     pub async fn shutdown_services(&self) -> Result<(), WorkflowExecutionError> {
         self.service_manager.write().await.shutdown_all().await
     }

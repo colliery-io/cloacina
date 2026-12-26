@@ -494,9 +494,12 @@ Before this release a task could read every secret of its tenant
 ### Upgrade note: stored secrets are bound to their tenant and name
 
 Each stored secret is now bound to its tenant and its name, and each tenant's
-data key to its tenant (CLOACINA-T-1071). The first server of this release
-rewrites every stored secret once at start, under the migration lock. No step
-is needed. With `replicaCount` above 1, or during the roll with the default
+data key to its tenant (CLOACINA-T-1071). The first server of a release from
+0.13.0 to 0.15.x rewrites every stored secret once at start, under the
+migration lock. Later releases do not rewrite them and refuse a secret in the
+old form (CLOACINA-T-1139): an upgrade from 0.12 or older must pass through a
+release from 0.13.0 to 0.15.x. At start, the server logs a warning that names
+each tenant whose data key does not unwrap in the bound form. With `replicaCount` above 1, or during the roll with the default
 `maxSurge: 1`, a pod of the old version fails secret reads and writes of a
 rewritten tenant until it stops; scale the old pods to zero first to avoid
 that window. A rollback to the previous release cannot read the rewritten

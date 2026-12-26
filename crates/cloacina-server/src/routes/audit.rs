@@ -52,12 +52,15 @@ use cloacina_api_types::{AuditEventInfo, AuditListResponse, ListAuditQuery};
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// An audited action: its fixed name (`package.upload`) and the kind of thing
 /// that it applies to (`package`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
+    /// The fixed name of the action, such as `package.upload`.
     pub name: &'static str,
+    /// The kind of thing that the action applies to, such as `package`.
     pub target_kind: &'static str,
 }
 
@@ -69,61 +72,110 @@ const fn action(name: &'static str, target_kind: &'static str) -> Action {
 pub mod actions {
     use super::{Action, action};
 
+    /// The upload of a workflow package.
     pub const PACKAGE_UPLOAD: Action = action("package.upload", "package");
+    /// The removal of a workflow package.
     pub const PACKAGE_DELETE: Action = action("package.delete", "package");
+    /// The activation of a version of a workflow package.
     pub const PACKAGE_ACTIVATE: Action = action("package.activate", "package");
+    /// The pause of a workflow.
     pub const WORKFLOW_PAUSE: Action = action("workflow.pause", "workflow");
+    /// The resume of a paused workflow.
     pub const WORKFLOW_RESUME: Action = action("workflow.resume", "workflow");
+    /// A run request for a workflow.
     pub const WORKFLOW_RUN: Action = action("workflow.run", "workflow");
+    /// The pause of a trigger.
     pub const TRIGGER_PAUSE: Action = action("trigger.pause", "trigger");
+    /// The resume of a paused trigger.
     pub const TRIGGER_RESUME: Action = action("trigger.resume", "trigger");
+    /// A manual fire of a trigger.
     pub const TRIGGER_FIRE: Action = action("trigger.fire", "trigger");
+    /// The creation of an instance.
     pub const INSTANCE_CREATE: Action = action("instance.create", "instance");
+    /// The removal of an instance.
     pub const INSTANCE_DELETE: Action = action("instance.delete", "instance");
     // Backfills (CLOACINA-T-1020).
+    /// The creation of a backfill.
     pub const BACKFILL_CREATE: Action = action("backfill.create", "backfill");
+    /// The cancel of a backfill.
     pub const BACKFILL_CANCEL: Action = action("backfill.cancel", "backfill");
+    /// A retry of a backfill.
     pub const BACKFILL_RETRY: Action = action("backfill.retry", "backfill");
     // CLOACINA-T-1166.
+    /// The cancel of an execution.
     pub const EXECUTION_CANCEL: Action = action("execution.cancel", "execution");
+    /// The creation of an API key.
     pub const KEY_CREATE: Action = action("key.create", "key");
+    /// The revocation of an API key.
     pub const KEY_REVOKE: Action = action("key.revoke", "key");
+    /// A change to an API key.
     pub const KEY_UPDATE: Action = action("key.update", "key");
+    /// The creation of a tenant.
     pub const TENANT_CREATE: Action = action("tenant.create", "tenant");
+    /// The removal of a tenant.
     pub const TENANT_DELETE: Action = action("tenant.delete", "tenant");
     // CLOACINA-T-1515: rows of the tenants file apply, with the actor
     // `server`.
+    /// The adoption of an existing tenant by a row of the tenants file.
     pub const TENANT_ADOPT: Action = action("tenant.adopt", "tenant");
+    /// A change to a tenant from its row in the tenants file.
     pub const TENANT_UPDATE: Action = action("tenant.update", "tenant");
+    /// The tenants file no longer declares a tenant. The server removes nothing.
     pub const TENANT_UNDECLARE: Action = action("tenant.undeclare", "tenant");
     // CLOACINA-T-1372: the settings of a tenant.
+    /// A change to the settings of a tenant.
     pub const SETTINGS_SET: Action = action("settings.set", "tenant");
     // CLOACINA-T-1483: the package sources of a tenant.
+    /// The creation or change of a package source of a tenant.
     pub const PACKAGE_SOURCE_SET: Action = action("package_source.set", "package_source");
+    /// The removal of a package source of a tenant.
     pub const PACKAGE_SOURCE_DELETE: Action = action("package_source.delete", "package_source");
+    /// The creation of a secret.
     pub const SECRET_CREATE: Action = action("secret.create", "secret");
+    /// The rotation of a secret.
     pub const SECRET_ROTATE: Action = action("secret.rotate", "secret");
+    /// The removal of a secret.
     pub const SECRET_DELETE: Action = action("secret.delete", "secret");
+    /// The addition of a trusted key.
     pub const TRUSTED_KEY_ADD: Action = action("trusted_key.add", "trusted_key");
+    /// The revocation of a trusted key.
     pub const TRUSTED_KEY_REVOKE: Action = action("trusted_key.revoke", "trusted_key");
+    /// One more desired agent in the fleet of a tenant.
     pub const FLEET_PROVISION: Action = action("fleet.provision", "fleet");
+    /// One less desired agent in the fleet of a tenant.
     pub const FLEET_DEPROVISION: Action = action("fleet.deprovision", "fleet");
+    /// The set of the agent limit of a tenant.
     pub const LIMIT_SET: Action = action("limit.set", "limit");
+    /// The clear of the agent limit of a tenant.
     pub const LIMIT_CLEAR: Action = action("limit.clear", "limit");
+    /// The creation or change of a pool.
     pub const POOL_SET: Action = action("pool.set", "pool");
+    /// The removal of a pool.
     pub const POOL_DELETE: Action = action("pool.delete", "pool");
+    /// The creation of an account.
     pub const ACCOUNT_CREATE: Action = action("account.create", "account");
+    /// The disable of an account.
     pub const ACCOUNT_DISABLE: Action = action("account.disable", "account");
+    /// The password reset of an account.
     pub const ACCOUNT_PASSWORD_RESET: Action = action("account.password_reset", "account");
     // CLOACINA-T-1055: state changes that had no audit row.
+    /// A manual fire of a reactor.
     pub const REACTOR_FIRE: Action = action("reactor.fire", "reactor");
+    /// The pause of a reactor.
     pub const REACTOR_PAUSE: Action = action("reactor.pause", "reactor");
+    /// The resume of a paused reactor.
     pub const REACTOR_RESUME: Action = action("reactor.resume", "reactor");
+    /// An inject into an accumulator through the REST route.
     pub const ACCUMULATOR_INJECT: Action = action("accumulator.inject", "accumulator");
+    /// A WebSocket connect to an accumulator. Each frame of that socket is an inject.
     pub const ACCUMULATOR_CONNECT: Action = action("accumulator.connect", "accumulator");
+    /// The registration of an agent.
     pub const AGENT_REGISTER: Action = action("agent.register", "agent");
+    /// The top-up of the one-time key pool of an agent.
     pub const AGENT_KEYS: Action = action("agent.keys", "agent");
+    /// A login. The target kind is `session`.
     pub const AUTH_LOGIN: Action = action("auth.login", "session");
+    /// A logout. The target kind is `session`.
     pub const AUTH_LOGOUT: Action = action("auth.logout", "session");
 }
 
@@ -131,8 +183,12 @@ pub mod actions {
 /// Thus the handler names the key that it made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
+    /// The id of the key, as text. The tenants file uses `server`.
     pub key_id: String,
+    /// The name of the key.
     pub key_name: String,
+    /// The person behind the key: the `issued_via` value of a key from a login.
+    /// `None` for other keys.
     pub identity: Option<String>,
 }
 
@@ -200,14 +256,19 @@ impl AuditEvent {
 /// What a handler noted for the audit row of its request.
 #[derive(Debug, Clone)]
 pub struct Noted {
+    /// The actor, when it is not the key of the request. `None` means the key
+    /// of the request.
     pub actor: Option<Actor>,
+    /// The tenant of the action. `None` for a platform action.
     pub tenant: Option<String>,
+    /// The event to record.
     pub event: AuditEvent,
 }
 
 /// The notes of one request, collected while its handler runs.
 #[derive(Debug, Default)]
 pub struct Notes {
+    /// The notes, in the order that the handler made them.
     pub noted: Vec<Noted>,
 }
 

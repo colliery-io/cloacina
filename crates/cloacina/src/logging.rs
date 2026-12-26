@@ -209,7 +209,8 @@ mod tests {
     use tracing::{debug, error, info, warn};
 
     #[test]
-    // Cognitive complexity 29 (limit 25): CLOACINA-T-1565 splits this function.
+    // Cognitive complexity 29 (limit 25), 1 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     fn test_logging_levels() {
         init_test_logging();

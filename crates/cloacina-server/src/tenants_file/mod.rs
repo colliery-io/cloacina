@@ -50,6 +50,11 @@ pub use validate::{FileError, parse_and_validate};
 /// Read the file at `path` and check it. `defaults` are the server-wide agent
 /// resources, as for `PUT .../pools/{pool}`. When the function cannot read
 /// the file, the result is one error.
+///
+/// # Errors
+///
+/// Returns one `FileError` when the read of the file fails. Returns the errors
+/// of [`parse_and_validate`] when the file is not valid.
 pub fn check_file(path: &Path, defaults: &AgentResources) -> Result<TenantsFile, Vec<FileError>> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         vec![FileError::new(

@@ -27,6 +27,7 @@ use super::*;
 
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::models::workflow_execution::NewWorkflowExecution;
+use cloacina_service_dal::ServiceDal;
 
 const COMMIT: &str = "4f6c0a9e1b2d3c4e5f60718293a4b5c6d7e8f901";
 const REPOSITORY: &str = "https://git.example.com/team/jobs.git";

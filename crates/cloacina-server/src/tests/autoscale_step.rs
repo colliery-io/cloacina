@@ -26,14 +26,15 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use cloacina::dal::DAL;
-use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina_api_types::{DEFAULT_AGENT_POOL, TaskWaitReason};
+use cloacina_service_dal::FleetAgent;
 
 use crate::autoscaler::step::{StepInputs, run};
 use crate::autoscaler::{ScaleConfig, SpareTimers};
+use cloacina_service_dal::ServiceDal;
 
 const TENANT: &str = "public";
 
@@ -189,7 +190,7 @@ async fn remove_pool(state: &AppState, pool: &str) {
 async fn scale_row(
     state: &AppState,
     pool: &str,
-) -> Option<cloacina::dal::unified::agent_pool_scale::PoolScaleState> {
+) -> Option<cloacina_service_dal::agent_pool_scale::PoolScaleState> {
     DAL::new(state.database.clone())
         .agent_pool_scale()
         .list_all()

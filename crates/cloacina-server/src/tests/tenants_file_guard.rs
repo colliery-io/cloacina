@@ -32,6 +32,7 @@ use super::*;
 
 use crate::tenants_file::reconcile::{Outcome, pass};
 use crate::tenants_file::watch::digest;
+use cloacina_service_dal::ServiceDal;
 
 /// A tenant name of this test, held by `cleanup`.
 fn tenant(cleanup: &Cleanup, label: &str) -> String {

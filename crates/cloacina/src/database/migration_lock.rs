@@ -180,6 +180,11 @@ mod postgres {
     /// connection's `search_path` names, under the migration lock (see the
     /// module docs). Returns how many ran: zero when another process applied
     /// them while this one waited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when the lock, the read or the write of the release row fails.
+    /// It also returns an error text when the release check refuses the schema, or when a migration fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) fn run_pending_postgres_migrations_locked(
         conn: &mut PgConnection,

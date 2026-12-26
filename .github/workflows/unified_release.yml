@@ -169,6 +169,11 @@ jobs:
           publish cloacina
           sleep 30
 
+          # CLOACINA-T-1587: the DAL of the server tables (depends on
+          # cloacina; cloacina-server depends on it).
+          publish cloacina-service-dal
+          sleep 30
+
           # Tier 3: Python runtime crate (depends on cloacina + cloacina-computation-graph).
           # Published to crates.io so cloacina-server (which depends on it) can resolve.
           # The `cloaca` Python wheel is a separate artifact built via maturin and

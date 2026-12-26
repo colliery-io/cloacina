@@ -209,12 +209,12 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
             tracing::error!(target: LOG_TARGET, "{e}");
             anyhow::anyhow!(e)
         })?;
-    // CLOACINA-T-1071: rewrite stored secrets once in the form bound to their
-    // tenant and name. Without a KEK no secret can be read, so there is
-    // nothing to rewrite.
+    // CLOACINA-T-1139: name each schema whose data key does not unwrap in the
+    // form bound to its tenant. Without a KEK no secret can be read, so there
+    // is nothing to check.
     match cloacina::security::SecretStoreResolver::kek_from_env() {
         Ok(kek) => {
-            startup_migrations::bind_secrets_at_start(
+            startup_migrations::check_secrets_at_start(
                 admin_database,
                 &config.database_url,
                 startup_migrations::TenantSchemas::All,

@@ -19,7 +19,8 @@
 //! id, changes no row. These tests need Postgres, like the other router tests.
 
 use super::*;
-use cloacina::dal::unified::{LocalAccount, LoginOutcome};
+use cloacina_service_dal::ServiceDal;
+use cloacina_service_dal::{LocalAccount, LoginOutcome};
 
 const PASSWORD: &str = "correct-horse-battery-staple";
 

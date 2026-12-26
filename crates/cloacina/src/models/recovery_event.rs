@@ -27,13 +27,21 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) struct RecoveryEvent {
+    /// The id of the recovery event row.
     pub id: UniversalUuid,
+    /// The id of the workflow execution of the event.
     pub workflow_execution_id: UniversalUuid,
+    /// The id of the task execution, when the event is about one task.
     pub task_execution_id: Option<UniversalUuid>,
+    /// The kind of recovery as text, for example `task_reset`.
     pub recovery_type: String,
+    /// The time of the recovery. The DAL sets it to the time of the insert.
     pub recovered_at: UniversalTimestamp,
+    /// More data about the recovery, as JSON text.
     pub details: Option<String>,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
 }
 
@@ -41,22 +49,34 @@ pub(crate) struct RecoveryEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) struct NewRecoveryEvent {
+    /// The id of the workflow execution of the event.
     pub workflow_execution_id: UniversalUuid,
+    /// The id of the task execution, when the event is about one task.
     pub task_execution_id: Option<UniversalUuid>,
+    /// The kind of recovery as text, for example `task_reset`.
     pub recovery_type: String,
+    /// More data about the recovery, as JSON text. The PostgreSQL schema
+    /// rejects text that is not JSON.
     pub details: Option<String>,
 }
 
 /// Enumeration of possible recovery types in the system.
 #[derive(Debug, Clone)]
 pub enum RecoveryType {
+    /// A task reset. Its text form is `task_reset`.
     TaskReset,
+    /// A task that the recovery abandons. Its text form is `task_abandoned`.
     TaskAbandoned,
+    /// A failed workflow. Its text form is `workflow_failed`.
     WorkflowFailed,
+    /// A workflow that is not available. Its text form is
+    /// `workflow_unavailable`.
     WorkflowUnavailable,
 }
 
 impl RecoveryType {
+    /// Returns the text form of the recovery type, for the `recovery_type`
+    /// column.
     pub fn as_str(&self) -> &'static str {
         match self {
             RecoveryType::TaskReset => "task_reset",

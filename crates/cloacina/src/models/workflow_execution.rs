@@ -26,19 +26,33 @@ use serde::{Deserialize, Serialize};
 /// Represents a workflow execution record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowExecutionRecord {
+    /// The id of the workflow execution row.
     pub id: UniversalUuid,
+    /// The name of the workflow.
     pub workflow_name: String,
+    /// The version of the workflow.
     pub workflow_version: String,
+    /// The status of the execution as text.
     pub status: String,
+    /// The id of the context row of the execution, when it has one.
     pub context_id: Option<UniversalUuid>,
+    /// The time at which the execution started.
     pub started_at: UniversalTimestamp,
+    /// The time at which the execution ended, when it did.
     pub completed_at: Option<UniversalTimestamp>,
+    /// The error details of the execution, when it failed.
     pub error_details: Option<String>,
+    /// The number of recovery attempts of the execution.
     pub recovery_attempts: i32,
+    /// The time of the last recovery of the execution.
     pub last_recovery_at: Option<UniversalTimestamp>,
+    /// The time of the pause, when the execution has one.
     pub paused_at: Option<UniversalTimestamp>,
+    /// The reason for the pause, when the execution has one.
     pub pause_reason: Option<String>,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
     /// What started this execution (CLOACINA-T-0776). It is `Some("manual")`
     /// when an operator starts it through the REST execute or trigger-fire
@@ -63,8 +77,12 @@ fn default_priority() -> i32 {
 /// Structure for creating new workflow executions (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewWorkflowExecution {
+    /// The name of the workflow.
     pub workflow_name: String,
+    /// The version of the workflow.
     pub workflow_version: String,
+    /// The first status of the execution as text.
     pub status: String,
+    /// The id of the context row of the execution, when it has one.
     pub context_id: Option<UniversalUuid>,
 }

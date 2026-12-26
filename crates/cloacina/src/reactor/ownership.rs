@@ -77,11 +77,14 @@ use crate::reactor::lock_key::reactor_lock_key;
 /// claim and the reactor in process that it guards always agree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReactorId {
+    /// The tenant of the reactor, or `None` for no tenant or the admin.
     pub tenant: Option<String>,
+    /// The name of the reactor.
     pub name: String,
 }
 
 impl ReactorId {
+    /// Makes an id from a tenant and a reactor name.
     pub fn new(tenant: Option<impl Into<String>>, name: impl Into<String>) -> Self {
         Self {
             tenant: tenant.map(Into::into),
@@ -148,6 +151,7 @@ pub struct OwnershipState {
 }
 
 impl OwnershipState {
+    /// Makes an empty state that owns no reactor.
     pub fn new() -> Self {
         Self::default()
     }
@@ -168,6 +172,7 @@ impl OwnershipState {
         self.held.contains(id)
     }
 
+    /// The reactors that this replica believes it owns.
     pub fn owned(&self) -> impl Iterator<Item = &ReactorId> {
         self.held.iter()
     }
@@ -177,6 +182,7 @@ impl OwnershipState {
         self.held.len()
     }
 
+    /// Whether this replica believes it owns no reactor.
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
@@ -279,6 +285,7 @@ impl OwnershipWatchdog {
         }
     }
 
+    /// The count of unknown checks in a row so far.
     pub fn consecutive_indeterminate(&self) -> u32 {
         self.consecutive_indeterminate
     }
@@ -360,6 +367,9 @@ mod session {
         /// Takes the dedicated connection. This keeps one connection for each
         /// replica, for the life of the process. See the module doc on the
         /// pool size.
+        ///
+        /// # Errors
+        /// Returns the pool error when the pool cannot give a Postgres connection.
         pub async fn connect(
             db: &crate::database::Database,
         ) -> Result<Self, deadpool::managed::PoolError<deadpool_diesel::Error>> {
@@ -499,6 +509,7 @@ pub struct PostgresOwnership {
 /// What the replica needs to publish and remove its owner address rows.
 #[cfg(feature = "postgres")]
 pub struct AddressPublication {
+    /// The DAL that writes the owner address rows.
     pub dal: crate::dal::unified::DAL,
     /// The address at which other replicas can reach this replica
     /// (`CLOACINA_ADVERTISED_ADDRESS`).
@@ -507,6 +518,7 @@ pub struct AddressPublication {
 
 #[cfg(feature = "postgres")]
 impl PostgresOwnership {
+    /// Makes an ownership on `session`, with no address publication.
     pub fn new(session: OwnershipSession) -> Self {
         Self {
             session: tokio::sync::Mutex::new(session),

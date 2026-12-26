@@ -20,6 +20,7 @@
 //! stay valid. These tests need Postgres, like the other router tests.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 /// A second server state. The revocation notice clears its key cache.
 /// Keep the returned sender alive for the test: dropping it stops the listener.

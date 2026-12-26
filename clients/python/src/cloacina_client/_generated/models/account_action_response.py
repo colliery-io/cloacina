@@ -14,8 +14,8 @@ class AccountActionResponse:
     """The outcome of a disable or a reset.
 
     Attributes:
-        id (str):
-        status (str):
+        id (str): The id of the account, a UUID.
+        status (str): What the action did: `disabled` or `password_reset`.
     """
 
     id: str
