@@ -54,6 +54,12 @@ angreal test ui-e2e               # full lane: builds, starts a server, runs Pla
 angreal test ui-e2e --smoke       # @smoke subset
 ```
 
+The full lane also starts Dex from `.angreal/docker-compose.yaml` and gives
+its server the OIDC settings. `e2e/oidc-sign-in.spec.ts` signs in through
+Dex as `alice@acme.com`, whom the allowlist of the lane maps to the tenants
+`public` and `acme`. The visual run has no OIDC, so the shot of the connect
+screen has no SSO tab.
+
 Component tests (`e2e-component/`) need no server. Playwright starts
 `trunk serve` with the `e2e-fixtures` feature, which adds test pages (such as
 `/e2e/markdown`) to a build in `dist-e2e/`. A shipped build has no test pages.
