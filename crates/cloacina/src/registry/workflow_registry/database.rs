@@ -1307,6 +1307,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// package name that has no built, live row, the result has its newest
     /// live row: `pending`, `building` or `failed`. `list_all_packages` gives
     /// the packages in service.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn list_packages_not_in_service(
         &self,
     ) -> Result<Vec<InspectedPackage>, RegistryError> {

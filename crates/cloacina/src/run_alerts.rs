@@ -206,6 +206,9 @@ type ScheduleColumns = (String, String, Option<String>, Option<String>);
 /// The schedule that started each of these runs, by run id
 /// (CLOACINA-T-1612). A run that [`schedule_of_run`] gives `None` for has no
 /// entry.
+///
+/// # Errors
+/// Returns a `ValidationError` when the database connection or a query fails.
 #[cfg(feature = "server-internal")]
 pub async fn schedules_of_runs(
     dal: &DAL,

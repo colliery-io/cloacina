@@ -594,6 +594,10 @@ impl<'a> ScheduleDAL<'a> {
     /// that the trigger list and an execution show it. `trigger_name` is
     /// unique in a schema. When another schedule holds the name, the row
     /// keeps its value and the result is `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn name_cron_schedule(
         &self,
         id: UniversalUuid,
@@ -632,6 +636,10 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Writes the time of the last fire of a trigger schedule
     /// (CLOACINA-T-1612). A cron schedule gets `last_run_at` from its claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
     pub async fn record_trigger_fire(
         &self,
         id: UniversalUuid,
