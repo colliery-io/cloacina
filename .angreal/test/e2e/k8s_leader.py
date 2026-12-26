@@ -13,7 +13,7 @@ its `advisory_holder` was always null. At replicaCount=2 the advisory lock is
 the real test.
 
 Reuses the CLOACINA-T-0815/T-0816 k3s platform helpers verbatim
-(`.angreal/test/e2e/k8s_fleet.py`): the same `docker-compose.k8s.yaml` (k3s +
+(`.angreal/harness/k3s.py`): the same `docker-compose.k8s.yaml` (k3s +
 registry), the same image build/push, the same chart RBAC. The ONLY deltas are
 `replicaCount=2` and a distinct compose project + port (18096) so this lane
 cannot clash with the e2e (18092) / soak (18094) platforms.
@@ -61,40 +61,37 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-
-# Reuse the k3s platform bring-up + image/kubectl helpers verbatim — this lane
-# MUST exercise the SAME real-RBAC chart path as the e2e/soak (don't duplicate
-# brittle logic). Only the helm values (replicaCount=2) + identity differ.
-from .k8s_fleet import (
-    CHART_DIR,
+from harness.api import Api, request
+from harness.k3s import (
     COMPOSE_FILE,
     E2E_CLIENT_LABEL,
     REGISTRY_HOST,
     REGISTRY_K8S,
-    _check_tool,
-    _compose,
-    _image_exists,
-    _kube_env,
-    _kubectl,
-    _kubectl_json,
-    _prepare_images,
-    _run,
-    _server_values,
-    _wait_http,
     bring_up_cluster,
+    helm_deploy_server,
+    image_exists,
+    k3s_compose,
+    kube_env,
+    kubectl,
+    kubectl_json,
+    prepare_images,
+    print_diagnostics,
+    server_logs,
+    server_values,
     start_port_forward,
 )
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
+from harness.processes import require_tool, run, stop_process
+from harness.waits import wait_http
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -107,7 +104,6 @@ NS = "cloacina-leader-e2e"
 TENANT = "acme"
 TENANT_NS = f"cloacina-tenant-{TENANT}"
 BOOTSTRAP_KEY = "k8s-leader-e2e-bootstrap-key"
-BOOTSTRAP_SECRET = "cloacina-bootstrap"
 FWD_PORT = 18096
 REPLICAS = 2
 
@@ -215,30 +211,10 @@ LOCK_QUERY = lock_query(FLEET_LOCK_KEY)
 SERVER_SELECTOR = "app.kubernetes.io/name=cloacina-server"
 
 
-# ---------------------------------------------------------------------------
-# REST helper (urllib, this lane's bootstrap key)
-# ---------------------------------------------------------------------------
-
-def _api(method, path, body=None, expect=(200, 201), base=None):
-    url = f"{base}{path}"
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {BOOTSTRAP_KEY}")
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode()
-            code = resp.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode()
-        code = exc.code
-    if expect is not None and code not in expect:
-        raise AssertionError(f"{method} {path} -> {code} (expected {expect}); body: {raw[:400]}")
-    try:
-        return code, json.loads(raw) if raw else None
-    except json.JSONDecodeError:
-        return code, raw
+def _api(base, method, path, body=None, expect=(200, 201)):
+    """Call the API with this lane's key. `base` changes: each new
+    port-forward gives one."""
+    return Api(base, BOOTSTRAP_KEY, timeout_s=15).request(method, path, body, expect)
 
 
 RX_NAME = "packaged_market_maker_reactor"
@@ -278,62 +254,48 @@ def _upload_package_incluster(kubeconfig, fixture_path, tenant):
     """
     name = f"upload-{uuid.uuid4().hex[:6]}"
     # CLOACINA-T-1069: the label lets the pod reach the API port.
-    _run(["kubectl", "run", name, "--restart=Never",
+    run(["kubectl", "run", name, "--restart=Never",
           f"--labels={E2E_CLIENT_LABEL}=true",
           "--image=curlimages/curl:8.7.1", "-n", NS, "--command", "--",
-          "sleep", "300"], env=_kube_env(kubeconfig), check=True, capture=True)
+          "sleep", "300"], env=kube_env(kubeconfig), check=True, capture=True)
     try:
-        _run(["kubectl", "wait", "--for=condition=Ready", f"pod/{name}",
-              "-n", NS, "--timeout=60s"], env=_kube_env(kubeconfig),
+        run(["kubectl", "wait", "--for=condition=Ready", f"pod/{name}",
+              "-n", NS, "--timeout=60s"], env=kube_env(kubeconfig),
              check=True, capture=True)
-        _run(["kubectl", "cp", str(fixture_path), f"{NS}/{name}:/tmp/pkg.cloacina"],
-             env=_kube_env(kubeconfig), check=True, capture=True)
-        r = _run(["kubectl", "exec", name, "-n", NS, "--",
+        run(["kubectl", "cp", str(fixture_path), f"{NS}/{name}:/tmp/pkg.cloacina"],
+             env=kube_env(kubeconfig), check=True, capture=True)
+        r = run(["kubectl", "exec", name, "-n", NS, "--",
                   "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}\n",
                   "-H", f"Authorization: Bearer {BOOTSTRAP_KEY}",
                   "-F", "file=@/tmp/pkg.cloacina;filename=package.cloacina",
                   f"http://{RELEASE}-cloacina-server:8080/v1/tenants/{tenant}/workflows"],
-                 env=_kube_env(kubeconfig), check=False, capture=True)
+                 env=kube_env(kubeconfig), check=False, capture=True)
         out = (r.stdout or "").strip()
         return out.splitlines()[0].strip() if out else ""
     finally:
-        _run(["kubectl", "delete", "pod", name, "-n", NS, "--wait=false"],
-             env=_kube_env(kubeconfig), check=False, capture=True)
+        run(["kubectl", "delete", "pod", name, "-n", NS, "--wait=false"],
+             env=kube_env(kubeconfig), check=False, capture=True)
 
 
-def _pack_fixture(tmpdir, example_rel, pkg_dir, out_name):
-    """Pack a version-dep example into a source archive (see _pack_rx_fixture)."""
-    import tarfile
-    src = Path(angreal.get_root()).parent / example_rel
-    out = Path(tmpdir) / out_name
-    with tarfile.open(out, "w:bz2") as tf:
-        for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
-            tf.add(src / rel, arcname=f"{pkg_dir}/{rel}")
-    return out
-
-
-def _pack_rx_fixture(tmpdir):
-    """Pack the CG example into a source archive the IN-CLUSTER compiler can build.
+def _pack_fixture(tmpdir, example, pkg_dir, out_name):
+    """Pack an example into a source archive the IN-CLUSTER compiler can build.
 
     The pre-packed `examples/fixtures/dist/*.cloacina` archives are HOST-flavored:
     `pack-demo-fixtures.sh` rewrites `__WORKSPACE__` to the packing machine's
-    checkout path, so their Cargo.tomls carry absolute host paths (e.g.
-    `/Users/<user>/...`) that resolve only for a compiler running ON that host —
-    the demos compose stack. Inside the cluster they fail `cargo fetch` with
-    "No such file or directory". This bit as a 13ms build failure that took a
-    live cluster and the `build_error` column to diagnose.
+    checkout path, so their Cargo.tomls carry absolute host paths that resolve
+    only for a compiler running ON that host — the demos compose stack. Inside
+    the cluster they fail `cargo fetch` with "No such file or directory".
 
-    The features example instead ships crates.io VERSION deps (the form real
+    The features examples instead ship crates.io VERSION deps (the form real
     users ship), which the in-cluster compiler resolves against its baked
     `/workspace` source via CLOACINA_COMPILER_DEV_WORKSPACE — see
     `_deploy_compiler`. So: pack the example verbatim, no rewriting at all.
     """
-    import tarfile
-    src = Path(angreal.get_root()).parent / RX_EXAMPLE
-    out = Path(tmpdir) / "packaged-graph.cloacina"
+    src = REPO_ROOT / example
+    out = Path(tmpdir) / out_name
     with tarfile.open(out, "w:bz2") as tf:
         for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
-            tf.add(src / rel, arcname=f"{RX_PKG_DIR}/{rel}")
+            tf.add(src / rel, arcname=f"{pkg_dir}/{rel}")
     return out
 
 
@@ -357,11 +319,11 @@ def _curl_pod_exec(kubeconfig, args):
     # inject failure after five consecutive green runs of the same step.
     probe = f"curl-probe-{uuid.uuid4().hex[:6]}"
     # CLOACINA-T-1069: the label lets the probe reach the API port.
-    r = _run(["kubectl", "run", probe, "--rm", "-i", "--restart=Never",
+    r = run(["kubectl", "run", probe, "--rm", "-i", "--restart=Never",
               f"--labels={E2E_CLIENT_LABEL}=true",
               "--image=curlimages/curl:8.7.1", "-n", NS, "--command", "--",
               "curl", "-s", *args],
-             env=_kube_env(kubeconfig), check=False, capture=True)
+             env=kube_env(kubeconfig), check=False, capture=True)
     # First line only: everything after the first newline is kubectl chatter.
     out = (r.stdout or "").strip()
     return out.splitlines()[0].strip() if out else ""
@@ -378,10 +340,9 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
         print("  BLOCKED [6]: no compiler image to build the CG package")
         return
     _deploy_compiler(kubeconfig, compiler_ref)  # kubectl apply — idempotent
-    import tempfile
     tmpdir = tempfile.mkdtemp(prefix="rx-fixture-")
     try:
-        fixture_path = _pack_rx_fixture(tmpdir)
+        fixture_path = _pack_fixture(tmpdir, RX_EXAMPLE, RX_PKG_DIR, "packaged-graph.cloacina")
     except Exception as exc:
         results[key] = f"BLOCKED: packing {RX_EXAMPLE} failed: {exc}"
         return
@@ -504,7 +465,7 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
     # (Either the survivor via watchdog takeover, or the killed pod's
     # Deployment replacement via its boot-time load — both are legitimate.)
     print(f"  killing reactor owner {owner_pod}...")
-    _kubectl(["delete", "pod", owner_pod, "-n", NS, "--wait=false"], kubeconfig)
+    kubectl(["delete", "pod", owner_pod, "-n", NS, "--wait=false"], kubeconfig)
     # Exclusion is by POD NAME in Python, deliberately NOT by client_addr in
     # SQL: k3s reuses pod IPs, so the replacement pod can inherit the killed
     # owner's address — an addr-based exclusion would then filter out the
@@ -594,7 +555,7 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
         f"no persisted buffer row for '{HA_ACC}' after 3 injects — the state "
         f"accumulator is not checkpointing, so nothing could survive failover")
     print(f"  window persisted ({buf_rows} buffer row); killing owner {ha_owner}...")
-    _kubectl(["delete", "pod", ha_owner, "-n", NS, "--wait=false"], kubeconfig)
+    kubectl(["delete", "pod", ha_owner, "-n", NS, "--wait=false"], kubeconfig)
     survivor2 = None
     deadline = time.time() + 120
     while time.time() < deadline:
@@ -612,8 +573,8 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
     restored = ""
     deadline = time.time() + 90
     while time.time() < deadline:
-        r = _run(["kubectl", "logs", f"pod/{new_owner2}", "-n", NS],
-                 env=_kube_env(kubeconfig), check=False, capture=True)
+        r = run(["kubectl", "logs", f"pod/{new_owner2}", "-n", NS],
+                 env=kube_env(kubeconfig), check=False, capture=True)
         import re as _re
         for line in (r.stdout or "").splitlines():
             # Strip ANSI colors FIRST: tracing's terminal output wraps every
@@ -644,7 +605,7 @@ def _assert_reactor_ownership(kubeconfig, target, base, results, tag, skip_build
 def _leader_values(tag, agent_ref, *, interval_s=1):
     """Reuse the shared server values, then force replicaCount=2 + a fast control
     tick so the advisory lock is observable and failover is quick."""
-    base = _server_values(tag, agent_ref, BOOTSTRAP_SECRET)
+    base = server_values(tag, agent_ref)
     # Override the autoscale interval (shared default is 5s) for a faster tick.
     # CLOACINA-T-1075: this harness runs a packaged graph in the server, so
     # the server runs with single trust.
@@ -658,40 +619,6 @@ def _leader_values(tag, agent_ref, *, interval_s=1):
     return f"replicaCount: {REPLICAS}\nreactorAffinity:\n  enabled: true\n" + base
 
 
-def _helm_deploy(kubeconfig, hostdir, tag, agent_ref):
-    _kubectl(["create", "namespace", NS], kubeconfig)
-    _kubectl(["create", "secret", "generic", BOOTSTRAP_SECRET, "-n", NS,
-              f"--from-literal=bootstrap-key={BOOTSTRAP_KEY}"], kubeconfig)
-    values = hostdir / "values.yaml"
-    values.write_text(_leader_values(tag, agent_ref))
-    try:
-        _run(["helm", "install", RELEASE, str(CHART_DIR), "-n", NS,
-              "-f", str(values), "--wait", "--timeout=8m"], env=_kube_env(kubeconfig))
-    except subprocess.CalledProcessError:
-        _dump_diag(kubeconfig, "helm install failed")
-        raise
-    _kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
-              "--timeout=5m"], kubeconfig)
-
-
-def _dump_diag(kubeconfig, label):
-    print(f"\n===== DIAGNOSTICS: {label} =====", flush=True)
-    _kubectl(["get", "pods", "-A", "-o", "wide"], kubeconfig, check=False)
-    print("----- server logs (tail 200) -----", flush=True)
-    print(_server_logs_leader(kubeconfig, tail=200), flush=True)
-    print(f"===== END DIAGNOSTICS: {label} =====\n", flush=True)
-
-
-def _server_logs_leader(kubeconfig, tail=300):
-    # --all-containers + the leader release/ns (the shared _server_logs targets
-    # the e2e release/ns). --prefix tags each line with its pod so we can see
-    # leader vs follower behaviour across both replicas.
-    proc = _run(["kubectl", "logs", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
-                 f"--tail={tail}", "--prefix=true", "--all-containers=true"],
-                env=_kube_env(kubeconfig), check=False, capture=True)
-    return (proc.stdout or "") + (proc.stderr or "")
-
-
 # ---------------------------------------------------------------------------
 # postgres / advisory-lock probes
 # ---------------------------------------------------------------------------
@@ -701,14 +628,14 @@ def _postgres_target(kubeconfig):
 
     Prefers the conventional `deploy/<release>-postgresql`; falls back to the
     first pod matching the subchart label if the name differs."""
-    probe = _run(["kubectl", "get", f"deploy/{RELEASE}-postgresql", "-n", NS],
-                 env=_kube_env(kubeconfig), check=False, capture=True)
+    probe = run(["kubectl", "get", f"deploy/{RELEASE}-postgresql", "-n", NS],
+                 env=kube_env(kubeconfig), check=False, capture=True)
     if probe.returncode == 0:
         return f"deploy/{RELEASE}-postgresql"
-    pod = _run(["kubectl", "get", "pods", "-n", NS, "-l",
+    pod = run(["kubectl", "get", "pods", "-n", NS, "-l",
                 "app.kubernetes.io/name=postgresql",
                 "-o", "jsonpath={.items[0].metadata.name}"],
-               env=_kube_env(kubeconfig), check=False, capture=True).stdout.strip()
+               env=kube_env(kubeconfig), check=False, capture=True).stdout.strip()
     if not pod:
         raise AssertionError("could not locate the chart's postgresql pod "
                              "(tried deploy/<release>-postgresql + label "
@@ -717,9 +644,9 @@ def _postgres_target(kubeconfig):
 
 
 def _psql(kubeconfig, target, sql, capture=True):
-    r = _run(["kubectl", "exec", target, "-n", NS, "--",
+    r = run(["kubectl", "exec", target, "-n", NS, "--",
               "env", "PGPASSWORD=cloacina", "psql", "-U", "cloacina", "-d", "cloacina",
-              "-tAc", sql], env=_kube_env(kubeconfig), check=False, capture=capture)
+              "-tAc", sql], env=kube_env(kubeconfig), check=False, capture=capture)
     return (r.stdout or "").strip()
 
 
@@ -742,7 +669,7 @@ def _lock_holders(kubeconfig, target, query=None):
 
 def _server_pod_ips(kubeconfig):
     """Map server pod IP -> pod name (for client_addr -> pod resolution)."""
-    data = _kubectl_json(["get", "pods", "-n", NS, "-l", SERVER_SELECTOR], kubeconfig)
+    data = kubectl_json(["get", "pods", "-n", NS, "-l", SERVER_SELECTOR], kubeconfig)
     ip_to_pod = {}
     if data:
         for p in data.get("items", []):
@@ -754,7 +681,7 @@ def _server_pod_ips(kubeconfig):
 
 
 def _server_pods_running(kubeconfig):
-    data = _kubectl_json(["get", "pods", "-n", NS, "-l", SERVER_SELECTOR], kubeconfig)
+    data = kubectl_json(["get", "pods", "-n", NS, "-l", SERVER_SELECTOR], kubeconfig)
     running = []
     if data:
         for p in data.get("items", []):
@@ -777,13 +704,13 @@ def _churn(base, stop_evt, n):
     while not stop_evt.is_set():
         with contextlib.suppress(Exception):
             target = n if high else max(0, n - 1)
-            _, fleet = _api("GET", f"/v1/tenants/{TENANT}/fleet", expect=None, base=base)
+            _, fleet = _api(base, "GET", f"/v1/tenants/{TENANT}/fleet", expect=None)
             desired = fleet.get("desired_count") if isinstance(fleet, dict) else None
             if desired is not None:
                 if desired < target:
-                    _api("POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=None, base=base)
+                    _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=None)
                 elif desired > target:
-                    _api("POST", f"/v1/tenants/{TENANT}/fleet/deprovision", expect=None, base=base)
+                    _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/deprovision", expect=None)
             high = not high
         stop_evt.wait(1.0)
 
@@ -967,13 +894,13 @@ def _prepare_compiler_image(tag, skip_build):
     Returns the in-cluster ref, or None if no compiler image is available (we do
     NOT trigger the ~2GB Dockerfile.compiler build implicitly)."""
     compiler_host = f"{REGISTRY_HOST}/cloacina-compiler:{tag}"
-    if _image_exists(compiler_host):
-        _run(["docker", "push", compiler_host])
+    if image_exists(compiler_host):
+        run(["docker", "push", compiler_host])
         return f"{REGISTRY_K8S}/cloacina-compiler:{tag}"
     for src in ("cloacina-demo-fleet-compiler:latest", "docker-compiler:latest"):
-        if _image_exists(src):
-            _run(["docker", "tag", src, compiler_host])
-            _run(["docker", "push", compiler_host])
+        if image_exists(src):
+            run(["docker", "tag", src, compiler_host])
+            run(["docker", "push", compiler_host])
             return f"{REGISTRY_K8S}/cloacina-compiler:{tag}"
     return None
 
@@ -1027,7 +954,7 @@ def _deploy_compiler(kubeconfig, compiler_ref):
         },
     }
     proc = subprocess.run(["kubectl", "apply", "-n", NS, "-f", "-"],
-                          input=json.dumps(manifest), env=_kube_env(kubeconfig),
+                          input=json.dumps(manifest), env=kube_env(kubeconfig),
                           text=True, capture_output=True, check=False)
     print(proc.stdout + proc.stderr)
     if proc.returncode != 0:
@@ -1035,16 +962,10 @@ def _deploy_compiler(kubeconfig, compiler_ref):
 
 
 def _upload_package(base, fixture_path, tenant=TENANT):
-    boundary = "----CloacinaLeaderE2E"
-    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
-            f"filename=\"package.cloacina\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
-    body += Path(fixture_path).read_bytes()
-    body += f"\r\n--{boundary}--\r\n".encode()
-    req = urllib.request.Request(f"{base}/v1/tenants/{tenant}/workflows", data=body, method="POST")
-    req.add_header("Authorization", f"Bearer {BOOTSTRAP_KEY}")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.status, json.loads(resp.read())
+    return request(
+        "POST", f"{base}/v1/tenants/{tenant}/workflows", BOOTSTRAP_KEY,
+        package=Path(fixture_path).read_bytes(), timeout_s=30, expect=range(200, 300),
+    )
 
 
 def _task_exec_schemas(kubeconfig, target):
@@ -1068,7 +989,7 @@ def _assert_disjoint_claiming(kubeconfig, target, base, results, tag, skip_build
         return
     print(f"  deploying in-cluster compiler {compiler_ref} (best-effort)")
     _deploy_compiler(kubeconfig, compiler_ref)
-    fixture_path = Path(angreal.get_root()).parent / fixture
+    fixture_path = REPO_ROOT / fixture
     if not fixture_path.exists():
         results[key] = f"BLOCKED: fixture {fixture} missing"
         return
@@ -1084,7 +1005,7 @@ def _assert_disjoint_claiming(kubeconfig, target, base, results, tag, skip_build
     deadline = time.time() + 360
     built = False
     while time.time() < deadline:
-        _, wf = _api("GET", f"/v1/tenants/{TENANT}/workflows", expect=None, base=base)
+        _, wf = _api(base, "GET", f"/v1/tenants/{TENANT}/workflows", expect=None)
         items = wf.get("items", []) if isinstance(wf, dict) else []
         if any(w.get("build_status") == "success" for w in items):
             built = True
@@ -1098,8 +1019,8 @@ def _assert_disjoint_claiming(kubeconfig, target, base, results, tag, skip_build
     # Drive M executions; both replicas' schedulers race for the ready tasks.
     print(f"  driving {m_execs} executions of '{workflow}'")
     for i in range(m_execs):
-        _api("POST", f"/v1/tenants/{TENANT}/workflows/{workflow}/execute",
-             {"context": {"i": i}}, expect=(200, 201, 202), base=base)
+        _api(base, "POST", f"/v1/tenants/{TENANT}/workflows/{workflow}/execute",
+             {"context": {"i": i}}, expect=(200, 201, 202))
     time.sleep(30)  # let them complete
     # Duplicate-dispatch check: any (workflow_execution_id, task_name) with >1 row.
     dup_found = None
@@ -1146,9 +1067,9 @@ def _assert_disjoint_claiming(kubeconfig, target, base, results, tag, skip_build
 @angreal.argument(name="tag", long="tag", default_value="k8s-soak",
                   help="Image tag in the local registry (default k8s-soak — the retained images)")
 def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", tag="k8s-soak"):
-    _check_tool("docker", "install Docker Desktop or colima")
-    _check_tool("kubectl", "sudo port install kubectl")
-    _check_tool("helm", "sudo port install kubernetes-helm")
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", "sudo port install kubernetes-helm")
 
     n_agents = int(agents)
     project = f"cloacina-k8s-leader-{uuid.uuid4().hex[:8]}"
@@ -1169,16 +1090,18 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         bring_up_cluster(project, hostdir, compose_env, kubeconfig)
 
         print("\n--- 2. build/push images ---\n")
-        _server_ref, agent_ref = _prepare_images(tag, skip_build)
+        _server_ref, agent_ref = prepare_images(tag, skip_build)
 
         print(f"\n--- 3. helm install cloacina-server (replicaCount={REPLICAS}, "
               f"fleet.actuator=kubernetes) ---\n")
-        _helm_deploy(kubeconfig, hostdir, tag, agent_ref)
+        helm_deploy_server(
+            kubeconfig, hostdir, _leader_values(tag, agent_ref), release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY
+        )
 
         print("\n--- 4. port-forward the server Service ---\n")
-        fwd, base = start_port_forward(kubeconfig, release=RELEASE, ns=NS, port=FWD_PORT)
-        if not _wait_http(f"{base}/ready", timeout_s=90, proc=fwd):
-            print(_server_logs_leader(kubeconfig))
+        fwd, base = start_port_forward(kubeconfig, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
+        if not wait_http(f"{base}/ready", interval_s=1, request_timeout_s=2, timeout_s=90, proc=fwd):
+            print(server_logs(kubeconfig, RELEASE, NS, prefix=True))
             raise AssertionError("server /ready never became healthy via the Service port-forward")
 
         postgres = _postgres_target(kubeconfig)
@@ -1186,7 +1109,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
 
         # ===== ASSERTION 1: both replicas Ready ==============================
         print("\n--- ASSERTION 1: both replicas Ready ---\n")
-        deploy = _kubectl_json(["get", "deploy", f"{RELEASE}-cloacina-server", "-n", NS], kubeconfig)
+        deploy = kubectl_json(["get", "deploy", f"{RELEASE}-cloacina-server", "-n", NS], kubeconfig)
         ready = deploy.get("status", {}).get("readyReplicas") if deploy else None
         running = _server_pods_running(kubeconfig)
         if ready == REPLICAS and len(running) == REPLICAS:
@@ -1194,7 +1117,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
             print(f"  PASS [1]: {ready}/{REPLICAS} readyReplicas, {len(running)} pods Running "
                   f"({running}), /ready healthy through the Service")
         else:
-            _dump_diag(kubeconfig, "replicas not both ready")
+            print_diagnostics(kubeconfig, "replicas not both ready", RELEASE, NS, prefix=True)
             raise AssertionError(f"expected {REPLICAS} ready/running server pods; "
                                  f"readyReplicas={ready} running={running}")
 
@@ -1202,12 +1125,12 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         # Provision BEFORE the lock sampling so the reconcile loop has real work
         # (which lengthens lock-hold windows for assertion 2).
         print("\n--- ASSERTION 3a: create tenant + provision N agents (REST) ---\n")
-        code, _ = _api("POST", "/v1/tenants", {"name": TENANT}, expect=(200, 201, 409), base=base)
+        code, _ = _api(base, "POST", "/v1/tenants", {"name": TENANT}, expect=(200, 201, 409))
         print(f"  create tenant '{TENANT}' -> {code}")
-        _api("POST", f"/v1/tenants/{TENANT}/limits", {"max_agents": n_agents + 5}, base=base)
+        _api(base, "POST", f"/v1/tenants/{TENANT}/limits", {"max_agents": n_agents + 5})
         for i in range(n_agents):
-            _api("POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=(200, 201), base=base)
-        _, fleet = _api("GET", f"/v1/tenants/{TENANT}/fleet", base=base)
+            _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=(200, 201))
+        _, fleet = _api(base, "GET", f"/v1/tenants/{TENANT}/fleet")
         if fleet.get("desired_count") != n_agents:
             raise AssertionError(f"desired_count={fleet.get('desired_count')} != {n_agents}")
         # Reconcile (leader-only) must drive the tenant Deployment to EXACTLY N.
@@ -1215,9 +1138,9 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         replicas = None
         deploys = None
         while time.time() < deadline:
-            d = _kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
+            d = kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
             replicas = d.get("spec", {}).get("replicas") if d else None
-            deploys = _kubectl_json(["get", "deploy", "-n", TENANT_NS], kubeconfig)
+            deploys = kubectl_json(["get", "deploy", "-n", TENANT_NS], kubeconfig)
             if replicas == n_agents:
                 break
             time.sleep(3)
@@ -1226,7 +1149,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
             print(f"  provision N: desired_count={n_agents}, agent Deployment replicas={replicas}, "
                   f"deployments-in-ns={n_deploys} (exactly N, not {REPLICAS}xN — single writer)")
         else:
-            _dump_diag(kubeconfig, "single-writer provision mismatch")
+            print_diagnostics(kubeconfig, "single-writer provision mismatch", RELEASE, NS, prefix=True)
             raise AssertionError(f"single-writer provision: replicas={replicas} (want {n_agents}), "
                                  f"deployments={n_deploys} (want 1)")
 
@@ -1256,19 +1179,19 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         print("\n--- ASSERTION 3b: deprovision -> scale down ---\n")
         # churn during sampling may have moved desired_count; drive it explicitly to 0.
         for _ in range(n_agents + 2):
-            _, fl = _api("GET", f"/v1/tenants/{TENANT}/fleet", expect=None, base=base)
+            _, fl = _api(base, "GET", f"/v1/tenants/{TENANT}/fleet", expect=None)
             if (fl.get("desired_count") or 0) <= 0:
                 break
-            _api("POST", f"/v1/tenants/{TENANT}/fleet/deprovision", expect=None, base=base)
+            _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/deprovision", expect=None)
         deadline = time.time() + 90
         replicas = None
         while time.time() < deadline:
-            d = _kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
+            d = kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
             replicas = d.get("spec", {}).get("replicas") if d else None
             if replicas == 0:
                 break
             time.sleep(3)
-        _, fleet = _api("GET", f"/v1/tenants/{TENANT}/fleet", base=base)
+        _, fleet = _api(base, "GET", f"/v1/tenants/{TENANT}/fleet")
         if (fleet.get("desired_count") or 0) == 0 and replicas == 0:
             results["3. single-writer provisioning (N, then scale down)"] = "PASS"
             print("  PASS [3]: provisioned to exactly N then deprovisioned to 0 — single writer")
@@ -1290,9 +1213,9 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         print("\n--- ASSERTION 5: leader failover ---\n")
         # Re-provision so the reconcile loop has work (and so we can prove
         # provisioning still works AFTER the failover).
-        _api("POST", f"/v1/tenants/{TENANT}/limits", {"max_agents": n_agents + 5}, base=base)
+        _api(base, "POST", f"/v1/tenants/{TENANT}/limits", {"max_agents": n_agents + 5})
         for _ in range(2):
-            _api("POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=None, base=base)
+            _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=None)
         # Identify the current lock holder (the leader for the tick we catch).
         # Server-side wait: the lock lives for an instant per tick, so polling
         # from here lost the race often enough to block this assertion. See
@@ -1305,7 +1228,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
         else:
             old_pod, old_addr, old_pid = holder
             print(f"  current lock holder: pod={old_pod} addr={old_addr} pid={old_pid} — deleting it")
-            _kubectl(["delete", "pod", old_pod, "-n", NS, "--wait=false"], kubeconfig)
+            kubectl(["delete", "pod", old_pod, "-n", NS, "--wait=false"], kubeconfig)
             # The surviving replica must acquire the lock (different pod than killed).
             # Same instant-lifetime race as the pre-kill catch, but this one
             # HARD-FAILS the lane rather than blocking, so it needs the
@@ -1313,7 +1236,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
             survivor = _catch_lock_holder(
                 kubeconfig, postgres, exclude_pod=old_pod, timeout_s=60)
             if survivor is None:
-                _dump_diag(kubeconfig, "no survivor acquired the lock")
+                print_diagnostics(kubeconfig, "no survivor acquired the lock", RELEASE, NS, prefix=True)
                 raise AssertionError("after killing the leader, NO surviving replica acquired the "
                                      "fleet lock within 60s — failover FAILED")
             new_pod, new_addr, new_pid = survivor
@@ -1324,32 +1247,27 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
             # closed connection (RemoteDisconnected). Re-establish the forward
             # against the Service (the survivor is still a Ready endpoint) before
             # the post-failover provisioning check.
-            if fwd is not None and fwd.poll() is None:
-                fwd.terminate()
-                try:
-                    fwd.wait(timeout=5)
-                except Exception:
-                    fwd.kill()
-            fwd, base = start_port_forward(kubeconfig, release=RELEASE, ns=NS, port=FWD_PORT)
-            if not _wait_http(f"{base}/ready", timeout_s=60, proc=fwd):
+            stop_process(fwd, timeout_s=5)
+            fwd, base = start_port_forward(kubeconfig, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
+            if not wait_http(f"{base}/ready", interval_s=1, request_timeout_s=2, timeout_s=60, proc=fwd):
                 raise AssertionError("server /ready not healthy via the refreshed port-forward "
                                      "after the leader kill")
             print("  port-forward re-established after the kill; verifying provisioning still works")
             # Provisioning still works under the new leader.
-            _, fbefore = _api("GET", f"/v1/tenants/{TENANT}/fleet", base=base)
+            _, fbefore = _api(base, "GET", f"/v1/tenants/{TENANT}/fleet")
             d_before = (fbefore.get("desired_count") or 0)
-            _api("POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=(200, 201), base=base)
+            _api(base, "POST", f"/v1/tenants/{TENANT}/fleet/provision", expect=(200, 201))
             want = d_before + 1
             deadline = time.time() + 90
             post_replicas = None
             while time.time() < deadline:
-                d = _kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
+                d = kubectl_json(["get", "deploy", "cloacina-agent", "-n", TENANT_NS], kubeconfig)
                 post_replicas = d.get("spec", {}).get("replicas") if d else None
                 if post_replicas == want:
                     break
                 time.sleep(3)
             # Killed replica reschedules + rejoins as a follower (2/2 Ready again).
-            _kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
+            kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
                       "--timeout=3m"], kubeconfig, check=False)
             rejoined = len(_server_pods_running(kubeconfig))
             post_holders = _lock_holders(kubeconfig, postgres)
@@ -1400,8 +1318,7 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
             sys.exit(1)
 
     finally:
-        if fwd is not None and fwd.poll() is None:
-            fwd.terminate()
+        stop_process(fwd)
         if no_cleanup:
             print(f"\n--no-cleanup: cluster left up.\n"
                   f"  KUBECONFIG={kubeconfig}\n"
@@ -1409,5 +1326,5 @@ def k8s_leader(no_cleanup=False, skip_build=False, claiming=False, agents="3", t
                   f"  teardown: docker compose -f {COMPOSE_FILE} -p {project} down -v")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v ---\n")
-            _compose(["down", "-v"], project, env=compose_env)
+            k3s_compose(["down", "-v"], project, env=compose_env)
             shutil.rmtree(hostdir, ignore_errors=True)

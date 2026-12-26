@@ -1,7 +1,7 @@
 """Fill an agent's cache for the manual measurement job (CLOACINA-T-1132,
 CLOACINA-T-1160).
 
-One live stack from `_fleet_stack.py` and one agent with its own cache folder.
+One live stack from `harness/fleet_stack.py` and one agent with its own cache folder.
 Each fixture is published through the API and built by the compiler, then run
 once on the agent, so the agent's cache holds what the compiler made: the
 library, the source archive, the vendored set and the staged providers. The
@@ -41,17 +41,17 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FIXTURES, FleetStack
-from .compiler import _poll_execution_status, _poll_run_workflow, _stage_fixture, _upload
+from harness.cloacinactl import run_workflow, upload_package, wait_execution
+from harness.fixtures import stage_fixture
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
+from harness.paths import FIXTURES
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
 
-TERMINAL = {"Completed", "Failed", "Cancelled"}
 ROUTING_RX = "market_maker_reactor"
 ROUTING_INPUTS = {
     "orderbook": {"best_bid": 100.0, "best_ask": 100.1},
@@ -90,8 +90,8 @@ def _has_library(new: set[str]) -> bool:
 
 
 def _run_workflow(stack: FleetStack, workflow: str) -> list[dict]:
-    execution_id = _poll_run_workflow(stack.home, workflow, timeout_s=300.0)
-    status = _poll_execution_status(stack.home, execution_id, TERMINAL, timeout_s=900.0)
+    execution_id = run_workflow(stack.home, workflow, timeout_s=300.0)
+    status = wait_execution(stack.home, execution_id, timeout_s=900.0)
     time.sleep(1.0)
     tasks = stack.tasks(execution_id)
     print(f"  {workflow}: execution {status}; tasks {[(t['task_name'], t['status']) for t in tasks]}")
@@ -115,7 +115,7 @@ def _publish_and_fetch(stack: FleetStack, fixture: str, cache: Path, timeout_s: 
     """Publish a fixture and fetch its library and providers with an agent
     key when its build is done. Returns the two paths."""
     assert (FIXTURES / fixture / "Cargo.toml").exists(), fixture
-    _upload(stack.home, _stage_fixture(stack.home, fixture))
+    upload_package(stack.home, stage_fixture(stack.home, fixture))
     deadline = time.time() + timeout_s
     last: list = []
     while time.time() < deadline:

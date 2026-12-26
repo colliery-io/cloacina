@@ -1,76 +1,36 @@
 """demos tutorials python — run individual Python tutorial examples."""
 
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
-import time
 
 import angreal  # type: ignore
-from test._python_utils import _build_and_install_cloaca_unified
-from utils import (
-    check_postgres_container_health,
-    docker_down,
-    docker_up,
-    smart_postgres_reset,
-)
+from harness.paths import REPO_ROOT
+from harness.postgres import run_database
+from harness.wheel import install_cloaca
 
-from .._utils import (
-    PROJECT_ROOT,
-    get_python_tutorial_files,
-)
+from .._utils import get_python_tutorial_files
 
 demos = angreal.command_group(name="demos", about="run Cloacina demonstration projects")
 tutorials = angreal.command_group(name="tutorials", about="run tutorial examples")
 python_group = angreal.command_group(name="python", about="Python tutorial examples")
 
 
-def _fresh_tutorial_db(db_name):
-    """Drop + recreate a dedicated database on the shared postgres instance.
-
-    The `all` runner gives every tutorial its own database instead of
-    resetting one shared schema between runs — no cross-tutorial state, no
-    reset races, and a retry gets a genuinely fresh DB. Two `-c` flags:
-    CREATE/DROP DATABASE cannot run inside the implicit transaction a single
-    multi-statement `-c` would use.
-    """
-    env = os.environ.copy()
-    env.setdefault("PGPASSWORD", "cloacina")
-    drop = f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'
-    create = f'CREATE DATABASE "{db_name}"'
-    for cmd in (
-        ["psql", "-h", "localhost", "-p", "15432", "-U", "cloacina", "-d", "cloacina",
-         "-v", "ON_ERROR_STOP=1", "-c", drop, "-c", create],
-        ["docker", "exec", "cloacina-postgres", "psql", "-U", "cloacina", "-d", "cloacina",
-         "-v", "ON_ERROR_STOP=1", "-c", drop, "-c", create],
-    ):
-        try:
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, check=False)
-            if proc.returncode == 0:
-                return True
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-    return False
-
-
-def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", python_exe=None,
-                         db_name=None):
+def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", python_exe=None):
     """Run one Python tutorial.
 
     Standalone form (``python_exe`` is None): builds a fresh cloaca wheel +
-    venv, brings the postgres stack up/down around the run, and removes the
-    venv afterwards. Shared form (``python_exe`` given — the `all` command):
-    the caller owns the wheel, the venv, and the services; this only resets
-    the database state and executes the tutorial. With ``db_name`` the
-    tutorial runs against its own dedicated database on the shared instance
-    instead of resetting the default schema.
+    venv, and removes the venv afterwards. Shared form (``python_exe`` given —
+    the `all` command): the caller owns the wheel and the venv. With postgres,
+    each run has a database of its own, so no tutorial and no retry sees the
+    state of a different one.
     """
     # All prints flush=True so CI logs land in order — buffered stdout
     # has burned us before (tutorial would exit silently between Step 5
     # and "Executing tutorial N..." with no diagnostic).
-    project_root = PROJECT_ROOT
-    tutorial_path = project_root / tutorial_rel_path
-    python_tutorials_dir = tutorial_path.parent
+    tutorial_path = REPO_ROOT / tutorial_rel_path
 
     if not tutorial_path.exists():
         print(f"ERROR: Tutorial file not found: {tutorial_path}", flush=True)
@@ -78,61 +38,30 @@ def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", pyth
 
     owns_env = python_exe is None
     venv_name = f"tutorial-{tutorial_num}-unified"
-    venv_path = project_root / venv_name
+    venv_path = REPO_ROOT / venv_name
 
     try:
-        if backend == "postgres" and owns_env:
-            print("Starting PostgreSQL container...", flush=True)
-            if docker_up() != 0:
-                raise RuntimeError("Failed to start PostgreSQL container")
-            print("Waiting for PostgreSQL to be ready...", flush=True)
-            time.sleep(10)
-            if not check_postgres_container_health():
-                raise RuntimeError("PostgreSQL container is not healthy")
-
         if owns_env:
             print("Building cloaca wheel and tutorial venv...", flush=True)
-            _venv, python_exe, _pip_exe = _build_and_install_cloaca_unified(venv_name)
+            _venv, python_exe, _pip_exe = install_cloaca(venv_name)
 
         print(f"[diagnostic] post-venv: tutorial_num={tutorial_num} backend={backend} "
               f"venv={venv_path} python={python_exe}", flush=True)
 
         if backend == "sqlite":
-            for db_file in project_root.glob(f"python_tutorial_{tutorial_num}.db*"):
+            for db_file in REPO_ROOT.glob(f"python_tutorial_{tutorial_num}.db*"):
                 try:
                     db_file.unlink()
                 except FileNotFoundError:
                     pass
-        elif backend == "postgres":
-            if db_name:
-                print(f"Provisioning dedicated database {db_name}...", flush=True)
-                if not _fresh_tutorial_db(db_name):
-                    raise RuntimeError(f"failed to provision database {db_name}")
-            else:
-                print("Resetting PostgreSQL schema...", flush=True)
-                reset_ok = smart_postgres_reset()
-                print(f"[diagnostic] smart_postgres_reset returned {reset_ok}", flush=True)
 
-        print(f"Executing tutorial {tutorial_num}...", flush=True)
-        # The harness owns the DB wiring: the dev stack publishes postgres on
-        # host 15432 (not 5432 — that's the user's own DB). Tutorials honor
-        # DATABASE_URL and keep a user-facing 5432 fallback.
-        env = os.environ.copy()
-        if backend == "postgres":
-            env["DATABASE_URL"] = (
-                f"postgres://cloacina:cloacina@localhost:15432/{db_name or 'cloacina'}"
-            )
-        # `python -u` forces unbuffered stdio in the child so CI sees
-        # progress + tracebacks even if the tutorial crashes mid-stream.
-        result = subprocess.run(
-            [str(python_exe), "-u", str(tutorial_path)],
-            cwd=str(python_tutorials_dir),
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=env,
-            check=False,
-        )
+        with contextlib.ExitStack() as stack:
+            env = os.environ.copy()
+            if backend == "postgres":
+                # The tutorials' own fallback URL is the user-facing port 5432.
+                database = stack.enter_context(run_database(f"tutorial-{tutorial_num}"))
+                env["DATABASE_URL"] = database.url
+            result = _execute(tutorial_num, tutorial_path, python_exe, env)
 
         if result.returncode == 0:
             print(f"SUCCESS: Tutorial {tutorial_num} completed.", flush=True)
@@ -166,11 +95,24 @@ def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", pyth
         sys.stderr.flush()
         return 1
     finally:
-        if owns_env:
-            if backend == "postgres":
-                docker_down(remove_volumes=True)
-            if venv_path.exists():
-                shutil.rmtree(venv_path)
+        if owns_env and venv_path.exists():
+            shutil.rmtree(venv_path)
+
+
+def _execute(tutorial_num, tutorial_path, python_exe, env):
+    """Run the tutorial file. Returns the ended process."""
+    print(f"Executing tutorial {tutorial_num}...", flush=True)
+    # `python -u` forces unbuffered stdio in the child so CI sees
+    # progress + tracebacks even if the tutorial crashes mid-stream.
+    return subprocess.run(
+        [str(python_exe), "-u", str(tutorial_path)],
+        cwd=str(tutorial_path.parent),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+        check=False,
+    )
 
 
 def _resolve_backend(number, backend):
@@ -216,7 +158,6 @@ def _register(tutorial_file, tutorial_rel_path):
             return 1
         if _resolve_backend(number, backend) != backend:
             print("Tutorial 06 (multi-tenancy) requires PostgreSQL; switching backend.")
-            docker_up()
             backend = "postgres"
         return _run_python_tutorial(number, tutorial_rel_path, backend)
 
@@ -234,8 +175,8 @@ _commands = {
 # CI used to run a 21-leg matrix (11 tutorials x 2 backends), and every leg
 # rebuilt the cloaca wheel from scratch in release mode (~7 min) to run a
 # tutorial that takes seconds. This builds the wheel ONCE and runs every
-# tutorial against it for each requested backend, with the database reset
-# between tutorials exactly as the standalone commands do.
+# tutorial against it for each requested backend, each postgres run on a
+# database of its own.
 
 # Tutorial 05 (cron scheduling) hardcodes postgres; it has no sqlite form.
 _POSTGRES_ONLY = {"05"}
@@ -300,33 +241,20 @@ def run_all(backend=None, attempts=None):
                 continue
             seen.add((number, eff))
             plan.append((number, rel_path, eff))
-    needs_postgres = any(b == "postgres" for _, _, b in plan)
 
     venv_name = "tutorial-all-unified"
-    venv_path = PROJECT_ROOT / venv_name
+    venv_path = REPO_ROOT / venv_name
     results = []
     try:
-        if needs_postgres:
-            print("Starting PostgreSQL container...", flush=True)
-            if docker_up() != 0:
-                raise RuntimeError("Failed to start PostgreSQL container")
-            print("Waiting for PostgreSQL to be ready...", flush=True)
-            time.sleep(10)
-            if not check_postgres_container_health():
-                raise RuntimeError("PostgreSQL container is not healthy")
-
         print("Building cloaca wheel and shared tutorial venv (once)...", flush=True)
-        _venv, python_exe, _pip_exe = _build_and_install_cloaca_unified(venv_name)
+        _venv, python_exe, _pip_exe = install_cloaca(venv_name)
 
         for number, rel_path, b in plan:
             label = f"Python Tutorial {number} ({b})"
             rc = 1
             for attempt in range(1, max_attempts + 1):
                 print(f"\n=== {label} (attempt {attempt}/{max_attempts}) ===", flush=True)
-                rc = _run_python_tutorial(
-                    number, rel_path, b, python_exe=python_exe,
-                    db_name=f"tutorial_{number}" if b == "postgres" else None,
-                )
+                rc = _run_python_tutorial(number, rel_path, b, python_exe=python_exe)
                 if rc == 0:
                     break
             results.append((label, rc == 0))
@@ -337,8 +265,6 @@ def run_all(backend=None, attempts=None):
         sys.stdout.flush()
         return 1
     finally:
-        if needs_postgres:
-            docker_down(remove_volumes=True)
         if venv_path.exists():
             shutil.rmtree(venv_path, ignore_errors=True)
 

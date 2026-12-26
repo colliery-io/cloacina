@@ -12,7 +12,7 @@ must wait, not fail. It must run on its first attempt when an agent registers.
 `fleet-full-agent` (CLOACINA-T-1043): a packet that reaches an agent with no
 free slot is refused. The task must wait and then run on its first attempt.
 
-All use the stack of `_fleet_stack.py`. They need Docker.
+All use the stack of `harness/fleet_stack.py`. They need Docker.
 """
 
 import re
@@ -20,10 +20,9 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack
-from .compiler import _poll_execution_status, _poll_run_workflow
+from harness.cloacinactl import run_workflow, wait_execution
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -51,7 +50,6 @@ FULL_AGENT_TASK_SECONDS = 20
 # so the server sends the second packet and the agent refuses it.
 FULL_AGENT_HEARTBEAT_SECONDS = 60
 
-TERMINAL = {"Completed", "Failed", "Cancelled"}
 
 
 def _marker_lines(marker: Path) -> list[str]:
@@ -85,10 +83,10 @@ def fleet_long_task():
             },
         )
 
-        execution_id = _poll_run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
+        execution_id = run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
         started_at = time.time()
         print(f"  triggered execution: {execution_id} (task runs {TASK_SECONDS} s)")
-        status = _poll_execution_status(stack.home, execution_id, TERMINAL, timeout_s=900.0)
+        status = wait_execution(stack.home, execution_id, timeout_s=900.0)
         print(f"  execution {status} after {time.time() - started_at:.0f} s")
         # Let a second copy, if one started late, write its start line.
         time.sleep(5.0)
@@ -157,7 +155,7 @@ def fleet_wait_for_agent():
         stack.start_agent(tenant=OTHER_TENANT)
 
         # No agent of the task's tenant yet. The task must wait.
-        execution_id = _poll_run_workflow(stack.home, HAPPY_WORKFLOW, timeout_s=120.0)
+        execution_id = run_workflow(stack.home, HAPPY_WORKFLOW, timeout_s=120.0)
         print(f"  triggered execution: {execution_id} with no agent of its tenant; waiting {NO_AGENT_SECONDS} s")
         time.sleep(NO_AGENT_SECONDS)
         tasks = stack.tasks(execution_id)
@@ -178,7 +176,7 @@ def fleet_wait_for_agent():
 
         # An agent of the tenant registers. The task must run on attempt 1.
         stack.start_agent()
-        status = _poll_execution_status(stack.home, execution_id, TERMINAL, timeout_s=120.0)
+        status = wait_execution(stack.home, execution_id, timeout_s=120.0)
         tasks = stack.tasks(execution_id)
         print(f"  execution {status}; tasks: {[(t['status'], t['attempt']) for t in tasks]}")
         if status != "Completed":
@@ -224,8 +222,8 @@ def fleet_full_agent():
 
         # Two executions, one after the other with no pause: both dispatches
         # fall between two heartbeats of the agent.
-        first = _poll_run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
-        second = _poll_run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
+        first = run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
+        second = run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
         started_at = time.time()
         print(f"  triggered executions: {first}, {second} (each task runs {FULL_AGENT_TASK_SECONDS} s)")
 
@@ -254,8 +252,8 @@ def fleet_full_agent():
 
         statuses = {}
         for execution_id in (first, second):
-            statuses[execution_id] = _poll_execution_status(
-                stack.home, execution_id, TERMINAL, timeout_s=300.0
+            statuses[execution_id] = wait_execution(
+                stack.home, execution_id, timeout_s=300.0
             )
         print(f"  executions {list(statuses.values())} after {time.time() - started_at:.0f} s")
         time.sleep(2.0)

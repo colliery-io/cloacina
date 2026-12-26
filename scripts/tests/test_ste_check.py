@@ -1,4 +1,4 @@
-"""Unit tests of the baseline compare of `.angreal/ste_check.py`
+"""Unit tests of the baseline compare of `.angreal/docs/ste_check.py`
 (CLOACINA-T-1622).
 
     python3 -I scripts/tests/test_ste_check.py
@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), ".angreal"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), ".angreal", "docs"))
 
 import ste_check as check  # noqa: E402
 

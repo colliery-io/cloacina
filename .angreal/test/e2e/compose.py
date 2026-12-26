@@ -18,7 +18,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import textwrap
 import time
@@ -26,16 +25,18 @@ from pathlib import Path
 
 import angreal  # type: ignore
 
-from .._utils import print_final_success, print_section_header
-from .compiler import BIN_DIR, _assert_ports_free, _wait_http
-from .service_tutorial import _page_commands
+from harness.binaries import binary, build_binaries
+from harness.output import flush_each_line, print_final_success, print_section_header
+from harness.paths import REPO_ROOT
+from harness.processes import require_free_ports
+from harness.tutorial_pages import bash_commands
+from harness.waits import require_http
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 PAGE = REPO_ROOT / "docs/src/content/docs/how-to/service/run-with-docker-compose.md"
 BASE_FILE = "deploy/docker-compose/cloacina.yml"
 AGENT_FILE = "deploy/docker-compose/cloacina-agent.yml"
@@ -109,7 +110,7 @@ class _Page:
         self.home = home
         self.cloacinactl = cloacinactl
         self.server = f"127.0.0.1:{port}"
-        self.commands = _page_commands(PAGE).splitlines()
+        self.commands = bash_commands(PAGE).splitlines()
         self.vars = {}
         self.env = os.environ.copy()
         self.env.update(
@@ -225,19 +226,14 @@ def compose(cloacinactl=None):
     `cloacina-compose-e2e`), and the host ports are `CLOACINA_PORT` (18098)
     and `CLOACINA_COMPILER_PORT` (19018). The task removes the containers and
     the volumes of the project before and after the run."""
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if reconfigure is not None:
-        reconfigure(line_buffering=True)
+    flush_each_line()
     print_section_header("compose e2e")
     _files_on_page()
     print("  ok: the page shows the two compose files")
 
     if cloacinactl is None:
-        from utils import prebuilt_binaries
-
-        if not prebuilt_binaries("cloacinactl"):
-            subprocess.run(["cargo", "build", "-p", "cloacinactl"], cwd=REPO_ROOT, check=True)
-        cloacinactl = REPO_ROOT / BIN_DIR / "cloacinactl"
+        build_binaries("cloacinactl")
+        cloacinactl = binary("cloacinactl")
 
     project = os.environ.get("COMPOSE_PROJECT_NAME", "cloacina-compose-e2e")
     port = int(os.environ.get("CLOACINA_PORT", "18098"))
@@ -248,12 +244,12 @@ def compose(cloacinactl=None):
     health = f"http://{page.server}/health"
 
     _down(page)
-    _assert_ports_free(port, compiler_port)
+    require_free_ports(port, compiler_port)
     made_tags = _pull_images()
     try:
         # The default stack.
         page.run(UP)
-        _wait_http(health, "server", timeout_s=120.0)
+        require_http(health, "server", timeout_s=120.0)
         assert f"ADMIN_KEY=$({READ_KEY})" in page.commands, "the bootstrap key step changed"
         page.vars['"$ADMIN_KEY"'] = page.run(READ_KEY).strip()
         page.run(f'cloacinactl config profile set compose http://{PAGE_SERVER} --api-key "$ADMIN_KEY"')
@@ -278,7 +274,7 @@ def compose(cloacinactl=None):
         ), "the agent key step changed"
         page.env["CLOACINA_AGENT_KEY"] = json.loads(page.run(MAKE_AGENT_KEY))["key"]
         page.run(UP_WITH_AGENT)
-        _wait_http(health, "server", timeout_s=120.0)
+        require_http(health, "server", timeout_s=120.0)
         print("  ok: stack with an agent up")
         page.run_to_completed("hello_python")
 

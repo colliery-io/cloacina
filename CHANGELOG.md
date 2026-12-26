@@ -113,10 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`angreal test ui-e2e` does not drop the database `cloacina`**
   (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
   of the dev Postgres (host port 15432) on each run, so it destroyed the
-  data of other work on the same machine. It now uses its own database,
-  `cloacina_ui_e2e`, and drops only that one. The flag `--database-url` and
-  the variable `CLOACINA_UI_E2E_DATABASE_URL` name a different database; the
-  lane uses it as it is and drops nothing.
+  data of other work on the same machine. Each run now makes a database of
+  its own in the dev Postgres and drops only that one. The flag
+  `--database-url` names a database of the caller; the lane uses it as it is
+  and drops nothing.
 - **No package manifest names an author email** (CLOACINA-T-1649). The
   workspace manifest and the manifest of the Python client
   (`cloacina-client`) named a personal address, and the OpenAPI

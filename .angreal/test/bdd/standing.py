@@ -48,13 +48,25 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_section_header
+from harness.k3s import (
+    HELM_HINT,
+    REGISTRY_HOST,
+    REGISTRY_K8S,
+    bring_up_cluster,
+    helm_deploy_server,
+    k3s_compose,
+    kube_env,
+    prepare_images,
+    server_logs,
+)
+from harness.output import print_section_header
+from harness.paths import REPO_ROOT
+from harness.processes import require_tool
+from harness.waits import wait_http
 
 # The e2e k3s harness. Its bring-up is reused, not copied.
-from ..e2e import k8s_fleet as k8s
 from . import chapters, gherkin
-from . import publish as publish_chapter
+from .server_values import SECRET_KEK, fleet_server_values, with_kept_database
 from .standing_world import StandingWorld
 from .suite import alerts, builds, disk, disturb, hoststate, receiver, rollout, workload
 from .suite.check import DEFAULT_KEEP_SNAPSHOTS
@@ -66,7 +78,6 @@ bdd = angreal.command_group(
     name="bdd", about="behaviour specs driven against a live deployment"
 )
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
 
 # A second standing deployment on one host: `CLOACINA_BDD_INSTANCE` names it
 # (its own compose project and work folder) and `CLOACINA_BDD_PORT_OFFSET`
@@ -80,12 +91,11 @@ PROJECT = "cloacina-k8s-bdd-standing" + (f"-{_INSTANCE}" if _INSTANCE else "")
 RELEASE = "bdd-standing"
 NS = "cloacina-bdd-standing"
 BOOTSTRAP_KEY = "bdd-standing-bootstrap-key"
-BOOTSTRAP_SECRET = "cloacina-bootstrap"
 SERVER_PORT = 18100 + _PORT_OFFSET
 # Not 15432: the dev Postgres of `angreal services up` holds that port, and a
 # forward there would fail or reach the wrong database.
 DATABASE_PORT = 15442 + _PORT_OFFSET
-REPORT_DIR = PROJECT_ROOT / "bdd-standing-report"
+REPORT_DIR = REPO_ROOT / "bdd-standing-report"
 # Days of finished runs the standing deployment keeps.
 RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
 # Server replicas of the standing deployment (Dylan, 2026-11-27, on
@@ -113,7 +123,7 @@ def _reachable(kubeconfig):
     """True when the cluster's API answers with `kubeconfig`."""
     if not kubeconfig.exists():
         return False
-    probe = subprocess.run(["kubectl", "get", "nodes"], env=k8s._kube_env(kubeconfig),
+    probe = subprocess.run(["kubectl", "get", "nodes"], env=kube_env(kubeconfig),
                            capture_output=True, text=True, timeout=60, check=False)
     return probe.returncode == 0
 
@@ -128,7 +138,7 @@ def _disturb_settings_path():
 
 def _dry_run():
     print_section_header("bdd standing — dry run (no cluster)")
-    lines, problems = chapters.dry_run(PROJECT_ROOT)
+    lines, problems = chapters.dry_run(REPO_ROOT)
     for line in lines:
         print(line)
     if problems:
@@ -155,11 +165,7 @@ def _server_values(tag, agent_ref, chart_actuator, compiler_ref, replicas=SERVER
     its pod, finished runs are removed after a few days, and the server runs
     `replicas` replicas (two by default, so a result can reach a replica that
     did not dispatch its task: the chapter run_once, CLOACINA-T-1110)."""
-    base = publish_chapter._server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref)
-    kept = "  persistence:\n    enabled: false\n"
-    assert kept in base, "the e2e server values changed: postgres persistence not found"
-    assert "replicaCount" not in base, "the e2e server values set replicaCount themselves"
-    base = base.replace(kept, "  persistence:\n    enabled: true\n")
+    base = with_kept_database(fleet_server_values(tag, agent_ref, chart_actuator, compiler_ref))
     if chart_actuator:
         # CLOACINA-T-1394, CLOACINA-T-1414: the build time and the address
         # space of the largest build (DuckDB, the AWS SDK), and one build Job
@@ -187,7 +193,7 @@ def _check_features(chosen):
     """Step coverage of the chosen chapters, before any container starts."""
     problems = []
     for chapter in chosen:
-        for feature in chapters.load_features(chapter, PROJECT_ROOT):
+        for feature in chapters.load_features(chapter, REPO_ROOT):
             found, _ = gherkin.check(feature, chapter.steps)
             problems.extend(found)
     return problems
@@ -197,7 +203,7 @@ def _kube_items(kubeconfig, kind):
     """The items of `kubectl get <kind> -A`, or None. Quiet: the check reads
     the pods every few seconds."""
     proc = subprocess.run(["kubectl", "get", kind, "-A", "-o", "json"],
-                          env=k8s._kube_env(kubeconfig), capture_output=True, text=True, check=False)
+                          env=kube_env(kubeconfig), capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return None
     try:
@@ -210,11 +216,11 @@ def _pinned_images(kubeconfig, tag):
     """The digest the registry holds for each image just pushed, and the ref
     to deploy for it: `registry:5000/<name>:<tag>@<digest>`, or the live ref
     of a Deployment that runs the same digest (CLOACINA-T-1293)."""
-    digests = {name: rollout.registry_digest(k8s.REGISTRY_HOST, name, tag) for name in rollout.IMAGES}
+    digests = {name: rollout.registry_digest(REGISTRY_HOST, name, tag) for name in rollout.IMAGES}
     deployments = [d for d in (_kube_items(kubeconfig, "deployments") or [])
                    if rollout.in_scope((d.get("metadata") or {}).get("namespace") or "", NS)]
     live = rollout.live_refs(deployments)
-    refs = {name: rollout.choose_ref(rollout.pinned_ref(k8s.REGISTRY_K8S, name, tag, digests[name]), live)
+    refs = {name: rollout.choose_ref(rollout.pinned_ref(REGISTRY_K8S, name, tag, digests[name]), live)
             for name in rollout.IMAGES}
     return refs, digests
 
@@ -223,7 +229,7 @@ def _compiler_pods(kubeconfig):
     """The pods with the label of the compiler, in every namespace, or None."""
     proc = subprocess.run(["kubectl", "get", "pods", "-A", "-l", builds.COMPILER_SELECTOR,
                            "-o", "json"],
-                          env=k8s._kube_env(kubeconfig), capture_output=True, text=True, check=False)
+                          env=kube_env(kubeconfig), capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return None
     try:
@@ -238,7 +244,7 @@ class _Forward:
 
     def __init__(self, kubeconfig, target, ports, namespace):
         self.args = ["kubectl", "port-forward", target, ports, "-n", namespace]
-        self.env = k8s._kube_env(kubeconfig)
+        self.env = kube_env(kubeconfig)
         self.stop = threading.Event()
         self.proc = None
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -262,8 +268,8 @@ def _down():
     compose_env = os.environ.copy()
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
     print_section_header(f"bdd standing — remove the cluster (project: {PROJECT})")
-    k8s._check_tool("docker", "install Docker Desktop or colima")
-    k8s._compose(["down", "-v"], PROJECT, env=compose_env)
+    require_tool("docker", "install Docker Desktop or colima")
+    k3s_compose(["down", "-v"], PROJECT, env=compose_env)
     shutil.rmtree(hostdir, ignore_errors=True)
     # The folder before CLOACINA-T-1580: else the next call copies it back.
     shutil.rmtree(hoststate.legacy_dir(PROJECT), ignore_errors=True)
@@ -274,12 +280,12 @@ def _down():
 def _disk_gate(floor_gib, what):
     """Stop before `what` when the free disk is under the floor
     (CLOACINA-T-1316)."""
-    problem = disk.floor_problem(PROJECT_ROOT, floor_gib)
+    problem = disk.floor_problem(REPO_ROOT, floor_gib)
     if problem:
         print(f"stopped before {what}: {problem}", file=sys.stderr)
         sys.stderr.flush()
         sys.exit(1)
-    print(f"free disk: {disk.free_bytes(PROJECT_ROOT) / disk.GIB:.1f} GiB "
+    print(f"free disk: {disk.free_bytes(REPO_ROOT) / disk.GIB:.1f} GiB "
           f"(floor {floor_gib} GiB)")
 
 
@@ -291,7 +297,7 @@ def _check(interval, port, keep_snapshots):
         print(f"no standing deployment found ({kubeconfig} or {settings} is missing).\n"
               "Bring it up first: angreal test bdd standing", file=sys.stderr)
         return 1
-    k8s._check_tool("kubectl", "sudo port install kubectl")
+    require_tool("kubectl", "sudo port install kubectl")
     print_section_header("bdd standing — the checker (stop with Ctrl-C)")
     forwards = [
         _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{SERVER_PORT}:8080", NS),
@@ -304,7 +310,7 @@ def _check(interval, port, keep_snapshots):
         _Forward(kubeconfig, f"svc/{receiver.NAME}", f"{RECEIVER_LOCAL_PORT}:{receiver.PORT}", NS),
     ]
     try:
-        k8s._wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60)
+        wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60, interval_s=1, request_timeout_s=2)
         from .suite import check
 
         return check.main(["--config", str(settings), "--out", str(REPORT_DIR),
@@ -341,12 +347,12 @@ def _disturb():
         print(f"no standing deployment found ({kubeconfig} or {settings_path} is missing).\n"
               "Bring it up first: angreal test bdd standing", file=sys.stderr)
         return 1
-    k8s._check_tool("kubectl", "sudo port install kubectl")
+    require_tool("kubectl", "sudo port install kubectl")
     settings = disturb.read_settings(str(settings_path))
     print_section_header("bdd standing — the disturbance schedule (stop: --disturb-stop or Ctrl-C)")
     forward = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{SERVER_PORT}:8080", NS)
     try:
-        k8s._wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60)
+        wait_http(f"http://127.0.0.1:{SERVER_PORT}/ready", timeout_s=60, interval_s=1, request_timeout_s=2)
         runner = disturb.Runner(
             # The Kube refuses any kubeconfig but the suite's own path.
             disturb.Kube(str(kubeconfig)),
@@ -456,9 +462,9 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     only_set = {int(n) for n in only.split(",") if n.strip()} if only else None
     floor_gib = int(disk_floor_gib)
 
-    k8s._check_tool("docker", "install Docker Desktop or colima")
-    k8s._check_tool("kubectl", "sudo port install kubectl")
-    k8s._check_tool("helm", k8s.HELM_HINT)
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", HELM_HINT)
 
     hostdir = _hostdir()
     kubeconfig = hostdir / "kubeconfig.host.yaml"
@@ -469,17 +475,17 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
 
     # CLOACINA-T-1293: each build carries its commit.
-    revision, dirty = rollout.git_commit(PROJECT_ROOT)
+    revision, dirty = rollout.git_commit(REPO_ROOT)
     tag = rollout.choose_tag(tag, skip_build, revision, dirty)
     print(f"commit {revision}{' with changes not committed' if dirty else ''}; image tag {tag}")
 
     world = StandingWorld(
-        project_root=PROJECT_ROOT,
+        project_root=REPO_ROOT,
         kubeconfig=kubeconfig,
         release=RELEASE,
         namespace=NS,
         bootstrap_key=BOOTSTRAP_KEY,
-        secret_kek=publish_chapter.SECRET_KEK,
+        secret_kek=SECRET_KEK,
         tag=tag,
         settings_path=_settings_path(),
         database_port=DATABASE_PORT,
@@ -491,15 +497,15 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         print("\n--- bring up k3s + registry (or attach to them) ---\n")
         # CLOACINA-T-1580: a k3s container that is there is never made again.
         hoststate.attach(PROJECT, hostdir, kubeconfig, reachable=_reachable,
-                         bring_up=lambda: k8s.bring_up_cluster(PROJECT, hostdir, compose_env,
+                         bring_up=lambda: bring_up_cluster(PROJECT, hostdir, compose_env,
                                                                kubeconfig, reuse=True))
 
         print("\n--- build/push server + agent images ---\n")
         if not skip_build:
             # CLOACINA-T-1316: the three builds use the repository as context.
-            print(disk.describe_context(PROJECT_ROOT))
+            print(disk.describe_context(REPO_ROOT))
             _disk_gate(floor_gib, "the server and agent images")
-        k8s._prepare_images(tag, skip_build, fresh_agent=True)
+        prepare_images(tag, skip_build, fresh_agent=True)
         print("\n--- build/push the compiler image ---\n")
         if not skip_build:
             _disk_gate(floor_gib, "the compiler image")
@@ -531,12 +537,11 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         try:
             print("\n--- helm install or upgrade the server (fleet executor, kept database, "
                   "retention) ---\n")
-            k8s.helm_deploy_server(
-                kubeconfig, hostdir, server_tag, agent_ref,
-                release=RELEASE, ns=NS,
-                bootstrap_secret=BOOTSTRAP_SECRET, bootstrap_key=BOOTSTRAP_KEY,
-                values_text=_server_values(server_tag, agent_ref, chart_actuator, compiler_ref,
-                                           replicas=int(server_replicas)),
+            helm_deploy_server(
+                kubeconfig, hostdir,
+                _server_values(server_tag, agent_ref, chart_actuator, compiler_ref,
+                               replicas=int(server_replicas)),
+                release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY,
                 reuse=True, upgrade_existing=True,
             )
 
@@ -564,8 +569,8 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
             fwd = _Forward(kubeconfig, f"svc/{RELEASE}-cloacina-server", f"{SERVER_PORT}:8080", NS)
             base = f"http://127.0.0.1:{SERVER_PORT}"
             world.base_url = base
-            if not k8s._wait_http(f"{base}/ready", timeout_s=90):
-                print(k8s._server_logs(kubeconfig))
+            if not wait_http(f"{base}/ready", timeout_s=90, interval_s=1, request_timeout_s=2):
+                print(server_logs(kubeconfig, RELEASE, NS))
                 raise AssertionError("server /ready never became healthy via port-forward")
 
             print(f"\n--- the tenants ({', '.join(workload.TENANTS)}), their agents and keys ---\n")
@@ -622,13 +627,13 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         world.build_cloacinactl()
 
         for one in chosen:
-            for feature in chapters.load_features(one, PROJECT_ROOT):
+            for feature in chapters.load_features(one, REPO_ROOT):
                 results = gherkin.run(feature, one.steps, world, only=only_set)
                 # CLOACINA-T-1293: the report names the commit it tested.
                 text = rollout.describe(deployed) + "\n\n" + gherkin.report(feature, results)
                 print("\n" + "=" * 64)
                 print(text)
-                report_file = PROJECT_ROOT / f"bdd-{one.name}-report.txt"
+                report_file = REPO_ROOT / f"bdd-{one.name}-report.txt"
                 report_file.write_text(text)
                 print(f"(written to {report_file})")
                 failed = failed or gherkin.run_failed(results)

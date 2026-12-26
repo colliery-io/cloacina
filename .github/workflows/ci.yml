@@ -225,7 +225,7 @@ jobs:
               - 'clients/typescript/**'
               - 'docs/public/openapi.json'
               - '.angreal/test/e2e/ui_e2e.py'
-              - '.angreal/ui_e2e_database.py'
+              - '.angreal/harness/**'
             # CLOACI-T-0917: CI guard scripts (credential-logging, version
             # lockstep, publish tiers) must at minimum re-run quick-checks
             # when they change.
@@ -319,8 +319,7 @@ jobs:
               - 'examples/fixtures/tenant-code-stream-py/**'
               - 'examples/constructor-contract/native-reactive-provider-fixture/**'
               - 'examples/fixtures/demo-kafka-stream-rust/**'
-              - '.angreal/test/e2e/_fleet_stack.py'
-              - '.angreal/test/e2e/compiler.py'
+              - '.angreal/harness/**'
               - '.github/workflows/fleet-e2e.yml'
             cli:
               - 'crates/cloacinactl/**'
@@ -336,6 +335,7 @@ jobs:
               - '.angreal/test/e2e/compose.py'
               - 'deploy/docker-compose/**'
               - 'docs/src/content/docs/how-to/service/run-with-docker-compose.md'
+              - '.angreal/harness/**'
               - '.angreal/docker-compose.yaml'
               - '.github/workflows/cli-e2e.yml'
             signing:
@@ -348,11 +348,11 @@ jobs:
               - 'crates/cloacinactl/src/nouns/trusted_key/**'
               - 'examples/fixtures/compiler-happy-rust/**'
               - '.angreal/test/e2e/signed_publish.py'
-              - '.angreal/test/e2e/compiler.py'
+              - '.angreal/harness/**'
               - '.github/workflows/signing-e2e.yml'
             aws:
               - 'providers/aws-emulator/**'
-              - '.angreal/task_aws_emulator.py'
+              - '.angreal/aws_emulator/**'
               - '.github/workflows/aws-emulator.yml'
               - 'providers/cloacina-provider-s3/**'
               - 'providers/cloacina-provider-athena/**'
@@ -366,7 +366,7 @@ jobs:
             # emulator runs that job too.
             aws-emulator-core:
               - 'providers/aws-emulator/**'
-              - '.angreal/task_aws_emulator.py'
+              - '.angreal/aws_emulator/**'
             images:
               - '.github/workflows/images.yml'
               - 'Dockerfile'
@@ -562,7 +562,7 @@ jobs:
       # CLOACI-T-0917: version lockstep was pre-commit-only (one --no-verify
       # from drift reaching main). Stdlib-only script, no build needed.
       - name: Version lockstep (single source of truth)
-        run: python3 .angreal/version_lockstep.py check
+        run: python3 .angreal/release/version_lockstep.py check
 
       # CLOACI-T-0917: the hand-maintained crates.io publish tiers in
       # unified_release.yml must cover every publishable workspace crate
@@ -591,6 +591,15 @@ jobs:
       # a broken rule reached main. Stdlib only: no server and no cluster.
       - name: Behaviour suite unit tests
         run: python3 -I .angreal/test/bdd/suite/tests/run.py
+
+      # COLLIERY-I-0736: the developer harness gates this repository, so its
+      # library has unit tests, and its structure has checks: no lane imports a
+      # lane, only `services` and `purge` remove the dev volume, and the root
+      # task file has imports only (.angreal/README.md). Stdlib only.
+      - name: Harness unit tests and structure
+        run: |
+          python3 -I .angreal/harness/tests/run.py
+          python3 -I .angreal/harness/structure.py
 
       # CLOACINA-T-1087: a migration leaves the previous minor's server
       # working (no drop, rename, NOT NULL without default or unique index
@@ -682,11 +691,6 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_package_authors.py
           python3 scripts/check_package_authors.py
-
-      # CLOACINA-T-1637: `angreal test ui-e2e` drops only its own database,
-      # or uses the one that the caller names. The lane itself runs nightly.
-      - name: UI e2e database choice tests
-        run: python3 -I scripts/tests/test_ui_e2e_database.py
 
       # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh) and
       # the script that runs a CI run again when the label `full-ci` is added.
@@ -1381,7 +1385,7 @@ jobs:
         uses: ./.github/actions/install-angreal
 
       # The same task a person runs (CLOACINA-T-1044): helm lint and every
-      # helm template variant of both charts live in .angreal/task_helm.py.
+      # helm template variant of both charts live in .angreal/helm/.
       - name: "Helm chart lint: helm lint + template variants"
         id: helm-lint
         if: env.HELM_LINT == 'true'
@@ -1389,7 +1393,7 @@ jobs:
 
       # helm-docs writes the values tables of the chart READMEs
       # (CLOACINA-T-1273). The version is HELM_DOCS_VERSION of
-      # .angreal/task_helm.py; the checksum is the release's checksums.txt
+      # .angreal/helm/docs.py; the checksum is the release's checksums.txt
       # entry for the Linux x86_64 tarball.
       - name: Install helm-docs
         if: ${{ !cancelled() && env.HELM_LINT == 'true' }}

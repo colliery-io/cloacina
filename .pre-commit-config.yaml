@@ -59,7 +59,7 @@ repos:
       # and deliberately excluded.
       - id: version-lockstep
         name: Version lockstep (single source of truth)
-        entry: python .angreal/version_lockstep.py check
+        entry: python .angreal/release/version_lockstep.py check
         language: python
         pass_filenames: false
         always_run: true

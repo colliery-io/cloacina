@@ -54,11 +54,9 @@ angreal test ui-e2e               # full lane: builds, starts a server, runs Pla
 angreal test ui-e2e --smoke       # @smoke subset
 ```
 
-The lane starts the Postgres of `.angreal/docker-compose.yaml` and uses its
-own database there, `cloacina_ui_e2e`. It drops and creates that database on
-each run, and it drops the role `acme`. It does not touch the database
-`cloacina`. If a different database of that Postgres uses the role `acme`,
-the lane stops before it starts the server.
+The lane starts the Postgres of `.angreal/docker-compose.yaml`, makes a
+database for the run there, and drops it at the end. It does not touch the
+database `cloacina`.
 
 To run the lane on a different database, give its address. The lane then
 starts no Postgres and drops nothing, so the database must be empty and its
@@ -66,7 +64,6 @@ Postgres must have no role `acme`:
 
 ```bash
 angreal test ui-e2e --database-url postgres://cloacina:cloacina@localhost:25432/scratch
-CLOACINA_UI_E2E_DATABASE_URL=postgres://... angreal test ui-e2e
 ```
 
 The full lane also starts Dex from `.angreal/docker-compose.yaml` and gives

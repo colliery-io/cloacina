@@ -4,7 +4,7 @@
 #
 # The step sets CLOACINA_PREBUILT_BINARIES=1 for the steps after it: with it
 # the tasks do not run `cargo build` for the binaries (see
-# `prebuilt_binaries` in .angreal/utils.py). The binaries link libpq and
+# `prebuilt_binaries` in .angreal/harness/binaries.py). The binaries link libpq and
 # libpython 3.12: the job must have libpq and `actions/setup-python` 3.12
 # before this step. A library that is not found fails the step.
 name: Prebuilt debug binaries

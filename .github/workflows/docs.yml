@@ -43,7 +43,7 @@ jobs:
       # docs/ste-baseline-source.json. More findings fail, and fewer.
       - name: STE check
         working-directory: .
-        run: python3 .angreal/ste_check.py
+        run: python3 .angreal/docs/ste_check.py
       # Each env variable, audit action and API error code has a docs row
       # (CLOACINA-T-1275).
       - name: Docs coverage check

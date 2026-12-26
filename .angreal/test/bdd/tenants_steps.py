@@ -18,10 +18,11 @@ import time
 import uuid
 
 from .gherkin import StepRegistry
-from .standing_world import TERMINAL
+from .step_helpers import psql_rows, start_run, wait, wait_run
 from .suite import tenant_wall, workload
 from .suite.rules import tenants as rules
 from .suite.sources import parse_log_lines
+from .world import TERMINAL
 
 steps = StepRegistry()
 
@@ -49,48 +50,14 @@ NET_SCRIPT = (
 )
 
 
-def _wait(seconds, check, every=5):
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
-
-
 def _role_keys(world, role):
     return {"read": world.checker_keys, "write": world.keys, "admin": world.admin_keys,
             "agent": world.checker_agent_keys}[role]
 
 
-def _rows(world, sql):
-    """The rows of a query, through the deployment's psql."""
-    raw = world.psql(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql}) q;")
-    try:
-        return json.loads(raw or "[]")
-    except json.JSONDecodeError as exc:
-        raise AssertionError(f"psql did not answer with JSON: {raw[:200]}") from exc
-
-
 def _wall(world):
     return tenant_wall.Wall(world.base_url, world.checker_keys, world.admin_keys,
                             world.checker_agent_keys, str(world.home))
-
-
-def _status(world, tenant, execution):
-    code, body = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution}",
-                           key=world.keys[tenant], expect=None)
-    return body.get("status") if code == 200 and isinstance(body, dict) else None
-
-
-def _run(world, tenant, workflow, context, timeout_s=300):
-    """Start a run by hand and wait until it ends. Returns (execution, status)."""
-    _, body = world.api("POST", f"/v1/tenants/{tenant}/workflows/{workflow}/execute",
-                        key=world.keys[tenant], body={"context": context}, expect=(200, 201, 202))
-    execution = body.get("execution_id") if isinstance(body, dict) else None
-    assert execution, f"starting {workflow} in {tenant} gave no execution id: {str(body)[:200]}"
-    _wait(timeout_s, lambda: _status(world, tenant, execution) in TERMINAL, every=5)
-    return execution, _status(world, tenant, execution)
 
 
 # --- Background ---------------------------------------------------------------
@@ -213,7 +180,7 @@ def s2_keys(world):
 
 @steps.when("each team uses its agent key on an agent of each other team")
 def s2_calls(world):
-    agents = tenant_wall.target_agents(_rows(world, tenant_wall.AGENTS_SQL))
+    agents = tenant_wall.target_agents(psql_rows(world, tenant_wall.AGENTS_SQL))
     missing = [t for t in world.tenants if t not in agents]
     assert not missing, f"no live agent in: {', '.join(missing)}"
     wall = _wall(world)
@@ -227,7 +194,7 @@ def s2_calls(world):
     world.scratch["agents"] = {t: {"agent_id": str(r.get("agent_id")),
                                    "heartbeat_age_s": r.get("heartbeat_age_s")}
                                for t, r in agents.items()}
-    acked = {row.get("tenant_id"): row.get("id") for row in _rows(world, tenant_wall.ACKED_ROWS_SQL)}
+    acked = {row.get("tenant_id"): row.get("id") for row in psql_rows(world, tenant_wall.ACKED_ROWS_SQL)}
     world.note("acked delivery rows to ack across tenants: "
                + (", ".join(f"{t} {i}" for t, i in sorted(acked.items())) or "none"))
     world.scratch["ack_started"] = time.time()
@@ -278,7 +245,7 @@ def s2_ack(world):
                 rows.add(row)
         return rows
 
-    _wait(30, lambda: all(s["row"] in refused_rows() for s in sent), every=5)
+    wait(30, lambda: all(s["row"] in refused_rows() for s in sent), every=5)
     found = refused_rows()
     missing = [f"{s['key_tenant']}'s ack of row {s['row']} of {s['target']}" for s in sent
                if s["row"] not in found]
@@ -288,7 +255,7 @@ def s2_ack(world):
 
 @steps.then("the other team's agents keep their heartbeat")
 def s2_heartbeat(world):
-    agents = tenant_wall.target_agents(_rows(world, tenant_wall.AGENTS_SQL))
+    agents = tenant_wall.target_agents(psql_rows(world, tenant_wall.AGENTS_SQL))
     stale = []
     for tenant, before in world.scratch["agents"].items():
         now = agents.get(tenant)
@@ -312,7 +279,8 @@ def s3_probe(world):
     context = {"tenant": TEAM_A, "other_tenant": TEAM_B,
                workload.PROBE_SECRET: {"$secret": workload.PROBE_SECRET},
                workload.RUN_TAG_KEY: f"tenants-probe-{uuid.uuid4()}"}
-    execution, status = _run(world, TEAM_A, workload.PROBE_WORKFLOW, context)
+    execution = start_run(world, TEAM_A, workload.PROBE_WORKFLOW, context)["execution_id"]
+    status = wait_run(world, TEAM_A, execution, 300)
     world.note(f"probe run {execution} ended {status}")
     assert status == "Completed", f"the probe run ended {status}"
     report = world.execution_context(TEAM_A, execution).get(workload.PROBE_REPORT_KEY)
@@ -429,9 +397,10 @@ def s6_runs(world):
         row = world.active_version(TEAM_A, LEDGER_PKG, key=world.keys[TEAM_A])
         return bool(row) and row.get("version") == version
 
-    assert _wait(180, in_service, every=5), (
+    assert wait(180, in_service, every=5), (
         f"version {version} of {LEDGER_PKG} did not come into service in team A")
-    execution, status = _run(world, TEAM_A, LEDGER_WORKFLOW, {})
+    execution = start_run(world, TEAM_A, LEDGER_WORKFLOW, {})["execution_id"]
+    status = wait_run(world, TEAM_A, execution, 300)
     world.note(f"signed version {version} in service; run {execution} ended {status}")
     assert status == "Completed", f"the run of the signed ledger job ended {status}"
 
@@ -515,7 +484,7 @@ def s7_none(world):
 
 @steps.when("a pod with the label the chart allows tries the server API and Postgres")
 def s7_allowed(world):
-    from ..e2e.k8s_fleet import E2E_CLIENT_LABEL
+    from harness.k3s import E2E_CLIENT_LABEL
 
     world.scratch["allowed"] = _reach(world, world.ns, {E2E_CLIENT_LABEL: "true"},
                                       _server_and_database(world))
@@ -559,7 +528,7 @@ def _wall_calls(world, planned):
 
 @steps.given("each team has a built package that no other team has")
 def s8_digests(world):
-    rows = {t: _rows(world, tenant_wall.PACKAGES_SQL.replace("{schema}", t)) for t in world.tenants}
+    rows = {t: psql_rows(world, tenant_wall.PACKAGES_SQL.replace("{schema}", t)) for t in world.tenants}
     digests = tenant_wall.own_digests(rows)
     world.scratch["digests"] = digests
     world.note("packages by digest: " + ", ".join(
@@ -658,8 +627,7 @@ def s9_probe(world):
                    f"{body.get('code') if isinstance(body, dict) else ''}")
         return
     assert execution, f"the run gave no execution id: {str(body)[:200]}"
-    _wait(300, lambda: _status(world, TEAM_A, execution) in TERMINAL, every=5)
-    status = _status(world, TEAM_A, execution)
+    status = wait_run(world, TEAM_A, execution, 300)
     report = world.execution_context(TEAM_A, execution).get(workload.PROBE_REPORT_KEY)
     declared = (report or {}).get("declared_secret") if isinstance(report, dict) else None
     world.scratch["other_secret"].update({"status": status, "read": declared})

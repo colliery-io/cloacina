@@ -1,11 +1,9 @@
 """lint credential-logging — scan Rust sources for unmasked credential references."""
 
 import subprocess
-from pathlib import Path
 
 import angreal  # type: ignore
-
-PROJECT_ROOT = Path(angreal.get_root()).parent
+from harness.paths import REPO_ROOT
 
 lint = angreal.command_group(name="lint", about="format, clippy, and credential-logging guards")
 
@@ -23,13 +21,13 @@ lint = angreal.command_group(name="lint", about="format, clippy, and credential-
 )
 def credential_logging():
     """Run the credential-logging guard script (scripts/check_credential_logging.py)."""
-    script = PROJECT_ROOT / "scripts" / "check_credential_logging.py"
+    script = REPO_ROOT / "scripts" / "check_credential_logging.py"
     if not script.exists():
         print(f"Guard script not found: {script}")
         return 1
     result = subprocess.run(
         ["python3", str(script)],
-        cwd=PROJECT_ROOT,
+        cwd=REPO_ROOT,
         check=False,
     )
     return result.returncode
