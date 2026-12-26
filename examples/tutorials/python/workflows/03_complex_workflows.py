@@ -18,7 +18,7 @@ Usage:
     python python_tutorial_03_complex_workflows.py
 
 Prerequisites:
-    pip install cloaca[sqlite]
+    pip install cloaca
 """
 
 import random

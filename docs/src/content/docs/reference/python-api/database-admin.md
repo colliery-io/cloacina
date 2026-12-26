@@ -15,7 +15,7 @@ which privileges the admin user needs.
 
 The classes `DatabaseAdmin`, `TenantConfig` and `TenantCredentials` are in
 the pip wheel only, when its `postgres` Cargo feature is on. The published
-PyPI wheel turns it on; no `cloaca[postgres]` extra exists. A packaged
+PyPI wheel turns it on; the package has no extras. A packaged
 workflow does not have them.
 
 ## DatabaseAdmin

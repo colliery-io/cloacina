@@ -200,7 +200,7 @@ def _flag_reference():
     scripts = str(PROJECT_ROOT / "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
-    import flag_reference  # noqa: E402
+    import flag_reference
 
     return flag_reference
 
@@ -348,6 +348,20 @@ def package_links():
     """Run scripts/check_package_links.py (CLOACINA-T-1616). It fails when a
     link in the chart files or the Python package files does not answer."""
     args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_package_links.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
+    name="cloaca-extras",
+    about="check that no file names an extra of the cloaca package that does not exist",
+    when_to_use=["CI", "after a change of an install line of cloaca in the docs or the examples"],
+    when_not_to_use=[],
+)
+def cloaca_extras():
+    """Run scripts/check_cloaca_extras.py (CLOACINA-T-1647). It fails when a
+    file names `cloaca[<extra>]` with an extra that the manifest does not declare."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_cloaca_extras.py")]
     return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
 
 

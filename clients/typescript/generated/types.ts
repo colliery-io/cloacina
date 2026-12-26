@@ -1513,7 +1513,7 @@ export interface paths {
         };
         /**
          * List the workflows of a tenant
-         * @description The registered workflow packages of the tenant.
+         * @description The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the list also has the packages with no version in service, each with its `build_status`.
          */
         get: operations["list_workflows"];
         put?: never;
@@ -1537,7 +1537,7 @@ export interface paths {
         };
         /**
          * Read a workflow
-         * @description The active version of the package: its tasks and their dependencies, and its build status.
+         * @description The active version of the package: its tasks and their dependencies, and its build status. For a package with no version in service, the first version, with its build status.
          */
         get: operations["get_workflow"];
         put?: never;
@@ -4829,6 +4829,13 @@ export interface components {
         TenantListResponse_WorkflowSummary: {
             /** @description The rows of this page. */
             items: {
+                /**
+                 * @description The build state of the row: `success` for a package in service. A row
+                 *     that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+                 *     the server has not loaded its workflow. Absent in an answer from an
+                 *     older server, where each row is in service.
+                 */
+                build_status?: string | null;
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
                 /**
@@ -5451,6 +5458,13 @@ export interface components {
         };
         /** @description One row in the workflow list (`GET /tenants/{tenant_id}/workflows`). */
         WorkflowSummary: {
+            /**
+             * @description The build state of the row: `success` for a package in service. A row
+             *     that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+             *     the server has not loaded its workflow. Absent in an answer from an
+             *     older server, where each row is in service.
+             */
+            build_status?: string | null;
             /** @description RFC 3339 timestamp. */
             created_at: string;
             /**
@@ -11063,7 +11077,15 @@ export interface operations {
     };
     list_workflows: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `true` adds the packages that have no version in service: the first
+                 *     version waits for its build, is in the build, or failed. Each such row
+                 *     has its state in `build_status`. Default `false`: the list has only
+                 *     the packages in service.
+                 */
+                include_unbuilt?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Tenant identifier */

@@ -878,6 +878,17 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/workflows")).await
     }
 
+    /// The workflow list with the packages that have no version in service
+    /// (`include_unbuilt`). Each row has its `build_status`.
+    pub async fn list_workflows_with_unbuilt(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantListResponse<WorkflowSummary>, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/workflows?include_unbuilt=true"))
+            .await
+    }
+
     pub async fn get_workflow(
         &self,
         name: &str,

@@ -80,7 +80,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | WorkflowDetail]:
     """Read a workflow
 
-     The active version of the package: its tasks and their dependencies, and its build status.
+     The active version of the package: its tasks and their dependencies, and its build status. For a
+    package with no version in service, the first version, with its build status.
 
     Args:
         tenant_id (str):
@@ -114,7 +115,8 @@ def sync(
 ) -> ErrorBody | WorkflowDetail | None:
     """Read a workflow
 
-     The active version of the package: its tasks and their dependencies, and its build status.
+     The active version of the package: its tasks and their dependencies, and its build status. For a
+    package with no version in service, the first version, with its build status.
 
     Args:
         tenant_id (str):
@@ -143,7 +145,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | WorkflowDetail]:
     """Read a workflow
 
-     The active version of the package: its tasks and their dependencies, and its build status.
+     The active version of the package: its tasks and their dependencies, and its build status. For a
+    package with no version in service, the first version, with its build status.
 
     Args:
         tenant_id (str):
@@ -175,7 +178,8 @@ async def asyncio(
 ) -> ErrorBody | WorkflowDetail | None:
     """Read a workflow
 
-     The active version of the package: its tasks and their dependencies, and its build status.
+     The active version of the package: its tasks and their dependencies, and its build status. For a
+    package with no version in service, the first version, with its build status.
 
     Args:
         tenant_id (str):
