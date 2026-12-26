@@ -239,7 +239,7 @@ async fn the_strict_check_rejects_a_tenant_schema_that_does_not_exist() {
 #[serial]
 async fn a_tenant_pool_says_whether_its_schema_exists() {
     let schema = new_name("t1626_later");
-    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema));
+    let db = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
 
     let prev = is_strict_search_path();
     set_strict_search_path(true);
@@ -253,7 +253,7 @@ async fn a_tenant_pool_says_whether_its_schema_exists() {
     assert_eq!(present, Ok(Some(true)));
     db.close();
 
-    let plain = Database::new_with_schema(BASE_URL, "cloacina", 1, None);
+    let plain = Database::new_with_schema(&postgres_test_url(), "cloacina", 1, None);
     assert_eq!(plain.tenant_schema_exists().await, Ok(None));
     plain.close();
 }
