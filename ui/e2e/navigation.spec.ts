@@ -22,6 +22,8 @@ import { API_KEY, FAILED_ID, SERVER_URL, TENANT, openInNewTab, seedConnection } 
 const TRIGGER_PACKAGE = process.env.E2E_TRIGGER_PY_PACKAGE ?? "";
 const CRON_PACKAGE = "demo-py-cron";
 const CRON_WORKFLOW = "demo_py_cron_workflow";
+/** The name of the cron trigger of the package: its Python function. */
+const CRON_TRIGGER = "demo_py_cron_trigger";
 
 const auth = { Authorization: `Bearer ${API_KEY}` };
 
@@ -346,6 +348,11 @@ test.describe("a workflow with a trigger", () => {
     await uploadOnce(page, TRIGGER_PACKAGE, CRON_PACKAGE);
     const trigger = await triggerOf(page, CRON_WORKFLOW);
     const label = startedByLabel(trigger);
+    // CLOACINA-T-1634: a cron trigger of a package has its name
+    // (CLOACINA-T-1612), so the pages show the name, not "cron" and the
+    // expression.
+    expect(trigger.trigger_name).toBe(CRON_TRIGGER);
+    expect(label).toBe(CRON_TRIGGER);
     // CLOACINA-T-1570: the trigger URL has the schedule id.
     const triggerUrl = new RegExp(`/triggers/${trigger.id}$`);
 
