@@ -298,7 +298,7 @@ With no image, the job compiles DuckDB two times. One debug build is for `cargo 
 
 Two commands measure the build times. Use them before and after a change to a build or to a CI job.
 
-- `angreal build-times ci <run>` reads a CI run that is complete. `<run>` is the number in the URL of the run. The command prints the time of each job, its time in the queue, and its slow steps. It also prints each step that compiles the crate `cloacina`. The command uses `gh`. It does not see a compile that runs in a pod.
+- `angreal build-times ci <run>` reads a CI run that is complete. `<run>` is the number in the URL of the run. The command prints the time of each job, its time in the queue, and its slow steps. It also prints each step that compiles the crate `cloacina`. The command uses `gh`. It does not see a compile that runs in a pod, or a compile of a command that hides the output of cargo.
 - `angreal build-times local` does a clean build of all the crates, then a clean build of the tests of `cloacina` and `cloacina-server`. It prints the time of each crate and the slowest units with their features. It uses its own target folder and removes the folder at the end. It needs 35 GiB of free disk.
 
 Stop the other builds before you use `angreal build-times local`. The command prints the load average, so that you can compare two results.

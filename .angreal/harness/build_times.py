@@ -90,7 +90,8 @@ def compiles(job: dict, log: str) -> list[tuple[str, str]]:
     crate `cloacina` in the log of the job.
 
     A library and its unit tests are one line of cargo, and so one row here.
-    A compile inside a pod is not in the log.
+    A compile inside a pod, or by a command that hides the output of cargo, is
+    not in the log.
     """
     steps = [step for step in job["steps"] if step.get("started_at") and step["conclusion"] != "skipped"]
     rows = []
