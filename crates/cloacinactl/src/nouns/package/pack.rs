@@ -382,6 +382,77 @@ mod tests {
         assert!(!archive.exists(), "no archive for a refused package");
     }
 
+    /// A new Rust package at `<tmp>/jobs`, and a provider crate beside it at
+    /// `<tmp>/provider`. The package depends on the provider at `path`.
+    fn package_with_provider(path: &str) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let provider = tmp.path().join("provider");
+        std::fs::create_dir_all(provider.join("src")).unwrap();
+        std::fs::write(
+            provider.join("Cargo.toml"),
+            "[package]\nname = \"provider\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(provider.join("src/lib.rs"), "").unwrap();
+
+        let dir = tmp.path().join("jobs");
+        crate::nouns::package::new::run(
+            "jobs-pkg",
+            ScaffoldLang::Rust,
+            ScaffoldKind::Workflow,
+            Some(&dir),
+        )
+        .unwrap();
+        let cargo = dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&cargo).unwrap();
+        std::fs::write(
+            &cargo,
+            format!("{text}provider = {{ path = \"{path}\" }}\n"),
+        )
+        .unwrap();
+        (tmp, dir)
+    }
+
+    /// CLOACINA-T-1611: a path dependency that leaves the package folder
+    /// does not pack. The archive would not hold the crate.
+    #[test]
+    fn a_path_dependency_outside_the_package_folder_does_not_pack() {
+        let (tmp, dir) = package_with_provider("../provider");
+        let archive = tmp.path().join("pkg.cloacina");
+        let err = pack_to(&dir, Some(&archive), RecordSource::Off)
+            .unwrap_err()
+            .to_string();
+        for part in ["`provider`", "../provider", "outside the package folder"] {
+            assert!(err.contains(part), "{part} not in: {err}");
+        }
+        assert!(!archive.exists(), "no archive for a refused package");
+    }
+
+    /// CLOACINA-T-1611: `pack` follows a symbolic link in the package folder.
+    /// The archive holds a copy of the folder that the link names, so a path
+    /// dependency through the link builds on the server.
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_in_the_package_folder_is_packed_as_a_copy() {
+        let (tmp, dir) = package_with_provider("provider");
+        std::os::unix::fs::symlink("../provider", dir.join("provider")).unwrap();
+
+        let archive = tmp.path().join("pkg.cloacina");
+        let produced = pack_to(&dir, Some(&archive), RecordSource::Off).unwrap();
+        let extract = tmp.path().join("x");
+        std::fs::create_dir_all(&extract).unwrap();
+        let unpacked =
+            cloacina_workflow_plugin::unpack_limit::unpack_package(&produced, &extract).unwrap();
+
+        let copy = unpacked.join("provider");
+        assert!(
+            copy.symlink_metadata().unwrap().file_type().is_dir(),
+            "a folder, not a link"
+        );
+        assert!(copy.join("Cargo.toml").is_file());
+        assert!(copy.join("src/lib.rs").is_file());
+    }
+
     /// CLOACINA-T-1506: a Rust package whose two versions agree packs.
     #[test]
     fn a_rust_package_with_one_version_packs() {

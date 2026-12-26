@@ -706,17 +706,27 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
 
         // 4. Look up the live rows of this package name: the active row and
         //    the candidates (CLOACINA-T-1018).
-        //    - Same hash as a candidate → idempotent, return its id.
+        //    - Same hash as a candidate that waits or builds → idempotent,
+        //      return its id.
+        //    - Same hash as a candidate whose build failed → refuse, as for
+        //      different bytes of that version (CLOACINA-T-1611). The same
+        //      bytes give the same failed build.
         //    - Same hash as the active row → idempotent, return its id. A
         //      candidate that waits is abandoned: the caller asked for the
         //      version that is in service.
         //    - Different → insert a candidate. The active row stays in service
         //      until the build of the candidate succeeds.
         let live = self.get_live_rows_by_name(&pkg_name).await?;
-        if let Some((id, _, _)) = live
+        if let Some((id, _, status)) = live
             .iter()
             .find(|(_, hash, status)| hash == &content_hash && status != "success")
         {
+            if status == "failed" {
+                return Err(RegistryError::PackageExists {
+                    package_name: pkg_name,
+                    version: pkg_version,
+                });
+            }
             return Ok(*id);
         }
         if let Some((id, _, _)) = live
@@ -1299,7 +1309,9 @@ mod tests {
 
     /// Scenario 3 of CLOACINA-T-1026 at the registry. An upload does not
     /// retire the version in service. A failed build leaves that version in
-    /// service. Uploads of the same bytes are idempotent.
+    /// service. Uploads of the same bytes are idempotent while the build
+    /// waits. After the build failed, the same bytes are refused
+    /// (CLOACINA-T-1611).
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn test_upload_keeps_active_version_until_build_succeeds() {
@@ -1345,9 +1357,19 @@ mod tests {
         let active = registry.list_workflows().await.unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, id_v1);
-        // The same failed bytes again: the same failed row, no new build.
-        assert_eq!(registry.register_workflow(v2).await.unwrap(), id_v2);
+        // The same failed bytes again: refused each time, with the version
+        // to raise. No new row and no new build.
+        for _ in 0..2 {
+            let err = registry.register_workflow(v2.clone()).await.unwrap_err();
+            assert!(
+                matches!(&err, crate::registry::error::RegistryError::PackageExists { version, .. } if version == "2.0.0"),
+                "{err}"
+            );
+            assert!(err.to_string().contains("Raise the version"), "{err}");
+        }
         assert!(registry.claim_next_build().await.unwrap().is_none());
+        let versions = registry.list_package_versions("team-jobs").await.unwrap();
+        assert_eq!(versions.len(), 2);
 
         // Version 3 is uploaded, then the caller uploads the bytes of version 1
         // again: the candidate is abandoned and version 1 stays.

@@ -155,6 +155,14 @@ Make sure that the compiler from tutorial 01 runs. Then upload the package:
 cloacinactl package upload data-pipeline-0.1.0.cloacina --tenant acme
 ```
 
+The command prints the package ID. A line that starts with
+`warning: the runs of this package are held to priority 5 or lower` is the
+[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of your key, not an error.
+
+If the build fails, correct the source and raise the version in
+`package.toml` and in `Cargo.toml`. Then pack and upload again. The server
+refuses a second upload of a version whose build failed.
+
 The compiler claims the pending row, runs the cargo build with the added settings, and writes the result back.
 To watch it, run this command:
 

@@ -97,6 +97,7 @@ It finds these errors:
 - a Python `requires_python` or vendored dependencies that do not match `--python-version` (the Python of the agents);
 - Python dependencies that do not ship as a lock file or in `vendor/`;
 - a missing Rust `Cargo.toml` or `src/lib.rs`, or an `__WORKSPACE__` placeholder in `Cargo.toml`;
+- a Rust path dependency that leaves the package folder, for example `path = "../provider"`;
 - a computation graph package with no `graph_name`;
 - a cron trigger in `#[workflow(triggers = [...])]` (a cron trigger binds
   with `on`).
@@ -108,12 +109,34 @@ cloacinactl package pack data-pipeline --out data-pipeline-0.1.0.cloacina
 ```
 
 `pack` does the validation again, then writes the archive. With no `--out`,
-it writes `<dir>/<name>.cloacina`. It leaves out `target`, `.git`,
+it writes `<name>-<version>.cloacina` in the current directory. It leaves out `target`, `.git`,
 `node_modules`, `__pycache__` and earlier `.cloacina` archives.
 
 :::note
 The output flag is `--out`. `-o` is the global flag for the output format.
 :::
+
+### One folder
+
+A package is a source archive of one folder: the package folder. The server
+builds the package from the archive only. Thus a crate that the package uses
+by `path` must be in the package folder. `validate` and `pack` refuse a
+relative path that leaves the folder:
+
+```text
+Error: Cargo.toml: the dependency `provider` has the path "../provider", which is outside the package folder.
+```
+
+To use a crate that is not in the package folder, do one of these:
+
+- Publish the crate, and use a version or a git dependency.
+- Move the crate into the package folder.
+- Put a symbolic link to the crate in the package folder, and give the link
+  as the `path`. `pack` follows each symbolic link in the package folder, and
+  the archive holds a copy of the files.
+
+An absolute `path` gets a warning and no refusal. The compiler reads that
+path on its own machine.
 
 `--sign <KEY_FILE>` signs the archive and writes `<archive>.sig` next to it.
 See [Package Signing](../security/package-signing/).
@@ -158,6 +181,23 @@ cloacinactl --tenant my_tenant package upload data-pipeline-0.1.0.cloacina
 
 `package upload` also sends `<archive>.sig` when the file is there. You can
 also put the archive in the watch folder of a daemon.
+
+The upload prints the package ID. With a key that is not an admin key, it
+also prints this line on stderr:
+
+```text
+warning: the runs of this package are held to priority 5 or lower: 5 is the highest priority its publisher may set now. A workflow or task that declares a higher priority (a smaller number) runs at 5
+```
+
+The upload succeeded. The line tells the
+[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of the key: the role `write` has the limit 5,
+which is also the priority of work that sets none. A package that declares
+no priority runs the same with or without the limit.
+
+A version is uploaded one time. When the build of a version fails, correct
+the source, raise the version in `package.toml` (and in `Cargo.toml`), then
+pack and upload again. A second upload of a failed version is refused with
+`Package already exists`.
 
 `cloacinactl package publish data-pipeline` does the build, the pack and the
 upload in one command. It takes `--release`, `--sign`, `--no-source`,

@@ -258,7 +258,109 @@ pub(crate) fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     }
     // CLOACINA-T-0737: build.rs is no longer part of the package shell — the
     // compiler injects the build wiring; no warning for its absence.
-    check_rust_versions(dir)
+    check_rust_versions(dir)?;
+    check_rust_path_dependencies(dir)
+}
+
+/// Where a `path` of a Cargo dependency points, from the text of the path
+/// only.
+#[derive(Debug, PartialEq, Eq)]
+enum DependencyPath {
+    /// In the package folder.
+    Inside,
+    /// A relative path that leaves the package folder.
+    Outside,
+    /// An absolute path.
+    Absolute,
+}
+
+fn classify_dependency_path(path: &str) -> DependencyPath {
+    use std::path::Component;
+
+    let mut depth = 0usize;
+    for part in Path::new(path).components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => return DependencyPath::Absolute,
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return DependencyPath::Outside,
+            },
+        }
+    }
+    DependencyPath::Inside
+}
+
+/// The `path` of each dependency of a `Cargo.toml`, with the name of the
+/// dependency: `[dependencies]`, `[dev-dependencies]`,
+/// `[build-dependencies]`, the same tables of each `[target.<cfg>]`, and
+/// each `[patch.<source>]`.
+fn dependency_paths(cargo: &toml::Value) -> Vec<(String, String)> {
+    const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+    fn collect(table: Option<&toml::Value>, out: &mut Vec<(String, String)>) {
+        let Some(table) = table.and_then(|t| t.as_table()) else {
+            return;
+        };
+        for (name, spec) in table {
+            if let Some(path) = spec.get("path").and_then(|p| p.as_str()) {
+                out.push((name.clone(), path.to_string()));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for kind in KINDS {
+        collect(cargo.get(kind), &mut out);
+    }
+    for parent in ["target", "patch"] {
+        let Some(tables) = cargo.get(parent).and_then(|t| t.as_table()) else {
+            continue;
+        };
+        for table in tables.values() {
+            if parent == "patch" {
+                collect(Some(table), &mut out);
+            } else {
+                for kind in KINDS {
+                    collect(table.get(kind), &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Refuse a Rust package with a path dependency that leaves the package
+/// folder (CLOACINA-T-1611). A package archive holds one folder, so the
+/// build on the server does not find such a path. An absolute path gets a
+/// warning: the compiler reads it on its own machine.
+pub(crate) fn check_rust_path_dependencies(dir: &Path) -> Result<(), CliError> {
+    let Some(cargo) = fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+    else {
+        return Ok(());
+    };
+    for (name, path) in dependency_paths(&cargo) {
+        match classify_dependency_path(&path) {
+            DependencyPath::Inside => {}
+            DependencyPath::Outside => {
+                return Err(CliError::UserError(format!(
+                    "Cargo.toml: the dependency `{name}` has the path \"{path}\", which is \
+                     outside the package folder. A package archive holds the package folder \
+                     only, so the build on the server cannot find this path. Move the crate \
+                     into the package folder, or use a version or a git dependency."
+                )));
+            }
+            DependencyPath::Absolute => eprintln!(
+                "warning: Cargo.toml: the dependency `{name}` has the absolute path \
+                 \"{path}\". The package archive does not hold it. The build reads this \
+                 path on the machine of the compiler."
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a Rust package whose `Cargo.toml` version differs from its
@@ -682,6 +784,47 @@ mod tests {
         fs::write(dir.join("Cargo.toml"), cargo).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src/lib.rs"), lib).unwrap();
+    }
+
+    /// CLOACINA-T-1611: a path dependency that leaves the package folder
+    /// does not validate. The error names the dependency and the path.
+    #[test]
+    fn a_path_dependency_outside_the_package_folder_is_refused() {
+        for cargo in [
+            "[dependencies]\nprovider = { path = \"../provider\" }\n",
+            "[dev-dependencies]\nprovider = { path = \"crates/../../provider\" }\n",
+            "[target.'cfg(unix)'.dependencies]\nprovider = { path = \"../provider\" }\n",
+            "[patch.crates-io]\nprovider = { path = \"../provider\" }\n",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            write_rust(tmp.path(), cargo, "// nothing");
+            let err = check_rust_path_dependencies(tmp.path())
+                .expect_err(cargo)
+                .to_string();
+            for part in ["provider", "../provider", "outside the package folder"] {
+                assert!(err.contains(part), "{part} not in: {err}");
+            }
+        }
+    }
+
+    /// CLOACINA-T-1611: a path that stays in the package folder validates.
+    /// So does an absolute path: the compiler reads it on its own machine.
+    #[test]
+    fn a_path_dependency_inside_the_package_folder_is_accepted() {
+        for path in [
+            "provider",
+            "./crates/provider",
+            "crates/../provider",
+            "/workspace/provider",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            write_rust(
+                tmp.path(),
+                &format!("[dependencies]\nprovider = {{ path = \"{path}\" }}\nserde = \"1\"\n"),
+                "// nothing",
+            );
+            check_rust_path_dependencies(tmp.path()).expect(path);
+        }
     }
 
     #[test]

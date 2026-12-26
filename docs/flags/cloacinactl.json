@@ -2285,7 +2285,7 @@
           "default": null,
           "env": null,
           "global": false,
-          "help": "Output path (default: <dir>/<name>.cloacina)",
+          "help": "Output path (default: <name>-<version>.cloacina in the current folder)",
           "hidden": false,
           "id": "out",
           "long": "out",

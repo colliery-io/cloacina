@@ -97,7 +97,7 @@ Put the source directory in a `.cloacina` package:
 cloacinactl package pack ./my-workflow
 ```
 
-This command writes `./my-workflow/my-workflow.cloacina`, with the source and
+This command writes `my-workflow-0.1.0.cloacina` in the current directory, with the source and
 the resolved `package.toml`. See
 [Creating Your First Package](../creating-your-first-package/).
 
@@ -106,7 +106,7 @@ the resolved `package.toml`. See
 Upload the package to the server:
 
 ```bash
-cloacinactl --tenant my_tenant package upload ./my-workflow/my-workflow.cloacina
+cloacinactl --tenant my_tenant package upload my-workflow-0.1.0.cloacina
 ```
 
 The server needs a running `cloacina-compiler` to build a Rust package. The

@@ -437,6 +437,7 @@ standard format, with no upload. It checks these things:
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
 - Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
+- The path dependencies of a Rust `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables of each `[target]`, and `[patch]`). A package is a source archive of one folder. The command refuses a relative `path` that leaves the package folder (exit 1), because the build on the server cannot find it. An absolute `path` gets a warning on stderr: the compiler reads it on its own machine.
 
 For a Python package, it also checks the Python environment:
 
@@ -461,8 +462,13 @@ value of the server and the agents.
 
 Packs the source folder into a `.cloacina` archive: a tar and bzip2
 **source** archive, with no compiled artifacts. The default of `--out` is
-`<dir>/<name>.cloacina`. The command runs the checks of `package validate`
-first. It prints the path of the archive as the one line on stdout.
+`<name>-<version>.cloacina` in the current directory. The command runs the
+checks of `package validate` first. It prints the path of the archive as the
+one line on stdout.
+
+The archive holds the package folder only. The command follows each symbolic
+link in the folder: the archive holds a copy of the files that the link
+names.
 
 `--sign <KEY_FILE>` signs the archive and writes the signature next to it as
 `<archive>.sig` (for `demo.cloacina`: `demo.cloacina.sig`). The command
@@ -527,11 +533,16 @@ Sends a `.cloacina` archive as a multipart POST to
   [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-an-upload).
 - The active version stays active until the build of the new one succeeds. A
   failed build leaves the old version active.
+- A version is uploaded one time. A second upload of a version whose build
+  failed is refused with `Package already exists`, for the same archive and
+  for a new one. Raise the version. The same archive again while its build
+  waits or runs gives the same package ID.
 - The server holds the executions of the package to the
   [priority](../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator)
   limit of the uploader. When the limit is not 0, `package upload` and
   `package publish` print the `priority_notice` of the answer on stderr as
-  `warning: …`.
+  `warning: …`. The upload succeeded. A key of the role `write` has the limit
+  5, so each upload with such a key prints the line.
 
 ### `package list`, `versions`, `activate`, `delete`
 
