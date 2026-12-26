@@ -32,7 +32,7 @@ Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`,
 
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 
-The base branch of a pull request also decides some jobs. Some jobs run only for a pull request to `main` or to `develop`. These are Quick Checks, Helm chart lint, OpenAPI Spec Drift, UI Checks and the jobs that build the Rust crates. The release gate runs for a pull request to `main` or to an integration branch (`burn-down-*`). The jobs that `ci.yml` calls run for each base branch. The label `full-ci` takes these limits away: see [A pull request into an integration branch](#a-pull-request-into-an-integration-branch).
+The base branch of a pull request also decides some jobs. Some jobs run only for a pull request to `main` or to `develop`. These are Quick Checks, Helm chart lint, OpenAPI Spec Drift, UI Checks and the jobs that build the Rust crates. The release gate runs for a pull request to `main` or to an integration branch: a branch whose name starts with `burn-down-` or with `colliery-i-`. The jobs that `ci.yml` calls run for each base branch. The label `full-ci` takes these limits away: see [A pull request into an integration branch](#a-pull-request-into-an-integration-branch).
 
 ## The check `CI result`
 
@@ -54,7 +54,7 @@ The next push also uses the label. To stop the heavy tier, remove the label: the
 
 ### A pull request into an integration branch
 
-An integration branch collects the pull requests of one piece of work before it goes to `main`. Without the label, a pull request whose base is not `main` or `develop` runs only the docs build and the jobs that `ci.yml` calls. Thus a change to Rust code, to a script, to a chart or to a workflow gets no check there.
+An integration branch collects the pull requests of one piece of work before it goes to `main`. Its name starts with `burn-down-` or with `colliery-i-`. Without the label, a pull request into an integration branch runs only the release gate, the docs build and the jobs that `ci.yml` calls. Thus a change to Rust code, to a script, to a chart or to a workflow gets no check there.
 
 With the label `full-ci`, the base branch does not change the plan. The pull request has the plan of a pull request into `main` with the label. The fast tier and the heavy tier run, for the paths that the change touches. To get the full plan:
 
