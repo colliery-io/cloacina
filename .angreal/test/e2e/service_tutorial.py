@@ -12,9 +12,9 @@ test. The test changes only what a shared machine needs: its own home, its own
 ports and its own database URL.
 """
 
+import contextlib
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -25,35 +25,30 @@ from pathlib import Path
 
 import angreal  # type: ignore
 
-from .._utils import print_final_success, print_section_header
-from .compiler import BIN_DIR, _assert_ports_free, _build_binaries, _kill, _wait_http
+from harness.binaries import binary, build_binaries
+from harness.output import flush_each_line, print_final_success, print_section_header
+from harness.paths import REPO_ROOT
+from harness.postgres import named_database, run_database
+from harness.processes import print_log_tails, require_free_ports, stop_process
+from harness.tutorial_pages import bash_commands
+from harness.waits import require_http
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 TUTORIAL = (
     REPO_ROOT / "docs/src/content/docs/tutorials/service/01-deploy-a-server.md"
 )
-# Step 1 of the page makes a database for the server. The test makes its own
-# in the Postgres of .angreal/docker-compose.yaml: a database that a server
-# used before has an admin key, and the server then writes no bootstrap key.
-COMPOSE_DATABASE = "service_tutorial_e2e"
-COMPOSE_DATABASE_URL = f"postgres://cloacina:cloacina@localhost:15432/{COMPOSE_DATABASE}"
+# Step 1 of the page makes a database for the server. The test makes a
+# database of the run in the dev Postgres: a database that a server used
+# before has an admin key, and the server then writes no bootstrap key.
 
 # The addresses of the page, and the ones the test uses in their place.
 PAGE_SERVER = "127.0.0.1:8080"
 SERVER_BIND = "127.0.0.1:18096"
 COMPILER_BIND = "127.0.0.1:19016"
-
-
-def _page_commands(page: Path = TUTORIAL) -> str:
-    """The text of the bash blocks of the page, each command on one line."""
-    blocks = re.findall(r"```bash\n(.*?)```", page.read_text(), flags=re.DOTALL)
-    text = "\n".join(blocks).replace("\\\n", " ")
-    return "\n".join(" ".join(line.split()) for line in text.splitlines())
 
 
 class _Tutorial:
@@ -62,11 +57,11 @@ class _Tutorial:
 
     def __init__(self, home: Path, database_url: str):
         self.home = home
-        self.commands = _page_commands().splitlines()
+        self.commands = bash_commands(TUTORIAL).splitlines()
         self.vars = {"DATABASE_URL": database_url}
         self.env = os.environ.copy()
         # `server start` and `compiler start` run the binaries from PATH.
-        self.env["PATH"] = f"{REPO_ROOT / BIN_DIR}{os.pathsep}{self.env['PATH']}"
+        self.env["PATH"] = f"{Path(binary('cloacinactl')).parent}{os.pathsep}{self.env['PATH']}"
 
     def argv(self, command: str, extra: tuple[str, ...] = ()) -> list[str]:
         """The arguments of one command of the page. `extra` goes at the end."""
@@ -81,7 +76,7 @@ class _Tutorial:
         words = shlex.split(text)
         assert words[0] == "cloacinactl", command
         return [
-            str(REPO_ROOT / BIN_DIR / "cloacinactl"),
+            binary("cloacinactl"),
             "--home", str(self.home),
             *words[1:],
             *extra,
@@ -135,25 +130,6 @@ def _tenant_key(admin_key: str) -> str:
         return json.loads(resp.read().decode())["key"]
 
 
-def _make_compose_database():
-    """Start the Postgres of the compose file and make an empty database."""
-    compose = ["docker", "compose", "-f", ".angreal/docker-compose.yaml"]
-    subprocess.run([*compose, "up", "-d", "postgres"], cwd=REPO_ROOT, check=True)
-    from .._utils import wait_for_postgres_stable
-
-    wait_for_postgres_stable(cwd=REPO_ROOT)
-    for sql in (
-        f"DROP DATABASE IF EXISTS {COMPOSE_DATABASE} WITH (FORCE);",
-        f"CREATE DATABASE {COMPOSE_DATABASE};",
-    ):
-        subprocess.run(
-            [*compose, "exec", "-T", "postgres",
-             "psql", "-U", "cloacina", "-d", "postgres", "-c", sql],
-            cwd=REPO_ROOT,
-            check=True,
-        )
-
-
 @test()
 @e2e()
 @angreal.command(
@@ -169,8 +145,8 @@ def _make_compose_database():
     name="database_url",
     long="database-url",
     help=(
-        "Use this database in place of a new one in the Postgres of "
-        ".angreal/docker-compose.yaml. It must be a database that no server "
+        "Use this database in place of a database of the run in the dev "
+        "Postgres. It must be a database that no server "
         "has used, and the role of the URL must be able to create roles and "
         "schemas."
     ),
@@ -178,15 +154,21 @@ def _make_compose_database():
     required=False,
 )
 def service_tutorial(database_url=None):
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if reconfigure is not None:
-        reconfigure(line_buffering=True)
+    flush_each_line()
     print_section_header("service tutorial 01 e2e")
-    _build_binaries()
-    if database_url is None:
-        _make_compose_database()
-        database_url = COMPOSE_DATABASE_URL
-    _assert_ports_free(18096, 19016)
+    try:
+        named = named_database(database_url) if database_url else None
+    except ValueError as error:
+        print(f"angreal test e2e service-tutorial: {error}", file=sys.stderr, flush=True)
+        return 2
+    build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl")
+    with (contextlib.nullcontext(named) if named else run_database("service-tutorial")) as database:
+        _run_page(database.url)
+    return 0
+
+
+def _run_page(database_url: str) -> None:
+    require_free_ports(18096, 19016)
 
     home = Path(tempfile.mkdtemp(prefix="service-tutorial-e2e-"))
     print(f"service-tutorial-e2e home: {home}")
@@ -200,7 +182,7 @@ def service_tutorial(database_url=None):
             'cloacinactl server start --bind 127.0.0.1:8080 --database-url "$DATABASE_URL" --single-trust',
             "server.log",
         )
-        _wait_http(f"http://{SERVER_BIND}/health", "server", proc=server)
+        require_http(f"http://{SERVER_BIND}/health", "server", proc=server)
         print("  ok: step 2, server up")
 
         # Step 3: the bootstrap admin key. The page reads
@@ -223,7 +205,7 @@ def service_tutorial(database_url=None):
             "compiler.log",
             extra=("--bind", COMPILER_BIND),
         )
-        _wait_http(
+        require_http(
             f"http://{COMPILER_BIND}/health", "compiler", timeout_s=60.0, proc=compiler
         )
         print("  ok: step 5, compiler of acme up")
@@ -258,7 +240,7 @@ def service_tutorial(database_url=None):
         else:
             inspect = subprocess.run(
                 [
-                    str(REPO_ROOT / BIN_DIR / "cloacinactl"), "--home", str(home),
+                    binary("cloacinactl"), "--home", str(home),
                     "package", "inspect", package_id, "--tenant", "acme",
                 ],
                 capture_output=True, text=True, check=False,
@@ -325,12 +307,7 @@ def service_tutorial(database_url=None):
 
         print_final_success("service tutorial 01 e2e")
     except BaseException:
-        for label in ("server", "compiler"):
-            log = home / f"{label}.log"
-            if log.exists():
-                print(f"\n---- last 60 lines of {label}.log ----")
-                for line in log.read_text(errors="replace").splitlines()[-60:]:
-                    print(line)
+        print_log_tails(home / "server.log", home / "compiler.log", lines=60)
         raise
     finally:
         # Step 12: remove the tenant, so that a second run can make it again.
@@ -339,5 +316,5 @@ def service_tutorial(database_url=None):
                 'cloacinactl tenant delete acme --force --server http://127.0.0.1:8080 --api-key "$ADMIN_KEY"',
                 check=False,
             )
-        _kill(compiler)
-        _kill(server)
+        stop_process(compiler)
+        stop_process(server)

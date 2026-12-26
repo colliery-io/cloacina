@@ -24,8 +24,15 @@ mod postgres_multi_tenant_tests {
     use cloacina::runner::DefaultRunner;
     use cloacina::*;
     use serde_json::Value;
-    use std::env;
     use std::sync::Arc;
+
+    use crate::fixtures::postgres_test_url;
+
+    /// A schema name of this test run only. The roles of a schema belong to the
+    /// PostgreSQL server, so two runs with one name meet in any database.
+    fn unique_schema(prefix: &str) -> String {
+        format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
+    }
 
     /// Simple task that marks its tenant in the context
     #[task(id = "tenant_marker_task", dependencies = [])]
@@ -69,25 +76,25 @@ mod postgres_multi_tenant_tests {
     /// Test that schema-based multi-tenancy provides complete data isolation
     #[tokio::test]
     async fn test_schema_isolation() -> Result<(), Box<dyn std::error::Error>> {
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgresql://cloacina:cloacina@localhost:15432/cloacina".to_string()
-        });
+        let database_url = postgres_test_url();
+        let schema_a = unique_schema("tenant_iso_a");
+        let schema_b = unique_schema("tenant_iso_b");
 
         // Setup workflows BEFORE creating runners (runtime snapshot must capture them)
         let runtime = cloacina::Runtime::new();
-        let workflow_a = setup_tenant_workflow("tenant_iso_a", &runtime);
-        let workflow_b = setup_tenant_workflow("tenant_iso_b", &runtime);
+        let workflow_a = setup_tenant_workflow(&schema_a, &runtime);
+        let workflow_b = setup_tenant_workflow(&schema_b, &runtime);
 
         // Create two runners with different schemas sharing the same runtime
         let runner_a = DefaultRunner::builder()
             .database_url(&database_url)
-            .schema("tenant_iso_a")
+            .schema(&schema_a)
             .runtime(runtime.clone())
             .build()
             .await?;
         let runner_b = DefaultRunner::builder()
             .database_url(&database_url)
-            .schema("tenant_iso_b")
+            .schema(&schema_b)
             .runtime(runtime)
             .build()
             .await?;
@@ -172,25 +179,25 @@ mod postgres_multi_tenant_tests {
     /// Test that the same workflow can execute independently in different tenants
     #[tokio::test]
     async fn test_independent_execution() -> Result<(), Box<dyn std::error::Error>> {
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgresql://cloacina:cloacina@localhost:15432/cloacina".to_string()
-        });
+        let database_url = postgres_test_url();
+        let schema_a = unique_schema("tenant_indep_a");
+        let schema_b = unique_schema("tenant_indep_b");
 
         // Setup workflows BEFORE creating runners
         let runtime = cloacina::Runtime::new();
-        let workflow_a = setup_tenant_workflow("tenant_indep_a", &runtime);
-        let workflow_b = setup_tenant_workflow("tenant_indep_b", &runtime);
+        let workflow_a = setup_tenant_workflow(&schema_a, &runtime);
+        let workflow_b = setup_tenant_workflow(&schema_b, &runtime);
 
         // Create two runners with different schemas sharing the same runtime
         let runner_a = DefaultRunner::builder()
             .database_url(&database_url)
-            .schema("tenant_indep_a")
+            .schema(&schema_a)
             .runtime(runtime.clone())
             .build()
             .await?;
         let runner_b = DefaultRunner::builder()
             .database_url(&database_url)
-            .schema("tenant_indep_b")
+            .schema(&schema_b)
             .runtime(runtime)
             .build()
             .await?;
@@ -233,11 +240,11 @@ mod postgres_multi_tenant_tests {
         // Each tenant should have their workflow execution
         let tenant_a_workflows: Vec<_> = executions_a
             .iter()
-            .filter(|e| e.workflow_name.contains("tenant_indep_a"))
+            .filter(|e| e.workflow_name.contains(&schema_a))
             .collect();
         let tenant_b_workflows: Vec<_> = executions_b
             .iter()
-            .filter(|e| e.workflow_name.contains("tenant_indep_b"))
+            .filter(|e| e.workflow_name.contains(&schema_b))
             .collect();
 
         assert!(
@@ -259,23 +266,22 @@ mod postgres_multi_tenant_tests {
     /// Test that invalid schema names are rejected
     #[tokio::test]
     async fn test_invalid_schema_names() {
-        let database_url = "postgresql://cloacina:cloacina@localhost:15432/cloacina";
+        let database_url = postgres_test_url();
 
         // Test schema name with hyphens (should fail)
-        let result = DefaultRunner::with_schema(database_url, "tenant-123").await;
+        let result = DefaultRunner::with_schema(&database_url, "tenant-123").await;
         assert!(result.is_err());
 
         // Test schema name with spaces (should fail)
-        let result = DefaultRunner::with_schema(database_url, "tenant 123").await;
+        let result = DefaultRunner::with_schema(&database_url, "tenant 123").await;
         assert!(result.is_err());
 
         // Test schema name with special characters (should fail)
-        let result = DefaultRunner::with_schema(database_url, "tenant@123").await;
+        let result = DefaultRunner::with_schema(&database_url, "tenant@123").await;
         assert!(result.is_err());
 
         // Test valid schema name (should succeed)
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| database_url.to_string());
-        let result = DefaultRunner::with_schema(&database_url, "tenant_123").await;
+        let result = DefaultRunner::with_schema(&database_url, &unique_schema("tenant")).await;
         if let Ok(executor) = result {
             let _ = executor.shutdown().await;
         }
@@ -299,13 +305,11 @@ mod postgres_multi_tenant_tests {
     /// Test builder pattern for multi-tenant setup
     #[tokio::test]
     async fn test_builder_pattern() -> Result<(), Box<dyn std::error::Error>> {
-        let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
-            "postgresql://cloacina:cloacina@localhost:15432/cloacina".to_string()
-        });
+        let database_url = postgres_test_url();
 
         let executor = DefaultRunner::builder()
             .database_url(&database_url)
-            .schema("tenant_builder_test")
+            .schema(&unique_schema("tenant_builder_test"))
             .build()
             .await?;
 

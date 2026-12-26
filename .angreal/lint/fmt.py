@@ -1,11 +1,9 @@
 """lint fmt — cargo fmt across the workspace."""
 
 import subprocess
-from pathlib import Path
 
 import angreal  # type: ignore
-
-PROJECT_ROOT = Path(angreal.get_root()).parent
+from harness.paths import REPO_ROOT
 
 lint = angreal.command_group(name="lint", about="format, clippy, and credential-logging guards")
 
@@ -29,4 +27,4 @@ def fmt(check=False):
     cmd = ["cargo", "fmt", "--all"]
     if check:
         cmd += ["--", "--check"]
-    return subprocess.run(cmd, cwd=PROJECT_ROOT, check=False).returncode
+    return subprocess.run(cmd, cwd=REPO_ROOT, check=False).returncode

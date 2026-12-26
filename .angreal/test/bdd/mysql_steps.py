@@ -21,7 +21,13 @@ from __future__ import annotations
 import uuid
 
 from .gherkin import StepRegistry
-from .providers_steps import TEAMS, TERMINAL, _rows, _wait, _windows
+from .step_helpers import (
+    TEAMS,
+    disturbance_snapshot,
+    start_tagged_run,
+    tagged_run,
+    tagged_run_completes,
+)
 from .suite import workload
 from .suite.rules import mysql as rules
 
@@ -30,22 +36,6 @@ steps = StepRegistry()
 CHAPTER = "mysql"
 FEATURES = ("features/mysql/mysql.feature",)
 
-RUN_WAIT_SECONDS = 600
-
-
-def _runs(world, tenant):
-    """The runs of the MySQL workflow of a tenant, as the rules read them."""
-    by_run = {}
-    for row in _rows(world, rules.TASKS_SQL.replace("{schema}", tenant)):
-        by_run.setdefault(row.get("run_id"), []).append(row)
-    return [rules.Run(tenant, rows) for rows in by_run.values()]
-
-
-def _run(world):
-    tenant, execution = world.scratch["run"]
-    found = next((run for run in _runs(world, tenant) if str(run.id) == str(execution)), None)
-    assert found is not None, f"{tenant}: the run {execution} has no task row"
-    return found
 
 
 # --- Background ---------------------------------------------------------------
@@ -67,45 +57,28 @@ def bg_package(world):
 
 @steps.when(r"team (A|B|C) starts the MySQL workflow by hand")
 def start(world, team):
-    tenant = TEAMS[team]
-    tag = f"mysql-{uuid.uuid4()}"
-    _, body = world.api("POST",
-                        f"/v1/tenants/{tenant}/workflows/{workload.MYSQL_WORKFLOW}/execute",
-                        key=world.keys[tenant], body={"context": {workload.RUN_TAG_KEY: tag}},
-                        expect=(200, 201, 202))
-    execution = body.get("execution_id") if isinstance(body, dict) else None
-    assert execution, f"starting the MySQL workflow gave no execution id: {str(body)[:200]}"
-    world.scratch["run"] = (tenant, execution)
-    world.note(f"{tenant}: run {execution}, tag {tag}")
+    start_tagged_run(world, TEAMS[team], workload.MYSQL_WORKFLOW, f"mysql-{uuid.uuid4()}")
 
 
 @steps.then("the run of the MySQL workflow completes")
 def completes(world):
-    tenant, execution = world.scratch["run"]
-
-    def status():
-        code, body = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution}",
-                               key=world.keys[tenant], expect=None)
-        return body.get("status") if code == 200 and isinstance(body, dict) else None
-
-    _wait(RUN_WAIT_SECONDS, lambda: status() in TERMINAL)
-    assert status() == "Completed", f"{tenant}: the run {execution} is {status()}"
+    tagged_run_completes(world)
 
 
 @steps.then("each MySQL task of the run has one attempt")
 def one_attempt(world):
-    run = _run(world)
+    run = tagged_run(world, rules)
     world.note(f"{run.name()}: " + ", ".join(f"{task} {run.attempts(task)}"
                                              for task in workload.MYSQL_TASKS))
-    faults = rules.task_faults(_windows(world), run)
+    faults = rules.task_faults(disturbance_snapshot(world), run)
     assert not faults, "; ".join(faults)
 
 
 @steps.then("the run read back one row that it wrote with MySQL")
 def reads_back(world):
-    run = _run(world)
+    run = tagged_run(world, rules)
     world.note(f"{run.name()}: result {run.result}")
-    faults, counted = rules.row_faults(_windows(world), run)
+    faults, counted = rules.row_faults(disturbance_snapshot(world), run)
     assert not faults, "; ".join(faults)
     assert counted, f"{run.name()}: the run's context has no count of its rows"
     assert run.count("mysql_starts") == 1, f"{run.name()}: {run.count('mysql_starts')} rows"

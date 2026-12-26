@@ -22,33 +22,22 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from pathlib import Path
 
 from .gherkin import StepRegistry
-from .standing_world import TERMINAL
+from .step_helpers import TEAMS, disturbance_runner, psql_rows, wait
 from .suite import disturb, engine, workload
 from .suite.rules import failure as rules
+from .world import TERMINAL
 
 steps = StepRegistry()
 
 CHAPTER = "failure"
 FEATURES = ("features/failure/failure.feature",)
 
-TEAMS = {"A": "team_a", "B": "team_b", "C": "team_c"}
 # Longer than the agent's drain time (25 s), so a plain stop hands the task
 # back, and long enough to be running when the disturbance comes.
 HOLD_SECONDS = 300
 MARK = "STANDING_MARK"
-
-
-def _wait(seconds, check, every=10):
-    """Call `check` until it gives something true, for at most `seconds`."""
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
 
 
 def _call(world, method, path, key, body=None):
@@ -59,43 +48,12 @@ def _call(world, method, path, key, body=None):
         return None, f"{exc.__class__.__name__}: {exc}"
 
 
-def _runner(world):
-    """The runner of the disturbance schedule, on the suite's own cluster."""
-    runner = world.scratch.get("runner")
-    if runner is None:
-        report_dir = Path(world.root) / "bdd-standing-report"
-        hostdir = Path(world.kubeconfig).parent
-        runner = disturb.Runner(
-            # Refuses any kubeconfig but the suite's own.
-            disturb.Kube(str(world.kubeconfig)),
-            disturb.Api(world.base_url),
-            dict(world.keys),
-            disturb.Record(str(report_dir / "disturbances.jsonl"),
-                           str(report_dir / "disturbance-log.jsonl")),
-            read_keys=dict(world.checker_keys) or None,
-            stop_path=str(hostdir / "disturb.stop"),
-            lock_path=str(hostdir / "disturb.lock"),
-            out=world.note,
-        )
-        world.scratch["runner"] = runner
-    return runner
-
-
-def _psql_rows(world, sql):
-    """The rows of a query, read in the deployment's Postgres."""
-    raw = world.psql(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql}) q")
-    try:
-        return json.loads(raw) if raw else []
-    except ValueError:
-        raise AssertionError(f"the query did not answer with JSON: {raw[:200]}")
-
-
-def _marks(world, tenant, token):
+def _held_job_marks(world, tenant, token):
     """(pod, mark) for each start of the held job's task with this token,
     read from the logs of the tenant's running agent pods."""
     namespace = disturb.tenant_namespace(tenant)
     found = []
-    for pod in _runner(world).agent_pods(tenant):
+    for pod in disturbance_runner(world).agent_pods(tenant):
         proc = world.kubectl("logs", pod, "-n", namespace, "--tail=5000", check=False)
         for line in (proc.stdout or "").splitlines():
             line = line.strip()
@@ -115,7 +73,7 @@ def _window(world):
     entries = world.scratch.get("disturbances") or []
     assert entries, "no disturbance was done in this scenario"
     ids = {entry["id"] for entry in entries}
-    current = {entry["id"]: entry for entry in _runner(world).record.entries() if entry.get("id") in ids}
+    current = {entry["id"]: entry for entry in disturbance_runner(world).record.entries() if entry.get("id") in ids}
     return [current.get(entry["id"], entry) for entry in entries]
 
 
@@ -144,7 +102,7 @@ def bg_workload(world):
 
 @steps.given("the disturbance schedule acts on the suite's own cluster only")
 def bg_contained(world):
-    world.note(disturb.verify_cluster(_runner(world).kube))
+    world.note(disturb.verify_cluster(disturbance_runner(world).kube))
 
 
 # --- the held job ---------------------------------------------------------------
@@ -160,7 +118,7 @@ def held_job(world, team):
     execution = (body or {}).get("execution_id") if isinstance(body, dict) else None
     assert execution, f"no execution id in {str(body)[:200]}"
     world.scratch.update(tenant=tenant, token=token, execution=execution)
-    marks = _wait(180, lambda: _marks(world, tenant, token))
+    marks = wait(180, lambda: _held_job_marks(world, tenant, token), every=10)
     assert marks, f"the held job of {tenant} did not start on an agent within 180 s"
     world.scratch["pod"] = marks[0][0]
     world.note(f"{tenant}: held job {execution[:8]} runs on {marks[0][0]} (token {token})")
@@ -168,21 +126,21 @@ def held_job(world, team):
 
 @steps.when("that agent's pod is killed with no time to stop")
 def kill_agent(world):
-    entry = _runner(world).run_now("kill_agent", tenant=world.scratch["tenant"], mode="force",
+    entry = disturbance_runner(world).run_now("kill_agent", tenant=world.scratch["tenant"], mode="force",
                                    pod=world.scratch["pod"])
     _did(world, entry, f"killed {world.scratch['pod']}")
 
 
 @steps.when("that agent's pod is stopped the way Kubernetes stops a pod")
 def stop_agent(world):
-    entry = _runner(world).run_now("kill_agent", tenant=world.scratch["tenant"], mode="sigterm",
+    entry = disturbance_runner(world).run_now("kill_agent", tenant=world.scratch["tenant"], mode="sigterm",
                                    pod=world.scratch["pod"])
     _did(world, entry, f"stopped {world.scratch['pod']}")
 
 
 @steps.when("each server replica in turn is stopped with no time to stop")
 def restart_every_replica(world):
-    runner = _runner(world)
+    runner = disturbance_runner(world)
     pods = runner.server_pods()
     assert pods, "no running server pod"
     world.scratch["replicas"] = len(pods)
@@ -216,7 +174,7 @@ def restarts_on_record(world):
 
 @steps.then("the orchestrator is ready again")
 def ready_again(world):
-    ready = _wait(300, lambda: _call(world, "GET", "/ready", world.bootstrap_key)[0] == 200)
+    ready = wait(300, lambda: _call(world, "GET", "/ready", world.bootstrap_key)[0] == 200, every=10)
     assert ready, "the orchestrator is not ready 300 s after the disturbance"
     for entry in _window(world):
         if entry.get("kind") == "postgres_away":
@@ -233,7 +191,7 @@ def run_completed(world):
         value = body.get("status") if code == 200 and isinstance(body, dict) else None
         return value if value in TERMINAL else None
 
-    ended = _wait(max(60.0, closes - time.time()), status)
+    ended = wait(max(60.0, closes - time.time()), status, every=10)
     world.note(f"{tenant}: held job {execution[:8]} ended {ended or 'not at all'}; the window "
                f"closed {engine.format_time(closes)}")
     assert ended == "Completed", f"the held job's run is {ended or 'still not ended'} after the window"
@@ -242,7 +200,7 @@ def run_completed(world):
 @steps.then("the held job's task started again on another agent")
 def started_elsewhere(world):
     tenant, token, killed = world.scratch["tenant"], world.scratch["token"], world.scratch["pod"]
-    marks = _marks(world, tenant, token)
+    marks = _held_job_marks(world, tenant, token)
     others = sorted({pod for pod, _ in marks if pod != killed})
     world.note(f"starts seen after the kill: {len(marks)}, on {', '.join(others) or 'no other pod'} "
                f"(the log of {killed} went with its pod)")
@@ -252,15 +210,15 @@ def started_elsewhere(world):
 @steps.then("the held job's task started once")
 def started_once(world):
     tenant, token = world.scratch["tenant"], world.scratch["token"]
-    marks = _marks(world, tenant, token)
+    marks = _held_job_marks(world, tenant, token)
     world.note(f"starts of the held job's task: {len(marks)} ({', '.join(pod for pod, _ in marks)})")
     assert len(marks) == 1, f"the held job's task started {len(marks)} times"
 
 
 # --- Postgres away --------------------------------------------------------------
 
-def _fires(world, tenant):
-    return rules.schedules_from_rows(_psql_rows(world, rules.FIRES_SQL.replace("{schema}", tenant)))
+def _schedule_fires(world, tenant):
+    return rules.schedules_from_rows(psql_rows(world, rules.FIRES_SQL.replace("{schema}", tenant)))
 
 
 def _postgres_window(world):
@@ -276,7 +234,7 @@ def _fire_faults_until_settled(world, tenant, keep):
 
     def read():
         faults, seen = [], []
-        for key, entry in sorted(_fires(world, tenant).items(), key=lambda item: str(item[0])):
+        for key, entry in sorted(_schedule_fires(world, tenant).items(), key=lambda item: str(item[0])):
             if keep(key, entry):
                 found, lines = rules.fire_faults(tenant, key, entry, window)
                 faults.extend(found)
@@ -295,7 +253,7 @@ def _fire_faults_until_settled(world, tenant, keep):
 def in_order_schedule(world, team):
     tenant = TEAMS[team]
     world.scratch["tenant"] = tenant
-    rows = _psql_rows(world, f"SELECT catchup_policy, max_active_runs FROM {tenant}.schedules "
+    rows = psql_rows(world, f"SELECT catchup_policy, max_active_runs FROM {tenant}.schedules "
                              "WHERE workflow_name = 'standing_extract' AND instance_name = 'in_order'")
     assert rows, f"{tenant} has no in_order schedule of standing_extract"
     assert rows[0].get("catchup_policy") == "run_all", f"the in_order schedule is {rows[0]}"
@@ -304,7 +262,7 @@ def in_order_schedule(world, team):
 
 @steps.when("Postgres goes away for eleven minutes and comes back")
 def postgres_away(world):
-    entry = _runner(world).run_now("postgres_away")
+    entry = disturbance_runner(world).run_now("postgres_away")
     _did(world, entry, f"Postgres away {entry.get('away_seconds') if entry else '?'} s")
 
 
@@ -336,7 +294,7 @@ def none_doubled(world):
     tenant = world.scratch["tenant"]
     window = _postgres_window(world)
     doubled = []
-    for key, entry in _fires(world, tenant).items():
+    for key, entry in _schedule_fires(world, tenant).items():
         found, _seen = rules.fire_faults(tenant, key, entry, window)
         doubled.extend(fault for fault in found if "two runs" in fault)
     assert not doubled, "; ".join(doubled)
@@ -348,7 +306,7 @@ def active_runs_ended(world, team):
     window = _postgres_window(world)
 
     def faults():
-        rows = _psql_rows(world, rules.RUNS_SQL.replace("{schema}", tenant))
+        rows = psql_rows(world, rules.RUNS_SQL.replace("{schema}", tenant))
         active = rules.active_at(rules.runs_from_rows(rows, tenant), window.start)
         world.scratch["active"] = active
         return [fault for fault in (rules.postgres_run_fault(run) for run in active) if fault]

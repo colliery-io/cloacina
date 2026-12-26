@@ -1,6 +1,6 @@
 """Fleet e2e test of agent pools and task requests (CLOACINA-T-1027).
 
-One live stack from `_fleet_stack.py`, two agents started by hand in the
+One live stack from `harness/fleet_stack.py`, two agents started by hand in the
 tenant `public`:
 
 - one in the pool `default`, which reports no totals;
@@ -28,16 +28,10 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack
-from .compiler import (
-    _poll_build_status,
-    _poll_execution_status,
-    _poll_run_workflow,
-    _stage_fixture,
-    _upload,
-)
+from harness.cloacinactl import run_workflow, upload_package, wait_build, wait_execution
+from harness.fixtures import stage_fixture
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -47,7 +41,6 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 FIXTURE = "fleet-pools-rust"
 WORKFLOW = "fleet_pools_workflow"
 BIG_SECONDS = 8
-TERMINAL = {"Completed", "Failed", "Cancelled"}
 
 
 def _marker(marker: Path) -> list[dict]:
@@ -83,15 +76,15 @@ def fleet_pools():
 
         # --- 1. a pool the tenant does not have: refused at publish ---------
         # The same fixture, renamed, with its `big` task in the pool `gpu`.
-        refused_dir = _stage_fixture(stack.home, FIXTURE, rename_to="fleet-pools-refused-rust")
+        refused_dir = stage_fixture(stack.home, FIXTURE, rename_to="fleet-pools-refused-rust")
         lib = refused_dir / "src" / "lib.rs"
         source = lib.read_text()
         if 'pool = "large"' not in source:
             raise AssertionError("the fixture no longer declares pool = \"large\"")
         lib.write_text(source.replace('pool = "large"', 'pool = "gpu"'))
         print("  compiling the package with a task of the unknown pool 'gpu'")
-        refused_id = _upload(stack.home, refused_dir)
-        body = _poll_build_status(stack.home, refused_id, {"failed"}, timeout_s=900.0)
+        refused_id = upload_package(stack.home, refused_dir)
+        body = wait_build(stack.home, refused_id, {"failed"}, timeout_s=900.0)
         error = body.get("build_error") or ""
         for needle in ("task 'big'", "pool 'gpu'", "does not have"):
             if needle not in error:
@@ -124,11 +117,11 @@ def fleet_pools():
         )
 
         # --- 3. two runs at the same time -----------------------------------
-        first = _poll_run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
-        second = _poll_run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
+        first = run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
+        second = run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
         print(f"  triggered executions: {first}, {second}")
         for execution_id in (first, second):
-            status = _poll_execution_status(stack.home, execution_id, TERMINAL, timeout_s=180.0)
+            status = wait_execution(stack.home, execution_id, timeout_s=180.0)
             if status != "Completed":
                 raise AssertionError(f"execution {execution_id} ended in {status!r}")
             tasks = stack.tasks(execution_id)

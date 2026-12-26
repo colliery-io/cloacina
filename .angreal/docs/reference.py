@@ -1,0 +1,170 @@
+# Copyright 2024 Cloacina Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The reference pages that are generated from the code: the OpenAPI spec, the
+flags of the binaries, and the authorization tables."""
+
+import difflib
+import subprocess
+import sys
+
+import angreal  # type: ignore
+from harness.paths import REPO_ROOT
+
+docs = angreal.command_group(name="docs", about="commands for documentation tasks")
+
+
+@docs()
+@angreal.command(
+    name="spec-check",
+    about="verify the committed OpenAPI spec matches a fresh emit-openapi (CI drift gate)",
+    when_to_use=["CI", "after changing server routes or DTOs", "before tagging a release"],
+    when_not_to_use=["regenerating the spec — run emit-openapi and commit instead"]
+)
+def spec_check():
+    """Diff docs/public/openapi.json against a freshly emitted spec.
+
+    The committed spec is the public API contract (CLOACINA-T-0643 / NFR-001).
+    Any change to server routes or cloacina-api-types DTOs must be
+    accompanied by a regenerated spec:
+
+        cargo run -p cloacina-server --bin cloacina-server -- emit-openapi \\
+            > docs/public/openapi.json
+    """
+    committed_path = REPO_ROOT / "docs" / "public" / "openapi.json"
+    if not committed_path.exists():
+        print(f"Committed spec missing: {committed_path}", file=sys.stderr)
+        return 1
+
+    print("Emitting OpenAPI spec from cloacina-server...")
+    try:
+        result = subprocess.run(
+            ["cargo", "run", "-q", "-p", "cloacina-server",
+             "--bin", "cloacina-server", "--", "emit-openapi"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=str(REPO_ROOT),
+        )
+    except subprocess.CalledProcessError as e:
+        print(f"emit-openapi failed: {e}", file=sys.stderr)
+        print(e.stderr, file=sys.stderr)
+        return e.returncode
+
+    fresh = result.stdout
+    committed = committed_path.read_text()
+
+    if fresh.rstrip("\n") == committed.rstrip("\n"):
+        print("OpenAPI spec is in sync.")
+        return 0
+
+    print("OpenAPI SPEC DRIFT — committed docs/public/openapi.json does not "
+          "match emit-openapi output:\n", file=sys.stderr)
+    diff = difflib.unified_diff(
+        committed.splitlines(keepends=True),
+        fresh.splitlines(keepends=True),
+        fromfile="docs/public/openapi.json (committed)",
+        tofile="emit-openapi (fresh)",
+    )
+    sys.stderr.writelines(diff)
+    print("\nRegenerate with:\n  cargo run -p cloacina-server --bin "
+          "cloacina-server -- emit-openapi > docs/public/openapi.json",
+          file=sys.stderr)
+    return 1
+
+
+def _flag_reference():
+    """The module scripts/flag_reference.py (standard library only)."""
+    scripts = str(REPO_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import flag_reference  # noqa: E402
+
+    return flag_reference
+
+
+@docs()
+@angreal.command(
+    name="flags",
+    about="write the flag reference pages from the clap commands of the four binaries",
+    when_to_use=["after changing a flag, its help text or its default", "CI (with --check)"],
+    when_not_to_use=["editing the hand-written CLI or configuration pages"],
+)
+@angreal.argument(name="check", long="check", is_flag=True, takes_value=False,
+                  help="write nothing; fail when a JSON file or a page differs from the code")
+def flags(check=False):
+    """Build cloacina-server, cloacinactl, cloacina-agent and cloacina-compiler
+    (debug, one cargo run), run `<binary> emit-flags` of each, and write
+    docs/flags/<binary>.json and the pages server-flags.md, cloacinactl-flags.md,
+    agent-flags.md and compiler-flags.md of docs/src/content/docs/reference/.
+    The release gate reads docs/flags/cloacina-server.json.
+    """
+    fr = _flag_reference()
+    root = str(REPO_ROOT)
+    try:
+        texts = fr.emit_all(root)
+    except (RuntimeError, subprocess.CalledProcessError) as e:
+        print(f"emit-flags failed: {e}", file=sys.stderr)
+        return 1
+    if not check:
+        for path in fr.write(root, texts):
+            print(f"wrote {path}")
+        return 0
+    bad = fr.differences(root, texts)
+    if not bad:
+        print("The flag reference is in sync with the code.")
+        return 0
+    for path in bad:
+        print(f"differs from the code: {path}", file=sys.stderr)
+    print(f"\nWrite them again with:\n  {fr.REGENERATE}", file=sys.stderr)
+    return 1
+
+
+AUTHZ_DOC_TEST = "routes::authz::tests::the_authorization_reference_page_holds_the_generated_tables"
+
+
+@docs()
+@angreal.command(
+    name="authz-table-check",
+    about="verify the authorization reference page holds the route and role tables generated from the code",
+    when_to_use=["CI", "after changing the authorization table (routes/authz.rs)"],
+    when_not_to_use=["rewriting the page — run the test with CLOACINA_UPDATE_AUTHZ_DOC=1 and commit"]
+)
+def authz_table_check():
+    """Run the test that compares the tables of
+    docs/src/content/docs/reference/authorization.md with the
+    authorization table of cloacina-server (CLOACINA-T-1055).
+
+    To rewrite the page after a change to the table:
+
+        CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib \\
+            the_authorization_reference_page
+    """
+    result = subprocess.run(
+        ["cargo", "test", "-p", "cloacina-server", "--lib", "--", "--exact", AUTHZ_DOC_TEST],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        check=False,
+    )
+    # A renamed test would match nothing and exit 0: ask for the one pass.
+    if result.returncode == 0 and "1 passed" in result.stdout:
+        print("The authorization reference page is in sync with the authorization table.")
+        return 0
+    print(result.stdout, file=sys.stderr)
+    print(result.stderr, file=sys.stderr)
+    print("\nThe authorization reference page and the authorization table differ. Rewrite the page with:\n"
+          "  CLOACINA_UPDATE_AUTHZ_DOC=1 cargo test -p cloacina-server --lib the_authorization_reference_page",
+          file=sys.stderr)
+    return 1

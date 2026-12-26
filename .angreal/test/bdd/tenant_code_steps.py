@@ -45,6 +45,7 @@ import subprocess
 import time
 
 from .gherkin import StepRegistry
+from .step_helpers import wait, wait_run_end
 from .suite import builds
 
 steps = StepRegistry()
@@ -77,7 +78,6 @@ ACCUMULATOR_MARK = "TENANT_CODE_ACCUMULATOR_MARK"
 MARK_OF = {"Rust package": LOAD_MARK, "Python package": IMPORT_MARK}
 
 ORCHESTRATOR_PROCESSES = ("cloacina-server", "cloacina-compiler")
-TERMINAL = ("Completed", "Failed", "Cancelled")
 
 # The tables of a tenant's build role (running-the-compiler.md, "The build role
 # of a tenant").
@@ -104,16 +104,6 @@ BUILD_JOB_GONE_S = 120
 
 def _registry_ref(world, image):
     return f"{world._registry_k8s()}/{image}:{world.tag}"
-
-
-def _wait(seconds, check, every=5):
-    """Call `check` until it gives something true, for at most `seconds`."""
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
 
 
 def _pods(world, namespace, selector=None):
@@ -166,7 +156,7 @@ def _agent_pod_names(world, tenant):
             if not _is_build_pod(name, pod)}
 
 
-def _live_agents(world, tenant):
+def _roster(world, tenant):
     _, roster = world.api("GET", "/v1/agents", key=world.bootstrap_key, expect=(200,))
     items = roster.get("items", []) if isinstance(roster, dict) else []
     return [agent for agent in items if agent.get("tenant_id") == tenant]
@@ -253,15 +243,15 @@ def _ensure_tenant(world, tenant):
     # A scenario that stopped with its agent taken away left the quota.
     if world.chart_compilers and _has_no_pods_quota(world, tenant):
         _start_agents(world, tenant)
-    if not _live_agents(world, tenant):
+    if not _roster(world, tenant):
         _set_agents(world, tenant, 1)
-    have = _wait(240, lambda: _live_agents(world, tenant))
+    have = wait(240, lambda: _roster(world, tenant))
     assert have, f"{tenant} has no registered agent after 240 s"
 
 
 # --- runs ------------------------------------------------------------------------
 
-def _execute(world, tenant, workflow, timeout_s=180):
+def _start_when_loaded(world, tenant, workflow, timeout_s=180):
     """Start a run by the API, retried until the tenant's runner has loaded
     the workflow. Returns the execution id."""
     deadline = time.time() + timeout_s
@@ -278,24 +268,10 @@ def _execute(world, tenant, workflow, timeout_s=180):
     raise AssertionError(f"no run of {workflow} in {tenant} started in {timeout_s} s; last: {last}")
 
 
-def _status(world, tenant, execution_id, timeout_s=300):
-    deadline = time.time() + timeout_s
-    last = None
-    while time.time() < deadline:
-        code, body = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}",
-                               key=world.keys[tenant], expect=None)
-        if code == 200 and isinstance(body, dict):
-            last = body.get("status")
-            if last in TERMINAL:
-                return last
-        time.sleep(3)
-    raise AssertionError(f"run {execution_id} did not finish in {timeout_s} s; last status {last!r}")
-
-
 def _run_to_end(world, tenant, workflow):
     """Run a workflow to its end. Returns (status, context of the run)."""
-    execution_id = _execute(world, tenant, workflow)
-    status = _status(world, tenant, execution_id)
+    execution_id = _start_when_loaded(world, tenant, workflow)
+    status = wait_run_end(world, tenant, execution_id)
     # Read from the run's context in postgres: the API has no field for it.
     return status, world.execution_context(tenant, execution_id)
 
@@ -318,8 +294,8 @@ def _run_of_version(world, tenant, workflow, package, version, timeout_s=300):
     of the run)."""
     deadline = time.time() + timeout_s
     while True:
-        execution_id = _execute(world, tenant, workflow)
-        status = _status(world, tenant, execution_id)
+        execution_id = _start_when_loaded(world, tenant, workflow)
+        status = wait_run_end(world, tenant, execution_id)
         _, detail = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}",
                               key=world.keys[tenant], expect=(200,))
         pinned = _pinned_version(detail, package)
@@ -478,7 +454,7 @@ def _follow_build(world, tenant, fixture, version, timeout_s=900):
                 build["logs"][name] = path.read_text()
             namespace = world.tenant_namespace(tenant)
             job = BUILD_JOB_PREFIX + build["id"]
-            gone = _wait(BUILD_JOB_GONE_S, lambda: _job_gone(world, namespace, job), every=1)
+            gone = wait(BUILD_JOB_GONE_S, lambda: _job_gone(world, namespace, job), every=1)
             world.note(f"build Job {job}: {len(followers)} pod(s) followed; deleted by the build pass "
                        + (f"{int(time.time() - ended)} s after the build ended" if gone
                           else f"not yet {BUILD_JOB_GONE_S} s after the build ended"))
@@ -795,7 +771,7 @@ def then_every_task_on_agent(world):
 
 # --- Scenario 4: a reactor with no agent -----------------------------------------------------
 
-def _fires(world):
+def _reactor_fires(world):
     code, body = world.api("GET", f"/v1/health/reactors/{GRAPH_REACTOR}/fires?limit=20",
                            key=world.keys[TEAM_D], expect=None)
     # 404: the server has not loaded the reactor's package yet.
@@ -805,7 +781,7 @@ def _fires(world):
 
 def _fire(world):
     """Fire the reactor. Returns the fires recorded before it."""
-    before = {fire.get("fired_at") for fire in _fires(world)}
+    before = {fire.get("fired_at") for fire in _reactor_fires(world)}
     deadline = time.time() + 120
     while True:
         code, body = world.api("POST", f"/v1/health/reactors/{GRAPH_REACTOR}/fire",
@@ -818,13 +794,13 @@ def _fire(world):
 
 
 def _new_fires(world, before):
-    return [fire for fire in _fires(world) if fire.get("fired_at") not in before]
+    return [fire for fire in _reactor_fires(world) if fire.get("fired_at") not in before]
 
 
 def _fire_and_wait(world, timeout_s=240):
     """Fire the reactor and wait for the fire to be recorded. Returns it."""
     before = _fire(world)
-    found = _wait(timeout_s, lambda: _new_fires(world, before))
+    found = wait(timeout_s, lambda: _new_fires(world, before))
     assert found, f"the fire of {GRAPH_REACTOR} was not recorded in {timeout_s} s"
     return found[0]
 
@@ -869,8 +845,8 @@ def given_fire_on_agent(world):
 @steps.when("team D has no live agent")
 def when_no_agent(world):
     _stop_agents(world, TEAM_D)
-    gone = _wait(300, lambda: not _live_agents(world, TEAM_D))
-    world.note(f"team D's agents in the roster after the scale to 0: {len(_live_agents(world, TEAM_D))}")
+    gone = wait(300, lambda: not _roster(world, TEAM_D))
+    world.note(f"team D's agents in the roster after the scale to 0: {len(_roster(world, TEAM_D))}")
     assert gone, "team D still has an agent in the roster after 300 s"
 
 
@@ -882,7 +858,7 @@ def when_fire(world):
 @steps.then("the reactor has no owner and the firing does not run")
 def then_fire_waits(world):
     # The server takes the reactor from its dead agent at the sweep.
-    unassigned = _wait(240, lambda: _reactor_health(world) == {"state": "unassigned"}, every=5)
+    unassigned = wait(240, lambda: _reactor_health(world) == {"state": "unassigned"}, every=5)
     world.note(f"the reactor with no agent: {_reactor_health(world)}")
     assert unassigned, f"the reactor still has an owner 240 s after its agent left: {_reactor_health(world)}"
     time.sleep(20)
@@ -893,13 +869,13 @@ def then_fire_waits(world):
 @steps.when("team D has an agent again")
 def when_agent_again(world):
     _start_agents(world, TEAM_D)
-    back = _wait(300, lambda: _live_agents(world, TEAM_D))
+    back = wait(300, lambda: _roster(world, TEAM_D))
     assert back, "team D has no agent in the roster 300 s after the scale to 1"
 
 
 @steps.then("the firing that waited ran on an agent of team D")
 def then_waited_fire_ran(world):
-    found = _wait(300, lambda: _new_fires(world, world.scratch["fires_before"]), every=5)
+    found = wait(300, lambda: _new_fires(world, world.scratch["fires_before"]), every=5)
     assert found, "the firing that waited did not run in 300 s after an agent came back"
     fire = found[0]
     world.note(f"the firing that waited: ok={fire.get('ok')}, error={fire.get('error')}")
@@ -930,7 +906,7 @@ def when_poll_fired(world):
         return None
 
     # The trigger polls each 60 s.
-    context = _wait(300, polled, every=10)
+    context = wait(300, polled, every=10)
     assert context, "no completed run fired by the poll trigger in 300 s"
     world.scratch["context"] = context
 
@@ -950,15 +926,17 @@ def then_no_poll_mark(world):
 def _stage_with_workspace(world, fixture, replace=None):
     """Stage a fixture whose manifests name `__WORKSPACE__`: it becomes the
     workspace the compiler image carries (`--dev-workspace /workspace`)."""
+    from harness.fixtures import (
+        COMPILER_IMAGE_WORKSPACE,
+        WORKSPACE_MARK,
+        replace_in_files,
+    )
+
     directory = world.stage_fixture(fixture)
-    for path in list(directory.rglob("Cargo.toml")) + list(directory.rglob("package.toml")) + \
-            list(directory.rglob("*.rs")):
-        text = path.read_text()
-        changed = text.replace("__WORKSPACE__", "/workspace")
-        for old, new in (replace or {}).items():
-            changed = changed.replace(old, new)
-        if changed != text:
-            path.write_text(changed)
+    replace_in_files(
+        [path for name in ("Cargo.toml", "package.toml", "*.rs") for path in directory.rglob(name)],
+        {WORKSPACE_MARK: COMPILER_IMAGE_WORKSPACE, **(replace or {})},
+    )
     return directory
 
 
@@ -998,7 +976,7 @@ def then_accumulator_on_agent(world):
         return None
 
     # The reactor is given to an agent, then the accumulator polls each 2 s.
-    marks = _wait(300, marked, every=10)
+    marks = wait(300, marked, every=10)
     assert marks, "no agent of team D logged the polling accumulator's mark in 300 s"
     _on_an_agent(world, TEAM_D, marks[-1], "the polling accumulator")
 
@@ -1013,7 +991,7 @@ def then_native_built(world):
     assert row.get("build_status") == "success", (
         f"the package with a native provider is {row.get('build_status')}: "
         f"{builds.error_text(row.get('build_error'))}")
-    active = _wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
+    active = wait(60, lambda: (world.active_version(TEAM_D, NATIVE_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == "0.1.1")
     assert active, "the package with a native provider did not come into service"
 
@@ -1044,7 +1022,7 @@ def then_wasm_built(world):
     assert row.get("build_status") == "success", (
         f"the package with a WASM provider is {row.get('build_status')}: "
         f"{builds.error_text(row.get('build_error'))}")
-    active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
+    active = wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == inside)
     assert active, f"the package with a WASM provider ({inside}) did not come into service"
 
@@ -1070,7 +1048,7 @@ def when_publish_wasm_outside(world):
     row = _publish_and_settle(world, directory, WASM_FIXTURE, outside)
     assert row.get("build_status") == "success", (
         f"the version that reads outside its grant did not build: {builds.error_text(row.get('build_error'))}")
-    active = _wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
+    active = wait(60, lambda: (world.active_version(TEAM_D, WASM_FIXTURE, key=world.keys[TEAM_D]) or {})
                    .get("version") == outside)
     assert active, f"version {outside} did not come into service"
 
@@ -1169,7 +1147,7 @@ def then_described_again(world):
     if isinstance(detail, dict):
         world.note(f"while it has no description: not_loaded_reason={detail.get('not_loaded_reason')}, "
                    f"describe_error={detail.get('describe_error')}")
-    done = _wait(600, described, every=3)
+    done = wait(600, described, every=3)
     world.note(f"described again {int(time.time() - world.scratch['removed_at'])} s after the removal: {bool(done)}")
     if world.chart_compilers:
         world.note(f"maintenance build pods seen: {', '.join(sorted(maintenance)) or 'none'}")
@@ -1178,7 +1156,7 @@ def then_described_again(world):
 
 @steps.then("a new run of the Rust mark workflow completes on an agent of team D")
 def then_runs_again(world):
-    status, context = _wait(300, lambda: _try_run(world), every=10) or ("never started", {})
+    status, context = wait(300, lambda: _try_run(world), every=10) or ("never started", {})
     assert status == "Completed", f"the run after the new description ended {status}"
     _on_an_agent(world, TEAM_D, context.get("task_mark"), "the task after the new description")
 

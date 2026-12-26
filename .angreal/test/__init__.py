@@ -1,4 +1,6 @@
 # Cloacina test suites — the `test` command group and its subgroups.
+from harness.cargo import pin_toolchain
+
 from . import (
     all,  # noqa: F401
     auth,  # noqa: F401
@@ -28,3 +30,6 @@ from .soak import fleet as soak_fleet  # noqa: F401
 from .soak import fleet_actuator as soak_fleet_actuator  # noqa: F401
 from .soak import graph_runner as soak_graph_runner  # noqa: F401
 from .soak import k8s_fleet as soak_k8s_fleet  # noqa: F401
+
+# For each lane: a lane builds packages in folders outside the repository.
+pin_toolchain()
