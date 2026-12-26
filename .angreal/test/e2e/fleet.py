@@ -12,7 +12,7 @@ Why the compiler is in the loop: workflow packages are uploaded as *source*
 the cdylib and store it before the reconciler will register the workflow and
 the agent can fetch + dlopen the artifact.
 
-The stack comes from `_fleet_stack.py`. The agent gets a key scoped to the
+The stack comes from `harness/fleet_stack.py`. The agent gets a key scoped to the
 tenant of the work (CLOACINA-T-1017): an agent takes its tenant from its key.
 The key has the role `agent` (CLOACINA-T-1055).
 
@@ -20,10 +20,9 @@ Requires Docker. Run with: `angreal test e2e fleet`.
 """
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack, build_binaries
-from .compiler import _poll_execution_status, _poll_run_workflow
+from harness.cloacinactl import run_workflow, wait_execution
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -34,9 +33,6 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 # `compiler_happy_workflow` (same as the compiler e2e happy path).
 FIXTURE_SRC = "compiler-happy-rust"
 WORKFLOW_NAME = "compiler_happy_workflow"
-
-# Kept for callers that import it from here.
-_build_binaries = build_binaries
 
 
 @test()
@@ -58,10 +54,10 @@ def fleet():
         stack.start_agent(tenant="public", max_concurrency=2)
 
         # --- run the workflow → must execute on the agent → Completed ------
-        execution_id = _poll_run_workflow(stack.home, WORKFLOW_NAME, timeout_s=120.0)
+        execution_id = run_workflow(stack.home, WORKFLOW_NAME, timeout_s=120.0)
         print(f"  triggered execution: {execution_id}")
-        status = _poll_execution_status(
-            stack.home, execution_id, {"Completed", "Failed", "Cancelled"}, timeout_s=120.0
+        status = wait_execution(
+            stack.home, execution_id, timeout_s=120.0
         )
         if status != "Completed":
             raise AssertionError(

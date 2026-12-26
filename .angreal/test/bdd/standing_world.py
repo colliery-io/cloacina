@@ -227,13 +227,13 @@ class StandingWorld(PublishWorld):
         """A fixture staged as the publishing chapter stages it, with
         `__WORKSPACE__` in its manifests made the workspace the compiler image
         carries: the reactor's package names its provider by path."""
+        from harness.fixtures import COMPILER_IMAGE_WORKSPACE, write_workspace
+
         staged = super().stage_fixture(name, version=version, patch_crates=patch_crates)
-        for rel in ("package.toml", "Cargo.toml"):
-            path = staged / rel
-            if path.exists():
-                text = path.read_text()
-                if "__WORKSPACE__" in text:
-                    path.write_text(text.replace("__WORKSPACE__", "/workspace"))
+        write_workspace(
+            (path for rel in ("package.toml", "Cargo.toml") if (path := staged / rel).exists()),
+            COMPILER_IMAGE_WORKSPACE,
+        )
         return staged
 
     # -- the reactor's broker (CLOACINA-T-1393) ------------------------------------

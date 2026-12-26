@@ -950,15 +950,13 @@ def then_no_poll_mark(world):
 def _stage_with_workspace(world, fixture, replace=None):
     """Stage a fixture whose manifests name `__WORKSPACE__`: it becomes the
     workspace the compiler image carries (`--dev-workspace /workspace`)."""
+    from harness.fixtures import COMPILER_IMAGE_WORKSPACE, WORKSPACE_MARK, replace_in_files
+
     directory = world.stage_fixture(fixture)
-    for path in list(directory.rglob("Cargo.toml")) + list(directory.rglob("package.toml")) + \
-            list(directory.rglob("*.rs")):
-        text = path.read_text()
-        changed = text.replace("__WORKSPACE__", "/workspace")
-        for old, new in (replace or {}).items():
-            changed = changed.replace(old, new)
-        if changed != text:
-            path.write_text(changed)
+    replace_in_files(
+        [path for name in ("Cargo.toml", "package.toml", "*.rs") for path in directory.rglob(name)],
+        {WORKSPACE_MARK: COMPILER_IMAGE_WORKSPACE, **(replace or {})},
+    )
     return directory
 
 

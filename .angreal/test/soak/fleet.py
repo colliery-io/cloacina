@@ -29,31 +29,29 @@ Tunable via env (defaults in parens):
   CLOACINA_SOAK_FLEET_TARGET_INFLIGHT   executions kept outstanding (agents×conc×2)
 """
 
-import json
 import os
-import re
 import subprocess
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
-from harness.postgres import run_database
-
-from .._utils import print_final_success, print_section_header
-from ..e2e.compiler import (
-    REPO_ROOT,
-    _assert_ports_free,
-    _cloacinactl,
-    _kill,
-    _poll_build_status,
-    _poll_execution_status,
-    _poll_run_workflow,
-    _stage_fixture,
-    _upload,
-    _wait_http,
+from harness.api import request_json
+from harness.binaries import binary, build_binaries
+from harness.cloacinactl import (
+    require_build,
+    run_workflow,
+    set_profile,
+    start_workflow,
+    upload_package,
+    wait_execution,
 )
+from harness.fixtures import stage_fixture
+from harness.metrics import metric_sum, scrape
+from harness.output import print_final_success, print_section_header
+from harness.postgres import run_database
+from harness.processes import print_log_tails, require_free_ports, spawn, stop_process
+from harness.services import start_compiler, start_server, wait_compiler, wait_server
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -81,46 +79,10 @@ TARGET_INFLIGHT = int(
 )
 
 
-def _scrape(url: str) -> str:
-    """Fetch the Prometheus text exposition; '' on transient failure."""
-    try:
-        with urllib.request.urlopen(url, timeout=5) as r:
-            return r.read().decode()
-    except Exception:
-        return ""
-
-
-def _metric(text: str, name: str, contains: str | None = None) -> float:
-    """Sum every series for `name` (handles unlabeled `name v` and labeled
-    `name{...} v`), optionally only lines containing `contains`."""
-    total = 0.0
-    for line in text.splitlines():
-        if line.startswith("#"):
-            continue
-        if not (line.startswith((name + " ", name + "{"))):
-            continue
-        if contains is not None and contains not in line:
-            continue
-        m = re.search(r"([0-9.eE+-]+)\s*$", line)
-        if m:
-            try:
-                total += float(m.group(1))
-            except ValueError:
-                pass
-    return total
-
-
-def _run_once(home: Path, context: str | None = None) -> str | None:
-    """Submit one workflow run (optionally with a `--context` file); return the
-    execution id (bare `println!` line) or None on a non-zero exit."""
-    extra = ("--context", context) if context else ()
-    code, out, _ = _cloacinactl(
-        home, "-o", "json", "workflow", "run", WORKFLOW_NAME, *extra, check=False
-    )
-    if code != 0 or not out.strip():
-        return None
-    tail = out.strip().splitlines()[-1].strip()
-    return tail if len(tail) >= 32 else None
+def _run_once(home: Path, context: dict) -> str | None:
+    """Submit one workflow run. Returns the execution id, or None when the
+    server refused it."""
+    return start_workflow(home, WORKFLOW_NAME, context)[0]
 
 
 @test()
@@ -143,8 +105,7 @@ def fleet():
     )
 
     print_section_header("Build server + compiler + cloacinactl + agent")
-    for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent"):
-        subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)
+    build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent")
 
     with run_database("fleet-soak") as database:
         _fleet_soak(database.url)
@@ -153,12 +114,11 @@ def fleet():
 def _fleet_soak(db_url: str):
     """Load a server, a compiler and the agents on `db_url`, and check that
     the fleet stays stable."""
-    _assert_ports_free(18088, 19008)
+    require_free_ports(18088, 19008)
     bootstrap_key = "soak-fleet-key"
     server_bind = "127.0.0.1:18088"
     compiler_bind = "127.0.0.1:19008"
     server_url = f"http://{server_bind}"
-    compiler_url = f"http://{compiler_bind}"
     metrics_url = f"{server_url}/metrics"
 
     home = Path(tempfile.mkdtemp(prefix="fleet-soak-"))
@@ -168,49 +128,22 @@ def _fleet_soak(db_url: str):
     compiler_proc = None
     agent_procs: list[subprocess.Popen] = []
 
-    def _dump(label, path):
-        try:
-            print(f"--- {label} (tail) ---\n{Path(path).read_text()[-4000:]}\n--- end ---")
-        except Exception as exc:
-            print(f"(failed to read {path}: {exc})")
-
     try:
         # --- server (all tasks dispatched to the fleet) --------------------
         print_section_header("Boot server + compiler + agents")
-        server_env = os.environ.copy()
         # CLOACINA-T-0640: single server-level executor knob (no glob routing).
-        server_env["CLOACINA_DEFAULT_EXECUTOR"] = "fleet"
-        server_proc = subprocess.Popen(
-            ["target/debug/cloacina-server", "--home", str(home),
-             "--database-url", db_url, "--bind", server_bind,
-             "--bootstrap-key", bootstrap_key],
-            cwd=REPO_ROOT, stdout=open(home / "server.log", "w"),  # noqa: SIM115 - stays open for the subprocess
-            stderr=subprocess.STDOUT, env=server_env,
+        server_proc = start_server(
+            home, db_url, server_bind, bootstrap_key,
+            env={**os.environ, "CLOACINA_DEFAULT_EXECUTOR": "fleet"},
         )
-        _wait_http(f"{server_url}/health", "server", proc=server_proc)
-
-        # --- compiler ------------------------------------------------------
-        shared_target = REPO_ROOT / "target" / "compiler-e2e-cache"
-        shared_target.mkdir(parents=True, exist_ok=True)
-        compiler_proc = subprocess.Popen(
-            ["target/debug/cloacina-compiler", "--home", str(home),
-             "--database-url", db_url, "--bind", compiler_bind,
-             "--poll-interval-ms", "500", "--cargo-target-dir", str(shared_target),
-             "--cargo-flags-replace=build", "--cargo-flags-replace=--lib"],
-            cwd=REPO_ROOT, stdout=open(home / "compiler.log", "w"),  # noqa: SIM115 - stays open for the subprocess
-            stderr=subprocess.STDOUT,
-        )
-        _wait_http(f"{compiler_url}/health", "compiler", timeout_s=60.0, proc=compiler_proc)
-
-        _cloacinactl(home, "config", "profile", "set", "local", server_url,
-                     "--api-key", bootstrap_key, "--default")
-        _cloacinactl(home, "config", "set", "compiler.local_addr", compiler_bind)
+        wait_server(server_bind, server_proc)
+        compiler_proc = start_compiler(home, db_url, compiler_bind)
+        wait_compiler(compiler_bind, compiler_proc)
+        set_profile(home, server_url, bootstrap_key, compiler_bind)
 
         # --- compile the workflow ------------------------------------------
         print("  compiling fixture (cold build can take minutes; cached <30s)")
-        pkg_id = _upload(home, _stage_fixture(home, FIXTURE_SRC))
-        body = _poll_build_status(home, pkg_id, {"success"}, timeout_s=900.0)
-        assert body.get("build_status") == "success", body
+        require_build(home, upload_package(home, stage_fixture(home, FIXTURE_SRC)), timeout_s=900.0)
         print("  ok: workflow compiled")
 
         # --- start N agents ------------------------------------------------
@@ -218,37 +151,29 @@ def _fleet_soak(db_url: str):
         # only picks an agent of the task's tenant, so mint a key scoped to
         # the tenant of the workload. The key has the role `agent`
         # (CLOACINA-T-1055): no other role may register an agent.
-        key_req = urllib.request.Request(
-            f"{server_url}/v1/tenants/public/keys",
-            data=json.dumps({"name": "soak-fleet-agent", "role": "agent"}).encode(),
-            headers={"Authorization": f"Bearer {bootstrap_key}",
-                     "Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(key_req, timeout=10) as resp:
-            agent_key = json.loads(resp.read())["key"]
+        agent_key = request_json(
+            "POST", f"{server_url}/v1/tenants/public/keys", bootstrap_key,
+            {"name": "soak-fleet-agent", "role": "agent"},
+        )["key"]
         for i in range(AGENTS):
             # The agent refuses a key on its command line (CLOACINA-T-1256).
-            p = subprocess.Popen(
-                ["target/debug/cloacina-agent", "--server", server_url,
-                 "--max-concurrency", str(CONCURRENCY)],
-                cwd=REPO_ROOT, stdout=open(home / f"agent-{i}.log", "w"),  # noqa: SIM115 - stays open for the subprocess
-                stderr=subprocess.STDOUT,
+            p = spawn(
+                [binary("cloacina-agent"), "--server", server_url, "--max-concurrency", str(CONCURRENCY)],
+                home / f"agent-{i}.log",
                 env={**os.environ, "CLOACINA_API_KEY": agent_key},
             )
             agent_procs.append(p)
         time.sleep(4.0)
         for i, p in enumerate(agent_procs):
             if p.poll() is not None:
-                _dump(f"agent-{i}.log", home / f"agent-{i}.log")
+                print_log_tails(home / f"agent-{i}.log")
                 raise AssertionError(f"agent {i} exited early: code={p.returncode}")
         print(f"  ok: {AGENTS} agents registered")
 
         # --- warm-up: prove the fleet path works before loading it ---------
-        warm = _poll_run_workflow(home, WORKFLOW_NAME, timeout_s=120.0)
-        if _poll_execution_status(home, warm, {"Completed", "Failed", "Cancelled"},
-                                  timeout_s=60.0) != "Completed":
-            _dump("server.log", home / "server.log")
+        warm = run_workflow(home, WORKFLOW_NAME, timeout_s=120.0)
+        if wait_execution(home, warm, timeout_s=60.0) != "Completed":
+            print_log_tails(home / "server.log")
             raise AssertionError("warm-up execution did not Complete")
         if "agent reported result" not in Path(home / "server.log").read_text():
             raise AssertionError("warm-up did not run on the fleet (no agent report)")
@@ -263,9 +188,7 @@ def _fleet_soak(db_url: str):
             f"Sustained load for {DURATION_S}s "
             f"(slow task ~{SLEEP_SECONDS}s, target in-flight {TARGET_INFLIGHT})"
         )
-        ctx_file = home / "soak-context.json"
-        ctx_file.write_text(f'{{"sleep_seconds": {SLEEP_SECONDS}}}')
-        completed_before = _metric(_scrape(metrics_url), "cloacina_workflows_total",
+        completed_before = metric_sum(scrape(metrics_url), "cloacina_workflows_total",
                                    'status="completed"')
         submitted = 0
         failed_submits = 0
@@ -278,13 +201,13 @@ def _fleet_soak(db_url: str):
         while time.time() < deadline:
             now = time.time()
             if now - last_sample >= 2:
-                text = _scrape(metrics_url)
-                completed = (_metric(text, "cloacina_workflows_total", 'status="completed"')
+                text = scrape(metrics_url)
+                completed = (metric_sum(text, "cloacina_workflows_total", 'status="completed"')
                              - completed_before)
-                outbox = _metric(text, "cloacina_delivery_outbox_open")
-                active_w = _metric(text, "cloacina_active_workflows")
-                evicted = _metric(text, "cloacina_fleet_agents_evicted_total")
-                reassigned = _metric(text, "cloacina_fleet_work_reassigned_total")
+                outbox = metric_sum(text, "cloacina_delivery_outbox_open")
+                active_w = metric_sum(text, "cloacina_active_workflows")
+                evicted = metric_sum(text, "cloacina_fleet_agents_evicted_total")
+                reassigned = metric_sum(text, "cloacina_fleet_work_reassigned_total")
                 max_outbox = max(max_outbox, outbox)
                 max_active = max(max_active, active_w)
                 last_sample = now
@@ -295,7 +218,7 @@ def _fleet_soak(db_url: str):
                           f"evicted={evicted:.0f} reassigned={reassigned:.0f}")
                     last_print = now
             if (submitted - completed) < TARGET_INFLIGHT:
-                if _run_once(home, str(ctx_file)):
+                if _run_once(home, {"sleep_seconds": SLEEP_SECONDS}):
                     submitted += 1
                 else:
                     failed_submits += 1
@@ -307,25 +230,25 @@ def _fleet_soak(db_url: str):
         print_section_header("Drain")
         drain_deadline = time.time() + 120
         while time.time() < drain_deadline:
-            text = _scrape(metrics_url)
-            active_t = _metric(text, "cloacina_active_tasks")
-            active_w = _metric(text, "cloacina_active_workflows")
-            outbox = _metric(text, "cloacina_delivery_outbox_open")
+            text = scrape(metrics_url)
+            active_t = metric_sum(text, "cloacina_active_tasks")
+            active_w = metric_sum(text, "cloacina_active_workflows")
+            outbox = metric_sum(text, "cloacina_delivery_outbox_open")
             if active_t == 0 and active_w == 0 and outbox == 0:
                 break
             time.sleep(2)
-        text = _scrape(metrics_url)
+        text = scrape(metrics_url)
 
         # --- stability assertions ------------------------------------------
         print_section_header("Stability checks")
         problems = []
-        active_t = _metric(text, "cloacina_active_tasks")
-        active_w = _metric(text, "cloacina_active_workflows")
-        outbox = _metric(text, "cloacina_delivery_outbox_open")
-        evicted = _metric(text, "cloacina_fleet_agents_evicted_total")
-        reassigned = _metric(text, "cloacina_fleet_work_reassigned_total")
-        completed_after = _metric(text, "cloacina_workflows_total", 'status="completed"')
-        failed_after = _metric(text, "cloacina_workflows_total", 'status="failed"')
+        active_t = metric_sum(text, "cloacina_active_tasks")
+        active_w = metric_sum(text, "cloacina_active_workflows")
+        outbox = metric_sum(text, "cloacina_delivery_outbox_open")
+        evicted = metric_sum(text, "cloacina_fleet_agents_evicted_total")
+        reassigned = metric_sum(text, "cloacina_fleet_work_reassigned_total")
+        completed_after = metric_sum(text, "cloacina_workflows_total", 'status="completed"')
+        failed_after = metric_sum(text, "cloacina_workflows_total", 'status="failed"')
         completed_delta = completed_after - completed_before
 
         if active_t != 0 or active_w != 0:
@@ -360,7 +283,7 @@ def _fleet_soak(db_url: str):
               f"max_outbox={max_outbox:.0f} evicted={evicted:.0f} reassigned={reassigned:.0f}")
 
         if problems:
-            _dump("server.log", home / "server.log")
+            print_log_tails(home / "server.log")
             raise AssertionError("fleet soak instability:\n  - " + "\n  - ".join(problems))
 
         print_final_success(
@@ -370,7 +293,7 @@ def _fleet_soak(db_url: str):
         )
     finally:
         for p in agent_procs:
-            _kill(p)
-        _kill(compiler_proc)
-        _kill(server_proc)
+            stop_process(p)
+        stop_process(compiler_proc)
+        stop_process(server_proc)
         print(f"  (logs preserved in {home})")

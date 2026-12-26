@@ -25,100 +25,36 @@ source of truth), and seeding/producing run as compose services, not host
 processes.
 """
 
-import contextlib
-import json
-import subprocess
-import time
-import urllib.error
-import urllib.request
-from pathlib import Path
-
 import angreal  # type: ignore
-
-PROJECT_ROOT = Path(angreal.get_root()).parent
-COMPOSE_FILE = PROJECT_ROOT / "docker" / "docker-compose.demo.yml"
-# CLOACINA-T-0816: fleet-actuator override (Docker actuator provisions agents
-# dynamically instead of the static `agent`/`agent-acme` services).
-FLEET_OVERRIDE = PROJECT_ROOT / "docker" / "docker-compose.demo.fleet.yml"
+from harness.api import Api
+from harness.demo_stack import (
+    DEMO_BOOTSTRAP_KEY,
+    DEMO_URL,
+    FLEET_OVERRIDE,
+    demo_compose,
+    remove_managed_agents,
+    wait_demo_server,
+)
+from harness.fleet_api import fleet_counts, set_desired
 
 # The UI is embedded in cloacina-server (COLLIERY-I-0140) — one origin for both.
-UI_URL = "http://localhost:8080"
-SERVER_URL = "http://localhost:8080"
-DEMO_BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"
+UI_URL = DEMO_URL
+SERVER_URL = DEMO_URL
 
 ui = angreal.command_group(name="ui", about="commands for the Cloacina web UI demo")
 
 
-def _compose(*args) -> int:
-    """Run `docker compose` against the demo stack from the repo root."""
-    return subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), *args],
-        cwd=str(PROJECT_ROOT),
-        check=False,
-    ).returncode
-
-
 def _compose_fleet(*args) -> int:
-    """Run `docker compose` against the fleet-actuator demo variant (base +
-    override) from the repo root."""
-    return subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE_FILE), "-f", str(FLEET_OVERRIDE), *args],
-        cwd=str(PROJECT_ROOT),
-        check=False,
-    ).returncode
+    """Run `docker compose` on the fleet-actuator variant of the demo stack."""
+    return demo_compose(*args, overrides=(FLEET_OVERRIDE,)).returncode
 
 
-def _api(method, path, key=DEMO_BOOTSTRAP_KEY, expect=(200, 201, 409)):
-    """Minimal REST helper against the demo server. Returns (status, body)."""
-    req = urllib.request.Request(f"{SERVER_URL}{path}", method=method)
-    req.add_header("Authorization", f"Bearer {key}")
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = resp.read().decode()
-            code = resp.status
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode()
-        code = exc.code
-    try:
-        body = json.loads(raw) if raw else None
-    except json.JSONDecodeError:
-        body = raw
-    return code, body
-
-
-def _wait_health(timeout_s=180):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        with contextlib.suppress(Exception):
-            code, _ = _api("GET", "/health")
-            if code == 200:
-                return True
-        time.sleep(2)
-    return False
-
-
-def _provision(tenant, n):
-    """Provision a tenant's fleet to at least `n` desired agents (idempotent-ish:
-    POST provision is +1 each, capped by the effective limit)."""
-    code, fleet = _api("GET", f"/v1/tenants/{tenant}/fleet")
-    have = fleet.get("desired_count", 0) if isinstance(fleet, dict) else 0
-    for _ in range(max(0, n - have)):
-        code, _body = _api("POST", f"/v1/tenants/{tenant}/fleet/provision")
-        if code == 409:
-            break  # at effective limit
-    code, fleet = _api("GET", f"/v1/tenants/{tenant}/fleet")
-    return fleet.get("desired_count") if isinstance(fleet, dict) else None
-
-
-def _reap_managed_agents():
-    """Force-remove any leftover actuator-managed agent containers."""
-    out = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", "label=cloacina.managed"],
-        capture_output=True, text=True, check=False,
-    ).stdout.split()
-    if out:
-        subprocess.run(["docker", "rm", "-f", *out], check=False)
-    return len(out)
+def _provision(api: Api, tenant: str, count: int) -> int | None:
+    """Give the tenant at least `count` desired agents, or as many as its
+    limit lets. Returns the desired number."""
+    desired, _ = fleet_counts(api, tenant)
+    set_desired(api, tenant, max(count, desired or 0))
+    return fleet_counts(api, tenant)[0]
 
 
 @ui()
@@ -146,7 +82,7 @@ def up(no_build: bool = False):
     args = ["up", "-d"]
     if not no_build:
         args.append("--build")
-    rc = _compose(*args)
+    rc = demo_compose(*args).returncode
     if rc == 0:
         print("\n" + "=" * 60)
         print("  UI:      " + UI_URL)
@@ -180,7 +116,7 @@ def down(clean: bool = False):
     args = ["down"]
     if clean:
         args.append("-v")
-    return _compose(*args)
+    return demo_compose(*args).returncode
 
 
 @ui()
@@ -199,7 +135,7 @@ def logs(service: str | None = None):
     args = ["logs", "-f", "--tail", "100"]
     if service:
         args.append(service)
-    return _compose(*args)
+    return demo_compose(*args).returncode
 
 
 @ui()
@@ -242,15 +178,16 @@ def fleet_up(no_build: bool = False, agents: str | None = None):
         return rc
 
     print("\n  Waiting for server /health ...")
-    if not _wait_health():
+    if not wait_demo_server(timeout_s=180):
         print("  ERROR: server did not become healthy; check `angreal ui logs`")
         return 1
 
-    pub = _provision("public", n_public)
+    api = Api(DEMO_URL, DEMO_BOOTSTRAP_KEY)
+    pub = _provision(api, "public", n_public)
     # acme auto-provisions on tenant create (CLOACINA_INITIAL_AGENTS); ensure >=1
     # in case harness-acme hasn't created it yet (it will be reconciled later).
-    code, _ = _api("GET", "/v1/tenants/acme/fleet")
-    acme = _provision("acme", 1) if code == 200 else "(pending tenant create)"
+    desired, _ = fleet_counts(api, "acme")
+    acme = "(pending tenant create)" if desired is None else _provision(api, "acme", 1)
 
     print("\n" + "=" * 64)
     print("  Fleet-actuator demo UP (Docker actuator — I-0127 self-management)")
@@ -289,6 +226,6 @@ def fleet_down(clean: bool = False):
     if clean:
         args.append("-v")
     rc = _compose_fleet(*args)
-    reaped = _reap_managed_agents()
+    reaped = remove_managed_agents()
     print(f"  Reaped {reaped} actuator-managed agent container(s).")
     return rc

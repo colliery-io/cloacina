@@ -1,6 +1,6 @@
 """Fleet e2e test of worker processes (CLOACINA-T-1028).
 
-One live stack from `_fleet_stack.py` and one agent with four slots. The
+One live stack from `harness/fleet_stack.py` and one agent with four slots. The
 fixture `fleet-workers-rust` has four tasks with no dependency between them:
 `steady` (requests 256Mi, ends well), `greedy` (requests 64Mi, takes 512 MB),
 `slow` (time limit 3 s, blocks 60 s) and `quick` (marked inline). Each writes
@@ -32,10 +32,10 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import FleetStack
-from .compiler import _poll_execution_status, _poll_run_workflow
+from harness.cloacinactl import run_workflow, wait_execution
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
+from harness.waits import wait_for
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -45,7 +45,6 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 FIXTURE = "fleet-workers-rust"
 WORKFLOW = "fleet_workers_workflow"
 STEADY_SECONDS = 6
-TERMINAL = {"Completed", "Failed", "Cancelled"}
 # With a long heartbeat interval the server does not declare the stopped
 # agent dead during the cancel part.
 HEARTBEAT_SECONDS = 60
@@ -82,15 +81,6 @@ def _limit_ends(agent_log: str) -> int:
     return agent_log.count(PAST_TIME_LIMIT) + agent_log.count(NOT_USED_AGAIN)
 
 
-def _wait_for(what: str, found, timeout_s: float) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if found():
-            return
-        time.sleep(0.5)
-    raise AssertionError(f"timed out after {timeout_s:.0f} s waiting for {what}")
-
-
 @test()
 @e2e()
 @angreal.command(
@@ -124,9 +114,9 @@ def fleet_workers():
         agent = stack.agent_procs[-1]
 
         # --- 1. one run: four tasks together on the agent --------------------
-        execution_id = _poll_run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
+        execution_id = run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
         print(f"  triggered execution: {execution_id}")
-        status = _poll_execution_status(stack.home, execution_id, TERMINAL, timeout_s=180.0)
+        status = wait_execution(stack.home, execution_id, timeout_s=180.0)
         time.sleep(1.0)
         tasks = _by_task(stack.tasks(execution_id))
         print(
@@ -202,21 +192,23 @@ def fleet_workers():
         # the cancel. Both wait in the agent's socket.
         os.kill(agent.pid, signal.SIGSTOP)
         try:
-            second = _poll_run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
+            second = run_workflow(stack.home, WORKFLOW, timeout_s=120.0)
             print(f"  triggered execution: {second} with the agent stopped")
-            _wait_for(
+            wait_for(
                 "the server to give up on 'slow' and send the cancel",
                 lambda: CANCEL_SENT in stack.log_text("server.log"),
                 timeout_s=120.0,
+                interval_s=0.5,
             )
             print("  ok: the server gave up on the dispatch and sent a cancel")
         finally:
             os.kill(agent.pid, signal.SIGCONT)
 
-        _wait_for(
+        wait_for(
             "the agent to take the cancel",
             lambda: CANCEL_TAKEN in stack.log_text(agent_log.name),
             timeout_s=60.0,
+            interval_s=0.5,
         )
         # Longer than the 3 s limit of `slow`: without the cancel the agent
         # would run it and stop it at its own limit.

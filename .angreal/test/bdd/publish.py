@@ -3,7 +3,7 @@
 Runs `features/publishing/independent_publish.feature` against a full
 Kubernetes deployment: server (fleet executor), a compiler per tenant, and one
 agent per tenant, for two tenants `team_a` and `team_b`. The bring-up reuses
-the k3s helpers of `.angreal/test/e2e/k8s_fleet.py` (substrate, images, helm,
+the k3s helpers of `.angreal/harness/k3s.py` (substrate, images, helm,
 port-forward); it does not copy them.
 
 Dry run: `angreal test bdd publish --dry-run` parses the feature and checks
@@ -23,21 +23,29 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.k3s import (
+    COMPOSE_FILE,
+    HELM_HINT,
+    bring_up_cluster,
+    helm_deploy_server,
+    k3s_compose,
+    prepare_images,
+    server_logs,
+    start_port_forward,
+)
+from harness.output import print_section_header
+from harness.processes import require_tool, stop_process
+from harness.waits import wait_http
 
-from .._utils import print_section_header
 from . import gherkin
-from .suite import rollout
-from .world import PublishWorld, TENANTS
-
-# The e2e k3s harness. We reuse its bring-up verbatim.
-from ..e2e import k8s_fleet as k8s
+from .server_values import SECRET_KEK, fleet_server_values
+from .world import PublishWorld
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -54,10 +62,6 @@ REPORT_FILE = PROJECT_ROOT / "bdd-publish-report.txt"
 RELEASE = "bdd-publish"
 NS = "cloacina-bdd-publish"
 BOOTSTRAP_KEY = "bdd-publish-bootstrap-key"
-BOOTSTRAP_SECRET = "cloacina-bootstrap"
-# A 32-byte KEK, base64 — so the secrets routes answer instead of 503. This is
-# a throwaway test key, never a real one.
-SECRET_KEK = "YmRkLXB1Ymxpc2gta2VrLWJkZC1wdWJsaXNoLWsxMjM="
 FWD_PORT = 18099
 REUSE_PROJECT = "cloacina-k8s-bdd-publish-keep"
 
@@ -93,57 +97,6 @@ def _dry_run(feature, registry):
         mark = f"  [gap {', '.join(scenario.gap_tasks)}]" if scenario.is_gap else ""
         print(f"  {number}. {scenario.name}{mark}")
     return 0
-
-
-def _server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref=None):
-    """The e2e server values, plus fleet executor + a secret KEK.
-
-    With `chart_actuator` false the server runs with `fleet.actuator=none` and
-    the driver applies the agents (`PublishWorld.deploy_agent`).
-
-    The e2e harness runs the server with the default executor (no task reaches
-    an agent) and no KEK (the secrets routes answer 503). The publishing spec
-    needs both, so we append them to the extraEnv the e2e values already open.
-    """
-    base = k8s._server_values(tag, agent_ref, BOOTSTRAP_SECRET)
-    # Let tenant creation bring up one agent, so a publish has somewhere to run
-    # without a separate provision call. The e2e values set 0.
-    zero = '{name: CLOACINA_INITIAL_AGENTS, value: "0"}'
-    assert zero in base, "the e2e server values changed: CLOACINA_INITIAL_AGENTS not found"
-    base = base.replace(zero, '{name: CLOACINA_INITIAL_AGENTS, value: "1"}')
-    assert "  actuator: kubernetes\n" in base, "the e2e server values changed: actuator not found"
-    if not chart_actuator:
-        # CLOACINA-T-1075: the driver runs the agents; the chart must be told.
-        base = base.replace(
-            "  actuator: kubernetes\n", "  actuator: none\n  externalAgents: true\n"
-        )
-    else:
-        # The server's actuator makes each tenant's compiler (CLOACINA-T-1034),
-        # with what the driver's own manifest gave it: the test image as it is
-        # built (it carries the workspace and a warm target directory, and
-        # runs as root, so not hardened), a release build, the workspace for
-        # the unpublished crates. The ref may carry a digest
-        # (CLOACINA-T-1293): the tag keeps it.
-        compiler_repository, compiler_tag = rollout.split_ref(compiler_ref)
-        base = base.replace(
-            "  actuator: kubernetes\n",
-            "  actuator: kubernetes\n"
-            "  compiler:\n"
-            "    enabled: true\n"
-            "    image:\n"
-            f"      repository: {compiler_repository}\n"
-            f"      tag: {compiler_tag}\n"
-            "    cargoFlags: [build, --release, --lib]\n"
-            "    devWorkspace: /workspace\n"
-            "    targetDir: /workspace/target\n"
-            "    hardened: false\n"
-            "    egress: all\n",
-        )
-    extra = (
-        '    - {name: CLOACINA_DEFAULT_EXECUTOR, value: "fleet"}\n'
-        f'    - {{name: CLOACINA_SECRET_KEK, value: "{SECRET_KEK}"}}\n'
-    )
-    return base + extra
 
 
 @test()
@@ -193,9 +146,9 @@ def publish(dry_run=False, no_cleanup=False, skip_build=False, only="", tag="bdd
 
     only_set = {int(n) for n in only.split(",") if n.strip()} if only else None
 
-    k8s._check_tool("docker", "install Docker Desktop or colima")
-    k8s._check_tool("kubectl", "sudo port install kubectl")
-    k8s._check_tool("helm", k8s.HELM_HINT)
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", HELM_HINT)
 
     if reuse_cluster:
         # One named project and one known folder, so the next run finds them.
@@ -225,28 +178,25 @@ def publish(dry_run=False, no_cleanup=False, skip_build=False, only="", tag="bdd
     fwd = None
     try:
         print("\n--- bring up k3s + registry ---\n")
-        k8s.bring_up_cluster(project, hostdir, compose_env, kubeconfig, reuse=reuse_cluster)
+        bring_up_cluster(project, hostdir, compose_env, kubeconfig, reuse=reuse_cluster)
 
         print("\n--- build/push server + agent images ---\n")
-        _server_ref, agent_ref = k8s._prepare_images(tag, skip_build)
+        _server_ref, agent_ref = prepare_images(tag, skip_build)
         print("\n--- build/push the compiler image ---\n")
         compiler_ref = world.prepare_compiler_image(skip_build)
 
         print("\n--- helm install server (fleet executor, secret KEK) ---\n")
         # Reuse the e2e helm bring-up, but with our fleet+KEK values and names.
-        k8s.helm_deploy_server(
-            kubeconfig, hostdir, tag, agent_ref,
-            release=RELEASE, ns=NS,
-            bootstrap_secret=BOOTSTRAP_SECRET, bootstrap_key=BOOTSTRAP_KEY,
-            values_text=_server_values_with_fleet(tag, agent_ref, chart_actuator, compiler_ref),
-            reuse=reuse_cluster,
+        helm_deploy_server(
+            kubeconfig, hostdir, fleet_server_values(tag, agent_ref, chart_actuator, compiler_ref),
+            release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY, reuse=reuse_cluster,
         )
 
         print("\n--- port-forward the server API ---\n")
-        fwd, base = k8s.start_port_forward(kubeconfig, release=RELEASE, ns=NS, port=FWD_PORT)
+        fwd, base = start_port_forward(kubeconfig, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
         world.base_url = base
-        if not k8s._wait_http(f"{base}/ready", timeout_s=90, proc=fwd):
-            print(k8s._server_logs(kubeconfig))
+        if not wait_http(f"{base}/ready", timeout_s=90, interval_s=1, request_timeout_s=2, proc=fwd):
+            print(server_logs(kubeconfig, RELEASE, NS))
             raise AssertionError("server /ready never became healthy via port-forward")
 
         print("\n--- create the two tenants, their agents, keys and compilers ---\n")
@@ -272,14 +222,13 @@ def publish(dry_run=False, no_cleanup=False, skip_build=False, only="", tag="bdd
         # lose its scenario lines.
         sys.stdout.flush()
         sys.stderr.flush()
-        if fwd is not None and fwd.poll() is None:
-            fwd.terminate()
+        stop_process(fwd)
         if no_cleanup:
             print(f"\n--no-cleanup: cluster left up.\n"
                   f"  KUBECONFIG={kubeconfig}\n"
                   f"  teardown: CLOACINA_K8S_E2E_HOSTDIR={hostdir} "
-                  f"docker compose -f {k8s.COMPOSE_FILE} -p {project} down -v")
+                  f"docker compose -f {COMPOSE_FILE} -p {project} down -v")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v ---\n")
-            k8s._compose(["down", "-v"], project, env=compose_env)
+            k3s_compose(["down", "-v"], project, env=compose_env)
             shutil.rmtree(hostdir, ignore_errors=True)

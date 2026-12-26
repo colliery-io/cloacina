@@ -10,52 +10,30 @@ The key has the role `agent` (CLOACINA-T-1055): no other role, and not the
 bootstrap admin key, may register an agent.
 """
 
-import json
 import os
-import re
 import subprocess
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
-from harness.postgres import RunDatabase, run_database
-
-from .compiler import (
-    BIN_DIR,
-    CARGO_PROFILE_ARGS,
-    FIXTURES,
-    PROFILE,
-    REPO_ROOT,
-    _assert_ports_free,
-    _cloacinactl,
-    _kill,
-    _poll_build_status,
-    _stage_fixture,
-    _upload,
-    _wait_http,
-)
+from .api import request_json
+from .binaries import binary, build_binaries
+from .cloacinactl import require_build, set_profile, upload_package
+from .fixtures import replace_in_files, stage_fixture
+from .paths import FIXTURES, REPO_ROOT
+from .postgres import RunDatabase, run_database
+from .processes import log_text, require_free_ports, spawn, stop_process
+from .services import server_command, start_compiler, wait_compiler, wait_server
 
 # `CLOACINA_E2E_DATABASE_URL`: a database that is already up and empty (the
 # Postgres service container of the manual measurement job). Without it the
 # stack makes a database of its own on the compose Postgres.
 EXTERNAL_DB_URL = os.environ.get("CLOACINA_E2E_DATABASE_URL")
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def build_binaries():
-    from utils import prebuilt_binaries
-
-    if prebuilt_binaries(
-        "cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent", profile=PROFILE
-    ):
-        return
-    print(f"Building cloacina-server + cloacina-compiler + cloacinactl + cloacina-agent ({PROFILE})...")
-    for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent"):
-        subprocess.run(["cargo", "build", *CARGO_PROFILE_ARGS, "-p", pkg], cwd=REPO_ROOT, check=True)
 
 
 class FleetStack:
+    """The stack. `home` holds the logs and the configuration of `cloacinactl`."""
+
     def __init__(
         self, name: str, server_port: int, compiler_port: int, server_env: dict | None = None
     ):
@@ -70,7 +48,6 @@ class FleetStack:
         self.ports = (server_port, compiler_port)
         self.home = Path(tempfile.mkdtemp(prefix=f"{name}-"))
         self._procs: list[subprocess.Popen] = []
-        self._logs: list = []
         self._agents = 0
         # The agent processes, in start order (the fleet workers e2e reads a
         # process id and stops an agent for a while).
@@ -82,7 +59,7 @@ class FleetStack:
     # -- lifecycle ---------------------------------------------------------
 
     def __enter__(self):
-        build_binaries()
+        build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent")
         if EXTERNAL_DB_URL is None:
             self._own_database = run_database(self.name)
             self.database = self._own_database.__enter__()
@@ -97,59 +74,27 @@ class FleetStack:
 
     def _start(self):
         """Start the server and the compiler, and point `cloacinactl` at them."""
-        _assert_ports_free(*self.ports)
+        require_free_ports(*self.ports)
         print(f"{self.name} home: {self.home}")
 
-        env = os.environ.copy()
-        env["CLOACINA_DEFAULT_EXECUTOR"] = "fleet"
-        env.update(self.server_env)
-        self._server_argv = [
-            f"{BIN_DIR}/cloacina-server",
-            "--home", str(self.home),
-            "--database-url", self.database.url,
-            "--bind", self.server_bind,
-            "--bootstrap-key", self.bootstrap_key,
-            "--verbose",
-        ]
-        self._server_env = env
+        self._server_argv = server_command(
+            self.home, self.database.url, self.server_bind, self.bootstrap_key, "--verbose"
+        )
+        self._server_env = {**os.environ, "CLOACINA_DEFAULT_EXECUTOR": "fleet", **self.server_env}
         self._server_starts = 1
-        server = self._spawn("server.log", self._server_argv, env)
-        self._server = server
-        _wait_http(f"{self.server_url}/health", "server", proc=server)
+        self.server = self._spawn("server.log", self._server_argv, self._server_env)
+        wait_server(self.server_bind, self.server)
         print("  ok: server up, default executor = fleet")
 
-        shared_target = REPO_ROOT / "target" / "compiler-e2e-cache"
-        shared_target.mkdir(parents=True, exist_ok=True)
-        # The packages build online (the fixtures carry no vendor folder),
-        # with the profile of the binaries.
-        cargo_flags = ["build", *CARGO_PROFILE_ARGS, "--lib"]
-        compiler = self._spawn(
-            "compiler.log",
-            [
-                f"{BIN_DIR}/cloacina-compiler",
-                "--home", str(self.home),
-                "--database-url", self.database.url,
-                "--bind", self.compiler_bind,
-                "--poll-interval-ms", "500",
-                "--cargo-target-dir", str(shared_target),
-                # A bundled provider has crates.io version deps: it builds
-                # against the crates of this checkout.
-                "--dev-workspace", str(REPO_ROOT),
-                *[f"--cargo-flags-replace={flag}" for flag in cargo_flags],
-                "--verbose",
-            ],
-            None,
+        # A bundled provider has crates.io version deps: it builds against the
+        # crates of this checkout.
+        compiler = start_compiler(
+            self.home, self.database.url, self.compiler_bind, "--dev-workspace", str(REPO_ROOT), "--verbose"
         )
-        _wait_http(f"{self.compiler_url}/health", "compiler", timeout_s=60.0, proc=compiler)
+        self._procs.append(compiler)
+        wait_compiler(self.compiler_bind, compiler)
         print("  ok: compiler up")
-
-        _cloacinactl(
-            self.home,
-            "config", "profile", "set", "local", self.server_url,
-            "--api-key", self.bootstrap_key,
-            "--default",
-        )
-        _cloacinactl(self.home, "config", "set", "compiler.local_addr", self.compiler_bind)
+        set_profile(self.home, self.server_url, self.bootstrap_key, self.compiler_bind)
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type is not None:
@@ -158,7 +103,7 @@ class FleetStack:
             for i in range(self._agents):
                 self.dump(f"agent-{i + 1}.log")
         for proc in reversed(self._procs):
-            _kill(proc)
+            stop_process(proc)
         if self._own_database is not None:
             self._own_database.__exit__(None, None, None)
         return False
@@ -166,18 +111,14 @@ class FleetStack:
     def restart_server(self) -> None:
         """Kill the server (SIGKILL, no drain) and start it again with the
         same arguments. The new server writes `server-<n>.log`."""
-        self._server.kill()
-        self._server.wait(timeout=10)
+        self.server.kill()
+        self.server.wait(timeout=10)
         self._server_starts += 1
-        self._server = self._spawn(
-            f"server-{self._server_starts}.log", self._server_argv, self._server_env
-        )
-        _wait_http(f"{self.server_url}/health", "server", proc=self._server)
+        self.server = self._spawn(f"server-{self._server_starts}.log", self._server_argv, self._server_env)
+        wait_server(self.server_bind, self.server)
 
-    def _spawn(self, log_name: str, argv: list[str], env) -> subprocess.Popen:
-        log = open(self.home / log_name, "w")  # noqa: SIM115 - stays open for the subprocess
-        self._logs.append(log)
-        proc = subprocess.Popen(argv, cwd=REPO_ROOT, stdout=log, stderr=subprocess.STDOUT, env=env)
+    def _spawn(self, log_name: str, argv: list[str], env: dict) -> subprocess.Popen:
+        proc = spawn(argv, self.home / log_name, env)
         self._procs.append(proc)
         return proc
 
@@ -190,23 +131,23 @@ class FleetStack:
         staged `package.toml` (a Rust fixture only). Returns what `package
         inspect` says of the built version."""
         if (FIXTURES / fixture / "Cargo.toml").exists():
-            fixture_dir = _stage_fixture(self.home, fixture)
-            if replace:
-                manifest = fixture_dir / "package.toml"
-                text = manifest.read_text()
-                for old, new in replace.items():
-                    assert old in text, f"{fixture}/package.toml has no {old!r}"
-                    text = text.replace(old, new)
-                manifest.write_text(text)
+            fixture_dir = stage_fixture(self.home, fixture)
+            manifest = fixture_dir / "package.toml"
+            for old in replace or {}:
+                assert old in manifest.read_text(), f"{fixture}/package.toml has no {old!r}"
+            replace_in_files([manifest], replace or {})
         else:
             assert not replace, "replace is for a staged Rust fixture"
             fixture_dir = FIXTURES / fixture
         print("  compiling fixture (first run: ~5-10 min cold build; cached: <30s)")
-        pkg_id = _upload(self.home, fixture_dir)
-        body = _poll_build_status(self.home, pkg_id, {"success", "failed"}, timeout_s=timeout_s)
-        assert body.get("build_status") == "success", body
+        body = self.publish(fixture_dir, timeout_s)
         print("  ok: workflow compiled")
         return body
+
+    def publish(self, package_dir: Path, timeout_s: float = 900.0) -> dict:
+        """Upload the folder of a package and wait for its build. Returns what
+        `package inspect` says of the built version."""
+        return require_build(self.home, upload_package(self.home, package_dir), timeout_s)
 
     def create_tenant(self, tenant: str) -> None:
         """Create a tenant with the bootstrap key."""
@@ -244,7 +185,7 @@ class FleetStack:
         proc = self._spawn(
             log_name,
             [
-                f"{BIN_DIR}/cloacina-agent",
+                binary("cloacina-agent"),
                 "--server", self.server_url,
                 "--max-concurrency", str(max_concurrency),
                 *(["--pool", pool] if pool else []),
@@ -263,30 +204,51 @@ class FleetStack:
         return self.home / log_name
 
     def api(self, method: str, path: str, body: dict | None = None) -> dict:
-        req = urllib.request.Request(
-            f"{self.server_url}{path}",
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={
-                "Authorization": f"Bearer {self.bootstrap_key}",
-                "Content-Type": "application/json",
-            },
-            method=method,
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return json.loads(resp.read())
+        """One call with the bootstrap key. Returns the JSON body; a status of
+        4xx or 5xx raises `urllib.error.HTTPError`."""
+        return request_json(method, f"{self.server_url}{path}", self.bootstrap_key, body)
 
     def tasks(self, execution_id: str, tenant: str = "public") -> list[dict]:
+        """The tasks of an execution."""
         return self.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}/tasks")["tasks"]
+
+    # -- reactors ----------------------------------------------------------
+
+    def assignment(self, reactor: str) -> dict | None:
+        """The owner agent, the epoch and the checkpoint of a reactor of the
+        tenant `public`. None while the reactor has no row."""
+        rows = self.database.rows(
+            # CLOACINA-T-1379: the owner and the epoch are global; the
+            # checkpoint is a row of the tenant's schema.
+            "select coalesce(a.agent_id, ''), a.epoch, coalesce(c.version, 0), "
+            "coalesce(octet_length(c.state), 0) "
+            "from cloacina_global.reactor_assignments a "
+            "left join public.reactor_checkpoints c "
+            "on c.tenant_id = a.tenant_id and c.reactor_name = a.reactor_name "
+            f"where a.reactor_name = '{reactor}'"
+        )
+        if not rows:
+            return None
+        agent, epoch, version, size = rows[0]
+        return {"agent": agent or None, "epoch": int(epoch), "version": int(version), "size": int(size)}
+
+    def reactors(self) -> dict[str, dict]:
+        """The reactors that the API lists, by name."""
+        return {r["name"]: r for r in self.api("GET", "/v1/health/reactors")["items"]}
+
+    def accumulator(self, name: str) -> dict:
+        """What the API says of an accumulator, or an empty dict."""
+        items = self.api("GET", "/v1/health/accumulators")["items"]
+        return next((a for a in items if a["name"] == name), {})
 
     # -- logs --------------------------------------------------------------
 
     def log_text(self, name: str) -> str:
         """The text of a log, with the terminal colour codes removed."""
-        for log in self._logs:
-            log.flush()
-        return _ANSI.sub("", (self.home / name).read_text())
+        return log_text(self.home / name)
 
     def dump(self, name: str) -> None:
+        """Print the end of a log."""
         try:
             print(f"--- {name} (tail) ---\n{self.log_text(name)[-6000:]}\n--- end {name} ---")
         except Exception as exc:

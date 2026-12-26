@@ -1,15 +1,21 @@
-"""Steps of `angreal check`: run one cargo command with a time limit, and
-remove the `target/` folder of a project.
+"""Cargo: the toolchain of the lanes, one command with a time limit, the
+`target/` folder of a project, and facts from a manifest.
 
-These functions do not import angreal, so the tests can import them.
+Standard library only, with no TOML library, so that the tests can use it with
+any Python 3.9 or later.
 """
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
+
+from .fixtures import WORKSPACE_MARK
+from .paths import REPO_ROOT
 
 # The time limit of one cargo command, in minutes. A cold build of an example
 # compiles the cloacina crate into the example's own `target/`, and
@@ -19,6 +25,21 @@ DEFAULT_TIMEOUT_MINUTES = 30
 
 # The start of the error text of a command that did not finish in time.
 TIMEOUT_PREFIX = "TIMEOUT:"
+
+
+def pin_toolchain() -> None:
+    """Make cargo use the toolchain of `rust-toolchain.toml` in each folder.
+
+    The compiler builds packages in staging folders outside the repository,
+    where that file does not apply, so cargo there would use the default
+    toolchain of the host. The compiler passes RUSTUP_TOOLCHAIN on. A value
+    that the caller set stays (CLOACINA-T-0954).
+    """
+    channel = re.search(
+        r'^channel\s*=\s*"([^"]+)"', (REPO_ROOT / "rust-toolchain.toml").read_text(), re.MULTILINE
+    )
+    if channel:
+        os.environ.setdefault("RUSTUP_TOOLCHAIN", channel.group(1))
 
 
 def run_cargo_command(
@@ -90,3 +111,45 @@ def sweep_target(
             if attempt + 1 < attempts:
                 time.sleep(delay_s)
     return 0, f"could not remove {target}: {last_error}"
+
+
+def is_template_manifest(project_path: Path) -> bool:
+    """True when the project's `Cargo.toml` holds the `__WORKSPACE__`
+    placeholder.
+
+    Such a project is a template: a test writes the real workspace path into
+    a copy before it builds. Cargo cannot load the template itself.
+    """
+    try:
+        text = (project_path / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return WORKSPACE_MARK in text
+
+
+def is_standalone_workspace(project_path: Path, repo_root: Path) -> bool:
+    """True when the project at `project_path` declares its own `[workspace]`.
+
+    Such a project builds into its own `target/`, so a task can delete that
+    folder after the build. The repo root and a workspace member build into
+    the shared `target/` at the repo root: this returns False for them.
+
+    The `[workspace]` header can come after `[package]` (every example puts
+    `[package]` first), so the whole manifest is read. `[workspace.*]`
+    sub-tables alone do not count.
+    """
+    try:
+        if project_path.resolve() == repo_root.resolve():
+            return False
+    except OSError:
+        return False
+    manifest = project_path / "Cargo.toml"
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line == "[workspace]":
+            return True
+    return False

@@ -3,11 +3,12 @@ Service management tasks for Cloacina.
 """
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import angreal  # type: ignore
 from harness.docker import remove_dev_services, start_dev_services, stop_dev_services
-from test._python_utils import scrub_python_artifacts
+from harness.paths import REPO_ROOT
 
 # Define command group
 services = angreal.command_group(name="services", about="commands for managing backing services")
@@ -96,13 +97,12 @@ def clean():
         return exit_code
 
     # Remove root target directory
-    project_root = Path(angreal.get_root()).parent
-    root_target = project_root / "target"
+    root_target = REPO_ROOT / "target"
     if root_target.exists():
         shutil.rmtree(root_target)
 
     # Remove target directories in examples
-    examples_dir = project_root / "examples"
+    examples_dir = REPO_ROOT / "examples"
     if examples_dir.exists():
         for example_dir in examples_dir.iterdir():
             if example_dir.is_dir():
@@ -111,6 +111,59 @@ def clean():
                     shutil.rmtree(target_dir)
 
     return 0
+
+
+def _scrub_python_artifacts() -> int:
+    """Clean Python build artifacts and test environments.
+
+    Removes:
+    - test venvs (smoke-test-*, test-env-*, debug-env-*, tutorial-*)
+    - __pycache__ directories
+    - SQLite *.db files (project root + /tmp/cloacina_*.db)
+    and runs `cargo clean`.
+
+    Returns 0 on success, non-zero on failure.
+    """
+    try:
+        envs_cleaned = 0
+        for env_pattern in ["smoke-test-*", "test-env-*", "debug-env-*", "tutorial-*"]:
+            for env_dir in REPO_ROOT.glob(env_pattern):
+                if env_dir.is_dir():
+                    shutil.rmtree(env_dir)
+                    envs_cleaned += 1
+        if envs_cleaned:
+            print(f"Cleaned {envs_cleaned} test environments")
+
+        caches_cleaned = 0
+        for cache_dir in REPO_ROOT.rglob("__pycache__"):
+            shutil.rmtree(cache_dir)
+            caches_cleaned += 1
+        if caches_cleaned:
+            print(f"Cleaned {caches_cleaned} __pycache__ directories")
+
+        db_files_cleaned = 0
+        for db_file in REPO_ROOT.glob("*.db*"):
+            db_file.unlink()
+            db_files_cleaned += 1
+        for tmp_db in ["/tmp/cloacina_demo.db", "/tmp/cloacina_debug.db"]:
+            p = Path(tmp_db)
+            if p.exists():
+                p.unlink()
+                db_files_cleaned += 1
+        if db_files_cleaned:
+            print(f"Cleaned {db_files_cleaned} database files")
+
+        print("Running cargo clean...")
+        result = subprocess.run(
+            ["cargo", "clean"], cwd=str(REPO_ROOT), capture_output=True, text=True, check=False
+        )
+        if result.returncode != 0:
+            print(f"cargo clean warning: {result.stderr}")
+
+        return 0
+    except Exception as e:
+        print(f"Python scrub failed: {e}")
+        return 1
 
 
 @services()
@@ -137,7 +190,7 @@ def purge():
         print("Warning: services clean failed, continuing with other cleanup...")
 
     print("\n=== Running deep Python artifact scrub ===")
-    scrub_result = scrub_python_artifacts(deep=True)
+    scrub_result = _scrub_python_artifacts()
 
     if docker_result != 0 or scrub_result != 0:
         return 1

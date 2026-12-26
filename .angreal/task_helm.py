@@ -33,33 +33,28 @@ import uuid
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.binaries import build_binaries
+from harness.cloacinactl import (
+    ENDED,
+    cloacinactl,
+    execution_status,
+    require_build,
+    run_workflow,
+    set_profile,
+    upload_package,
+)
+from harness.fixtures import COMPILER_IMAGE_WORKSPACE, stage_fixture
+from harness.k3s import CHART_DIR
+from harness.paths import REPO_ROOT
+from harness.processes import require_tool, run, stop_process
+from harness.waits import wait_until
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
-CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-server"
-AGENT_CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-agent"
+AGENT_CHART_DIR = REPO_ROOT / "charts" / "cloacina-agent"
 IMAGE_TAG = "cloacina-server:helm-e2e"
 RELEASE_NAME = "cloacina-e2e"
 NAMESPACE = "cloacina-e2e"
 
 helm = angreal.command_group(name="helm", about="commands for Helm chart testing")
-
-
-# ---------------------------------------------------------------------------
-# Tool checks
-# ---------------------------------------------------------------------------
-
-def _check_tool(tool: str, install_hint: str) -> None:
-    if shutil.which(tool) is None:
-        print(f"error: required tool '{tool}' not found on $PATH", file=sys.stderr)
-        print(f"hint: {install_hint}", file=sys.stderr)
-        sys.exit(2)
-
-
-def _run(cmd, **kwargs):
-    """Run a command, stream output, raise on non-zero unless check=False."""
-    check = kwargs.pop("check", True)
-    print(f"$ {' '.join(str(c) for c in cmd)}", flush=True)
-    return subprocess.run(cmd, check=check, **kwargs)
 
 
 # CLOACINA-T-1075: the server chart renders only when the install says where
@@ -245,25 +240,25 @@ def _check_service_monitor(out, service):
     about="helm lint + helm template variants (no cluster)",
 )
 def helm_lint():
-    _check_tool("helm", "sudo port install kubernetes-helm  # or brew install helm")
+    require_tool("helm", "sudo port install kubernetes-helm  # or brew install helm")
 
-    _run(["helm", "lint", str(CHART_DIR)])
+    run(["helm", "lint", str(CHART_DIR)])
 
     # Variant 1: bring-your-own Postgres via plaintext URL.
-    _run([
+    run([
         "helm", "template", "cloacina", str(CHART_DIR),
         "--set", "database.url=postgres://u:p@h:5432/d",
         "--set", FLEET_CHOICE,
-    ], stdout=subprocess.DEVNULL)
+    ], quiet=True)
 
     # Variant 2: bring-your-own Postgres via secret ref + extras.
-    _run([
+    run([
         "helm", "template", "cloacina", str(CHART_DIR),
         "--set", "databaseUrlSecretRef.name=cloacina-db",
         "--set", "ingress.enabled=true",
         "--set", "serviceMonitor.enabled=true",
         "--set", FLEET_CHOICE,
-    ], stdout=subprocess.DEVNULL)
+    ], quiet=True)
 
     # Variant 3: bundled Postgres subchart, with an operator's password
     # (CLOACINA-T-1069): the Secret holds it, and the URLs read it from the
@@ -765,21 +760,21 @@ def helm_lint():
             sys.exit(1)
 
     # ── cloacina-agent chart (CLOACINA-T-0635) ───────────────────────────
-    _run(["helm", "lint", str(AGENT_CHART_DIR)])
+    run(["helm", "lint", str(AGENT_CHART_DIR)])
 
     # Agent variant 1: inline API key (renders a Secret).
-    _run([
+    run([
         "helm", "template", "fleet", str(AGENT_CHART_DIR),
         "--set", "server.url=http://cloacina-server:8080",
         "--set", "apiKey=dev-key",
-    ], stdout=subprocess.DEVNULL)
+    ], quiet=True)
 
     # Agent variant 2: bring-your-own API-key secret.
-    _run([
+    run([
         "helm", "template", "fleet", str(AGENT_CHART_DIR),
         "--set", "server.url=http://cloacina-server:8080",
         "--set", "apiKeySecretRef.name=cloacina-agent-key",
-    ], stdout=subprocess.DEVNULL)
+    ], quiet=True)
 
     # Agent CA file (CLOACINA-T-1069): none by default; a ConfigMap or a
     # Secret is mounted and named in CLOACINA_AGENT_CA_FILE; not both.
@@ -948,7 +943,7 @@ DOC_CHARTS = (CHART_DIR, AGENT_CHART_DIR)
 
 def _helm_docs(search_root: Path, charts) -> None:
     """Run helm-docs on `charts`, each a chart folder under `search_root`."""
-    _run([
+    run([
         "helm-docs",
         "--chart-search-root", str(search_root),
         "--chart-to-generate", ",".join(str(c) for c in charts),
@@ -975,7 +970,7 @@ def helm_docs(check=False):
     folder, helm-docs runs there, and the task fails when a README.md of the
     repository differs.
     """
-    _check_tool(
+    require_tool(
         "helm-docs",
         f"install helm-docs {HELM_DOCS_VERSION} from "
         "https://github.com/norwoodj/helm-docs/releases",
@@ -988,7 +983,7 @@ def helm_docs(check=False):
         sys.exit(2)
 
     if not check:
-        _helm_docs(PROJECT_ROOT / "charts", DOC_CHARTS)
+        _helm_docs(REPO_ROOT / "charts", DOC_CHARTS)
         print("\n✓ chart READMEs written")
         return
 
@@ -1008,7 +1003,7 @@ def helm_docs(check=False):
                 stale.append(chart / "README.md")
     if stale:
         for path in stale:
-            print(f"error: {path.relative_to(PROJECT_ROOT)} differs from what "
+            print(f"error: {path.relative_to(REPO_ROOT)} differs from what "
                   "helm-docs writes", file=sys.stderr)
         print("hint: run `angreal helm docs` and commit the READMEs", file=sys.stderr)
         sys.exit(1)
@@ -1025,7 +1020,7 @@ def _kind_cluster_name() -> str:
 
 
 def _wait_rollout(deploy_name: str, namespace: str, timeout: str = "5m") -> None:
-    _run([
+    run([
         "kubectl", "rollout", "status",
         f"deployment/{deploy_name}",
         "-n", namespace,
@@ -1064,10 +1059,10 @@ def _kubectl_get_health(namespace: str, service: str) -> bool:
     about="end-to-end helm chart install on a kind cluster + /health curl",
 )
 def helm_test():
-    _check_tool("docker", "install Docker Desktop or colima")
-    _check_tool("kind", "sudo port install kind  # or brew install kind")
-    _check_tool("kubectl", "sudo port install kubectl")
-    _check_tool("helm", "sudo port install kubernetes-helm")
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kind", "sudo port install kind  # or brew install kind")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", "sudo port install kubernetes-helm")
 
     cluster = _kind_cluster_name()
     kubeconfig = Path(os.environ.get("KUBECONFIG", str(Path.home() / ".kube" / "config")))
@@ -1076,29 +1071,29 @@ def helm_test():
     try:
         # Step 1: build the image.
         print("\n--- 1. Build cloacina-server image (this may take a while) ---\n")
-        _run([
+        run([
             "docker", "build",
             "-t", IMAGE_TAG,
-            "-f", str(PROJECT_ROOT / "Dockerfile"),
-            str(PROJECT_ROOT),
+            "-f", str(REPO_ROOT / "Dockerfile"),
+            str(REPO_ROOT),
         ])
 
         # Step 2: kind cluster.
         print("\n--- 2. Create kind cluster ---\n")
-        _run(["kind", "create", "cluster", "--name", cluster, "--wait", "120s"])
+        run(["kind", "create", "cluster", "--name", cluster, "--wait", "120s"])
 
         # Step 3: load image.
         print("\n--- 3. Load image into kind ---\n")
-        _run(["kind", "load", "docker-image", IMAGE_TAG, "--name", cluster])
+        run(["kind", "load", "docker-image", IMAGE_TAG, "--name", cluster])
 
         # Step 4: helm dependency update (vendor Bitnami postgres).
         print("\n--- 4. helm dependency update ---\n")
-        _run(["helm", "dependency", "update", str(CHART_DIR)])
+        run(["helm", "dependency", "update", str(CHART_DIR)])
 
         # Step 5: install the chart.
         print("\n--- 5. helm install (bundled postgres) ---\n")
         password = uuid.uuid4().hex
-        _run([
+        run([
             "helm", "install", RELEASE_NAME, str(CHART_DIR),
             "--namespace", NAMESPACE, "--create-namespace",
             "--set", f"image.repository={IMAGE_TAG.split(':')[0]}",
@@ -1123,8 +1118,8 @@ def helm_test():
         ok = _kubectl_get_health(NAMESPACE, f"{RELEASE_NAME}-cloacina-server")
         if not ok:
             # Dump diagnostics before failing.
-            _run(["kubectl", "get", "pods", "-n", NAMESPACE], check=False)
-            _run([
+            run(["kubectl", "get", "pods", "-n", NAMESPACE], check=False)
+            run([
                 "kubectl", "logs",
                 "-l", f"app.kubernetes.io/instance={RELEASE_NAME}",
                 "-n", NAMESPACE, "--tail=200",
@@ -1137,7 +1132,7 @@ def helm_test():
     finally:
         # Always tear the cluster down — leftovers eat host resources fast.
         print(f"\n--- cleanup: kind delete cluster {cluster} ---\n")
-        _run(["kind", "delete", "cluster", "--name", cluster], check=False)
+        run(["kind", "delete", "cluster", "--name", cluster], check=False)
         _ = kubeconfig  # keep linter quiet
 
 
@@ -1154,11 +1149,6 @@ FLEET_FWD_PORT = 18090
 SERVER_IMG = "cloacina-server:fleet-e2e"
 AGENT_IMG = "cloacina-agent:fleet-e2e"
 COMPILER_IMG = "cloacina-compiler:fleet-e2e"
-
-# In-container path where the compiler image bakes the cloacina workspace; the
-# uploaded package's `__WORKSPACE__` path-deps are rewritten to this so they
-# resolve against the baked source. Must match docker/Dockerfile.compiler.
-COMPILER_WORKSPACE = "/workspace"
 
 
 def _compiler_manifest() -> str:
@@ -1272,65 +1262,15 @@ def _kubectl_apply_stdin(manifest: str) -> None:
     )
 
 
-def _ctl(home: Path, *args, check=True):
-    """cloacinactl against the port-forwarded server."""
-    cmd = ["target/debug/cloacinactl", "--home", str(home), *args]
-    proc = subprocess.run(cmd, cwd=PROJECT_ROOT, capture_output=True, text=True, check=False)
-    if check and proc.returncode != 0:
-        raise AssertionError(
-            f"{' '.join(cmd)} exited {proc.returncode}\n"
-            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-        )
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-def _stage_fleet_fixture(dest: Path, fixture: str = "compiler-happy-rust") -> Path:
-    """Copy examples/fixtures/<fixture> and rewrite __WORKSPACE__ to the compiler
-    image's baked workspace path so the in-cluster compiler resolves the cloacina
-    path-deps."""
-    import shutil as _sh
-    src = PROJECT_ROOT / "examples" / "fixtures" / fixture
-    out = dest / fixture
-    if out.exists():
-        _sh.rmtree(out)
-    (out / "src").mkdir(parents=True)
-    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
-        text = (src / rel).read_text().replace("__WORKSPACE__", COMPILER_WORKSPACE)
-        (out / rel).write_text(text)
-    return out
-
-
-def _upload_and_compile(home: Path, fixture: str, timeout_s: float = 900.0) -> str:
-    """Stage → pack → upload → poll build_status=success for a fixture. Returns
-    the package id. Dumps build_error + compiler logs before raising on failure."""
-    import json as _json
-    staged = _stage_fleet_fixture(home, fixture)
-    archive = home / f"{fixture}.cloacina"
-    _ctl(home, "package", "pack", str(staged), "--out", str(archive))
-    _, out, _ = _ctl(home, "package", "upload", str(archive))
-    pkg_id = out.strip().splitlines()[-1].strip()
-    assert len(pkg_id) >= 32, f"no package id from upload of {fixture}: {out!r}"
-    deadline = time.time() + timeout_s
-    last_body = {}
-    while time.time() < deadline:
-        _, out, _ = _ctl(home, "-o", "json", "package", "inspect", pkg_id, check=False)
-        try:
-            last_body = _json.loads(out)
-            status = last_body.get("build_status")
-        except Exception:
-            status = None
-        if status == "success":
-            return pkg_id
-        if status == "failed":
-            print(f"\n===== BUILD FAILED ({fixture}) — package inspect =====", flush=True)
-            print(_json.dumps(last_body, indent=2), flush=True)
-            _dump_diag("cloacina-compiler", "app=cloacina-compiler")
-            raise AssertionError(
-                f"compiler build failed for {fixture} ({pkg_id}): "
-                f"{last_body.get('build_error') or '(no build_error field)'}"
-            )
-        time.sleep(5)
-    raise AssertionError(f"build of {fixture} never succeeded within {timeout_s}s")
+def _upload_and_compile(home: Path, fixture: str) -> None:
+    """Upload a fixture and wait until the compiler of the cluster has built it.
+    A failed build prints the state and the logs of the compiler first."""
+    staged = stage_fixture(home, fixture, workspace=COMPILER_IMAGE_WORKSPACE)
+    try:
+        require_build(home, upload_package(home, staged), timeout_s=900.0, interval_s=5.0, check=False)
+    except AssertionError:
+        _dump_diag("cloacina-compiler", "app=cloacina-compiler")
+        raise
 
 
 def _agent_pods() -> list:
@@ -1413,61 +1353,17 @@ def _wait_rollout_or_dump(deploy: str, label: str, timeout: str = "5m") -> None:
         raise
 
 
-def _run_workflow(home: Path, workflow: str, timeout_s: float = 120.0,
-                  context: str | None = None) -> str:
-    """Trigger `workflow run` via cloacinactl, retrying until the reconciler
-    has loaded the workflow into the registry. Returns the execution id.
-    `context`, if given, is a path to a JSON context file (`--context`).
-
-    The package builds and then loads, so the first runs may fail with 404
-    `workflow_not_found` / `workflow_not_loaded` until that lands.
-
-    `workflow run` prints the BARE execution_id via `println!` (workflow/
-    mod.rs:102) — a plain UUID line, NOT a JSON object, even under `-o json`.
-    So parse JSON first (in case that ever changes), then fall back to the
-    last non-empty output line. Mirrors the host e2e `_poll_run_workflow`."""
-    import json as _json
-    extra = ("--context", context) if context else ()
-    deadline = time.time() + timeout_s
-    last = ""
-    while time.time() < deadline:
-        code, out, err = _ctl(home, "-o", "json", "workflow", "run", workflow, *extra, check=False)
-        if code == 0:
-            exec_id = None
-            try:
-                exec_id = _json.loads(out).get("execution_id")
-            except Exception:
-                exec_id = None
-            if not exec_id and out.strip():
-                tail = out.strip().splitlines()[-1].strip()
-                if len(tail) >= 32:
-                    exec_id = tail
-            if exec_id and len(exec_id) >= 32:
-                return exec_id
-        last = (err.strip() or out.strip())
-        time.sleep(2)
-    raise AssertionError(f"workflow run {workflow} never succeeded in {timeout_s}s; last: {last}")
-
-
-def _exec_status(home: Path, exec_id: str):
-    """One-shot `execution status` → the status string (or None if unparsable)."""
-    import json as _json
-    _, out, _ = _ctl(home, "-o", "json", "execution", "status", exec_id, check=False)
-    try:
-        return _json.loads(out).get("status")
-    except Exception:
-        return None
-
-
-def _wait_exec(home: Path, exec_id: str, timeout_s: float = 120.0):
-    """Poll `execution status` until terminal; returns the last status seen."""
-    deadline = time.time() + timeout_s
+def _wait_exec(home: Path, exec_id: str, timeout_s: float = 120.0) -> str | None:
+    """Wait until the execution ends. Returns the last status, so the caller
+    can print the logs of the server before it fails."""
     status = None
-    while time.time() < deadline:
-        status = _exec_status(home, exec_id)
-        if status in ("Completed", "Failed", "Cancelled"):
-            return status
-        time.sleep(2)
+
+    def ended() -> bool:
+        nonlocal status
+        status = execution_status(home, exec_id, check=False)
+        return status in ENDED
+
+    wait_until(ended, timeout_s, interval_s=2.0)
     return status
 
 
@@ -1483,10 +1379,10 @@ def _wait_exec(home: Path, exec_id: str, timeout_s: float = 120.0):
     when_not_to_use=["unit testing", "running without docker/kind"],
 )
 def helm_fleet():
-    _check_tool("docker", "install Docker Desktop or colima")
-    _check_tool("kind", "sudo port install kind  # or brew install kind")
-    _check_tool("kubectl", "sudo port install kubectl")
-    _check_tool("helm", "sudo port install kubernetes-helm")
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kind", "sudo port install kind  # or brew install kind")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", "sudo port install kubernetes-helm")
 
     cluster = _kind_cluster_name()
     print(f"\n=== cloacina fleet e2e ({cluster}) ===\n")
@@ -1496,28 +1392,28 @@ def helm_fleet():
     try:
         # 1. Build cloacinactl (host driver) + the three images.
         print("\n--- 1. Build cloacinactl + server/agent/compiler images ---\n")
-        _run(["cargo", "build", "-p", "cloacinactl"], cwd=PROJECT_ROOT)
-        _run(["docker", "build", "-t", SERVER_IMG, "-f", str(PROJECT_ROOT / "Dockerfile"), str(PROJECT_ROOT)])
-        _run(["docker", "build", "-t", AGENT_IMG, "-f", str(PROJECT_ROOT / "docker" / "Dockerfile.agent"), str(PROJECT_ROOT)])
-        _run(["docker", "build", "-t", COMPILER_IMG, "-f", str(PROJECT_ROOT / "docker" / "Dockerfile.compiler"), str(PROJECT_ROOT)])
+        build_binaries("cloacinactl")
+        run(["docker", "build", "-t", SERVER_IMG, "-f", str(REPO_ROOT / "Dockerfile"), str(REPO_ROOT)])
+        run(["docker", "build", "-t", AGENT_IMG, "-f", str(REPO_ROOT / "docker" / "Dockerfile.agent"), str(REPO_ROOT)])
+        run(["docker", "build", "-t", COMPILER_IMG, "-f", str(REPO_ROOT / "docker" / "Dockerfile.compiler"), str(REPO_ROOT)])
 
         # 2. Cluster + load all three images.
         print("\n--- 2. kind cluster + load images ---\n")
-        _run(["kind", "create", "cluster", "--name", cluster, "--wait", "120s"])
+        run(["kind", "create", "cluster", "--name", cluster, "--wait", "120s"])
         for img in (SERVER_IMG, AGENT_IMG, COMPILER_IMG):
-            _run(["kind", "load", "docker-image", img, "--name", cluster])
+            run(["kind", "load", "docker-image", img, "--name", cluster])
 
         # 3. Namespace + bootstrap-key secret (shared by server + agents + ctl).
         print("\n--- 3. namespace + bootstrap secret ---\n")
-        _run(["kubectl", "create", "namespace", FLEET_NS])
-        _run([
+        run(["kubectl", "create", "namespace", FLEET_NS])
+        run([
             "kubectl", "create", "secret", "generic", "fleet-bootstrap",
             "-n", FLEET_NS, f"--from-literal=key={FLEET_BOOTSTRAP_KEY}",
         ])
 
         # 4. Install the server chart: bundled postgres, fleet executor, known key.
         print("\n--- 4. helm install server (default executor = fleet) ---\n")
-        _run(["helm", "dependency", "update", str(CHART_DIR)])
+        run(["helm", "dependency", "update", str(CHART_DIR)])
         values = home / "server-values.yaml"
         values.write_text(
             "image:\n"
@@ -1563,7 +1459,7 @@ def helm_fleet():
             "          matchLabels:\n"
             "            app: cloacina-agent\n"
         )
-        _run([
+        run([
             "helm", "install", FLEET_RELEASE, str(CHART_DIR),
             "--namespace", FLEET_NS,
             "-f", str(values),
@@ -1587,8 +1483,7 @@ def helm_fleet():
         )
         time.sleep(4)
         base = f"http://127.0.0.1:{FLEET_FWD_PORT}"
-        _ctl(home, "config", "profile", "set", "local", base,
-             "--api-key", FLEET_BOOTSTRAP_KEY, "--default")
+        set_profile(home, base, FLEET_BOOTSTRAP_KEY)
 
         # 7. Upload + compile both fixtures (rewritten to the compiler's baked
         # workspace path). The cold build pulls ~100 deps; warm cache → ~15s.
@@ -1601,7 +1496,7 @@ def helm_fleet():
         # 8. Happy path — workflow runs on an agent and reconciles (multi-agent:
         # FLEET_AGENT_REPLICAS agents are up).
         print("\n--- 8. run workflow on the fleet (happy path) ---\n")
-        exec_id = _run_workflow(home, "compiler_happy_workflow")
+        exec_id = run_workflow(home, "compiler_happy_workflow")
         print(f"  triggered execution: {exec_id}")
         status = _wait_exec(home, exec_id)
         if status != "Completed":
@@ -1632,10 +1527,7 @@ def helm_fleet():
         assert len(agents) >= 2, f"need >=2 live agents for reclaim, got {agents}"
         print(f"  live agents: {agents}")
 
-        # Pass the sleep duration via --context (a JSON file; inline isn't supported).
-        ctx_file = home / "slow-context.json"
-        ctx_file.write_text(f'{{"sleep_seconds": {SLEEP_SECONDS}}}')
-        exec_id = _run_workflow(home, "fleet_slow_workflow", context=str(ctx_file))
+        exec_id = run_workflow(home, "fleet_slow_workflow", context={"sleep_seconds": SLEEP_SECONDS})
         print(f"  triggered slow execution: {exec_id}")
 
         # Identify the executor: the pod whose log shows it loaded fleet-slow-rust
@@ -1645,9 +1537,9 @@ def helm_fleet():
         deadline = time.time() + 90
         executor = None
         while time.time() < deadline and not executor:
-            st = _exec_status(home, exec_id)
-            if st in ("Completed", "Failed", "Cancelled"):
-                _, body, _ = _ctl(home, "-o", "json", "execution", "status", exec_id, check=False)
+            st = execution_status(home, exec_id, check=False)
+            if st in ENDED:
+                _, body, _ = cloacinactl(home, "-o", "json", "execution", "status", exec_id, check=False)
                 print(f"\n===== SLOW TASK {st} BEFORE KILL — execution status =====", flush=True)
                 print(body, flush=True)
                 _dump_diag("cloacina-agent", "app=cloacina-agent")
@@ -1677,9 +1569,9 @@ def helm_fleet():
         # workflow execution Running on dispatch (it used to read Pending the whole
         # run). It's executing now, so status must be Running.
         deadline = time.time() + 10
-        while time.time() < deadline and _exec_status(home, exec_id) != "Running":
+        while time.time() < deadline and execution_status(home, exec_id, check=False) != "Running":
             time.sleep(1)
-        st = _exec_status(home, exec_id)
+        st = execution_status(home, exec_id, check=False)
         assert st == "Running", (
             f"expected execution status Running while the agent runs it, got {st!r} "
             "— fleet 'mark execution Running on dispatch' may have regressed"
@@ -1689,7 +1581,7 @@ def helm_fleet():
         # Kill the executing agent. k8s will spin up a replacement, but the
         # already-live survivor is what the reclaim targets.
         kill_t = time.time()
-        _run(["kubectl", "delete", "pod", executor, "-n", FLEET_NS, "--wait=false"])
+        run(["kubectl", "delete", "pod", executor, "-n", FLEET_NS, "--wait=false"])
         print(f"  killed executing agent {executor}; waiting for reclaim "
               f"(~detect 10-20s + {SLEEP_SECONDS}s re-run)")
 
@@ -1723,7 +1615,6 @@ def helm_fleet():
         print("\n✓ containerized fleet e2e passed (kind): happy path + in-flight reclaim")
 
     finally:
-        if fwd is not None and fwd.poll() is None:
-            fwd.terminate()
+        stop_process(fwd)
         print(f"\n--- cleanup: kind delete cluster {cluster} ---\n")
-        _run(["kind", "delete", "cluster", "--name", cluster], check=False)
+        run(["kind", "delete", "cluster", "--name", cluster], check=False)

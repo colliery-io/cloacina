@@ -14,7 +14,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -22,50 +21,15 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.binaries import binary, build_binaries
+from harness.cloacinactl import cloacinactl, set_profile
+from harness.output import flush_each_line, print_final_success, print_section_header
 from harness.postgres import RunDatabase, run_database
-
-from .._utils import print_final_success, print_section_header
+from harness.processes import print_log_tails, stop_process
+from harness.services import SINGLE_TRUST, start_server, wait_server
 
 test = angreal.command_group(name="test", about="Cloacina test suites (unit, integration, e2e, soak)")
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
-
-
-def _build_binaries():
-    from utils import prebuilt_binaries
-
-    if prebuilt_binaries("cloacina-server", "cloacinactl", "cloacina-agent"):
-        return
-    print("Building cloacina-server + cloacinactl + cloacina-agent (debug)...")
-    subprocess.run(["cargo", "build", "-p", "cloacina-server"], check=True)
-    subprocess.run(["cargo", "build", "-p", "cloacinactl"], check=True)
-    # CLOACINA-T-0634: the fleet e2e scenario needs the agent binary.
-    subprocess.run(["cargo", "build", "-p", "cloacina-agent"], check=True)
-
-
-def _wait_for_health(base_url: str, timeout_s: float = 30.0, server_proc=None):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if server_proc is not None and server_proc.poll() is not None:
-            raise RuntimeError(
-                f"server exited {server_proc.returncode} while waiting for /health"
-            )
-        try:
-            with urllib.request.urlopen(f"{base_url}/health", timeout=1.0):
-                return
-        except Exception:
-            time.sleep(0.5)
-    raise RuntimeError(f"server at {base_url} never came up")
-
-
-def _cloacinactl(home: Path, *args, env=None, check=True):
-    """Run `cloacinactl` as a subprocess and return (exitcode, stdout, stderr)."""
-    cmd = ["target/debug/cloacinactl", "--home", str(home), *args]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
-    if check and proc.returncode != 0:
-        raise AssertionError(
-            f"{' '.join(cmd)} exited {proc.returncode}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-        )
-    return proc.returncode, proc.stdout, proc.stderr
 
 
 @test()
@@ -80,13 +44,9 @@ def _cloacinactl(home: Path, *args, env=None, check=True):
     when_not_to_use=["unit testing", "running without docker"],
 )
 def cli():
-    # The prints are the lane's progress log. Under angreal, stdout is a pipe
-    # in CI and its buffer is lost when the task fails: flush each line.
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if reconfigure is not None:
-        reconfigure(line_buffering=True)
+    flush_each_line()
     print_section_header("cloacinactl e2e")
-    _build_binaries()
+    build_binaries("cloacina-server", "cloacinactl", "cloacina-agent")
     with run_database("cli") as database:
         _cli_scenarios(database)
 
@@ -100,39 +60,9 @@ def _cli_scenarios(database: RunDatabase):
     with tempfile.TemporaryDirectory() as home_s:
         home = Path(home_s)
 
-        # Drain stderr to a file so the buffer doesn't fill (causing the
-        # server to block on writes and the /health probe to flap).
-        # Captured for the failure diagnostic if the test fails.
-        server_stderr = open(home / "server-stderr.log", "wb")  # noqa: SIM115 - stays open for the subprocess
-        server = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", bind,
-                "--bootstrap-key", bootstrap_key,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=server_stderr,
-        )
-
-        def _dump_server_stderr():
-            server_stderr.flush()
-            try:
-                with open(home / "server-stderr.log", "r") as f:
-                    tail = f.read()[-4096:]
-                print(f"--- server stderr tail ---\n{tail}\n--- end ---")
-            except Exception as e:
-                print(f"(failed to read server-stderr.log: {e})")
-
+        server = start_server(home, database.url, bind, bootstrap_key, SINGLE_TRUST)
         try:
-            # Catch a server that exits during startup before we even probe.
-            if server.poll() is not None:
-                _dump_server_stderr()
-                raise RuntimeError(f"server exited {server.returncode} before health probe")
-            _wait_for_health(base_url, server_proc=server)
+            wait_server(bind, server)
 
             # Diagnostic: explicit /health probe so we see the actual
             # status + headers if the next CLI call fails to reach the
@@ -145,7 +75,7 @@ def _cli_scenarios(database: RunDatabase):
             # ClientContext::resolve requires --api-key even though health
             # doesn't use it (the handler's `Err(_) => eprintln!("down")`
             # arm fires before the actual HTTP probe otherwise).
-            code, out, stderr = _cloacinactl(
+            code, out, stderr = cloacinactl(
                 home,
                 "--server", base_url,
                 "--api-key", bootstrap_key,
@@ -159,20 +89,15 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: server health")
 
             # --- profile: set + use, then drop --server everywhere ---
-            _cloacinactl(
-                home,
-                "config", "profile", "set", "local", base_url,
-                "--api-key", bootstrap_key,
-                "--default",
-            )
-            code, out, _ = _cloacinactl(home, "server", "health")
+            set_profile(home, base_url, bootstrap_key)
+            code, out, _ = cloacinactl(home, "server", "health")
             assert code == 0, f"profile-resolved server health failed: {out!r}"
             print("  ok: profile-resolved server health")
 
             # --- error: unreachable server → exit 2 ---
             # Provide --api-key so we test actual network failure, not
             # ClientContext resolution failure.
-            code, _, _ = _cloacinactl(
+            code, _, _ = cloacinactl(
                 home,
                 "--server", "http://127.0.0.1:59999",
                 "--api-key", bootstrap_key,
@@ -183,7 +108,7 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: exit 2 on unreachable server")
 
             # --- invalid key → exit 4 on an authed call ---
-            code, _, stderr = _cloacinactl(
+            code, _, stderr = cloacinactl(
                 home,
                 "--api-key", "not-a-real-key",
                 "package", "list",
@@ -193,7 +118,7 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: exit 4 on invalid api key")
 
             # --- not-found → exit 3 ---
-            code, _, _ = _cloacinactl(
+            code, _, _ = cloacinactl(
                 home,
                 "package", "inspect", "00000000-0000-0000-0000-000000000000",
                 check=False,
@@ -202,14 +127,14 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: exit 3 on not-found")
 
             # --- package list (empty, table format) ---
-            code, out, _ = _cloacinactl(home, "package", "list")
+            code, out, _ = cloacinactl(home, "package", "list")
             assert code == 0 and ("No items" in out or out.strip() == ""), (
                 f"package list should be empty: code={code} out={out!r}"
             )
             print("  ok: package list empty")
 
             # --- package list JSON ---
-            code, out, _ = _cloacinactl(home, "-o", "json", "package", "list")
+            code, out, _ = cloacinactl(home, "-o", "json", "package", "list")
             parsed = json.loads(out)
             assert isinstance(parsed, list), (
                 f"package list -o json should render an array, got {parsed!r}"
@@ -220,7 +145,7 @@ def _cli_scenarios(database: RunDatabase):
             # The bootstrap key exists, so a correct `items`-aware read returns a
             # non-empty array of key objects. Guards the CLI list commands against
             # the unified-envelope key drift that broke `package list`.
-            code, out, _ = _cloacinactl(home, "-o", "json", "key", "list")
+            code, out, _ = cloacinactl(home, "-o", "json", "key", "list")
             keys = json.loads(out)
             assert isinstance(keys, list) and keys and all("id" in k for k in keys), (
                 f"key list should return the bootstrap key(s) as an items array: {out!r}"
@@ -235,7 +160,7 @@ def _cli_scenarios(database: RunDatabase):
 
             # --- API-01: `tenant create` happy path ---
             tenant_name = f"e2e_tenant_{int(time.time())}"
-            code, out, stderr = _cloacinactl(
+            code, out, stderr = cloacinactl(
                 home,
                 "-o", "json",
                 "tenant", "create", tenant_name,
@@ -261,7 +186,7 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: API-01 tenant create round-trips")
 
             # --- API-03: `tenant list` returns items envelope (rendered via render::list) ---
-            code, out, stderr = _cloacinactl(
+            code, out, stderr = cloacinactl(
                 home, "-o", "json", "tenant", "list", check=False,
             )
             if code != 0 or not out.strip():
@@ -340,7 +265,7 @@ def _cli_scenarios(database: RunDatabase):
             # --- API-02: `execution list --status` filter actually takes effect ---
             # No executions exist yet for this tenant, so any filter returns []
             # but the request must not 4xx (proving the route accepts the query).
-            code, out, stderr = _cloacinactl(
+            code, out, stderr = cloacinactl(
                 home,
                 "-o", "json",
                 "--tenant", tenant_name,
@@ -366,7 +291,7 @@ def _cli_scenarios(database: RunDatabase):
             print("  ok: API-02 execution list --status accepted")
 
             # --- API-10: `trigger list --limit` round-trip ---
-            code, out, stderr = _cloacinactl(
+            code, out, stderr = cloacinactl(
                 home,
                 "-o", "json",
                 "--tenant", tenant_name,
@@ -407,7 +332,7 @@ def _cli_scenarios(database: RunDatabase):
                 pkg_dir = Path(authored_s) / pkg_name
 
                 # 1. scaffold a canonical Python package (CLOACINA-T-0678)
-                _cloacinactl(
+                cloacinactl(
                     home, "package", "new", pkg_name,
                     "--lang", "python", "--path", str(pkg_dir),
                 )
@@ -427,16 +352,16 @@ def _cli_scenarios(database: RunDatabase):
                 )
 
                 # 3. validate the edited source dir (CLOACINA-T-0679)
-                code, out, _ = _cloacinactl(home, "package", "validate", str(pkg_dir))
+                code, out, _ = cloacinactl(home, "package", "validate", str(pkg_dir))
                 assert code == 0 and "valid" in out, f"validate(dir) failed: {out!r}"
 
                 # 4. pack into a .cloacina archive (CLOACINA-T-0665)
                 archive = Path(authored_s) / f"{pkg_name}.cloacina"
-                _cloacinactl(home, "package", "pack", str(pkg_dir), "--out", str(archive))
+                cloacinactl(home, "package", "pack", str(pkg_dir), "--out", str(archive))
                 assert archive.exists(), "pack did not produce an archive"
 
                 # 4b. validate accepts the packed archive too
-                code, out, _ = _cloacinactl(home, "package", "validate", str(archive))
+                code, out, _ = cloacinactl(home, "package", "validate", str(archive))
                 assert code == 0 and "valid" in out, f"validate(archive) failed: {out!r}"
 
                 # 4c. API-05 (CLOACINA-T-1062): `pack --sign` signs the archive
@@ -452,7 +377,7 @@ def _cli_scenarios(database: RunDatabase):
                 os.chmod(key, 0o600)
                 signed = Path(authored_s) / f"{pkg_name}-signed.cloacina"
                 sig = Path(f"{signed}.sig")
-                code, out, stderr = _cloacinactl(
+                code, out, stderr = cloacinactl(
                     home, "package", "pack", str(pkg_dir),
                     "--out", str(signed), "--sign", str(key),
                     check=False,
@@ -477,7 +402,7 @@ def _cli_scenarios(database: RunDatabase):
                 bad_key.write_text("not-a-real-key")
                 os.chmod(bad_key, 0o600)
                 refused = Path(authored_s) / f"{pkg_name}-refused.cloacina"
-                code, _, stderr = _cloacinactl(
+                code, _, stderr = cloacinactl(
                     home, "package", "pack", str(pkg_dir),
                     "--out", str(refused), "--sign", str(bad_key),
                     check=False,
@@ -498,7 +423,7 @@ def _cli_scenarios(database: RunDatabase):
                 # by the compiler e2e + the demo stack. The author-DX contract
                 # this scenario locks is: scaffold → edit → validate → pack →
                 # upload produces a package the server *accepts*.
-                code, out, stderr = _cloacinactl(
+                code, out, stderr = cloacinactl(
                     home, "--tenant", tenant_name,
                     "package", "upload", str(archive),
                     check=False,
@@ -520,17 +445,17 @@ def _cli_scenarios(database: RunDatabase):
                 for lang, kind in [("python", "graph"), ("rust", "cron"), ("python", "cron")]:
                     kname = f"e2e-{lang}-{kind}-{token}"
                     kdir = Path(authored_s) / kname
-                    _cloacinactl(
+                    cloacinactl(
                         home, "package", "new", kname,
                         "--lang", lang, "--kind", kind, "--path", str(kdir),
                     )
-                    code, out, _ = _cloacinactl(home, "package", "validate", str(kdir))
+                    code, out, _ = cloacinactl(home, "package", "validate", str(kdir))
                     assert code == 0 and "valid" in out, (
                         f"validate({lang}/{kind}) failed: {out!r}"
                     )
                     karchive = Path(authored_s) / f"{kname}.cloacina"
-                    _cloacinactl(home, "package", "pack", str(kdir), "--out", str(karchive))
-                    code, out, stderr = _cloacinactl(
+                    cloacinactl(home, "package", "pack", str(kdir), "--out", str(karchive))
+                    code, out, stderr = cloacinactl(
                         home, "--tenant", tenant_name, "package", "upload",
                         str(karchive), check=False,
                     )
@@ -568,7 +493,7 @@ def _cli_scenarios(database: RunDatabase):
 
             # Start CLI in --follow mode (background); capture stdout.
             follow_cmd = [
-                "target/debug/cloacinactl",
+                binary("cloacinactl"),
                 "--home", str(home),
                 "execution", "events", fake_exec_id,
                 "--follow",
@@ -629,25 +554,14 @@ def _cli_scenarios(database: RunDatabase):
                     )
                 print("  ok: T-0629 substrate JIT delivery + ack (row reached `acked`)")
             finally:
-                if follow_proc.poll() is None:
-                    follow_proc.send_signal(signal.SIGTERM)
-                    try:
-                        follow_proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        follow_proc.kill()
+                stop_process(follow_proc, timeout_s=5)
 
             print_final_success("cloacinactl e2e")
         except Exception:
-            _dump_server_stderr()
+            print_log_tails(home / "server.log")
             raise
         finally:
-            if server.poll() is None:
-                server.send_signal(signal.SIGTERM)
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-            server_stderr.close()
+            stop_process(server)
 
 
 @test()
@@ -674,7 +588,7 @@ def default_executor():
     scenario, which boots with no `--default-executor` flag.
     """
     print_section_header("default-executor boot validation")
-    _build_binaries()
+    build_binaries("cloacina-server", "cloacinactl", "cloacina-agent")
     with run_database("default-executor") as database:
         _default_executor_scenarios(database.url)
 
@@ -690,9 +604,7 @@ def _default_executor_scenarios(db_url: str):
         # `--bind` is required but never actually served (we bail first).
         proc = subprocess.run(
             [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
+                binary("cloacina-server"), SINGLE_TRUST,
                 "--home", str(home),
                 "--database-url", db_url,
                 "--bind", "127.0.0.1:18085",
@@ -719,48 +631,17 @@ def _default_executor_scenarios(db_url: str):
 
     # --- positive: `fleet` boots (fleet executor registered when opted in) --
     bind = "127.0.0.1:18086"
-    base_url = f"http://{bind}"
     with tempfile.TemporaryDirectory() as home_s:
         home = Path(home_s)
-        server_stderr = open(home / "server-stderr.log", "wb")  # noqa: SIM115 - stays open for the subprocess
-        server = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", db_url,
-                "--bind", bind,
-                "--bootstrap-key", "test-bootstrap-fleet-boot",
-                "--default-executor", "fleet",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=server_stderr,
+        server = start_server(
+            home, db_url, bind, "test-bootstrap-fleet-boot", SINGLE_TRUST, "--default-executor", "fleet"
         )
         try:
-            if server.poll() is not None:
-                server_stderr.flush()
-                tail = Path(home / "server-stderr.log").read_text()[-4096:]
-                raise AssertionError(
-                    f"server with --default-executor fleet exited "
-                    f"{server.returncode} during startup\nstderr tail:\n{tail}"
-                )
-            _wait_for_health(base_url, server_proc=server)
+            wait_server(bind, server)
             print("  ok: --default-executor fleet boots and serves /health")
             print_final_success("default-executor boot validation")
         except Exception:
-            server_stderr.flush()
-            try:
-                tail = Path(home / "server-stderr.log").read_text()[-4096:]
-                print(f"--- server stderr tail ---\n{tail}\n--- end ---")
-            except Exception as e:
-                print(f"(failed to read server-stderr.log: {e})")
+            print_log_tails(home / "server.log")
             raise
         finally:
-            if server.poll() is None:
-                server.send_signal(signal.SIGTERM)
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-            server_stderr.close()
+            stop_process(server)

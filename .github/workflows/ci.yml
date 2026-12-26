@@ -218,6 +218,7 @@ jobs:
               - 'clients/typescript/**'
               - 'docs/public/openapi.json'
               - '.angreal/test/e2e/ui_e2e.py'
+              - '.angreal/harness/**'
             # CLOACI-T-0917: CI guard scripts (credential-logging, version
             # lockstep, publish tiers) must at minimum re-run quick-checks
             # when they change.
@@ -311,8 +312,7 @@ jobs:
               - 'examples/fixtures/tenant-code-stream-py/**'
               - 'examples/constructor-contract/native-reactive-provider-fixture/**'
               - 'examples/fixtures/demo-kafka-stream-rust/**'
-              - '.angreal/test/e2e/_fleet_stack.py'
-              - '.angreal/test/e2e/compiler.py'
+              - '.angreal/harness/**'
               - '.github/workflows/fleet-e2e.yml'
             cli:
               - 'crates/cloacinactl/**'
@@ -321,6 +321,7 @@ jobs:
               - 'crates/cloacina-server/src/routes/**'
               - 'crates/cloacina-server/src/lib.rs'
               - '.angreal/test/e2e/cli.py'
+              - '.angreal/harness/**'
               - '.angreal/docker-compose.yaml'
               - '.github/workflows/cli-e2e.yml'
             signing:
@@ -333,7 +334,7 @@ jobs:
               - 'crates/cloacinactl/src/nouns/trusted_key/**'
               - 'examples/fixtures/compiler-happy-rust/**'
               - '.angreal/test/e2e/signed_publish.py'
-              - '.angreal/test/e2e/compiler.py'
+              - '.angreal/harness/**'
               - '.github/workflows/signing-e2e.yml'
             aws:
               - 'providers/aws-emulator/**'

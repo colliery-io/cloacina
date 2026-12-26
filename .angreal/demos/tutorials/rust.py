@@ -1,12 +1,8 @@
 """demos tutorials rust — run individual Rust tutorial examples."""
 
 import angreal  # type: ignore
-from utils import run_example_or_tutorial
 
-from .._utils import (
-    PROJECT_ROOT,
-    get_rust_tutorial_directories,
-)
+from .._utils import get_rust_tutorial_directories, run_example
 
 demos = angreal.command_group(name="demos", about="run Cloacina demonstration projects")
 tutorials = angreal.command_group(name="tutorials", about="run tutorial examples")
@@ -33,7 +29,7 @@ def _register(dir_name, rel_path):
         when_not_to_use=["production deployment", "performance benchmarking"],
     )
     def _cmd():
-        return run_example_or_tutorial(PROJECT_ROOT, rel_path, display_name)
+        return run_example(rel_path, display_name)
 
     _cmd.__name__ = f"rust_tutorial_{leaf}".replace("-", "_")
     return _cmd
@@ -84,7 +80,7 @@ def run_all(attempts=None):
         display_name = f"Rust Tutorial {dir_name}"
         for attempt in range(1, max_attempts + 1):
             print(f"\n=== {display_name} (attempt {attempt}/{max_attempts}) ===", flush=True)
-            rc = run_example_or_tutorial(PROJECT_ROOT, rel_path, display_name)
+            rc = run_example(rel_path, display_name)
             if rc == 0:
                 break
             print(f"FAILED: {display_name} exited {rc}", flush=True)

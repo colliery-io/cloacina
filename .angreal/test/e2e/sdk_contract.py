@@ -28,10 +28,12 @@ import tempfile
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.binaries import build_binaries
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
 from harness.postgres import run_database
-
-from .._utils import print_final_success, print_section_header
-from .cli import _build_binaries, _wait_for_health
+from harness.processes import stop_process
+from harness.services import SINGLE_TRUST, start_server, wait_server
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -43,14 +45,13 @@ BOOTSTRAP_KEY = "sdk-contract-bootstrap-key"
 # 32-byte base64 KEK so the secrets endpoints (COLLIERY-I-0132) are configured
 # and each SDK's secret-lifecycle contract test runs against the real path.
 SECRET_KEK = "c2RrLWNvbnRyYWN0LWtlay1hYmNkZWZnaGlqMTIzNCE="
-PROJECT_ROOT = Path(angreal.get_root()).parent
 
 
 @contextlib.contextmanager
 def _sdk_server():
     """Build + boot cloacina-server on a database of this run; yield the env
     of the contract suites."""
-    _build_binaries()
+    build_binaries("cloacina-server")
 
     env = {
         **os.environ,
@@ -59,31 +60,15 @@ def _sdk_server():
     }
 
     with run_database("sdk-contract") as database, tempfile.TemporaryDirectory() as home:
-        stderr_log = open(Path(home) / "server-stderr.log", "wb")  # noqa: SIM115 - stays open for the subprocess
-        server = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", home,
-                "--database-url", database.url,
-                "--bind", BIND,
-                "--bootstrap-key", BOOTSTRAP_KEY,
-            ],
+        server = start_server(
+            Path(home), database.url, BIND, BOOTSTRAP_KEY, SINGLE_TRUST,
             env={**os.environ, "CLOACINA_SECRET_KEK": SECRET_KEK},
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_log,
         )
         try:
-            _wait_for_health(BASE_URL, server_proc=server)
+            wait_server(BIND, server)
             yield env
         finally:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-            stderr_log.close()
+            stop_process(server)
 
 
 def _coverage_check():
@@ -91,7 +76,7 @@ def _coverage_check():
     subprocess.run(
         ["python3", "scripts/check_sdk_coverage.py"],
         check=True,
-        cwd=str(PROJECT_ROOT),
+        cwd=str(REPO_ROOT),
     )
 
 
@@ -100,7 +85,7 @@ def _version_check():
     subprocess.run(
         ["python3", "scripts/check_sdk_versions.py"],
         check=True,
-        cwd=str(PROJECT_ROOT),
+        cwd=str(REPO_ROOT),
     )
 
 
@@ -110,7 +95,7 @@ def _run_rust(env):
         ["cargo", "test", "-p", "cloacina-client"],
         check=True,
         env=env,
-        cwd=str(PROJECT_ROOT),
+        cwd=str(REPO_ROOT),
     )
 
 
@@ -120,13 +105,13 @@ def _run_python(env):
         ["uv", "run", "pytest", "-q"],
         check=True,
         env=env,
-        cwd=str(PROJECT_ROOT / "clients" / "python"),
+        cwd=str(REPO_ROOT / "clients" / "python"),
     )
 
 
 def _run_ts(env):
     print("\n--- TypeScript (@cloacina/client) contract suite ---")
-    ts_dir = PROJECT_ROOT / "clients" / "typescript"
+    ts_dir = REPO_ROOT / "clients" / "typescript"
     if not (ts_dir / "node_modules").exists():
         subprocess.run(["npm", "ci"], check=True, cwd=str(ts_dir))
     subprocess.run(

@@ -20,371 +20,40 @@ at stage time, so the compiler service's `cargo build` can resolve the
 unpublished cloacina path-deps from any unpacked tmpdir.
 """
 
-import contextlib
 import json
-import os
-import re
-import signal
 import subprocess
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.api import request_json
+from harness.binaries import build_binaries
+from harness.cloacinactl import (
+    cloacinactl,
+    run_workflow,
+    set_profile,
+    upload_package,
+    wait_build,
+    wait_execution,
+)
+from harness.fixtures import stage_fixture
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
 from harness.postgres import RunDatabase, run_database
-
-from .._utils import print_final_success, print_section_header
+from harness.processes import print_log_tails, require_free_ports, stop_process
+from harness.services import (
+    SINGLE_TRUST,
+    start_compiler,
+    start_server,
+    wait_compiler,
+    wait_server,
+)
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-FIXTURES = REPO_ROOT / "examples" / "fixtures"
-# The cargo profile of the binaries the harness runs: `debug` (default) or
-# `release` (the manual measurement job, CLOACINA-T-1132).
-PROFILE = os.environ.get("CLOACINA_E2E_PROFILE", "debug")
-BIN_DIR = f"target/{PROFILE}"
-CARGO_PROFILE_ARGS = ["--release"] if PROFILE == "release" else []
-
-
-# ---------------------------------------------------------------------------
-# Build + service lifecycle
-# ---------------------------------------------------------------------------
-
-
-def _build_binaries():
-    from utils import prebuilt_binaries
-
-    if prebuilt_binaries("cloacina-server", "cloacina-compiler", "cloacinactl"):
-        return
-    print("Building cloacina-server + cloacina-compiler + cloacinactl (debug)...")
-    for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl"):
-        subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)
-
-
-def _wait_http(
-    url: str,
-    label: str,
-    timeout_s: float = 30.0,
-    proc: subprocess.Popen | None = None,
-):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1.0):
-                return
-        except Exception:
-            time.sleep(0.5)
-        if proc is not None and proc.poll() is not None:
-            raise RuntimeError(
-                f"{label} exited with code {proc.returncode} before /health came up. "
-                "See the service log file in $home for details."
-            )
-    if proc is not None and proc.poll() is None:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-    raise RuntimeError(f"{label} at {url} never came up within {timeout_s}s")
-
-
-def _port_free(port: int) -> bool:
-    r = subprocess.run(
-        ["lsof", f"-iTCP:{port}", "-sTCP:LISTEN"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return r.returncode != 0 or not r.stdout.strip()
-
-
-def _assert_ports_free(*ports: int):
-    for p in ports:
-        if not _port_free(p):
-            raise RuntimeError(
-                f"port {p} is already in use — kill the stale process before re-running."
-            )
-
-
-def _kill(proc: subprocess.Popen | None):
-    if proc is None or proc.poll() is not None:
-        return
-    proc.send_signal(signal.SIGTERM)
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-
-
-# ---------------------------------------------------------------------------
-# CLI driver
-# ---------------------------------------------------------------------------
-
-
-def _cloacinactl(home: Path, *args, check=True, env=None):
-    cmd = [f"{BIN_DIR}/cloacinactl", "--home", str(home), *args]
-    proc = subprocess.run(
-        cmd,
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env=env or os.environ.copy(),
-        check=False,
-    )
-    if check and proc.returncode != 0:
-        raise AssertionError(
-            f"{' '.join(cmd)} exited {proc.returncode}\n"
-            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-        )
-    return proc.returncode, proc.stdout, proc.stderr
-
-
-# ---------------------------------------------------------------------------
-# Fixture staging
-# ---------------------------------------------------------------------------
-
-
-# Matches a cloacina workspace path-dep — `{ path = "__WORKSPACE__/crates/…"
-# [, features = […]] }` — so the `--version-deps` staging mode can rewrite it to
-# the crates.io VERSION-dep form a real distributed package ships.
-_WS_PATH_DEP = re.compile(
-    r'\{\s*path\s*=\s*"__WORKSPACE__/crates/[^"]+"'
-    r'(?:\s*,\s*(?P<feats>features\s*=\s*\[[^\]]*\]))?\s*\}'
-)
-
-# Workspace crate version the version-dep form pins to. Caret "0.10" matches the
-# workspace's 0.10.x; the compiler's `--dev-workspace` patch supplies the actual
-# (unpublished) crate, so this need not exist on crates.io.
-_PROD_DEP_VERSION = "0.10"
-
-
-def _to_version_deps(text: str) -> str:
-    """Rewrite `__WORKSPACE__` path-deps to crates.io version-deps in a Cargo.toml.
-
-    `{ path = "__WORKSPACE__/crates/cloacina-workflow", features = ["packaged"] }`
-    → `{ version = "0.10", features = ["packaged"] }`, and a bare path-dep →
-    `"0.10"`. This is the exact dep form `cloacinactl package new` emits — the
-    shipping form — which only resolves under a compiler started with
-    `--dev-workspace` (it injects `[patch.crates-io]` → the local crates).
-    """
-
-    def repl(m: re.Match) -> str:
-        feats = m.group("feats")
-        if feats:
-            return f'{{ version = "{_PROD_DEP_VERSION}", {feats} }}'
-        return f'"{_PROD_DEP_VERSION}"'
-
-    return _WS_PATH_DEP.sub(repl, text)
-
-
-def _stage_fixture(
-    home: Path,
-    src_name: str,
-    *,
-    rename_to: str | None = None,
-    version_override: str | None = None,
-    stage_suffix: str | None = None,
-    version_deps: bool = False,
-) -> Path:
-    """Copy a fixture from examples/fixtures/<src_name> into the per-run
-    home, rewriting `__WORKSPACE__` placeholders to absolute paths that
-    point at this checkout. Optionally renames the package (cargo pkg +
-    cloacina pkg name) to produce distinct content-hash bytes — used by
-    the stale-heartbeat test to avoid dedup collision with the happy
-    fixture. `version_override` substitutes `version = "0.1.0"` in
-    both package.toml + Cargo.toml for the package-lifecycle e2e
-    (upgrade/rollback/concurrent scenarios, CLOACINA-T-0497). `stage_suffix`
-    changes the staged-dir suffix so multiple copies of the same
-    (src_name, rename_to) can coexist in one run.
-    """
-    src = FIXTURES / src_name
-    dst_name = rename_to or src_name
-    suffix = stage_suffix or ""
-    dst = home / f"staged-{dst_name}{suffix}"
-    if dst.exists():
-        subprocess.run(["rm", "-rf", str(dst)], check=True)
-    (dst / "src").mkdir(parents=True)
-
-    ws = str(REPO_ROOT)
-    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
-        raw = (src / rel).read_text()
-        # version_deps: author the Cargo.toml with crates.io version deps (the
-        # manifest shape users get from `cloacinactl package new`) instead of
-        # rewriting `__WORKSPACE__` path-deps to absolute paths. The compiler must
-        # run with `--dev-workspace` so these resolve to the LOCAL crates.
-        if version_deps and rel == "Cargo.toml":
-            # Deps become version deps; then scrub residual placeholders (the
-            # fixture's own comments mention __WORKSPACE__, and cloacinactl's
-            # pack guard rejects the literal anywhere in the manifest).
-            text = _to_version_deps(raw).replace("__WORKSPACE__", ws)
-        else:
-            text = raw.replace("__WORKSPACE__", ws)
-        if rename_to is not None:
-            text = text.replace(src_name, rename_to)
-            text = text.replace(
-                src_name.replace("-", "_"), rename_to.replace("-", "_")
-            )
-        if version_override is not None and rel in ("package.toml", "Cargo.toml"):
-            text = text.replace('version = "0.1.0"', f'version = "{version_override}"')
-        (dst / rel).write_text(text)
-    return dst
-
-
-def _upload(home: Path, fixture_dir: Path) -> str:
-    """Pack + upload a staged fixture. Returns the package UUID."""
-    archive = home / f"{fixture_dir.name}.cloacina"
-    _cloacinactl(home, "package", "pack", str(fixture_dir), "--out", str(archive))
-    _, out, _ = _cloacinactl(home, "package", "upload", str(archive))
-    pkg_id = out.strip().splitlines()[-1].strip()
-    if not pkg_id or len(pkg_id) < 32:
-        raise AssertionError(f"upload didn't print a package id; got: {out!r}")
-    return pkg_id
-
-
-# ---------------------------------------------------------------------------
-# Polling helpers
-# ---------------------------------------------------------------------------
-
-
-def _poll_build_status(
-    home: Path,
-    pkg_id: str,
-    expected: set[str],
-    timeout_s: float = 120.0,
-) -> dict:
-    deadline = time.time() + timeout_s
-    last_body: dict = {}
-    while time.time() < deadline:
-        _, out, _ = _cloacinactl(home, "-o", "json", "package", "inspect", pkg_id)
-        try:
-            last_body = json.loads(out)
-        except json.JSONDecodeError:
-            time.sleep(1.0)
-            continue
-        status = last_body.get("build_status")
-        if status in expected:
-            return last_body
-        time.sleep(1.0)
-    raise AssertionError(
-        f"build_status for {pkg_id} never reached {expected} within {timeout_s}s; "
-        f"last body: {json.dumps(last_body, indent=2)}"
-    )
-
-
-def _get_json(url: str, bootstrap_key: str) -> dict:
-    """Authenticated GET → parsed JSON. Used to assert on the server's actual
-    HTTP response bodies (the API surface the UI/SDK consume)."""
-    req = urllib.request.Request(
-        url, headers={"Authorization": f"Bearer {bootstrap_key}"}
-    )
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
-        return json.loads(resp.read().decode())
-
-
-def _poll_graph_topology(
-    server_url: str,
-    bootstrap_key: str,
-    graph_name: str,
-    timeout_s: float = 120.0,
-) -> dict:
-    """Poll GET /v1/health/graphs/{name} until the reactor-bound CG is loaded
-    and carries a non-empty node/edge topology, or fail. (CLOACINA-T-0673)"""
-    deadline = time.time() + timeout_s
-    last: dict = {}
-    while time.time() < deadline:
-        with contextlib.suppress(Exception):
-            last = _get_json(
-                f"{server_url}/v1/health/graphs/{graph_name}", bootstrap_key
-            )
-            topo = last.get("topology")
-            if topo and topo.get("nodes"):
-                return last
-        time.sleep(1.0)
-    raise AssertionError(
-        f"graph '{graph_name}' never reported a topology within {timeout_s}s; "
-        f"last body: {json.dumps(last, indent=2)}"
-    )
-
-
-def _poll_run_workflow(
-    home: Path,
-    workflow_name: str,
-    timeout_s: float = 120.0,
-    context: dict | None = None,
-) -> str:
-    """Try `workflow run` until the runner has actually loaded the workflow
-    (HTTP no longer returns 404 `workflow_not_found` / `workflow_not_loaded`). The
-    reconciler loads packages on a periodic tick — until that lands, the
-    runtime registry doesn't know about the workflow even though the DB
-    does. Returns the execution_id from the first accepted run.
-
-    `context` is REQUIRED for a workflow that declares required params: the
-    execute route validates before dispatching, so a bare run of such a
-    workflow is rejected forever and this would spin until timeout on a
-    validation error rather than a load error (CLOACINA-T-0927).
-    """
-    deadline = time.time() + timeout_s
-    last_err = ""
-    ctx_args: list[str] = []
-    if context is not None:
-        ctx_path = home / f"run-context-{workflow_name}.json"
-        ctx_path.write_text(json.dumps(context))
-        ctx_args = ["--context", str(ctx_path)]
-    while time.time() < deadline:
-        code, out, err = _cloacinactl(
-            home, "-o", "json", "workflow", "run", workflow_name, *ctx_args,
-            check=False,
-        )
-        if code == 0:
-            try:
-                resp = json.loads(out)
-                exec_id = resp.get("execution_id")
-                if exec_id and len(exec_id) >= 32:
-                    return exec_id
-            except json.JSONDecodeError:
-                pass
-            # Non-JSON success — fall back to last line.
-            tail = out.strip().splitlines()[-1].strip() if out.strip() else ""
-            if len(tail) >= 32:
-                return tail
-        last_err = err.strip() or out.strip()
-        time.sleep(2.0)
-    raise AssertionError(
-        f"workflow run {workflow_name} never succeeded within {timeout_s}s; "
-        f"last error: {last_err}"
-    )
-
-
-def _poll_execution_status(
-    home: Path,
-    execution_id: str,
-    expected: set[str],
-    timeout_s: float = 60.0,
-) -> str:
-    deadline = time.time() + timeout_s
-    last_status: str | None = None
-    while time.time() < deadline:
-        _, out, _ = _cloacinactl(
-            home, "-o", "json", "execution", "status", execution_id
-        )
-        try:
-            body = json.loads(out)
-        except json.JSONDecodeError:
-            time.sleep(1.0)
-            continue
-        last_status = body.get("status")
-        if last_status in expected:
-            return last_status
-        time.sleep(1.0)
-    raise AssertionError(
-        f"execution {execution_id} never reached {expected}; last: {last_status!r}"
-    )
-
 
 def _poll_instance_fire(
     database: RunDatabase,
@@ -468,19 +137,18 @@ def compiler(version_deps=False):
             "resolved to the LOCAL dev workspace via --dev-workspace (offline; "
             "crates.io never contacted)"
         )
-    _build_binaries()
+    build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl")
     with run_database("compiler") as database:
         _compiler_scenarios(version_deps, database)
 
 
 def _compiler_scenarios(version_deps: bool, database: RunDatabase):
     """Run every compiler check against a server and a compiler on `database`."""
-    _assert_ports_free(18083, 19003)
+    require_free_ports(18083, 19003)
     bootstrap_key = "test-bootstrap-compiler-e2e"
     server_bind = "127.0.0.1:18083"
     compiler_bind = "127.0.0.1:19003"
     server_url = f"http://{server_bind}"
-    compiler_url = f"http://{compiler_bind}"
 
     server_proc: subprocess.Popen | None = None
     compiler_proc: subprocess.Popen | None = None
@@ -490,71 +158,23 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
     print(f"compiler-e2e home: {home}")
 
     try:
-        server_log = open(home / "server.log", "w")  # noqa: SIM115 - stays open for the subprocess
-        server_proc = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", server_bind,
-                "--bootstrap-key", bootstrap_key,
-                "--verbose",
-            ],
-            cwd=REPO_ROOT,
-            stdout=server_log,
-            stderr=subprocess.STDOUT,
+        server_proc = start_server(
+            home, database.url, server_bind, bootstrap_key, SINGLE_TRUST, "--verbose"
         )
-        _wait_http(f"{server_url}/health", "server", proc=server_proc)
+        wait_server(server_bind, server_proc)
         print("  ok: server up")
 
-        # Shared CARGO_TARGET_DIR so the ~100 transitive deps compile once
-        # across the whole harness run (and across re-runs in dev).
-        shared_target = REPO_ROOT / "target" / "compiler-e2e-cache"
-        shared_target.mkdir(parents=True, exist_ok=True)
-        compiler_log = open(home / "compiler.log", "w")  # noqa: SIM115 - stays open for the subprocess
-        # Build fixtures in debug so the fidius wire format (JSON in debug,
-        # bincode in release) matches the debug-built server we're running
-        # here. In prod both server and compiler are release builds and the
-        # default --release flag on cargo is fine.
-        compiler_argv = [
-            "target/debug/cloacina-compiler",
-            "--home", str(home),
-            "--database-url", database.url,
-            "--bind", compiler_bind,
-            "--poll-interval-ms", "500",
-            "--cargo-target-dir", str(shared_target),
-            "--cargo-flags-replace=build",
-            "--cargo-flags-replace=--lib",
-            "--verbose",
-        ]
-        if version_deps:
-            # DEV ESCAPE HATCH (CLOACINA-T-0887): inject [patch.crates-io] → the
-            # local unpublished crates so the version-dep fixture resolves —
-            # dev code, user-shaped manifest. No-op for the path-dep fixtures
-            # (their deps aren't crates-io deps → patch unused).
-            compiler_argv += ["--dev-workspace", str(REPO_ROOT)]
-        compiler_proc = subprocess.Popen(
-            compiler_argv,
-            cwd=REPO_ROOT,
-            stdout=compiler_log,
-            stderr=subprocess.STDOUT,
-        )
-        _wait_http(
-            f"{compiler_url}/health", "compiler", timeout_s=60.0, proc=compiler_proc
-        )
+        # With --version-deps the manifest has the version dependencies that a
+        # user writes, and --dev-workspace gives the local crates
+        # (CLOACINA-T-0887). The path dependencies do not need it.
+        dev_workspace = ["--dev-workspace", str(REPO_ROOT)] if version_deps else []
+        compiler_proc = start_compiler(home, database.url, compiler_bind, "--verbose", *dev_workspace)
+        wait_compiler(compiler_bind, compiler_proc)
         print("  ok: compiler up")
 
-        _cloacinactl(
-            home,
-            "config", "profile", "set", "local", server_url,
-            "--api-key", bootstrap_key,
-            "--default",
-        )
-        _cloacinactl(home, "config", "set", "compiler.local_addr", compiler_bind)
+        set_profile(home, server_url, bootstrap_key, compiler_bind)
 
-        code, out, _ = _cloacinactl(home, "status")
+        code, out, _ = cloacinactl(home, "status")
         assert code == 0, f"composite status failed: {out!r}"
         assert "server" in out and "compiler" in out, out
         print("  ok: composite status covers server + compiler")
@@ -562,14 +182,14 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # --- happy path -----------------------------------------------------
         # First run cold-compiles cloacina + ~100 transitive deps; subsequent
         # runs hit the shared target cache and finish in <30s.
-        happy_dir = _stage_fixture(
-            home, "compiler-happy-rust", version_deps=version_deps
+        happy_dir = stage_fixture(
+            home, "compiler-happy-rust", version_dependencies=version_deps
         )
         print("  compiling happy fixture "
               f"({'version-dep manifest' if version_deps else 'path-dep escape hatch'}; "
               "first run: ~5-10 min cold build; subsequent: <30s)")
-        happy_id = _upload(home, happy_dir)
-        body = _poll_build_status(home, happy_id, {"success"}, timeout_s=900.0)
+        happy_id = upload_package(home, happy_dir)
+        body = wait_build(home, happy_id, {"success"}, timeout_s=900.0)
         assert body.get("build_status") == "success", body
         assert body.get("build_error") in (None, "", "null"), body
         print("  ok: happy path → build_status = success")
@@ -580,8 +200,8 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # package name) and the task list with dependency edges, and the
         # workflow-detail API must surface both (this is what the UI executes
         # by and renders as a DAG).
-        detail = _get_json(
-            f"{server_url}/v1/tenants/public/workflows/{happy_id}", bootstrap_key
+        detail = request_json(
+            "GET", f"{server_url}/v1/tenants/public/workflows/{happy_id}", bootstrap_key
         )
         assert detail.get("workflow_name") == "compiler_happy_workflow", (
             "workflow_name must be the #[workflow(name=...)] value, not the "
@@ -598,9 +218,9 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         )
 
         # --- failed build ---------------------------------------------------
-        broken_dir = _stage_fixture(home, "compiler-broken-rust")
-        broken_id = _upload(home, broken_dir)
-        body = _poll_build_status(home, broken_id, {"failed"}, timeout_s=300.0)
+        broken_dir = stage_fixture(home, "compiler-broken-rust")
+        broken_id = upload_package(home, broken_dir)
+        body = wait_build(home, broken_id, {"failed"}, timeout_s=300.0)
         err = body.get("build_error") or ""
         assert err, f"expected non-empty build_error, got: {body!r}"
         print(
@@ -609,7 +229,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         )
 
         # --- content-hash reuse (idempotent re-upload) ---------------------
-        _, out, _ = _cloacinactl(
+        _, out, _ = cloacinactl(
             home, "package", "upload", str(home / f"{happy_dir.name}.cloacina")
         )
         reupload_id = out.strip().splitlines()[-1].strip()
@@ -618,36 +238,36 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
             f"got {reupload_id!r} vs original {happy_id!r}"
         )
         body = json.loads(
-            _cloacinactl(home, "-o", "json", "package", "inspect", happy_id)[1]
+            cloacinactl(home, "-o", "json", "package", "inspect", happy_id)[1]
         )
         assert body.get("build_status") == "success", body
         print("  ok: content-hash reuse → idempotent, no re-queue")
 
         # --- stale-heartbeat recovery --------------------------------------
-        stale_dir = _stage_fixture(
+        stale_dir = stage_fixture(
             home, "compiler-happy-rust", rename_to="compiler-stale-rust"
         )
-        stale_id = _upload(home, stale_dir)
+        stale_id = upload_package(home, stale_dir)
         database.text(
             f"UPDATE public.workflow_packages "
             f"SET build_status='building', "
             f"    build_claimed_at = NOW() - INTERVAL '10 minutes' "
             f"WHERE id = '{stale_id}';"
         )
-        _poll_build_status(home, stale_id, {"success"}, timeout_s=300.0)
+        wait_build(home, stale_id, {"success"}, timeout_s=300.0)
         print("  ok: stale-heartbeat recovered by sweeper → re-built")
 
         # --- reconciler end-to-end -----------------------------------------
         # Happy fixture already compiled → success. Wait for the reconciler
         # to actually load it into the runner, then run it and assert the
-        # execution completes. `_poll_run_workflow` retries until the
+        # execution completes. `run_workflow` retries until the
         # runner's registry has the workflow.
-        execution_id = _poll_run_workflow(
+        execution_id = run_workflow(
             home, "compiler_happy_workflow", timeout_s=120.0
         )
         print(f"  triggered execution: {execution_id}")
-        status = _poll_execution_status(
-            home, execution_id, {"Completed", "Failed", "Cancelled"}, timeout_s=60.0
+        status = wait_execution(
+            home, execution_id, timeout_s=60.0
         )
         assert status == "Completed", (
             f"execution {execution_id} ended in status {status!r}"
@@ -659,12 +279,12 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # is the lane that proves the FEATURE rather than the endpoint: create
         # a named instance over HTTP against a live server and watch its cron
         # schedule fire with the bound params merged into the run's context.
-        inst_dir = _stage_fixture(
-            home, "instance-params-rust", version_deps=version_deps
+        inst_dir = stage_fixture(
+            home, "instance-params-rust", version_dependencies=version_deps
         )
         print("  compiling instance-params fixture")
-        inst_id = _upload(home, inst_dir)
-        body = _poll_build_status(home, inst_id, {"success"}, timeout_s=900.0)
+        inst_id = upload_package(home, inst_dir)
+        body = wait_build(home, inst_id, {"success"}, timeout_s=900.0)
         assert body.get("build_status") == "success", body
 
         # Wait for the reconciler to load it — declared params are read from
@@ -677,7 +297,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # loaded all along. (That rejection is itself proof the execute route
         # validates against a live server — asserted explicitly below for the
         # instance path.)
-        _poll_run_workflow(
+        run_workflow(
             home,
             "instance_params_workflow",
             timeout_s=120.0,
@@ -689,7 +309,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # so an instance that omits it must be refused at CREATE time. This is
         # the whole point of validating at creation rather than at 3am on the
         # first fire.
-        code, out, err = _cloacinactl(
+        code, out, err = cloacinactl(
             home,
             "instance", "create", "instance_params_workflow", "bad_instance",
             "--param", "batch_size=7",
@@ -708,7 +328,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
 
         # Every 2 seconds (6-field cron = seconds precision) so the lane
         # observes a real fire without a long wait.
-        _cloacinactl(
+        cloacinactl(
             home,
             "instance", "create", "instance_params_workflow", "e2e_prod",
             "--param", "region=eu-west",
@@ -718,7 +338,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         print("  ok: instance created")
 
         listed = json.loads(
-            _cloacinactl(
+            cloacinactl(
                 home, "-o", "json",
                 "instance", "list", "instance_params_workflow",
             )[1]
@@ -763,8 +383,8 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
             "(region=eu-west, batch_size=7)"
         )
 
-        status = _poll_execution_status(
-            home, inst_exec_id, {"Completed", "Failed", "Cancelled"}, timeout_s=60.0
+        status = wait_execution(
+            home, inst_exec_id, timeout_s=60.0
         )
         assert status == "Completed", (
             f"instance execution {inst_exec_id} ended in status {status!r}"
@@ -773,7 +393,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
 
         # Delete stops future fires. Assert the row is gone rather than
         # counting fires, which would race the 2-second schedule.
-        _cloacinactl(
+        cloacinactl(
             home,
             "instance", "delete", "instance_params_workflow", "e2e_prod",
         )
@@ -793,16 +413,16 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # task-execution id, calls back into the host mid-execution, and that
         # its concurrency slot is genuinely RELEASED while it waits — the
         # entire point of defer_until.
-        defer_dir = _stage_fixture(
-            home, "defer-handle-rust", version_deps=version_deps
+        defer_dir = stage_fixture(
+            home, "defer-handle-rust", version_dependencies=version_deps
         )
         print("  compiling defer-handle fixture")
-        defer_id = _upload(home, defer_dir)
-        body = _poll_build_status(home, defer_id, {"success"}, timeout_s=900.0)
+        defer_id = upload_package(home, defer_dir)
+        body = wait_build(home, defer_id, {"success"}, timeout_s=900.0)
         assert body.get("build_status") == "success", body
         print("  ok: packaged task with a handle parameter BUILT")
 
-        defer_exec = _poll_run_workflow(
+        defer_exec = run_workflow(
             home, "defer_handle_workflow", timeout_s=120.0
         )
         print(f"  defer execution: {defer_exec}")
@@ -820,7 +440,7 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
             if "Deferred" in sub:
                 saw_deferred = True
                 break
-            if _cloacinactl(
+            if cloacinactl(
                 home, "-o", "json", "execution", "status", defer_exec
             )[1].find("Completed") != -1:
                 break
@@ -831,8 +451,8 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         )
         print("  ok: task observed in Deferred state (host callback ran)")
 
-        status = _poll_execution_status(
-            home, defer_exec, {"Completed", "Failed", "Cancelled"}, timeout_s=60.0
+        status = wait_execution(
+            home, defer_exec, timeout_s=60.0
         )
         assert status == "Completed", (
             f"deferred execution {defer_exec} ended in {status!r} — it should "
@@ -867,14 +487,14 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # candidate with its own UUID; the old row stays active until the
         # build of the new one succeeds, then the two are swapped
         # (CLOACINA-T-1018). After the swap: one non-superseded row per name.
-        upgrade_dir = _stage_fixture(
+        upgrade_dir = stage_fixture(
             home,
             "compiler-happy-rust",
-            version_override="0.2.0",
-            stage_suffix="-v2",
+            version="0.2.0",
+            suffix="-v2",
         )
-        upgrade_id = _upload(home, upgrade_dir)
-        _poll_build_status(home, upgrade_id, {"success"}, timeout_s=300.0)
+        upgrade_id = upload_package(home, upgrade_dir)
+        wait_build(home, upgrade_id, {"success"}, timeout_s=300.0)
         assert upgrade_id != happy_id, (
             f"upgrade should yield a new package_id; got {upgrade_id!r} "
             f"same as v1 {happy_id!r}"
@@ -900,14 +520,14 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # Versions are monotonic (UNIQUE(name, version)), so rollback means
         # a *new* version string carrying older source. Upload v0.3.0 with
         # the v1 task body — supersedes v0.2.0 and lands as a fresh UUID.
-        rollback_dir = _stage_fixture(
+        rollback_dir = stage_fixture(
             home,
             "compiler-happy-rust",
-            version_override="0.3.0",
-            stage_suffix="-rollback",
+            version="0.3.0",
+            suffix="-rollback",
         )
-        rollback_id = _upload(home, rollback_dir)
-        _poll_build_status(home, rollback_id, {"success"}, timeout_s=300.0)
+        rollback_id = upload_package(home, rollback_dir)
+        wait_build(home, rollback_id, {"success"}, timeout_s=300.0)
         assert rollback_id != happy_id and rollback_id != upgrade_id, (
             f"rollback should yield a fresh package_id; got {rollback_id!r}"
         )
@@ -937,20 +557,20 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
         # must succeed; the other must lose cleanly with a user-visible
         # "package already exists" error. DB invariant: one active row.
         # No split-brain, no duplicate rows under the partial unique index.
-        concurrent_dir = _stage_fixture(
+        concurrent_dir = stage_fixture(
             home,
             "compiler-happy-rust",
             rename_to="compiler-concurrent-rust",
         )
         archive = home / f"{concurrent_dir.name}.cloacina"
-        _cloacinactl(
+        cloacinactl(
             home, "package", "pack", str(concurrent_dir), "--out", str(archive)
         )
 
         from concurrent.futures import ThreadPoolExecutor
 
         def do_upload() -> tuple[int, str, str]:
-            return _cloacinactl(
+            return cloacinactl(
                 home, "package", "upload", str(archive), check=False
             )
 
@@ -997,15 +617,8 @@ def _compiler_scenarios(version_deps: bool, database: RunDatabase):
 
         print_final_success("cloacina-compiler e2e")
     except BaseException:
-        # Dump log tails so CI transcripts stand alone.
-        for label in ("server", "compiler"):
-            log = home / f"{label}.log"
-            if log.exists():
-                print(f"\n---- last 80 lines of {label}.log ----")
-                lines = log.read_text(errors="replace").splitlines()
-                for line in lines[-80:]:
-                    print(line)
+        print_log_tails(home / "server.log", home / "compiler.log")
         raise
     finally:
-        _kill(compiler_proc)
-        _kill(server_proc)
+        stop_process(compiler_proc)
+        stop_process(server_proc)

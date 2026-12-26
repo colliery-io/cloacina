@@ -67,33 +67,30 @@ import os
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-
-# Reuse the e2e platform bring-up + API/kubectl helpers verbatim — the soak MUST
-# exercise the SAME real-RBAC path as the e2e (don't duplicate brittle logic).
-from ..e2e.k8s_fleet import (
-    NS,
-    RELEASE,
-    _api,
-    _check_tool,
-    _compose,
-    _kube_env,
-    _kubectl,
-    _kubectl_json,
-    _prepare_images,
-    _server_logs,
-    _wait_http,
+from harness.api import Api, status_of
+from harness.fleet_api import fleet_counts, set_desired
+from harness.k3s import (
+    COMPOSE_FILE,
     bring_up_cluster,
     helm_deploy_server,
+    k3s_compose,
+    kube_env,
+    kubectl,
+    kubectl_json,
+    prepare_images,
+    server_logs,
+    server_values,
     start_port_forward,
 )
+from harness.metrics import metric, scrape
+from harness.output import flush_each_line, print_final_success, print_section_header
+from harness.processes import require_tool, stop_process
+from harness.waits import wait_http
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -106,6 +103,9 @@ soak = angreal.command_group(name="soak", about="sustained-load soak tests")
 # platform dir lives under .angreal/ so it survives `angreal purge` / target
 # cleaning. It holds the kubeconfig + the rendered helm values.
 PROJECT = "cloacina-k8s-soak"
+RELEASE = "fleet-e2e"
+NS = "cloacina-fleet-e2e"
+BOOTSTRAP_KEY = "k8s-fleet-e2e-bootstrap-key"
 PLATFORM_DIR = Path(__file__).resolve().parent / ".k8s-platform"
 KUBECONFIG = PLATFORM_DIR / "kubeconfig.host.yaml"
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
@@ -143,91 +143,27 @@ _ABORT = {"reason": None, "force_teardown": False}
 # REST helpers (fleet provision/deprovision + roster) — base URL bound per run
 # ---------------------------------------------------------------------------
 
-def _fleet(base, tenant):
-    code, body = _api("GET", f"/v1/tenants/{tenant}/fleet", expect=None, base=base)
-    if code == 200 and isinstance(body, dict):
-        return body.get("desired_count"), body.get("actual_count")
-    return None, None
-
-
-def _set_desired(base, tenant, target):
-    """Drive a tenant's desired_count to `target` via the +1/-1 provision API."""
-    desired, _ = _fleet(base, tenant)
-    if desired is None:
-        return 0
-    moved = 0
-    while desired < target:
-        code, _ = _api("POST", f"/v1/tenants/{tenant}/fleet/provision",
-                       expect=None, base=base)
-        if code not in (200, 201):
-            break
-        desired += 1
-        moved += 1
-    while desired > target:
-        _api("POST", f"/v1/tenants/{tenant}/fleet/deprovision", expect=None, base=base)
-        desired -= 1
-    return moved
+def _api(base):
+    return Api(base, BOOTSTRAP_KEY)
 
 
 def _ensure_tenant(base, tenant):
     """Create a tenant (idempotent) + lift its agent limit so we can provision."""
-    _api("POST", "/v1/tenants", {"name": tenant}, expect=None, base=base)
-    _api("POST", f"/v1/tenants/{tenant}/limits", {"max_agents": STEADY + CHURN + 5},
-         expect=None, base=base)
-    code, _ = _api("GET", f"/v1/tenants/{tenant}/fleet", expect=None, base=base)
+    _api(base).request("POST", "/v1/tenants", {"name": tenant}, expect=None)
+    _api(base).request("POST", f"/v1/tenants/{tenant}/limits", {"max_agents": STEADY + CHURN + 5}, expect=None)
+    code, _ = _api(base).request("GET", f"/v1/tenants/{tenant}/fleet", expect=None)
     if code != 200:
         raise RuntimeError(f"tenant {tenant} not usable after create (GET fleet -> {code})")
 
 
 def _roster_by_tenant(base):
-    code, roster = _api("GET", "/v1/agents", expect=None, base=base)
+    code, roster = _api(base).request("GET", "/v1/agents", expect=None)
     counts = {}
     if code == 200 and isinstance(roster, dict):
         for a in roster.get("items", []):
             t = a.get("tenant_id")
             counts[t] = counts.get(t, 0) + 1
     return counts
-
-
-def _ready_code(base):
-    try:
-        import urllib.request
-        with urllib.request.urlopen(f"{base}/ready", timeout=5) as r:
-            return r.status
-    except Exception as exc:  # HTTPError carries .code
-        return getattr(exc, "code", 0)
-
-
-def _start_metrics_port_forward():
-    """`kubectl port-forward` to the chart's metrics Service; return (proc, base_url)."""
-    proc = subprocess.Popen(
-        ["kubectl", "port-forward", f"svc/{RELEASE}-cloacina-server-metrics",
-         f"{METRICS_FWD_PORT}:9090", "-n", NS],
-        env=_kube_env(KUBECONFIG),
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    return proc, f"http://127.0.0.1:{METRICS_FWD_PORT}"
-
-
-def _metrics(base):
-    try:
-        import urllib.request
-        with urllib.request.urlopen(f"{base}/metrics", timeout=5) as r:
-            return r.read().decode()
-    except Exception:
-        return ""
-
-
-def _metric(text, name):
-    for line in text.splitlines():
-        if line.startswith("#"):
-            continue
-        if line.startswith((name + " ", name + "{")):
-            try:
-                return float(line.rsplit(None, 1)[-1])
-            except (ValueError, IndexError):
-                pass
-    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +176,7 @@ def _tenant_ns(tenant):
 
 def _tenant_namespaces():
     """All actuator-created tenant namespaces (cloacina-tenant-*)."""
-    data = _kubectl_json(["get", "ns"], KUBECONFIG)
+    data = kubectl_json(["get", "ns"], KUBECONFIG)
     if not data:
         return []
     return [i["metadata"]["name"] for i in data.get("items", [])
@@ -254,7 +190,7 @@ def _tenant_k8s(tenant):
     out = {"deploy_spec": 0, "deploy_ready": 0, "deployments": 0,
            "secrets": 0, "pods": {"Running": 0, "Pending": 0,
                                   "CrashLoopBackOff": 0, "other": 0}}
-    deploys = _kubectl_json(["get", "deploy", "-n", ns], KUBECONFIG)
+    deploys = kubectl_json(["get", "deploy", "-n", ns], KUBECONFIG)
     if deploys:
         items = deploys.get("items", [])
         out["deployments"] = len(items)
@@ -264,11 +200,11 @@ def _tenant_k8s(tenant):
     # The actuator's per-tenant Secret is named `cloacina-agent-key` and is NOT
     # labelled app.kubernetes.io/name=cloacina-agent, so count actuator secrets
     # by name (any extra cloacina-agent-key* secret => orphaned managed object).
-    secrets = _kubectl_json(["get", "secret", "-n", ns], KUBECONFIG)
+    secrets = kubectl_json(["get", "secret", "-n", ns], KUBECONFIG)
     if secrets:
         out["secrets"] = sum(1 for s in secrets.get("items", [])
                              if s["metadata"]["name"].startswith("cloacina-agent-key"))
-    pods = _kubectl_json(["get", "pods", "-n", ns,
+    pods = kubectl_json(["get", "pods", "-n", ns,
                           "-l", "app.kubernetes.io/name=cloacina-agent"], KUBECONFIG)
     if pods:
         for p in pods.get("items", []):
@@ -294,7 +230,7 @@ def _psql(sql):
         ["kubectl", "exec", POSTGRES_DEPLOY, "-n", NS, "--",
          "env", "PGPASSWORD=cloacina", "psql", "-U", "cloacina", "-d", "cloacina",
          "-tAc", sql],
-        env=_kube_env(KUBECONFIG), capture_output=True, text=True, check=False,
+        env=kube_env(KUBECONFIG), capture_output=True, text=True, check=False,
     )
     return (r.stdout or "").strip()
 
@@ -321,7 +257,7 @@ def _leader_holder():
         ["kubectl", "get", "pods", "-n", NS, "-l",
          "app.kubernetes.io/name=cloacina-server",
          "-o", "jsonpath={.items[0].metadata.name}"],
-        env=_kube_env(KUBECONFIG), capture_output=True, text=True, check=False,
+        env=kube_env(KUBECONFIG), capture_output=True, text=True, check=False,
     ).stdout.strip()
     return {"server_pod": pod or "?", "advisory_holder": holder or None}
 
@@ -377,7 +313,7 @@ def _scale_all_to_zero(base):
     """Drive every soak tenant's desired_count to 0 (best effort)."""
     for t in ALL_TENANTS:
         try:
-            _set_desired(base, t, 0)
+            set_desired(_api(base), t, 0)
         except Exception as exc:
             print(f"  (scale-to-0 {t}: {exc})")
 
@@ -385,7 +321,7 @@ def _scale_all_to_zero(base):
 def _reap_tenant_namespaces():
     """Delete the actuator-managed tenant namespaces (reaps deploys/secrets/pods)."""
     for ns in _tenant_namespaces():
-        _kubectl(["delete", "namespace", ns, "--wait=false"], KUBECONFIG, check=False)
+        kubectl(["delete", "namespace", ns, "--wait=false"], KUBECONFIG, check=False)
 
 
 # ---------------------------------------------------------------------------
@@ -422,14 +358,13 @@ def _reap_tenant_namespaces():
                   help="reuse already-built server/agent images (no docker build)")
 def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
               no_teardown=False, disk_floor=None, skip_build=False):
-    # Line-buffer stdout so a 24h run redirected to a file is live-tailable
-    # (the DURABLE LOG is still the fsync'd source of truth either way).
-    with contextlib.suppress(Exception):
-        sys.stdout.reconfigure(line_buffering=True)
+    # A 24h run redirected to a file is live-tailable; the DURABLE LOG is still
+    # the fsync'd source of truth.
+    flush_each_line()
 
-    _check_tool("docker", "install Docker Desktop or colima")
-    _check_tool("kubectl", "sudo port install kubectl")
-    _check_tool("helm", "sudo port install kubernetes-helm")
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", "sudo port install kubernetes-helm")
 
     dur = int(duration) if duration else DURATION_S
     snap_s = int(snapshot_interval) if snapshot_interval else 60
@@ -476,17 +411,22 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
         # --- platform bring-up (or re-attach) ------------------------------
         print_section_header("Step 1: platform (k3s + registry + server, real RBAC)")
         bring_up_cluster(PROJECT, PLATFORM_DIR, compose_env, KUBECONFIG, reuse=reuse_cluster)
-        _server_ref, agent_ref = _prepare_images(TAG, skip_build or reuse_cluster)
-        helm_deploy_server(KUBECONFIG, PLATFORM_DIR, TAG, agent_ref, reuse=reuse_cluster)
+        _server_ref, agent_ref = prepare_images(TAG, skip_build or reuse_cluster)
+        helm_deploy_server(
+            KUBECONFIG, PLATFORM_DIR, server_values(TAG, agent_ref),
+            release=RELEASE, ns=NS, bootstrap_key=BOOTSTRAP_KEY, reuse=reuse_cluster,
+        )
 
         print_section_header("Step 2: port-forward + readiness")
-        fwd, base = start_port_forward(KUBECONFIG, port=FWD_PORT)
-        if not _wait_http(f"{base}/ready", timeout_s=90, proc=fwd):
-            print(_server_logs(KUBECONFIG))
+        fwd, base = start_port_forward(KUBECONFIG, NS, f"{RELEASE}-cloacina-server", FWD_PORT)
+        if not wait_http(f"{base}/ready", interval_s=1, request_timeout_s=2, timeout_s=90, proc=fwd):
+            print(server_logs(KUBECONFIG, RELEASE, NS))
             raise RuntimeError("server /ready never became healthy via port-forward")
         print("  server /ready healthy ✓ (actuator=kubernetes, fleet RBAC)")
-        metrics_fwd, metrics_base = _start_metrics_port_forward()
-        if not _wait_http(f"{metrics_base}/metrics", timeout_s=30, proc=metrics_fwd):
+        metrics_fwd, metrics_base = start_port_forward(
+            KUBECONFIG, NS, f"{RELEASE}-cloacina-server-metrics", METRICS_FWD_PORT, service_port=9090
+        )
+        if not wait_http(f"{metrics_base}/metrics", interval_s=1, request_timeout_s=2, timeout_s=30, proc=metrics_fwd):
             raise RuntimeError("the metrics Service never answered via port-forward")
 
         # --- seed tenants + provision the steady fleets --------------------
@@ -494,26 +434,26 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
         for t in ALL_TENANTS:
             _ensure_tenant(base, t)
         for t in STEADY_TENANTS:
-            _set_desired(base, t, STEADY)
-        _set_desired(base, CHURN_TENANT, 0)
+            set_desired(_api(base), t, STEADY)
+        set_desired(_api(base), CHURN_TENANT, 0)
 
         # wait for steady fleets to converge (actual>=desired) before we start
         # counting eviction drift — initial pod spin-up is not drift.
         print("  waiting for steady fleets to converge...")
         conv_deadline = time.time() + 240
         while time.time() < conv_deadline:
-            ok = all((_fleet(base, t)[1] or 0) >= STEADY for t in STEADY_TENANTS)
+            ok = all((fleet_counts(_api(base), t)[1] or 0) >= STEADY for t in STEADY_TENANTS)
             if ok:
                 break
             time.sleep(5)
         for t in STEADY_TENANTS:
-            d, a = _fleet(base, t)
+            d, a = fleet_counts(_api(base), t)
             print(f"    {t}: desired={d} actual={a}")
 
         # --- baselines -----------------------------------------------------
-        m0 = _metrics(metrics_base)
-        evicted0 = _metric(m0, "cloacina_fleet_agents_evicted_total")
-        reassigned0 = _metric(m0, "cloacina_fleet_work_reassigned_total")
+        m0 = scrape(f"{metrics_base}/metrics")
+        evicted0 = metric(m0, "cloacina_fleet_agents_evicted_total")
+        reassigned0 = metric(m0, "cloacina_fleet_work_reassigned_total")
         keys0 = _api_key_count()
         log.write({"event": "baseline", "ts": _now_iso(), "evicted": evicted0,
                    "reassigned": reassigned0, "api_keys": keys0})
@@ -546,25 +486,25 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
 
             # flip the churn tenant each snapshot tick (provision <-> deprovision)
             if churn_high:
-                _set_desired(base, CHURN_TENANT, 0)
+                set_desired(_api(base), CHURN_TENANT, 0)
             else:
-                moved = _set_desired(base, CHURN_TENANT, CHURN)
+                moved = set_desired(_api(base), CHURN_TENANT, CHURN)
                 spawn_ops += moved
             churn_high = not churn_high
 
             # --- gather snapshot -------------------------------------------
-            ready = _ready_code(base)
+            ready = status_of(f"{base}/ready")
             if ready != 200:
                 ready_fail += 1
             roster = _roster_by_tenant(base)
-            fleet_state = {t: dict(zip(("desired", "actual"), _fleet(base, t)))
+            fleet_state = {t: dict(zip(("desired", "actual"), fleet_counts(_api(base), t)))
                            for t in ALL_TENANTS}
             k8s = {t: _tenant_k8s(t) for t in ALL_TENANTS}
             tenant_ns = _tenant_namespaces()
             max_ns = max(max_ns, len(tenant_ns))
-            mtext = _metrics(metrics_base)
-            evicted = _metric(mtext, "cloacina_fleet_agents_evicted_total")
-            reassigned = _metric(mtext, "cloacina_fleet_work_reassigned_total")
+            mtext = scrape(f"{metrics_base}/metrics")
+            evicted = metric(mtext, "cloacina_fleet_agents_evicted_total")
+            reassigned = metric(mtext, "cloacina_fleet_work_reassigned_total")
             keys = _api_key_count()
             leader = _leader_holder()
             disk = _disk_free_pct()
@@ -615,11 +555,11 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
         # --- settle churn to 0 + converge ----------------------------------
         if not _ABORT["reason"]:
             print_section_header("Step 5: settle + converge")
-            _set_desired(base, CHURN_TENANT, 0)
+            set_desired(_api(base), CHURN_TENANT, 0)
             settle_deadline = time.time() + 120
             while time.time() < settle_deadline:
                 conv = all(
-                    (_tenant_k8s(t)["deploy_spec"]) == (_fleet(base, t)[0] or 0)
+                    (_tenant_k8s(t)["deploy_spec"]) == (fleet_counts(_api(base), t)[0] or 0)
                     for t in ALL_TENANTS)
                 if conv:
                     break
@@ -627,14 +567,14 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
 
         # --- VERDICT -------------------------------------------------------
         print_section_header("Step 6: verdict")
-        sum_desired = sum((_fleet(base, t)[0] or 0) for t in ALL_TENANTS)
+        sum_desired = sum((fleet_counts(_api(base), t)[0] or 0) for t in ALL_TENANTS)
         sum_replicas = sum(_tenant_k8s(t)["deploy_spec"] for t in ALL_TENANTS)
         tenant_ns = _tenant_namespaces()
-        mf = _metrics(metrics_base)
-        evicted_f = _metric(mf, "cloacina_fleet_agents_evicted_total")
-        reassigned_f = _metric(mf, "cloacina_fleet_work_reassigned_total")
+        mf = scrape(f"{metrics_base}/metrics")
+        evicted_f = metric(mf, "cloacina_fleet_agents_evicted_total")
+        reassigned_f = metric(mf, "cloacina_fleet_work_reassigned_total")
         keys_f = _api_key_count()
-        logs = _server_logs(KUBECONFIG, tail=4000)
+        logs = server_logs(KUBECONFIG, RELEASE, NS, tail=4000)
         log_errors = [ln for ln in logs.splitlines()
                       if ("tenant reconcile failed" in ln
                           or "is forbidden" in ln
@@ -739,28 +679,25 @@ def k8s_fleet(duration=None, snapshot_interval=None, reuse_cluster=False,
         if base is not None:
             print_section_header("Teardown")
             _scale_all_to_zero(base)
-        if fwd is not None and fwd.poll() is None:
-            fwd.terminate()
-        if metrics_fwd is not None and metrics_fwd.poll() is None:
-            metrics_fwd.terminate()
+        stop_process(fwd)
+        stop_process(metrics_fwd)
 
         force_td = _ABORT["force_teardown"]
         if force_td:
             _reap_tenant_namespaces()
 
-        compose_path = Path(angreal.get_root()) / "files" / "docker-compose.k8s.yaml"
         if no_teardown and not force_td:
             print(f"  --no-teardown: platform left UP (tenants scaled to 0).\n"
                   f"    KUBECONFIG={KUBECONFIG}\n"
                   f"    kubectl --kubeconfig {KUBECONFIG} get pods -A\n"
                   f"    reuse next run: angreal test soak k8s-fleet --reuse-cluster\n"
-                  f"    teardown: docker compose -f {compose_path} -p {PROJECT} down -v "
+                  f"    teardown: docker compose -f {COMPOSE_FILE} -p {PROJECT} down -v "
                   f"&& rm -rf {PLATFORM_DIR}")
         else:
             print(f"  tearing down platform (project={PROJECT})"
                   + (" [forced: disk-pressure]" if force_td else ""))
             try:
-                _compose(["down", "-v"], PROJECT, env=compose_env)
+                k3s_compose(["down", "-v"], PROJECT, env=compose_env)
             except Exception as exc:
                 print(f"  (compose down error: {exc})")
             shutil.rmtree(PLATFORM_DIR, ignore_errors=True)

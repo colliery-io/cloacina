@@ -9,10 +9,14 @@ import sys
 from pathlib import Path
 
 import angreal  # type: ignore
-
-# cargo_manifest.py sits beside this file; angreal puts .angreal on sys.path.
-from cargo_manifest import is_standalone_workspace, is_template_manifest
-from cargo_steps import DEFAULT_TIMEOUT_MINUTES, is_timeout, run_cargo_command, sweep_target
+from harness.cargo import (
+    DEFAULT_TIMEOUT_MINUTES,
+    is_standalone_workspace,
+    is_template_manifest,
+    is_timeout,
+    run_cargo_command,
+    sweep_target,
+)
 
 # Project root for accessing all crates (one level up from .angreal)
 PROJECT_ROOT = Path(angreal.get_root()).parent

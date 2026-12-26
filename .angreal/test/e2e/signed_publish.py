@@ -21,25 +21,36 @@ Requires Docker, cargo and openssl. Run with: `angreal test e2e signed-publish`.
 
 import json
 import os
-import re
 import subprocess
 import tempfile
-import time
-import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.api import request_json
+from harness.binaries import PACKAGE_TARGET_DIR, build_binaries
+from harness.cloacinactl import (
+    cloacinactl,
+    last_line,
+    require_build,
+    run_workflow,
+    set_profile,
+    wait_execution,
+)
+from harness.fixtures import stage_fixture
+from harness.output import print_final_success, print_section_header
 from harness.postgres import RunDatabase, run_database
-
-from .._utils import print_final_success, print_section_header
-from .compiler import (
-    REPO_ROOT,
-    _assert_ports_free,
-    _build_binaries,
-    _cloacinactl,
-    _kill,
-    _stage_fixture,
-    _wait_http,
+from harness.processes import (
+    log_text,
+    print_log_tails,
+    require_free_ports,
+    stop_process,
+)
+from harness.services import (
+    SINGLE_TRUST,
+    start_compiler,
+    start_server,
+    wait_compiler,
+    wait_server,
 )
 
 test = angreal.command_group(
@@ -54,8 +65,6 @@ SERVER_URL = f"http://{SERVER_BIND}"
 TENANT = "signed_e2e"
 FIXTURE = "compiler-happy-rust"
 WORKFLOW = "compiler_happy_workflow"
-TERMINAL = {"Completed", "Failed", "Cancelled"}
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _make_key(home: Path, name: str) -> tuple[Path, Path]:
@@ -78,11 +87,7 @@ def _make_key(home: Path, name: str) -> tuple[Path, Path]:
 
 
 def _tctl(home: Path, *args, check=True, env=None):
-    return _cloacinactl(home, "--tenant", TENANT, *args, check=check, env=env)
-
-
-def _log_text(path: Path) -> str:
-    return _ANSI.sub("", path.read_text(errors="replace"))
+    return cloacinactl(home, *args, check=check, env=env, tenant=TENANT)
 
 
 def _assert_refused(server_log: Path, result, code: str, message: str):
@@ -97,7 +102,7 @@ def _assert_refused(server_log: Path, result, code: str, message: str):
         )
     audit = [
         line
-        for line in _log_text(server_log).splitlines()
+        for line in log_text(server_log).splitlines()
         if f"failure_reason={code}" in line and f"upload:tenant={TENANT}" in line
     ]
     if not audit:
@@ -105,66 +110,6 @@ def _assert_refused(server_log: Path, result, code: str, message: str):
             f"the server logged no package.load.failure with failure_reason={code} "
             f"for tenant {TENANT}"
         )
-
-
-def _poll_tenant_build(home: Path, pkg_id: str, timeout_s: float) -> dict:
-    deadline = time.time() + timeout_s
-    body: dict = {}
-    while time.time() < deadline:
-        _, out, _ = _tctl(home, "-o", "json", "package", "inspect", pkg_id, check=False)
-        try:
-            body = json.loads(out)
-        except json.JSONDecodeError:
-            body = {}
-        if body.get("build_status") in ("success", "failed"):
-            return body
-        time.sleep(2.0)
-    raise AssertionError(f"package {pkg_id} never built within {timeout_s}s: {body!r}")
-
-
-def _run_in_tenant(home: Path, timeout_s: float) -> str:
-    """`workflow run` until the tenant's runner has loaded the workflow.
-    Returns the execution id."""
-    deadline = time.time() + timeout_s
-    last = ""
-    while time.time() < deadline:
-        code, out, err = _tctl(home, "-o", "json", "workflow", "run", WORKFLOW, check=False)
-        if code == 0:
-            try:
-                exec_id = json.loads(out).get("execution_id")
-            except json.JSONDecodeError:
-                exec_id = (out.strip().splitlines() or [""])[-1].strip()
-            if exec_id and len(exec_id) >= 32:
-                return exec_id
-        last = err.strip() or out.strip()
-        time.sleep(2.0)
-    raise AssertionError(
-        f"workflow run {WORKFLOW} in tenant {TENANT} never accepted within "
-        f"{timeout_s}s: {last}"
-    )
-
-
-def _wait_execution(home: Path, exec_id: str, timeout_s: float) -> str:
-    deadline = time.time() + timeout_s
-    status = None
-    while time.time() < deadline:
-        _, out, _ = _tctl(home, "-o", "json", "execution", "status", exec_id, check=False)
-        try:
-            status = json.loads(out).get("status")
-        except json.JSONDecodeError:
-            status = None
-        if status in TERMINAL:
-            return status
-        time.sleep(1.0)
-    raise AssertionError(f"execution {exec_id} never ended; last status {status!r}")
-
-
-def _get_json(path: str) -> dict:
-    req = urllib.request.Request(
-        f"{SERVER_URL}{path}", headers={"Authorization": f"Bearer {BOOTSTRAP_KEY}"}
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read())
 
 
 @test()
@@ -180,14 +125,14 @@ def _get_json(path: str) -> dict:
 )
 def signed_publish():
     print_section_header("package signing e2e")
-    _build_binaries()
+    build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl")
     with run_database("signed-publish") as database:
         _signed_publish_scenario(database)
 
 
 def _signed_publish_scenario(database: RunDatabase):
     """Publish with no key, an unknown key and a trusted key, on `database`."""
-    _assert_ports_free(18089, 19009)
+    require_free_ports(18089, 19009)
 
     home = Path(tempfile.mkdtemp(prefix="signed-publish-e2e-"))
     print(f"signed-publish-e2e home: {home}")
@@ -197,64 +142,25 @@ def _signed_publish_scenario(database: RunDatabase):
     compiler_proc = None
     # The publish builds the package on this machine, and the compiler builds
     # it again: one target dir for both, so the dependencies compile once.
-    shared_target = REPO_ROOT / "target" / "compiler-e2e-cache"
-    shared_target.mkdir(parents=True, exist_ok=True)
-    publish_env = os.environ.copy()
-    publish_env["CARGO_TARGET_DIR"] = str(shared_target)
+    publish_env = {**os.environ, "CARGO_TARGET_DIR": str(PACKAGE_TARGET_DIR)}
 
     try:
-        server_log = open(server_log_path, "w")  # noqa: SIM115 - stays open for the subprocess
-        server_proc = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", SERVER_BIND,
-                "--bootstrap-key", BOOTSTRAP_KEY,
-                "--require-signatures",
-                "--verbose",
-            ],
-            cwd=REPO_ROOT,
-            stdout=server_log,
-            stderr=subprocess.STDOUT,
+        server_proc = start_server(
+            home, database.url, SERVER_BIND, BOOTSTRAP_KEY, SINGLE_TRUST, "--require-signatures", "--verbose"
         )
-        _wait_http(f"{SERVER_URL}/health", "server", proc=server_proc)
+        wait_server(SERVER_BIND, server_proc)
         print("  ok: server up with --require-signatures")
 
-        _cloacinactl(
-            home,
-            "config", "profile", "set", "local", SERVER_URL,
-            "--api-key", BOOTSTRAP_KEY,
-            "--default",
-        )
-        _cloacinactl(home, "tenant", "create", TENANT)
+        set_profile(home, SERVER_URL, BOOTSTRAP_KEY)
+        cloacinactl(home, "tenant", "create", TENANT)
         print(f"  ok: tenant {TENANT} created")
 
         # The default compiler builds `public` only; a tenant's packages are
         # built by a compiler scoped to its schema.
-        compiler_log = open(compiler_log_path, "w")  # noqa: SIM115 - stays open for the subprocess
-        compiler_proc = subprocess.Popen(
-            [
-                "target/debug/cloacina-compiler",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", COMPILER_BIND,
-                "--tenant-schema", TENANT,
-                "--poll-interval-ms", "500",
-                "--cargo-target-dir", str(shared_target),
-                "--cargo-flags-replace=build",
-                "--cargo-flags-replace=--lib",
-                "--verbose",
-            ],
-            cwd=REPO_ROOT,
-            stdout=compiler_log,
-            stderr=subprocess.STDOUT,
+        compiler_proc = start_compiler(
+            home, database.url, COMPILER_BIND, "--tenant-schema", TENANT, "--verbose"
         )
-        _wait_http(
-            f"http://{COMPILER_BIND}/health", "compiler", timeout_s=60.0, proc=compiler_proc
-        )
+        wait_compiler(COMPILER_BIND, compiler_proc)
         print(f"  ok: compiler up for tenant {TENANT}")
 
         trusted_key, trusted_pub = _make_key(home, "trusted-key")
@@ -266,7 +172,7 @@ def _signed_publish_scenario(database: RunDatabase):
             raise AssertionError(f"expected one live trusted key for {TENANT}: {keys!r}")
         print(f"  ok: one trusted key added for {TENANT}")
 
-        pkg_dir = _stage_fixture(home, FIXTURE)
+        pkg_dir = stage_fixture(home, FIXTURE)
 
         # --- 1. no --sign: refused ----------------------------------------
         print("  publishing with no --sign (builds the package here; first run is a cold build)")
@@ -292,7 +198,7 @@ def _signed_publish_scenario(database: RunDatabase):
             home, "package", "publish", str(pkg_dir), "--sign", str(trusted_key),
             env=publish_env,
         )
-        pkg_id = out.strip().splitlines()[-1].strip()
+        pkg_id = last_line(out)
         if len(pkg_id) < 32:
             raise AssertionError(f"publish --sign printed no package id: {out!r}")
         print(f"  ok: publish --sign accepted (package {pkg_id})")
@@ -302,21 +208,21 @@ def _signed_publish_scenario(database: RunDatabase):
             raise AssertionError(f"expected one signature row in {TENANT}: {signatures}")
         print(f"  ok: the signature is stored in {TENANT}'s schema")
 
-        body = _poll_tenant_build(home, pkg_id, timeout_s=900.0)
-        if body.get("build_status") != "success":
-            raise AssertionError(f"the signed package did not build: {body!r}")
+        require_build(home, pkg_id, timeout_s=900.0, interval_s=2.0, check=False, tenant=TENANT)
         print("  ok: the tenant's compiler built the package")
 
         # The run is accepted once the tenant's runner has loaded the
         # package; with --require-signatures that load verifies the
         # signature against the tenant's trusted key.
-        exec_id = _run_in_tenant(home, timeout_s=180.0)
+        exec_id = run_workflow(home, WORKFLOW, timeout_s=180.0, tenant=TENANT)
         print(f"  ok: the tenant's runner loaded the workflow; execution {exec_id}")
-        status = _wait_execution(home, exec_id, timeout_s=120.0)
+        status = wait_execution(home, exec_id, timeout_s=120.0, check=False, tenant=TENANT)
         if status != "Completed":
             raise AssertionError(f"execution {exec_id} ended in {status!r}, expected Completed")
 
-        tasks = _get_json(f"/v1/tenants/{TENANT}/executions/{exec_id}/tasks")["tasks"]
+        tasks = request_json(
+            "GET", f"{SERVER_URL}/v1/tenants/{TENANT}/executions/{exec_id}/tasks", BOOTSTRAP_KEY
+        )["tasks"]
         if [t.get("status") for t in tasks] != ["Completed"]:
             raise AssertionError(f"expected one Completed task: {tasks!r}")
         ctx = json.loads(
@@ -332,12 +238,8 @@ def _signed_publish_scenario(database: RunDatabase):
 
         print_final_success("package signing e2e")
     except BaseException:
-        for log in (server_log_path, compiler_log_path):
-            if log.exists():
-                print(f"\n---- last 80 lines of {log.name} ----")
-                for line in _log_text(log).splitlines()[-80:]:
-                    print(line)
+        print_log_tails(server_log_path, compiler_log_path)
         raise
     finally:
-        _kill(compiler_proc)
-        _kill(server_proc)
+        stop_process(compiler_proc)
+        stop_process(server_proc)

@@ -14,31 +14,11 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
+from harness.binaries import binary, build_binaries
+from harness.output import print_final_success, print_section_header
 
 test = angreal.command_group(name="test", about="Cloacina test suites (unit, integration, e2e, soak)")
 soak = angreal.command_group(name="soak", about="sustained-load soak tests")
-
-
-def build_daemon():
-    """Build the daemon binary."""
-    # Build debug mode so cfg!(debug_assertions) enables host dep injection.
-    # Source packages use path deps that the host rewrites to absolute paths.
-    print("Building cloacinactl daemon (debug)...")
-    subprocess.run(
-        ["cargo", "build", "-p", "cloacinactl"],
-        check=True,
-    )
-    print("Daemon binary built.")
-
-
-def find_daemon_binary():
-    """Find the daemon binary path."""
-    binary = Path("target/debug/cloacinactl")
-    if not binary.exists():
-        raise FileNotFoundError(f"Daemon binary not found at {binary}. Run build first.")
-    return str(binary)
 
 
 def create_python_test_package(name, version="1.0.0"):
@@ -233,8 +213,9 @@ def daemon(duration=None):
 
     # Step 1: Build daemon
     print_section_header("Step 1: Build daemon binary")
-    build_daemon()
-    daemon_binary = find_daemon_binary()
+    # A debug build: `cfg!(debug_assertions)` turns on the injection of the host
+    # crates, so the path deps of a source package resolve.
+    build_binaries("cloacinactl")
 
     # Step 2: Use a fixed soak test directory so logs survive for inspection
     soak_home = Path("target/soak-test")
@@ -254,7 +235,7 @@ def daemon(duration=None):
         daemon_stderr_path = Path(daemon_home) / "daemon_stderr.log"
         daemon_stderr_file = open(daemon_stderr_path, "w")  # noqa: SIM115 - stays open for the subprocess
         daemon_proc = subprocess.Popen(
-            [daemon_binary, "daemon", "--home", daemon_home, "--poll-interval", "1000"],
+            [binary("cloacinactl"), "daemon", "--home", daemon_home, "--poll-interval", "1000"],
             stdout=subprocess.PIPE,
             stderr=daemon_stderr_file,
         )

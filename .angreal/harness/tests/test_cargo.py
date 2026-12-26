@@ -1,7 +1,4 @@
-"""Tests of cargo_steps.py.
-
-Run: python3 -m unittest discover -s .angreal -p 'test_cargo_steps.py'
-"""
+"""Tests of harness/cargo.py: the commands and the `target/` folder."""
 
 import errno
 import shutil
@@ -10,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cargo_steps import (
+from harness.cargo import (
     DEFAULT_TIMEOUT_MINUTES,
     TIMEOUT_PREFIX,
     is_timeout,
@@ -70,7 +67,7 @@ class SweepTarget(unittest.TestCase):
     def test_folder_not_empty_on_first_removal(self):
         not_empty = OSError(errno.ENOTEMPTY, "Directory not empty")
         with mock.patch(
-            "cargo_steps.shutil.rmtree", side_effect=[not_empty, None]
+            "harness.cargo.shutil.rmtree", side_effect=[not_empty, None]
         ) as rmtree:
             freed, warning = sweep_target(self.project, delay_s=0)
         self.assertEqual(rmtree.call_count, 2)
@@ -79,7 +76,7 @@ class SweepTarget(unittest.TestCase):
 
     def test_removal_that_always_fails_gives_a_warning(self):
         not_empty = OSError(errno.ENOTEMPTY, "Directory not empty")
-        with mock.patch("cargo_steps.shutil.rmtree", side_effect=not_empty) as rmtree:
+        with mock.patch("harness.cargo.shutil.rmtree", side_effect=not_empty) as rmtree:
             freed, warning = sweep_target(self.project, attempts=3, delay_s=0)
         self.assertEqual(rmtree.call_count, 3)
         self.assertEqual(freed, 0)

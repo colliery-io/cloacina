@@ -279,7 +279,7 @@ class UpgradeWorld(PublishWorld):
                 "replicas": 1,
                 "selector": {"matchLabels": {"app": name}},
                 "template": {
-                    # k8s_fleet.E2E_CLIENT_LABEL: the values let it reach Postgres.
+                    # harness.k3s.E2E_CLIENT_LABEL: the values let it reach Postgres.
                     "metadata": {"labels": {"app": name, "cloacina-e2e-client": "true"}},
                     "spec": {"containers": [container], "volumes": volumes},
                 },

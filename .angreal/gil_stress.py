@@ -15,7 +15,7 @@ Usage (from the repo root):
 
 Run it via the venv python AFTER building the wheel once:
     python -c "import sys; sys.path.insert(0, '.angreal'); \
-        from test._python_utils import _build_and_install_cloaca_unified as b; \
+        from harness.wheel import install_cloaca as b; \
         b('test-env-unified', 'sqlite,macros')"
 
 Deliberately a plain script (not an @angreal.command yet): promoted to a task

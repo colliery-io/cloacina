@@ -7,50 +7,17 @@ and verifies auth + endpoint behavior.
 
 import http.client
 import json
-import signal
-import subprocess
-import time
-from pathlib import Path
+import shutil
 from urllib.parse import urlparse
 
 import angreal  # type: ignore
+from harness.api import request
+from harness.binaries import build_binaries
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
 from harness.postgres import run_database
-
-from .._utils import print_final_success, print_section_header
-
-
-def build_server():
-    """Build the server binary."""
-    print("Building cloacinactl server (debug)...")
-    subprocess.run(["cargo", "build", "-p", "cloacina-server"], check=True)
-
-
-def find_server_binary():
-    """Find the server binary path."""
-    binary = Path("target/debug/cloacina-server")
-    if not binary.exists():
-        raise FileNotFoundError(f"Server binary not found at {binary}.")
-    return str(binary)
-
-
-def api_request(method, url, token=None):
-    """Simple HTTP request helper."""
-    import urllib.error
-    import urllib.request
-
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        try:
-            body = json.loads(e.read())
-        except Exception:
-            body = {"error": str(e)}
-        return e.code, body
+from harness.processes import stop_process
+from harness.services import SINGLE_TRUST, start_server, wait_server
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -113,22 +80,19 @@ def ws_integration_test():
     """Run WebSocket integration tests with full server bootstrap."""
 
     print_section_header("Step 1: Build server")
-    build_server()
-    server_binary = find_server_binary()
+    build_binaries("cloacina-server")
 
     print_section_header("Step 2: Start Postgres")
     with run_database("ws") as database:
-        return _ws_scenarios(server_binary, database.url)
+        return _ws_scenarios(database.url)
 
 
-def _ws_scenarios(server_binary, db_url):
+def _ws_scenarios(db_url):
     """Run every WebSocket check against a server on `db_url`."""
-    base_url = "http://127.0.0.1:18081"
-    ws_base = "http://127.0.0.1:18081"
-    test_home = Path("target/ws-integration-test")
+    bind = "127.0.0.1:18081"
+    base_url = f"http://{bind}"
+    test_home = REPO_ROOT / "target" / "ws-integration-test"
     if test_home.exists():
-        import shutil
-
         shutil.rmtree(test_home)
 
     server_proc = None
@@ -138,40 +102,9 @@ def _ws_scenarios(server_binary, db_url):
         # Step 3: Start server
         print_section_header("Step 3: Start server")
         test_home.mkdir(parents=True, exist_ok=True)
-        stderr_path = test_home / "server_stderr.log"
-        stderr_file = open(stderr_path, "w")  # noqa: SIM115 - stays open for the subprocess
-
-        server_proc = subprocess.Popen(
-            [
-                server_binary,
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home",
-                str(test_home),
-                "--database-url",
-                db_url,
-                "--bind",
-                "127.0.0.1:18081",
-                "--bootstrap-key",
-                bootstrap_key,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=stderr_file,
-        )
+        server_proc = start_server(test_home, db_url, bind, bootstrap_key, SINGLE_TRUST)
         print(f"  PID: {server_proc.pid}")
-
-        # Wait for health
-        for i in range(30):
-            time.sleep(1)
-            try:
-                status, _ = api_request("GET", f"{base_url}/health")
-                if status == 200:
-                    print(f"  Server healthy after {i + 1}s")
-                    break
-            except Exception:  # noqa: S112 - retry until the server answers
-                continue
-        else:
-            raise RuntimeError("Server failed to become healthy within 30s")
+        wait_server(bind, server_proc)
 
         token = bootstrap_key
         passed = 0
@@ -180,7 +113,7 @@ def _ws_scenarios(server_binary, db_url):
         # --- Test 1: Accumulator WS — no auth → 401 ---
         print_section_header("Test 1: Accumulator WS — no auth")
         connected, status, err = ws_connect(
-            f"{ws_base}/v1/ws/accumulator/alpha"
+            f"{base_url}/v1/ws/accumulator/alpha"
         )
         if not connected and status == 401:
             print("  PASS: rejected with 401")
@@ -192,7 +125,7 @@ def _ws_scenarios(server_binary, db_url):
         # --- Test 2: Reactor WS — no auth → 401 ---
         print_section_header("Test 2: Reactor WS — no auth")
         connected, status, err = ws_connect(
-            f"{ws_base}/v1/ws/reactor/test_graph"
+            f"{base_url}/v1/ws/reactor/test_graph"
         )
         if not connected and status == 401:
             print("  PASS: rejected with 401")
@@ -204,7 +137,7 @@ def _ws_scenarios(server_binary, db_url):
         # --- Test 3: Accumulator WS — with token → 403 (no authZ policy) ---
         print_section_header("Test 3: Accumulator WS — with token (no authZ policy)")
         connected, status, err = ws_connect(
-            f"{ws_base}/v1/ws/accumulator/alpha?token={token}"
+            f"{base_url}/v1/ws/accumulator/alpha?token={token}"
         )
         if not connected and status == 403:
             print("  PASS: rejected with 403 (deny-by-default, no authZ policy)")
@@ -219,7 +152,7 @@ def _ws_scenarios(server_binary, db_url):
         # --- Test 4: Reactor WS — with token → 403 (no authZ policy) ---
         print_section_header("Test 4: Reactor WS — with token (no authZ policy)")
         connected, status, err = ws_connect(
-            f"{ws_base}/v1/ws/reactor/test_graph?token={token}"
+            f"{base_url}/v1/ws/reactor/test_graph?token={token}"
         )
         if not connected and status == 403:
             print("  PASS: rejected with 403 (deny-by-default)")
@@ -233,7 +166,7 @@ def _ws_scenarios(server_binary, db_url):
 
         # --- Test 5: Health endpoints ---
         print_section_header("Test 5: Reactive health endpoints")
-        status, body = api_request(
+        status, body = request(
             "GET", f"{base_url}/v1/health/accumulators", token=token
         )
         if status == 200:
@@ -243,7 +176,7 @@ def _ws_scenarios(server_binary, db_url):
             print(f"  FAIL: status={status}")
             failed += 1
 
-        status, body = api_request(
+        status, body = request(
             "GET", f"{base_url}/v1/health/reactors", token=token
         )
         if status == 200:
@@ -266,7 +199,4 @@ def _ws_scenarios(server_binary, db_url):
             return 1
 
     finally:
-        if server_proc:
-            server_proc.send_signal(signal.SIGTERM)
-            server_proc.wait(timeout=10)
-            print("  Server stopped.")
+        stop_process(server_proc)

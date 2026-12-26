@@ -1,7 +1,7 @@
 """Fleet e2e test of a Kafka source in the graph runner (CLOACINA-T-1323,
 CLOACINA-A-0024 decision 4).
 
-One live stack from `_fleet_stack.py` and the Kafka broker of the dev
+One live stack from `harness/fleet_stack.py` and the Kafka broker of the dev
 services (`angreal services up`, container `cloacina-kafka`, port 9092). The
 fixture `demo-kafka-stream-rust` has a reactor whose accumulator `kafka_alpha`
 reads a topic through the bundled native provider `cloacina-provider-kafka`.
@@ -28,10 +28,10 @@ import subprocess
 import time
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ._fleet_stack import REPO_ROOT, FleetStack
-from .graph_runner import _assignment, _wait
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
+from harness.paths import REPO_ROOT
+from harness.waits import wait_for
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -53,6 +53,7 @@ def _kafka(tool: str, *args: str, stdin: str | None = None) -> str:
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
     assert done.returncode == 0, f"{tool} {' '.join(args)}: {done.stderr[-400:]}"
     return done.stdout
@@ -69,7 +70,7 @@ def _committed(group: str, topic: str) -> int | None:
     done = subprocess.run(
         ["docker", "exec", BROKER_CONTAINER, "/opt/kafka/bin/kafka-consumer-groups.sh",
          "--bootstrap-server", BROKER, "--describe", "--group", group, "--offsets"],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=120, check=False,
     )
     for line in done.stdout.splitlines():
         cols = line.split()
@@ -81,9 +82,7 @@ def _committed(group: str, topic: str) -> int | None:
 
 def _events(stack: FleetStack) -> int | None:
     """How many events the accumulator took, as its owner reports."""
-    items = stack.api("GET", "/v1/health/accumulators")["items"]
-    found = next((a for a in items if a["name"] == ACCUMULATOR), None)
-    return None if found is None else found.get("events_total")
+    return stack.accumulator(ACCUMULATOR).get("events_total")
 
 
 @test()
@@ -103,7 +102,7 @@ def graph_runner_kafka():
     probe = subprocess.run(
         ["docker", "exec", BROKER_CONTAINER, "/opt/kafka/bin/kafka-broker-api-versions.sh",
          "--bootstrap-server", BROKER],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     assert probe.returncode == 0, (
         f"no Kafka broker in the container {BROKER_CONTAINER}: start the dev services (angreal services up)"
@@ -126,23 +125,23 @@ def graph_runner_kafka():
                 'group = "demo-kafka-stream-rust-group"': f'group = "{group}"',
             },
         )
-        row = _wait("the reactor's row", lambda: _assignment(stack, REACTOR))
+        row = wait_for("the reactor's row", lambda: stack.assignment(REACTOR))
         assert row["agent"] is None, row
         assert _committed(group, topic) is None, "the group committed before any agent ran"
         print("  ok: the package with a native stream provider loaded on the server")
 
         # 1 and 2. An agent: the worker opens the provider and reads the topic.
         log_a = stack.start_agent(max_concurrency=4, env=agent_env)
-        row = _wait(
+        row = wait_for(
             "the reactor to be given to the agent",
-            lambda: (_assignment(stack, REACTOR) or {}).get("agent") and _assignment(stack, REACTOR),
+            lambda: (stack.assignment(REACTOR) or {}).get("agent") and stack.assignment(REACTOR),
         )
         agent_a = row["agent"]
-        _wait("the provider to start in the worker", lambda: STARTED in log_a.read_text(), timeout_s=180.0)
+        wait_for("the provider to start in the worker", lambda: STARTED in log_a.read_text(), timeout_s=180.0)
         assert STARTED not in stack.log_text("server.log"), "the server opened the native provider"
-        _wait("the 5 messages to be taken", lambda: (_events(stack) or 0) >= 5, timeout_s=120.0)
-        _wait("the committed offset to reach 5", lambda: _committed(group, topic) == 5, timeout_s=120.0)
-        row = _assignment(stack, REACTOR)
+        wait_for("the 5 messages to be taken", lambda: (_events(stack) or 0) >= 5, timeout_s=120.0)
+        wait_for("the committed offset to reach 5", lambda: _committed(group, topic) == 5, timeout_s=120.0)
+        row = stack.assignment(REACTOR)
         assert row["version"] > 0, row
         print(f"  ok: {agent_a} took 5 messages; offset 5 is committed after checkpoint {row['version']}")
 
@@ -152,14 +151,14 @@ def graph_runner_kafka():
         stack.agent_procs[0].wait(timeout=10)
         killed_at = time.time()
         _produce(topic, 5, 5)
-        row = _wait(
+        row = wait_for(
             "the reactor to move to the second agent",
-            lambda: (_assignment(stack, REACTOR) or {}).get("epoch") == 2 and _assignment(stack, REACTOR),
+            lambda: (stack.assignment(REACTOR) or {}).get("epoch") == 2 and stack.assignment(REACTOR),
             timeout_s=240.0,
         )
         assert row["agent"] and row["agent"] != agent_a, row
-        _wait("the provider to start in the second worker", lambda: STARTED in log_b.read_text(), timeout_s=180.0)
-        _wait("the committed offset to reach 10", lambda: _committed(group, topic) == 10, timeout_s=240.0)
+        wait_for("the provider to start in the second worker", lambda: STARTED in log_b.read_text(), timeout_s=180.0)
+        wait_for("the committed offset to reach 10", lambda: _committed(group, topic) == 10, timeout_s=240.0)
         taken = _events(stack)
         assert taken == 5, f"the second owner took {taken} messages, not the 5 after the committed offset"
         print(
@@ -180,6 +179,7 @@ def graph_runner_kafka():
         capture_output=True,
         text=True,
         timeout=2400,
+        check=False,
     )
     text = done.stdout + done.stderr
     assert done.returncode == 0 and f"test {name} ... ok" in text, text[-3000:]

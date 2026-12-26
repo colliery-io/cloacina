@@ -3,17 +3,14 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 import angreal  # type: ignore
+from harness.fixtures import copy_package
+from harness.output import print_final_success, print_section_header
+from harness.paths import FIXTURES, REPO_ROOT
 from harness.postgres import RunDatabase, run_database
-
-from ._python_utils import (
-    TestAggregator,
-    _build_and_install_cloaca_unified,
-    run_pytest_scenarios,
-)
-from ._utils import print_final_success, print_section_header
+from harness.scenarios import ScenarioResults, run_pytest_scenarios
+from harness.wheel import install_cloaca
 
 
 def _local_crate_patch_block() -> str:
@@ -23,9 +20,8 @@ def _local_crate_patch_block() -> str:
     their cloacina deps as crates.io VERSION deps (`= "0.10"`), which are
     unpublished; a plain `cargo build` of such an example can't resolve them
     against crates.io, so we point them at the local checkout for testing."""
-    repo = Path(__file__).resolve().parents[2]
     lines = ["", "[patch.crates-io]"]
-    for cargo_toml in sorted((repo / "crates").glob("*/Cargo.toml")):
+    for cargo_toml in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
         name = None
         in_pkg = False
         for raw in cargo_toml.read_text().splitlines():
@@ -52,8 +48,7 @@ def _build_shipform_fixture(example_rel: str, pkg: str):
     Cargo.toml (and its Cargo.lock is already local-shaped), then restore both so
     the shipped example stays pristine. Path-dep examples (already file-based)
     build as-is."""
-    repo = Path(__file__).resolve().parents[2]
-    example_dir = repo / example_rel
+    example_dir = REPO_ROOT / example_rel
     cargo_toml = example_dir / "Cargo.toml"
     cargo_lock = example_dir / "Cargo.lock"
     original_toml = cargo_toml.read_text()
@@ -73,21 +68,6 @@ def _build_shipform_fixture(example_rel: str, pkg: str):
         cargo_toml.write_text(original_toml)
         if original_lock is not None:
             cargo_lock.write_text(original_lock)
-
-
-def _build_template_fixture(fixture: str) -> None:
-    """Build `examples/fixtures/<fixture>` from a copy under
-    `target/test-packages/staged`, with `__WORKSPACE__` in its Cargo.toml
-    set to this checkout. The copy keeps its `target` folder between runs."""
-    src = os.path.join("examples", "fixtures", fixture)
-    dst = os.path.join("target", "test-packages", "staged", fixture)
-    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("target"))
-    cargo_toml = os.path.join(dst, "Cargo.toml")
-    with open(cargo_toml) as f:
-        text = f.read()
-    with open(cargo_toml, "w") as f:
-        f.write(text.replace("__WORKSPACE__", os.getcwd()))
-    subprocess.run(["cargo", "build", "-p", fixture], check=True, cwd=dst)
 
 
 def build_test_packages(backend=None):
@@ -138,7 +118,9 @@ def build_test_packages(backend=None):
     # of this checkout. packaged_polling_accumulator.rs loads the library.
     for fixture in ("tenant-code-polling-rust",):
         print(f"Building {fixture}...")
-        _build_template_fixture(fixture)
+        # The copy keeps its `target` folder between runs.
+        staged = copy_package(FIXTURES / fixture, REPO_ROOT / "target" / "test-packages" / "staged" / fixture)
+        subprocess.run(["cargo", "build", "-p", fixture], check=True, cwd=staged)
 
     print("Test packages built successfully.")
 
@@ -252,11 +234,10 @@ def integration(
         else:
             build_test_packages(backend=backend)
 
-    project_root = Path(angreal.get_root()).parent
     venv_name = "test-env-unified"
-    venv_path = project_root / venv_name
+    venv_path = REPO_ROOT / venv_name
     py_venv = None
-    py_aggregator = TestAggregator()
+    py_aggregator = ScenarioResults()
 
     if not skip_python:
         try:
@@ -266,7 +247,7 @@ def integration(
             # maturin's defaults (postgres+sqlite+macros) and the resulting
             # libcloacina.so fails to link when libpq has been removed from
             # the runner to verify sqlite-only purity.
-            py_venv, _python_exe, _pip_exe = _build_and_install_cloaca_unified(
+            py_venv, _python_exe, _pip_exe = install_cloaca(
                 venv_name, cargo_features=cargo_features if not is_default_features else None,
             )
         except Exception as e:
@@ -350,7 +331,6 @@ def _run_backends(
                 print_section_header(f"Running {backend_name.title()} Python pytest scenarios")
                 ok = run_pytest_scenarios(
                     venv=py_venv,
-                    project_root=Path(angreal.get_root()).parent,
                     backend_name=backend_name,
                     aggregator=py_aggregator,
                     filter=filter,

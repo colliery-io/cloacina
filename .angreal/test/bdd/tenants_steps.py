@@ -515,7 +515,7 @@ def s7_none(world):
 
 @steps.when("a pod with the label the chart allows tries the server API and Postgres")
 def s7_allowed(world):
-    from ..e2e.k8s_fleet import E2E_CLIENT_LABEL
+    from harness.k3s import E2E_CLIENT_LABEL
 
     world.scratch["allowed"] = _reach(world, world.ns, {E2E_CLIENT_LABEL: "true"},
                                       _server_and_database(world))

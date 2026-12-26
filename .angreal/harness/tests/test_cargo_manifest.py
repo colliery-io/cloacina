@@ -1,13 +1,10 @@
-"""Tests of cargo_manifest.py.
-
-Run: python3 -m unittest discover -s .angreal -p 'test_cargo_manifest.py'
-"""
+"""Tests of harness/cargo.py: the facts from a manifest."""
 
 import tempfile
 import unittest
 from pathlib import Path
 
-from cargo_manifest import is_standalone_workspace, is_template_manifest
+from harness.cargo import is_standalone_workspace, is_template_manifest
 
 
 def project(root: Path, name: str, manifest: str) -> Path:

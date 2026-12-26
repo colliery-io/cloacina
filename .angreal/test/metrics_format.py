@@ -4,19 +4,24 @@ cloacina-compiler, validate both exposition outputs with
 `promtool check metrics` (CLOACINA-T-0536 + CLOACINA-T-0591).
 """
 
-import contextlib
 import shutil
 import signal
 import subprocess
-import sys
-import time
 import urllib.request
-from pathlib import Path
 
 import angreal  # type: ignore
+from harness.binaries import build_binaries
+from harness.output import flush_each_line
+from harness.paths import REPO_ROOT
 from harness.postgres import run_database
-
-PROJECT_ROOT = Path(angreal.get_root()).parent
+from harness.processes import stop_process
+from harness.services import (
+    SINGLE_TRUST,
+    start_compiler,
+    start_server,
+    wait_compiler,
+    wait_server,
+)
 
 test = angreal.command_group(name="test", about="Cloacina test suites (unit, integration, e2e, soak)")
 
@@ -35,11 +40,7 @@ def metrics_format():
     fixture as test soak server). Requires `promtool` on PATH — see the
     Prometheus release binaries if not installed.
     """
-    # The task's lines reach the CI log only when flushed: angreal exits
-    # without flushing Python's buffer, and a failure then showed no
-    # promtool output at all.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(line_buffering=True)
+    flush_each_line()
 
     promtool = shutil.which("promtool")
     if not promtool:
@@ -47,51 +48,19 @@ def metrics_format():
         print("  Install from https://prometheus.io/download/ and try again.")
         return 1
 
-    from utils import prebuilt_binaries
-
-    if not prebuilt_binaries("cloacina-server", "cloacina-compiler"):
-        print("Building cloacina-server + cloacina-compiler (debug)...")
-        build = subprocess.run(
-            ["cargo", "build", "-p", "cloacina-server", "-p", "cloacina-compiler"],
-            cwd=PROJECT_ROOT,
-            check=False,
-        )
-        if build.returncode != 0:
-            print("Build failed.")
-            return build.returncode
-
-    server_binary = PROJECT_ROOT / "target" / "debug" / "cloacina-server"
-    compiler_binary = PROJECT_ROOT / "target" / "debug" / "cloacina-compiler"
-    if not server_binary.exists():
-        print(f"Server binary not found at {server_binary}")
-        return 1
-    if not compiler_binary.exists():
-        print(f"Compiler binary not found at {compiler_binary}")
-        return 1
+    build_binaries("cloacina-server", "cloacina-compiler")
 
     with run_database("metrics-format") as database:
-        return _scrape_both(promtool, server_binary, compiler_binary, database.url)
+        return _scrape_both(promtool, database.url)
 
 
-def _scrape_both(promtool, server_binary, compiler_binary, db_url) -> int:
+def _scrape_both(promtool, db_url) -> int:
     """Boot the server and the compiler on `db_url`, and validate the metrics
     of each one. Returns the exit code of the lane."""
-    home = PROJECT_ROOT / "target" / "metrics-format-check"
+    home = REPO_ROOT / "target" / "metrics-format-check"
     if home.exists():
         shutil.rmtree(home)
     home.mkdir(parents=True)
-
-    def wait_for_health(url: str, label: str) -> bool:
-        for _ in range(30):
-            time.sleep(1)
-            try:
-                with urllib.request.urlopen(url, timeout=1) as resp:
-                    if resp.status == 200:
-                        return True
-            except Exception:  # noqa: S112 - retry until the server answers
-                continue
-        print(f"{label} never became healthy at {url}.")
-        return False
 
     def scrape_and_validate(url: str, label: str) -> int:
         print(f"Scraping {label} /metrics from {url}...")
@@ -126,25 +95,10 @@ def _scrape_both(promtool, server_binary, compiler_binary, db_url) -> int:
     compiler_proc = None
     try:
         print("Starting server...")
-        server_proc = subprocess.Popen(
-            [
-                str(server_binary),
-                # CLOACINA-T-1075: tasks run in the server, no agents here.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", db_url,
-                "--bind", "127.0.0.1:18181",
-                "--bootstrap-key", "clk_metrics_format_check_dummy_key_000000000",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+        server_proc = start_server(
+            home, db_url, "127.0.0.1:18181", "clk_metrics_format_check_dummy_key_000000000", SINGLE_TRUST
         )
-
-        if not wait_for_health("http://127.0.0.1:18181/health", "server"):
-            return 1
-
-        with contextlib.suppress(Exception):
-            urllib.request.urlopen("http://127.0.0.1:18181/health", timeout=2).read()
+        wait_server("127.0.0.1:18181", server_proc)
 
         rc = scrape_and_validate("http://127.0.0.1:18181/metrics", "server")
         if rc != 0:
@@ -153,23 +107,13 @@ def _scrape_both(promtool, server_binary, compiler_binary, db_url) -> int:
         # Compiler endpoint (CLOACINA-T-0591). Shares the postgres fixture
         # with the server; binds on a separate port so both /metrics
         # endpoints are independently scrapeable.
-        compiler_home = PROJECT_ROOT / "target" / "metrics-format-check-compiler"
+        compiler_home = REPO_ROOT / "target" / "metrics-format-check-compiler"
         if compiler_home.exists():
             shutil.rmtree(compiler_home)
         compiler_home.mkdir(parents=True)
         print("Starting compiler...")
-        compiler_proc = subprocess.Popen(
-            [
-                str(compiler_binary),
-                "--home", str(compiler_home),
-                "--database-url", db_url,
-                "--bind", "127.0.0.1:18182",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        if not wait_for_health("http://127.0.0.1:18182/health", "compiler"):
-            return 1
+        compiler_proc = start_compiler(compiler_home, db_url, "127.0.0.1:18182")
+        wait_compiler("127.0.0.1:18182", compiler_proc, timeout_s=30.0)
 
         rc = scrape_and_validate("http://127.0.0.1:18182/metrics", "compiler")
         if rc != 0:
@@ -179,9 +123,4 @@ def _scrape_both(promtool, server_binary, compiler_binary, db_url) -> int:
         return 0
     finally:
         for proc in (compiler_proc, server_proc):
-            if proc is not None and proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            stop_process(proc, sig=signal.SIGINT)

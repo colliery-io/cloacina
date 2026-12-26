@@ -16,11 +16,11 @@ Run `angreal purge --dry-run` first to preview.
 from __future__ import annotations
 
 import shutil
-import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.demo_stack import demo_compose
 from harness.docker import remove_dev_services
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
@@ -109,7 +109,7 @@ def _cargo_cache_dirs() -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
-def _docker_compose_down(cwd: Path) -> int:
+def _docker_compose_down() -> int:
     """Stop EVERY Cloacina docker stack and remove volumes. Returns the worst
     exit code, or 0 if compose isn't on PATH.
 
@@ -120,15 +120,8 @@ def _docker_compose_down(cwd: Path) -> int:
     if shutil.which("docker") is None:
         return 0
     rc = remove_dev_services(orphans=True)  # angreal services
-    demo = cwd / "docker" / "docker-compose.demo.yml"  # angreal ui
-    if demo.exists():
-        demo_rc = subprocess.run(
-            ["docker", "compose", "-f", str(demo), "down", "-v", "--remove-orphans"],
-            cwd=str(cwd),
-            check=False,
-        ).returncode
-        rc = rc or demo_rc
-    return rc
+    demo_rc = demo_compose("down", "-v", "--remove-orphans").returncode  # angreal ui
+    return rc or demo_rc
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +264,7 @@ def purge(dry_run: bool = False, cargo_cache: bool = False, keep_docker: bool = 
 
     if not keep_docker:
         print("\n--- docker compose down --volumes ---")
-        _docker_compose_down(PROJECT_ROOT)
+        _docker_compose_down()
 
     print(f"\n✓ purge complete — reclaimed ~{_fmt(grand_total)}")
     return 0

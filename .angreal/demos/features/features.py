@@ -2,23 +2,48 @@
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import angreal  # type: ignore
+from harness.api import request_json
+from harness.binaries import binary, build_binaries
+from harness.cloacinactl import (
+    cloacinactl,
+    last_line,
+    require_build,
+    run_workflow,
+    set_profile,
+    start_workflow,
+    upload_package,
+    wait_execution,
+)
 from harness.docker import start_dev_services
+from harness.fixtures import copy_package
+from harness.paths import REPO_ROOT
 from harness.postgres import RunDatabase, run_database
-from test._python_utils import _build_and_install_cloaca_unified
-from utils import run_example_or_tutorial
+from harness.processes import log_text, require_free_ports, spawn, stop_process
+from harness.services import (
+    SINGLE_TRUST,
+    start_compiler,
+    start_server,
+    wait_compiler,
+    wait_server,
+)
+from harness.wheel import install_cloaca
 
 from .._utils import (
-    PROJECT_ROOT,
     get_packaged_example_directories,
     get_rust_feature_directories,
+    run_example,
 )
+
+SERVER_BIND = "127.0.0.1:18087"
+SERVER_URL = f"http://{SERVER_BIND}"
 
 demos = angreal.command_group(name="demos", about="run Cloacina demonstration projects")
 features = angreal.command_group(name="features", about="feature-focused Cloacina examples")
@@ -36,7 +61,7 @@ def _register_rust_feature(dir_name, rel_path):
         when_not_to_use=["performance benchmarking", "production deployment"],
     )
     def _cmd():
-        return run_example_or_tutorial(PROJECT_ROOT, rel_path, display_name)
+        return run_example(rel_path, display_name)
 
     _cmd.__name__ = f"feature_{dir_name}".replace("-", "_")
     return _cmd
@@ -130,8 +155,7 @@ def matrix(shards=None):
     when_not_to_use=["performance benchmarking", "production deployment"],
 )
 def fs_grant_demo():
-    return run_example_or_tutorial(
-        PROJECT_ROOT,
+    return run_example(
         "examples/constructor-contract/fs-grant-demo",
         "Constructor FS-Grant Demo",
     )
@@ -151,8 +175,7 @@ def fs_grant_demo():
     when_not_to_use=["production deployment", "performance benchmarking"],
 )
 def python_workflow():
-    project_root = PROJECT_ROOT
-    example_dir = project_root / "examples" / "features" / "workflows" / "python-workflow"
+    example_dir = REPO_ROOT / "examples" / "features" / "workflows" / "python-workflow"
     runner_script = example_dir / "run_pipeline.py"
 
     if not runner_script.exists():
@@ -160,10 +183,10 @@ def python_workflow():
         return 1
 
     venv_name = "python-workflow-demo"
-    venv_path = project_root / venv_name
+    venv_path = REPO_ROOT / venv_name
 
     try:
-        _venv, python_exe, _pip_exe = _build_and_install_cloaca_unified(venv_name)
+        _venv, python_exe, _pip_exe = install_cloaca(venv_name)
         result = subprocess.run(
             [str(python_exe), str(runner_script)],
             cwd=str(example_dir),
@@ -202,8 +225,7 @@ def python_workflow():
 # compiles & reconciles) → workflow run → execution Completed — never an
 # in-process runner. They're in the auto-registration exclude list because
 # `cargo run` is the wrong verb; each bespoke command drives the real
-# lifecycle via this shared helper, reusing the service-lifecycle helpers
-# from the compiler e2e harness.
+# lifecycle via this shared helper.
 
 def _run_gold_path(
     label, example_dirname, run_steps, server_env=None, extra_services=None, prepare=None
@@ -220,10 +242,8 @@ def _run_gold_path(
     `prepare(example_dir) -> Path` optionally transforms the example source
     before packing (e.g. rewriting the `__WORKSPACE__` placeholder in
     `[metadata.providers]` path deps to this checkout's absolute path)."""
-    from test.e2e.compiler import _build_binaries
-
     print(f"=== {label}: packaged-workflow gold path ===")
-    _build_binaries()
+    build_binaries("cloacina-server", "cloacina-compiler", "cloacinactl")
     # `wait`: the server's consumers connect when it loads the package, so the
     # services must be healthy before it starts.
     if extra_services:
@@ -235,106 +255,49 @@ def _run_gold_path(
 
 def _gold_path_on(database: RunDatabase, label, example_dirname, run_steps, server_env, prepare):
     """The gold path on the run's database: see `_run_gold_path`."""
-    import tempfile
-    from pathlib import Path
-
-    from test.e2e.compiler import (
-        _assert_ports_free,
-        _cloacinactl,
-        _kill,
-        _poll_build_status,
-        _upload,
-        _wait_http,
-    )
-
     # Distinct ports from the other harnesses (compiler e2e 18083/19003,
     # ui e2e 18085/19001) so lanes can't collide on a shared machine.
-    _assert_ports_free(18087, 19005)
+    require_free_ports(18087, 19005)
 
-    bootstrap_key = f"demo-{label}-key"
-    server_bind = "127.0.0.1:18087"
+    bootstrap_key = _demo_key(label)
     compiler_bind = "127.0.0.1:19005"
 
     # `example_dirname` is relative to examples/features/ and may carry a
     # subtree (e.g. "computation-graphs/cg-feature-tour").
-    example_dir = PROJECT_ROOT / "examples" / "features" / example_dirname
+    example_dir = REPO_ROOT / "examples" / "features" / example_dirname
     home = Path(tempfile.mkdtemp(prefix=f"{label}-demo-"))
     print(f"demo home (service logs): {home}")
 
     server_proc = None
     compiler_proc = None
     try:
-        env = os.environ.copy()
-        if server_env:
-            env.update(server_env)
-        server_log = open(home / "server.log", "w")  # noqa: SIM115 - stays open for the subprocess
-        server_proc = subprocess.Popen(
-            [
-                "target/debug/cloacina-server",
-                # CLOACINA-T-1075: the demos run tasks in the server.
-                "--single-trust",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", server_bind,
-                "--bootstrap-key", bootstrap_key,
-                "--verbose",
-            ],
-            cwd=PROJECT_ROOT,
-            stdout=server_log,
-            stderr=subprocess.STDOUT,
-            env=env,
+        server_proc = start_server(
+            home, database.url, SERVER_BIND, bootstrap_key, SINGLE_TRUST, "--verbose",
+            env={**os.environ, **(server_env or {})},
         )
-        _wait_http(f"http://{server_bind}/health", "server", proc=server_proc)
+        wait_server(SERVER_BIND, server_proc)
         print("  ok: server up")
 
-        # Shared target cache with the compiler e2e so the cloacina deps only
-        # cold-compile once across all harness lanes.
-        shared_target = PROJECT_ROOT / "target" / "compiler-e2e-cache"
-        shared_target.mkdir(parents=True, exist_ok=True)
-        compiler_log = open(home / "compiler.log", "w")  # noqa: SIM115 - stays open for the subprocess
-        compiler_proc = subprocess.Popen(
-            [
-                "target/debug/cloacina-compiler",
-                "--home", str(home),
-                "--database-url", database.url,
-                "--bind", compiler_bind,
-                "--poll-interval-ms", "500",
-                "--cargo-target-dir", str(shared_target),
-                "--cargo-flags-replace=build",
-                "--cargo-flags-replace=--lib",
-                # DEV ESCAPE HATCH (CLOACINA-T-0887): the examples ship crates.io
-                # version deps (the form users ship); resolve them against THIS
-                # checkout's unpublished crates.
-                "--dev-workspace", str(PROJECT_ROOT),
-                "--verbose",
-            ],
-            cwd=PROJECT_ROOT,
-            stdout=compiler_log,
-            stderr=subprocess.STDOUT,
+        # DEV ESCAPE HATCH (CLOACINA-T-0887): the examples ship crates.io
+        # version deps (the form users ship); resolve them against THIS
+        # checkout's unpublished crates.
+        compiler_proc = start_compiler(
+            home, database.url, compiler_bind, "--dev-workspace", str(REPO_ROOT), "--verbose"
         )
-        _wait_http(
-            f"http://{compiler_bind}/health", "compiler",
-            timeout_s=60.0, proc=compiler_proc,
-        )
+        wait_compiler(compiler_bind, compiler_proc)
         print("  ok: compiler up")
 
-        _cloacinactl(
-            home,
-            "config", "profile", "set", "local", f"http://{server_bind}",
-            "--api-key", bootstrap_key,
-            "--default",
-        )
+        set_profile(home, SERVER_URL, bootstrap_key)
 
         print("  pack + upload (server compiles the source archive; "
               "first run: ~5-10 min cold build)")
         if prepare is not None:
             example_dir = prepare(example_dir)
-        pkg_id = _upload(home, example_dir)
-        _poll_build_status(home, pkg_id, {"success"}, timeout_s=900.0)
+        require_build(home, upload_package(home, example_dir), timeout_s=900.0)
         print("  ok: build_status = success")
 
         def ctl(*args, check=True):
-            return _cloacinactl(home, *args, check=check)
+            return cloacinactl(home, *args, check=check)
 
         run_steps(ctl, home, database)
 
@@ -350,9 +313,8 @@ def _gold_path_on(database: RunDatabase, label, example_dirname, run_steps, serv
         for name in ("server.log", "compiler.log"):
             log_path = home / name
             if log_path.exists():
-                text = re.sub(r"\x1b\[[0-9;]*m", "", log_path.read_text(errors="replace"))
-                lines = text.splitlines()
-                flagged = [l for l in lines if " ERROR " in l or " WARN " in l][:60]
+                lines = log_text(log_path).splitlines()
+                flagged = [line for line in lines if " ERROR " in line or " WARN " in line][:60]
                 tails.append(
                     f"--- first ERROR/WARN lines of {name} ---\n" + "\n".join(flagged)
                     + f"\n--- last 40 lines of {name} ---\n" + "\n".join(lines[-40:])
@@ -383,41 +345,29 @@ def _gold_path_on(database: RunDatabase, label, example_dirname, run_steps, serv
             tails.append("--- server threads (gdb) ---\n" + "\n".join(frames[:900]))
         raise RuntimeError(f"{exc}\n\n" + "\n\n".join(tails)) from exc
     finally:
-        _kill(compiler_proc)
-        _kill(server_proc)
+        stop_process(compiler_proc)
+        stop_process(server_proc)
 
 
-def _run_to_completed(ctl, home, workflow_name, context_path=None, timeout_s=300.0):
-    """`workflow run` (retrying until the reconciler has loaded the workflow),
-    then poll the execution to Completed. Returns the execution id."""
-    from test.e2e.compiler import _poll_execution_status
-
-    deadline = time.time() + 180.0
-    last_err = ""
-    exec_id = None
-    while time.time() < deadline:
-        args = ["-o", "json", "workflow", "run", workflow_name]
-        if context_path:
-            args += ["--context", str(context_path)]
-        code, out, err = ctl(*args, check=False)
-        if code == 0:
-            try:
-                exec_id = json.loads(out).get("execution_id")
-            except json.JSONDecodeError:
-                exec_id = (out.strip().splitlines() or [""])[-1].strip() or None
-            if exec_id and len(exec_id) >= 32:
-                break
-            exec_id = None
-        last_err = err.strip() or out.strip()
-        time.sleep(3.0)
-    if not exec_id:
-        raise AssertionError(
-            f"workflow run {workflow_name} never succeeded; last error: {last_err}"
-        )
+def _run_to_completed(home, workflow_name, context=None):
+    """Run the workflow when the reconciler has loaded it, and wait until the
+    execution is Completed. Returns the execution id."""
+    exec_id = run_workflow(home, workflow_name, timeout_s=180.0, context=context)
     print(f"  ok: workflow run accepted (execution {exec_id})")
-    _poll_execution_status(home, exec_id, {"Completed"}, timeout_s=timeout_s)
+    wait_execution(home, exec_id, {"Completed"}, timeout_s=300.0)
     print("  ok: execution Completed")
     return exec_id
+
+
+def _demo_key(label):
+    """The bootstrap key of the server of one demo."""
+    return f"demo-{label}-key"
+
+
+def _reactor_fires(label, reactor):
+    """How many times the reactor fired, from the list of the reactors."""
+    body = request_json("GET", f"{SERVER_URL}/v1/health/reactors", _demo_key(label))
+    return next((int(r.get("fires") or 0) for r in body.get("items", []) if r.get("name") == reactor), 0)
 
 
 # --- generic packaged-example registrar (COLLIERY-I-0137) ----------------------
@@ -434,7 +384,7 @@ def _run_to_completed(ctl, home, workflow_name, context_path=None, timeout_s=300
 
 def _default_workflow_steps(workflow_name):
     def steps(ctl, home, database):
-        exec_id = _run_to_completed(ctl, home, workflow_name)
+        exec_id = _run_to_completed(home, workflow_name)
 
         # CLOACINA-T-0893: `execution events` is the operator verb for "what
         # happened, in what order" — the thing you reach for when a run ended
@@ -471,64 +421,21 @@ def _multi_tenant_steps(workflow_name):
     tenant `mtgamma` that never received the package cannot run the workflow.
 
     Tenant/workflow/execution routes are all `/v1/tenants/{tenant}/...`; every
-    call here is `--tenant`-scoped (the shared poll helpers target `public`
-    only, so this lane does its own tenant-aware run/poll)."""
+    call here is `--tenant`-scoped."""
 
     def steps(ctl, home, database):
-        from test.e2e.compiler import _cloacinactl, _kill, _wait_http
-
-        def tctl(tenant, *args, check=True):
-            return _cloacinactl(home, "--tenant", tenant, *args, check=check)
-
-        def _exec_id(out):
-            try:
-                v = json.loads(out).get("execution_id")
-            except json.JSONDecodeError:
-                v = (out.strip().splitlines() or [""])[-1].strip() or None
-            return v if v and len(v) >= 32 else None
-
-        def run_and_wait(tenant, timeout_s=180.0):
-            # Retry `workflow run` until the reconciler has loaded the workflow
-            # in THIS tenant, then poll THIS tenant's execution to Completed.
-            deadline = time.time() + 120.0
-            exec_id = None
-            last = ""
-            while time.time() < deadline:
-                code, out, err = tctl(
-                    tenant, "-o", "json", "workflow", "run", workflow_name,
-                    check=False,
-                )
-                if code == 0:
-                    exec_id = _exec_id(out)
-                    if exec_id:
-                        break
-                last = err.strip() or out.strip()
-                time.sleep(3.0)
-            if not exec_id:
-                raise AssertionError(
-                    f"[{tenant}] workflow run {workflow_name} never accepted: {last!r}"
-                )
-            pdl = time.time() + timeout_s
-            while time.time() < pdl:
-                _, pout, _ = tctl(
-                    tenant, "-o", "json", "execution", "status", exec_id,
-                    check=False,
-                )
-                try:
-                    st = json.loads(pout).get("status")
-                except json.JSONDecodeError:
-                    st = None
-                if st == "Completed":
-                    return exec_id
-                if st in {"Failed", "Cancelled"}:
-                    raise AssertionError(f"[{tenant}] execution {exec_id} → {st}")
-                time.sleep(2.0)
-            raise AssertionError(f"[{tenant}] execution {exec_id} never Completed")
+        def run_and_wait(tenant):
+            exec_id = run_workflow(home, workflow_name, timeout_s=120.0, tenant=tenant)
+            status = wait_execution(
+                home, exec_id, timeout_s=180.0, interval_s=2.0, check=False, tenant=tenant
+            )
+            if status != "Completed":
+                raise AssertionError(f"[{tenant}] execution {exec_id} → {status}")
+            return exec_id
 
         def exec_ids(tenant):
-            _, out, _ = tctl(
-                tenant, "-o", "json", "execution", "list", "--limit", "100",
-                check=False,
+            _, out, _ = cloacinactl(
+                home, "-o", "json", "execution", "list", "--limit", "100", check=False, tenant=tenant
             )
             try:
                 data = json.loads(out)
@@ -551,51 +458,38 @@ def _multi_tenant_steps(workflow_name):
         try:
             mt_home = home / "mtbeta-compiler"
             mt_home.mkdir(exist_ok=True)
-            mt_log = open(mt_home / "compiler.log", "w")  # noqa: SIM115 - stays open for the subprocess
-            mt_compiler = subprocess.Popen(
+            # The defaults of a compiler: no shared target folder, and the
+            # cargo flags of a release build.
+            mt_compiler = spawn(
                 [
-                    "target/debug/cloacina-compiler",
+                    binary("cloacina-compiler"),
                     "--home", str(mt_home),
                     "--database-url", database.url,
                     "--bind", "127.0.0.1:19006",
                     "--tenant-schema", "mtbeta",
                     "--poll-interval-ms", "500",
-                    "--dev-workspace", str(PROJECT_ROOT),
+                    "--dev-workspace", str(REPO_ROOT),
                     "--verbose",
                 ],
-                cwd=PROJECT_ROOT,
-                stdout=mt_log,
-                stderr=subprocess.STDOUT,
+                mt_home / "compiler.log",
             )
-            _wait_http(
-                "http://127.0.0.1:19006/health", "mtbeta-compiler",
-                timeout_s=60.0, proc=mt_compiler,
-            )
+            wait_compiler("127.0.0.1:19006", mt_compiler)
             print("  ok: per-tenant compiler up (--tenant-schema mtbeta)")
 
-            _, up, _ = tctl("mtbeta", "package", "upload", str(archive), check=False)
-            pkg_beta = (up.strip().splitlines() or [""])[-1].strip()
-            if not (pkg_beta and len(pkg_beta) >= 32):
+            _, up, _ = cloacinactl(
+                home, "package", "upload", str(archive), check=False, tenant="mtbeta"
+            )
+            pkg_beta = last_line(up)
+            if len(pkg_beta) < 32:
                 raise AssertionError(f"upload to mtbeta didn't return a package id: {up!r}")
-            bdl = time.time() + 180.0
-            while time.time() < bdl:
-                _, iout, _ = tctl(
-                    "mtbeta", "-o", "json", "package", "inspect", pkg_beta,
-                    check=False,
-                )
-                try:
-                    if json.loads(iout).get("build_status") == "success":
-                        break
-                except json.JSONDecodeError:
-                    pass
-                time.sleep(2.0)
-            else:
-                raise AssertionError("mtbeta package never built (per-tenant compiler)")
+            require_build(
+                home, pkg_beta, timeout_s=180.0, interval_s=2.0, check=False, tenant="mtbeta"
+            )
             print("  ok: deployed the same package into tenant `mtbeta` (its own compiler built it)")
             e_beta = run_and_wait("mtbeta")
             print(f"  ok: ran in tenant `mtbeta` → {e_beta}")
         finally:
-            _kill(mt_compiler)
+            stop_process(mt_compiler)
 
         # Isolation 1: each tenant's execution list contains ONLY its own run.
         pub_ids, beta_ids = exec_ids("public"), exec_ids("mtbeta")
@@ -617,10 +511,7 @@ def _multi_tenant_steps(workflow_name):
         # process-shared `Runtime`, so an uninstalled workflow is rejected even
         # though other tenants have loaded the same name.
         ctl("tenant", "create", "mtgamma", check=False)
-        code, out, _err = tctl(
-            "mtgamma", "workflow", "run", workflow_name, check=False,
-        )
-        if code == 0 and _exec_id(out):
+        if start_workflow(home, workflow_name, tenant="mtgamma")[0]:
             raise AssertionError(
                 f"tenant leak (CLOACI-T-0901 regressed): `mtgamma` (never installed "
                 f"the package) ran `{workflow_name}`"
@@ -637,23 +528,11 @@ def _graph_autofire_steps(label, reactor):
     accumulator drives its Python poll fn on the interval (CLOACINA-T-0896)."""
 
     def steps(ctl, home, database):
-        from test.e2e.compiler import _get_json
-
-        key = f"demo-{label}-key"
-
-        def fires_for(name):
-            body = _get_json("http://127.0.0.1:18087/v1/health/reactors", key)
-            items = body.get("items", []) if isinstance(body, dict) else []
-            for r in items:
-                if r.get("name") == name:
-                    return int(r.get("fires", 0) or 0)
-            return 0
-
-        before = fires_for(reactor)
+        before = _reactor_fires(label, reactor)
         deadline = time.time() + 120
         while time.time() < deadline:
             time.sleep(5)
-            if fires_for(reactor) > before:
+            if _reactor_fires(label, reactor) > before:
                 print(f"  ok: reactor {reactor} self-fired (polling accumulator ran its poll fn)")
                 return
         raise AssertionError(
@@ -691,21 +570,12 @@ def _assert_operational_verbs(ctl, verbs):
 
 
 def _workspace_rewrite_prepare(example_dir):
-    """Copy the example to a temp dir with `__WORKSPACE__` in package.toml
+    """Copy the example to a temp dir with `__WORKSPACE__` in its manifests
     rewritten to this checkout's absolute path — so `[metadata.providers]` path
     deps resolve when the compiler builds them from the shipped source archive
     (same convention as docker/pack-demo-fixtures.sh)."""
-    import tempfile
-    from pathlib import Path
-
-    staged = Path(tempfile.mkdtemp(prefix="ws-rewrite-")) / example_dir.name
-    shutil.copytree(
-        example_dir, staged,
-        ignore=shutil.ignore_patterns("target"),
-    )
-    manifest = staged / "package.toml"
-    manifest.write_text(
-        manifest.read_text().replace("__WORKSPACE__", str(PROJECT_ROOT))
+    staged = copy_package(
+        example_dir, Path(tempfile.mkdtemp(prefix="ws-rewrite-")) / example_dir.name, ignore=("target",)
     )
     print(f"  staged workspace-rewritten copy: {staged}")
     return staged
@@ -719,22 +589,10 @@ def _graph_kafka_steps(label, workflow_name, reactor, topic, payloads):
     `[[metadata.accumulators]] provider = ..`) consumed them into the graph."""
 
     def steps(ctl, home, database):
-        from test.e2e.compiler import _get_json
-
         # Surface 1: the workflow invocation path still works.
         _default_workflow_steps(workflow_name)(ctl, home, database)
 
-        key = f"demo-{label}-key"
-
-        def fires_for(name):
-            body = _get_json("http://127.0.0.1:18087/v1/health/reactors", key)
-            items = body.get("items", []) if isinstance(body, dict) else []
-            for r in items:
-                if r.get("name") == name:
-                    return int(r.get("fires", 0) or 0)
-            return 0
-
-        before = fires_for(reactor)
+        before = _reactor_fires(label, reactor)
 
         # Surface 2: real Kafka messages through the bundled native provider.
         # Produce via the dev-stack container's own CLI (no host kafka client).
@@ -759,7 +617,7 @@ def _graph_kafka_steps(label, workflow_name, reactor, topic, payloads):
         deadline = time.time() + 120
         while time.time() < deadline:
             time.sleep(5)
-            now = fires_for(reactor)
+            now = _reactor_fires(label, reactor)
             if now > before:
                 print(
                     f"  ok: reactor {reactor} fired ({before} -> {now}) — the bundled "
@@ -810,8 +668,6 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
     that could not work."""
 
     def steps(ctl, home, database):
-        from test.e2e.compiler import _poll_execution_status
-
         fired = False
         deadline = time.time() + 180
         while time.time() < deadline:
@@ -830,7 +686,7 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
                 exec_id = row.get("execution_id") or row.get("id")
                 if exec_id and len(str(exec_id)) >= 32:
                     print(f"  ok: trigger fired an execution automatically ({exec_id})")
-                    _poll_execution_status(home, exec_id, {"Completed"}, timeout_s=180.0)
+                    wait_execution(home, exec_id, {"Completed"}, timeout_s=180.0)
                     print("  ok: triggered execution Completed")
                     fired = True
                     break
@@ -866,15 +722,13 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
     return steps
 
 
-def _context_run_steps(workflow_name, context_json):
+def _context_run_steps(workflow_name, context):
     """Run a workflow that declares REQUIRED params, supplying them via context.
     The default lane runs `workflow run` with no context, which the execute route
     rejects for a workflow with required params (COLLIERY-I-0127 validation)."""
 
     def steps(ctl, home, database):
-        ctx = home / "ctx.json"
-        ctx.write_text(context_json)
-        _run_to_completed(ctl, home, workflow_name, context_path=ctx)
+        _run_to_completed(home, workflow_name, context)
 
     return steps
 
@@ -884,15 +738,11 @@ def _params_steps(workflow_name):
     missing-required-param run is rejected before execution."""
 
     def steps(ctl, home, database):
-        prod = home / "prod.json"
-        prod.write_text('{"source": "/data/prod", "dst": "/backup/prod"}')
-        _run_to_completed(ctl, home, workflow_name, context_path=prod)
-
-        archive = home / "archive.json"
-        archive.write_text(
-            '{"source": "/data/archive", "dst": "/cold", "mode": "move", "max_files": 10}'
+        _run_to_completed(home, workflow_name, {"source": "/data/prod", "dst": "/backup/prod"})
+        _run_to_completed(
+            home, workflow_name,
+            {"source": "/data/archive", "dst": "/cold", "mode": "move", "max_files": 10},
         )
-        _run_to_completed(ctl, home, workflow_name, context_path=archive)
 
         bad = home / "bad.json"
         bad.write_text('{"dst": "/backup"}')
@@ -919,14 +769,13 @@ def _secrets_steps(workflow_name):
         ctl("secret", "create", "oncall_api", "--field", f"token=@{token_file}")
         print("  ok: tenant secret created")
 
-        bind = home / "bind.json"
-        bind.write_text('{"channel": "#oncall", "api_token": {"$secret": "oncall_api"}}')
-        _run_to_completed(ctl, home, workflow_name, context_path=bind)
+        bind = {"channel": "#oncall", "api_token": {"$secret": "oncall_api"}}
+        _run_to_completed(home, workflow_name, context=bind)
 
         token_file.write_text("r0tated-demo-token-value!")
         ctl("secret", "rotate", "oncall_api", "--field", f"token=@{token_file}")
         print("  ok: secret rotated")
-        _run_to_completed(ctl, home, workflow_name, context_path=bind)
+        _run_to_completed(home, workflow_name, context=bind)
 
         _, out, _ = ctl("-o", "json", "secret", "get", "oncall_api")
         if "s3cr3t" in out or "r0tated" in out:
@@ -956,18 +805,6 @@ def _graph_inject_steps(label, reactor, accumulator, event, bad_event=None):
     `schemars::JsonSchema` — is wired)."""
 
     def steps(ctl, home, database):
-        from test.e2e.compiler import _get_json
-
-        key = f"demo-{label}-key"
-
-        def fires_for(name):
-            body = _get_json("http://127.0.0.1:18087/v1/health/reactors", key)
-            items = body.get("items", []) if isinstance(body, dict) else []
-            for r in items:
-                if r.get("name") == name:
-                    return int(r.get("fires", 0) or 0)
-            return 0
-
         if bad_event is not None:
             code, out, _ = ctl(
                 "accumulator", "inject", accumulator, "--event", bad_event, check=False
@@ -979,12 +816,12 @@ def _graph_inject_steps(label, reactor, accumulator, event, bad_event=None):
                 )
             print("  ok: malformed event rejected by the accumulator boundary schema")
 
-        before = fires_for(reactor)
+        before = _reactor_fires(label, reactor)
         deadline = time.time() + 180
         while time.time() < deadline:
             ctl("accumulator", "inject", accumulator, "--event", event, check=False)
             time.sleep(4)
-            if fires_for(reactor) > before:
+            if _reactor_fires(label, reactor) > before:
                 print(f"  ok: inject fired reactor {reactor} (graph ran)")
                 return
         raise AssertionError(
@@ -998,7 +835,7 @@ def _graph_inject_steps(label, reactor, accumulator, event, bad_event=None):
 _PACKAGED_OVERRIDES = {
     # analytics_workflow declares a required `source_id` param → supply it.
     "packaged-workflows": {
-        "steps": _context_run_steps("analytics_workflow", '{"source_id": "src-001"}'),
+        "steps": _context_run_steps("analytics_workflow", {"source_id": "src-001"}),
     },
     "parameterized-workflow": {"steps": _params_steps("sync_file")},
     "python-parameterized": {"steps": _params_steps("python_parameterized")},

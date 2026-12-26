@@ -55,11 +55,25 @@ import uuid
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.k3s import (
+    BOOTSTRAP_SECRET,
+    CHART_DIR,
+    COMPOSE_FILE,
+    HELM_HINT,
+    REGISTRY_HOST,
+    REGISTRY_K8S,
+    bring_up_cluster,
+    image_exists,
+    k3s_compose,
+    kube_env,
+    kubectl,
+)
+from harness.output import print_section_header
+from harness.processes import require_tool, run
+from harness.waits import wait_http
 
-from .._utils import print_section_header
-from ..e2e import k8s_fleet as k8s
 from . import gherkin, upgrade_plan
-from . import publish as publish_chapter
+from .server_values import SECRET_KEK, fleet_server_values, with_kept_database
 from .upgrade_world import Release, UpgradeWorld
 
 test = angreal.command_group(
@@ -75,14 +89,12 @@ FEATURES = {
     "full-stop": PROJECT_ROOT / "features" / "upgrade" / "full_stop_upgrade.feature",
 }
 REPORT_FILE = PROJECT_ROOT / "bdd-upgrade-report.txt"
-CHART_DIR = PROJECT_ROOT / "charts" / "cloacina-server"
 MIGRATIONS = PROJECT_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
 PLUGIN_SOURCE = PROJECT_ROOT / "crates" / "cloacina-workflow-plugin" / "src" / "lib.rs"
 
 RELEASE = "bdd-upgrade"
 NS = "cloacina-bdd-upgrade"
 BOOTSTRAP_KEY = "bdd-upgrade-bootstrap-key"
-BOOTSTRAP_SECRET = "cloacina-bootstrap"
 FWD_PORT = 18101
 GHCR = "ghcr.io/colliery-io"
 RELEASES_URL = "https://github.com/colliery-io/cloacina/releases/download"
@@ -147,28 +159,25 @@ def _values(previous):
     executor, a KEK, agents applied by the driver), with a kept database,
     two replicas and the previous release's image. `helm upgrade` uses the
     same file and sets only the image."""
-    base = publish_chapter._server_values_with_fleet(PREVIOUS_TAG, previous.agent_ref, False)
-    image = (f"  repository: {k8s.REGISTRY_K8S}/cloacina-server\n  tag: {PREVIOUS_TAG}\n")
+    base = fleet_server_values(PREVIOUS_TAG, previous.agent_ref, False)
+    image = (f"  repository: {REGISTRY_K8S}/cloacina-server\n  tag: {PREVIOUS_TAG}\n")
     assert image in base, "the e2e server values changed: the image block was not found"
     base = base.replace(image, f"  repository: {previous.server_repository}\n"
                                f"  tag: {previous.server_tag}\n")
-    kept = "  persistence:\n    enabled: false\n"
-    assert kept in base, "the e2e server values changed: postgres persistence not found"
-    assert "replicaCount" not in base, "the e2e server values set replicaCount themselves"
-    return base.replace(kept, "  persistence:\n    enabled: true\n") + "replicaCount: 2\n"
+    return with_kept_database(base) + "replicaCount: 2\n"
 
 
 def _image(dockerfile, ref, context):
-    k8s._run(["docker", "build", "-t", ref, "-f", str(context / dockerfile), str(context)])
+    run(["docker", "build", "-t", ref, "-f", str(context / dockerfile), str(context)])
 
 
 def _push(host_ref, skip_build, dockerfile, context):
-    if not (skip_build and k8s._image_exists(host_ref)):
+    if not (skip_build and image_exists(host_ref)):
         if skip_build:
             print(f"error: --skip-build but {host_ref} is not present", file=sys.stderr)
             sys.exit(2)
         _image(dockerfile, host_ref, context)
-    k8s._run(["docker", "push", host_ref])
+    run(["docker", "push", host_ref])
 
 
 def _current_release(tag, skip_build, build):
@@ -178,12 +187,12 @@ def _current_release(tag, skip_build, build):
     for name, dockerfile in (("cloacina-server", "Dockerfile"),
                              ("cloacina-agent", "docker/Dockerfile.agent"),
                              ("cloacina-compiler", "deploy/docker/compiler.Dockerfile")):
-        _push(f"{k8s.REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, PROJECT_ROOT)
-        refs[name] = f"{k8s.REGISTRY_K8S}/{name}:{tag}"
+        _push(f"{REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, PROJECT_ROOT)
+        refs[name] = f"{REGISTRY_K8S}/{name}:{tag}"
     target = Path(os.environ.get("CARGO_TARGET_DIR") or (PROJECT_ROOT / "target"))
-    k8s._run(["cargo", "build", "-p", "cloacinactl"])
+    run(["cargo", "build", "-p", "cloacinactl"])
     return Release(label="this tree", version=build,
-                   server_repository=f"{k8s.REGISTRY_K8S}/cloacina-server", server_tag=tag,
+                   server_repository=f"{REGISTRY_K8S}/cloacina-server", server_tag=tag,
                    agent_ref=refs["cloacina-agent"], compiler_ref=refs["cloacina-compiler"],
                    compiler_dev_workspace=False, cloacinactl=target / "debug" / "cloacinactl",
                    chart=(CHART_DIR, None))
@@ -224,11 +233,11 @@ def _image_of_tag(name, dockerfile, tag, hostdir):
         return ref
     source = hostdir / "previous-source"
     if not source.exists():
-        k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), tag])
+        run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), tag])
     print(f"{ref} is not published: building it from {tag} ({dockerfile})")
-    host_ref = f"{k8s.REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
+    host_ref = f"{REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
     _push(host_ref, False, dockerfile, source)
-    return f"{k8s.REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
+    return f"{REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
 
 
 def _previous_from_tag(tag, hostdir):
@@ -249,30 +258,30 @@ def _previous_from_ref(ref, hostdir):
     already tagged for the local registry, else built from a worktree of the
     ref) and its cloacinactl, built from the same worktree."""
     source = hostdir / "previous-source"
-    k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), ref])
+    run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), ref])
     version = upgrade_plan.workspace_version((source / "Cargo.toml").read_text())
     refs = {}
     for name, dockerfile in (("cloacina-server", "Dockerfile"),
                              ("cloacina-agent", "docker/Dockerfile.agent"),
                              ("cloacina-compiler", "docker/Dockerfile.compiler")):
-        host_ref = f"{k8s.REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
-        _push(host_ref, k8s._image_exists(host_ref), dockerfile, source)
-        refs[name] = f"{k8s.REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
+        host_ref = f"{REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
+        _push(host_ref, image_exists(host_ref), dockerfile, source)
+        refs[name] = f"{REGISTRY_K8S}/{name}:{PREVIOUS_TAG}"
     target = hostdir / "previous-target"
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
     subprocess.run(["cargo", "build", "-p", "cloacinactl", "--manifest-path",
                     str(source / "Cargo.toml")], env=env, check=True)
     return Release(label=ref, version=version,
-                   server_repository=f"{k8s.REGISTRY_K8S}/cloacina-server", server_tag=PREVIOUS_TAG,
+                   server_repository=f"{REGISTRY_K8S}/cloacina-server", server_tag=PREVIOUS_TAG,
                    agent_ref=refs["cloacina-agent"], compiler_ref=refs["cloacina-compiler"],
                    compiler_dev_workspace=True, cloacinactl=target / "debug" / "cloacinactl",
                    chart=(source / "charts" / "cloacina-server", None))
 
 
 def _install_previous(world, previous, kubeconfig):
-    k8s._kubectl(["create", "namespace", NS], kubeconfig)
-    k8s._kubectl(["create", "secret", "generic", BOOTSTRAP_SECRET, "-n", NS,
+    kubectl(["create", "namespace", NS], kubeconfig)
+    kubectl(["create", "secret", "generic", BOOTSTRAP_SECRET, "-n", NS,
                   f"--from-literal=bootstrap-key={BOOTSTRAP_KEY}"], kubeconfig)
     chart, version = previous.chart
     cmd = ["helm", "install", RELEASE, str(chart), "-n", NS, "-f",
@@ -281,11 +290,11 @@ def _install_previous(world, previous, kubeconfig):
     if version:
         cmd += ["--version", version]
     try:
-        k8s._run(cmd, env=k8s._kube_env(kubeconfig))
+        run(cmd, env=kube_env(kubeconfig))
     except subprocess.CalledProcessError:
-        k8s._kubectl(["get", "pods", "-A"], kubeconfig, check=False)
+        kubectl(["get", "pods", "-A"], kubeconfig, check=False)
         raise
-    k8s._kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
+    kubectl(["rollout", "status", f"deploy/{RELEASE}-cloacina-server", "-n", NS,
                   "--timeout=5m"], kubeconfig)
 
 
@@ -359,9 +368,9 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
         sys.exit(1)
     only_set = {1, 2} | {int(n) for n in only.split(",") if n.strip()} if only else None
 
-    k8s._check_tool("docker", "install Docker Desktop or colima")
-    k8s._check_tool("kubectl", "sudo port install kubectl")
-    k8s._check_tool("helm", k8s.HELM_HINT)
+    require_tool("docker", "install Docker Desktop or colima")
+    require_tool("kubectl", "sudo port install kubectl")
+    require_tool("helm", HELM_HINT)
 
     project = f"cloacina-k8s-bdd-upgrade-{uuid.uuid4().hex[:8]}"
     hostdir = Path(tempfile.mkdtemp(prefix="cloacina-k8s-bdd-upgrade-"))
@@ -375,7 +384,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
     failed = False
     try:
         print("\n--- bring up k3s + registry ---\n")
-        k8s.bring_up_cluster(project, hostdir, compose_env, kubeconfig)
+        bring_up_cluster(project, hostdir, compose_env, kubeconfig)
 
         print("\n--- the build under test: images and cloacinactl ---\n")
         current = _current_release(tag, skip_build, resolved["build"])
@@ -396,7 +405,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
             plugin_interface=upgrade_plan.plugin_interface_version(PLUGIN_SOURCE.read_text()),
             newest_migration=upgrade_plan.newest_migration(os.listdir(MIGRATIONS)),
             project_root=PROJECT_ROOT, kubeconfig=kubeconfig, release=RELEASE, namespace=NS,
-            bootstrap_key=BOOTSTRAP_KEY, secret_kek=publish_chapter.SECRET_KEK, tag=tag,
+            bootstrap_key=BOOTSTRAP_KEY, secret_kek=SECRET_KEK, tag=tag,
         )
 
         print("\n--- helm install the previous release (two replicas) ---\n")
@@ -406,7 +415,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
         # A forward follows one pod and the roll replaces each one: this one
         # moves to another ready pod when its pod goes (api_forward).
         fwd = world.start_forward(FWD_PORT)
-        if not k8s._wait_http(f"{world.base_url}/ready", timeout_s=120):
+        if not wait_http(f"{world.base_url}/ready", timeout_s=120, interval_s=1, request_timeout_s=2):
             raise AssertionError("server /ready never became healthy via port-forward")
 
         print("\n--- the two teams: keys, compilers and agents of the previous release ---\n")
@@ -427,12 +436,12 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
         if no_cleanup:
             print(f"\n--no-cleanup: cluster left up.\n  KUBECONFIG={kubeconfig}\n"
                   f"  teardown: CLOACINA_K8S_E2E_HOSTDIR={hostdir} "
-                  f"docker compose -f {k8s.COMPOSE_FILE} -p {project} down -v")
+                  f"docker compose -f {COMPOSE_FILE} -p {project} down -v")
         else:
             print(f"\n--- cleanup: docker compose -p {project} down -v ---\n")
-            k8s._compose(["down", "-v"], project, env=compose_env)
+            k3s_compose(["down", "-v"], project, env=compose_env)
             if source.exists():
-                k8s._run(["git", "-C", str(PROJECT_ROOT), "worktree", "remove", "--force",
+                run(["git", "-C", str(PROJECT_ROOT), "worktree", "remove", "--force",
                           str(source)], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()

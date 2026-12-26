@@ -261,7 +261,7 @@ To use the binaries in a new job:
 1. In `ci.yml`, add `debug-binaries` to the `needs` list of the job. In the script `ci-plan.sh`, add the output of the job to the condition of `debug_binaries`.
 2. Install libpq and Python 3.12 in the job. The binaries link the two libraries.
 3. Add the step `uses: ./.github/actions/prebuilt-binaries` after the checkout. The step puts the binaries in `target/debug` and sets `CLOACINA_PREBUILT_BINARIES=1`.
-4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/utils.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
+4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/harness/binaries.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
 
 ### The job `Python Wheel`
 

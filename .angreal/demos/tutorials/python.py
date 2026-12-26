@@ -7,13 +7,11 @@ import subprocess
 import sys
 
 import angreal  # type: ignore
+from harness.paths import REPO_ROOT
 from harness.postgres import run_database
-from test._python_utils import _build_and_install_cloaca_unified
+from harness.wheel import install_cloaca
 
-from .._utils import (
-    PROJECT_ROOT,
-    get_python_tutorial_files,
-)
+from .._utils import get_python_tutorial_files
 
 demos = angreal.command_group(name="demos", about="run Cloacina demonstration projects")
 tutorials = angreal.command_group(name="tutorials", about="run tutorial examples")
@@ -32,8 +30,7 @@ def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", pyth
     # All prints flush=True so CI logs land in order — buffered stdout
     # has burned us before (tutorial would exit silently between Step 5
     # and "Executing tutorial N..." with no diagnostic).
-    project_root = PROJECT_ROOT
-    tutorial_path = project_root / tutorial_rel_path
+    tutorial_path = REPO_ROOT / tutorial_rel_path
 
     if not tutorial_path.exists():
         print(f"ERROR: Tutorial file not found: {tutorial_path}", flush=True)
@@ -41,18 +38,18 @@ def _run_python_tutorial(tutorial_num, tutorial_rel_path, backend="sqlite", pyth
 
     owns_env = python_exe is None
     venv_name = f"tutorial-{tutorial_num}-unified"
-    venv_path = project_root / venv_name
+    venv_path = REPO_ROOT / venv_name
 
     try:
         if owns_env:
             print("Building cloaca wheel and tutorial venv...", flush=True)
-            _venv, python_exe, _pip_exe = _build_and_install_cloaca_unified(venv_name)
+            _venv, python_exe, _pip_exe = install_cloaca(venv_name)
 
         print(f"[diagnostic] post-venv: tutorial_num={tutorial_num} backend={backend} "
               f"venv={venv_path} python={python_exe}", flush=True)
 
         if backend == "sqlite":
-            for db_file in project_root.glob(f"python_tutorial_{tutorial_num}.db*"):
+            for db_file in REPO_ROOT.glob(f"python_tutorial_{tutorial_num}.db*"):
                 try:
                     db_file.unlink()
                 except FileNotFoundError:
@@ -246,11 +243,11 @@ def run_all(backend=None, attempts=None):
             plan.append((number, rel_path, eff))
 
     venv_name = "tutorial-all-unified"
-    venv_path = PROJECT_ROOT / venv_name
+    venv_path = REPO_ROOT / venv_name
     results = []
     try:
         print("Building cloaca wheel and shared tutorial venv (once)...", flush=True)
-        _venv, python_exe, _pip_exe = _build_and_install_cloaca_unified(venv_name)
+        _venv, python_exe, _pip_exe = install_cloaca(venv_name)
 
         for number, rel_path, b in plan:
             label = f"Python Tutorial {number} ({b})"

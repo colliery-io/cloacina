@@ -48,10 +48,10 @@ import time
 import urllib.error
 
 import angreal  # type: ignore
-
-from .._utils import print_final_success, print_section_header
-from ..e2e._fleet_stack import FleetStack
-from ..e2e.compiler import FIXTURES, _poll_build_status, _stage_fixture, _upload
+from harness.fixtures import stage_fixture
+from harness.fleet_stack import FleetStack
+from harness.output import print_final_success, print_section_header
+from harness.paths import FIXTURES
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -97,22 +97,19 @@ def _firings(stack: FleetStack, reactor: str) -> int:
 
 def _publish_sequential(stack: FleetStack) -> None:
     """Publish `demo-routing-rust` with `input_strategy = "sequential"`."""
-    staged = _stage_fixture(stack.home, "demo-routing-rust")
+    staged = stage_fixture(stack.home, "demo-routing-rust")
     manifest = staged / "package.toml"
     text = manifest.read_text()
     assert "input_strategy" not in text, "the fixture names an input strategy already"
     manifest.write_text(text.replace("[metadata]\n", '[metadata]\ninput_strategy = "sequential"\n', 1))
-    package_id = _upload(stack.home, staged)
-    body = _poll_build_status(stack.home, package_id, {"success", "failed"}, timeout_s=1800.0)
-    assert body.get("build_status") == "success", body
+    stack.publish(staged, timeout_s=1800.0)
 
 
 def _reactors(stack: FleetStack) -> dict[str, dict]:
     try:
-        items = stack.api("GET", "/v1/health/reactors")["items"]
+        return stack.reactors()
     except (urllib.error.URLError, ConnectionError, OSError):
         return {}
-    return {r["name"]: r for r in items}
 
 
 def _running(stack: FleetStack, reported_since: float | None = None) -> bool:
@@ -133,7 +130,7 @@ def _running(stack: FleetStack, reported_since: float | None = None) -> bool:
 
 
 def _children(pid: int) -> list[int]:
-    out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
+    out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False).stdout
     return [int(line) for line in out.split() if line.strip().isdigit()]
 
 
