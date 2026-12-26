@@ -22,15 +22,18 @@ use anyhow::Result;
 use crate::ServerRunConfig;
 
 /// Checks the settings that stop the start before it does work. They are
-/// the CORS settings, the route coverage of the authorization table, and the
-/// OIDC map. It gives the CORS layer, or `None` when CORS is off.
+/// the database URL, the CORS settings, the route coverage of the
+/// authorization table, and the OIDC map. It gives the CORS layer, or `None`
+/// when CORS is off.
 ///
 /// # Errors
 ///
-/// It gives an error when a CORS value does not parse. It gives an error when
-/// a route has no row in the authorization table, or when a rule of
-/// `CLOACINA_OIDC_MAP` is not valid.
+/// It gives an error when the database URL is not a PostgreSQL URL, or when
+/// a CORS value does not parse. It gives an error when a route has no row in
+/// the authorization table, or when a rule of `CLOACINA_OIDC_MAP` is not
+/// valid.
 pub(crate) fn check(config: &ServerRunConfig) -> Result<Option<tower_http::cors::CorsLayer>> {
+    check_database_url(&config.database_url)?;
     // Validate CORS config before any heavy startup work.
     let cors_layer = config.cors.layer()?;
     // CLOACINA-A-0018: `--require-signatures` with no `--verification-org-id`
@@ -47,6 +50,28 @@ pub(crate) fn check(config: &ServerRunConfig) -> Result<Option<tower_http::cors:
     Ok(cors_layer)
 }
 
+/// Refuses a database URL that is not a PostgreSQL URL (CLOACINA-T-1629).
+///
+/// The server runs on PostgreSQL only. The image build also holds the SQLite
+/// backend of the library. Without this check, such a build took a SQLite
+/// URL into the wait for the database, and tried for the whole time limit.
+/// The message never holds the URL, which can hold a password.
+///
+/// # Errors
+///
+/// It gives an error when the URL does not start with `postgres://` or
+/// `postgresql://`.
+fn check_database_url(url: &str) -> Result<()> {
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "cloacina-server needs a PostgreSQL database: the database URL must start with \
+         postgres:// or postgresql://. The server does not run on SQLite or any other \
+         database. Check --database-url (DATABASE_URL)"
+    )
+}
+
 /// Sets the process-wide state of the server: the strict `search_path`
 /// check, and the Python runtime of the reconciler.
 pub(crate) fn prepare_process() {
@@ -61,4 +86,49 @@ pub(crate) fn prepare_process() {
     // service deliberately never does this — it has no business touching
     // Python. See CLOACINA-T-0529.
     cloacina_python::install();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_database_url;
+
+    #[test]
+    fn a_postgres_url_passes() {
+        check_database_url("postgres://user:secret@db.example:5432/cloacina").unwrap();
+        check_database_url("postgresql://user:secret@db.example:5432/cloacina").unwrap();
+    }
+
+    /// CLOACINA-T-1629: the check refuses each form of a SQLite URL that the
+    /// library takes. The message names PostgreSQL and not the URL.
+    #[test]
+    fn a_sqlite_url_is_refused_with_a_message_that_names_postgresql() {
+        for url in [
+            "sqlite:///var/lib/cloacina/cloacina.db",
+            "sqlite://cloacina.db?mode=rwc",
+            "file:cloacina?mode=memory&cache=shared",
+            "/var/lib/cloacina/cloacina.db",
+            "./cloacina.sqlite3",
+            ":memory:",
+        ] {
+            let message = check_database_url(url).unwrap_err().to_string();
+            assert!(message.contains("needs a PostgreSQL database"), "{message}");
+            assert!(message.contains("does not run on SQLite"), "{message}");
+            assert!(
+                !message.contains(url),
+                "the message holds the URL: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_url_is_refused_and_its_password_stays_out_of_the_message() {
+        let message = check_database_url("mysql://user:secret@db.example/cloacina")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("postgres:// or postgresql://"),
+            "{message}"
+        );
+        assert!(!message.contains("secret"), "{message}");
+    }
 }

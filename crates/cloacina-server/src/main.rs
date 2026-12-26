@@ -48,8 +48,10 @@ struct Cli {
     #[arg(long, env = "CLOACINA_METRICS_BIND")]
     metrics_bind: Option<SocketAddr>,
 
-    /// Database URL (overrides DATABASE_URL env var). Required to run the
-    /// server; not needed for `emit-openapi`.
+    /// PostgreSQL database URL (`postgres://` or `postgresql://`; overrides
+    /// DATABASE_URL env var). The server does not run on SQLite: it refuses
+    /// any other URL at start. Required to run the server; not needed for
+    /// `emit-openapi`.
     #[arg(long, env = "DATABASE_URL")]
     database_url: Option<String>,
 
