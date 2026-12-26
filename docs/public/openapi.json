@@ -4,8 +4,7 @@
     "title": "cloacina-server API",
     "description": "The HTTP API of the Cloacina server.\n\nEvery route under `/v1` needs an API key in `Authorization: Bearer <key>`, except the login routes. A WebSocket upgrade can send a single-use ticket in `?token=` instead. An error answer has the body `{\"error\": \"<message>\", \"code\": \"<code>\"}`; each error response below names the codes it can carry. The API Error Envelope reference says when each code occurs and which ones to retry. The frames of the WebSocket routes are in the WebSocket Protocol reference.",
     "contact": {
-      "name": "Dylan Storey",
-      "email": "dylan.storey@gmail.com"
+      "name": "Dylan Storey"
     },
     "license": {
       "name": "Apache-2.0",

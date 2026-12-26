@@ -381,6 +381,20 @@ def package_license():
 
 @docs()
 @angreal.command(
+    name="package-authors",
+    about="check that no manifest names an author email",
+    when_to_use=["CI", "after a change of the authors or the maintainers of a manifest, or a new manifest"],
+    when_not_to_use=[],
+)
+def package_authors():
+    """Run scripts/check_package_authors.py (CLOACINA-T-1649). It fails when
+    the authors or the maintainers of a manifest have an email address."""
+    args = [sys.executable, str(PROJECT_ROOT / "scripts" / "check_package_authors.py")]
+    return subprocess.run(args, cwd=str(PROJECT_ROOT), check=False).returncode
+
+
+@docs()
+@angreal.command(
     name="build",
     about="render the API reference and build the docs site into docs/dist",
     when_to_use=["CI/CD pipelines", "checking that each page builds"],

@@ -3,7 +3,7 @@
 [package]
 name = "complex-dag-example"
 version = "0.2.0-alpha.5"
-authors = ["Dylan Storey <dylan.storey@gmail.com>"]
+authors = ["Dylan Storey"]
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
 documentation = "https://colliery-io.github.io/cloacina/"
