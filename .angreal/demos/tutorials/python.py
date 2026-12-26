@@ -139,10 +139,10 @@ def _register(tutorial_file, tutorial_rel_path):
         when_to_use=["learning Cloacina's Python surface", "validating a tutorial change"],
         when_not_to_use=["production deployment", "performance benchmarking"],
         tool=angreal.ToolDescription(
-            f"Run Python Tutorial {number}. With `--backend postgres`, the cleanup path "
-            "stops docker services and removes their volumes — any unrelated Postgres "
-            "state in the shared compose stack is destroyed. Sqlite backend is volume-safe.",
-            risk_level="destructive",
+            f"Run Python Tutorial {number}. With `--backend postgres`, it starts "
+            "the dev Postgres when needed, makes a database for the run and drops it at the "
+            "end. It removes no volume and leaves the services running.",
+            risk_level="safe",
         ),
     )
     @angreal.argument(
@@ -191,10 +191,10 @@ _POSTGRES_ONLY = {"05"}
     when_to_use=["CI tutorial gate", "validating all tutorials after a bindings change"],
     when_not_to_use=["iterating on a single tutorial (use its numbered command)"],
     tool=angreal.ToolDescription(
-        "Runs all Python tutorials. When postgres is in scope, the cleanup path stops "
-        "docker services and removes their volumes — any unrelated Postgres state in "
-        "the shared compose stack is destroyed.",
-        risk_level="destructive",
+        "Runs all Python tutorials. When postgres is in scope, it starts the dev "
+        "Postgres when needed, makes a database for each run and drops it at the end. "
+        "It removes no volume and leaves the services running.",
+        risk_level="safe",
     ),
 )
 @angreal.argument(
