@@ -54,6 +54,21 @@ angreal test ui-e2e               # full lane: builds, starts a server, runs Pla
 angreal test ui-e2e --smoke       # @smoke subset
 ```
 
+The lane starts the Postgres of `.angreal/docker-compose.yaml` and uses its
+own database there, `cloacina_ui_e2e`. It drops and creates that database on
+each run, and it drops the role `acme`. It does not touch the database
+`cloacina`. If a different database of that Postgres uses the role `acme`,
+the lane stops before it starts the server.
+
+To run the lane on a different database, give its address. The lane then
+starts no Postgres and drops nothing, so the database must be empty and its
+Postgres must have no role `acme`:
+
+```bash
+angreal test ui-e2e --database-url postgres://cloacina:cloacina@localhost:25432/scratch
+CLOACINA_UI_E2E_DATABASE_URL=postgres://... angreal test ui-e2e
+```
+
 Component tests (`e2e-component/`) need no server. Playwright starts
 `trunk serve` with the `e2e-fixtures` feature, which adds test pages (such as
 `/e2e/markdown`) to a build in `dist-e2e/`. A shipped build has no test pages.

@@ -373,6 +373,7 @@ No environment variable turns `/metrics` on. See the
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `CLOACINA_TEST_SCHEMA` | The PostgreSQL schema of the test fixture of the `cloacina` integration tests. Not set: the fixture makes a schema with a UUID name for each test session. Use it in CI to keep parallel runs apart. The fixture connects to `postgres://cloacina:cloacina@localhost:15432/cloacina`, and does not read `DATABASE_URL`. | A new schema (`test_{uuid}`) |
+| `CLOACINA_UI_E2E_DATABASE_URL` | The address of an empty PostgreSQL database for `angreal test ui-e2e`. The lane uses the database as it is: it starts no Postgres and drops nothing. The flag `--database-url` of the task wins over the variable. | Not set: the lane drops and creates its own database `cloacina_ui_e2e` in the Postgres of `.angreal/docker-compose.yaml` |
 | `CLOACINA_REPO` | The GitHub repository that `scripts/install.sh` installs from (for example a fork). The version and the install folder are flags: `--version vX.Y.Z` and `--prefix DIR` (default `$HOME/.cloacina`). The script installs `cloacinactl` only. | `colliery-io/cloacina` |
 
 ## See Also

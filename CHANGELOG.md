@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`angreal test ui-e2e` does not drop the database `cloacina`**
+  (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
+  of the dev Postgres (host port 15432) on each run, so it destroyed the
+  data of other work on the same machine. It now uses its own database,
+  `cloacina_ui_e2e`, and drops only that one. The flag `--database-url` and
+  the variable `CLOACINA_UI_E2E_DATABASE_URL` name a different database; the
+  lane uses it as it is and drops nothing.
 - **The release gate runs on a pull request into a `colliery-i-*` branch**
   (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
   branch, so a pull request into the branch of an initiative ran no release
