@@ -300,7 +300,8 @@ package.toml). Raise the version to upload a new one.`
 
 **Cause:** each `(package_name, version)` pair is unique. The registry
 refuses the same version again, so that it does not replace a running
-package. The version is `[package].version` of `package.toml`, not the
+package. A version whose build failed keeps its number: the registry refuses
+a second upload of it, for the same archive and for a new one. The version is `[package].version` of `package.toml`, not the
 version in `Cargo.toml`.
 
 **Fix:** increase the version in `package.toml`. In a Rust package, change

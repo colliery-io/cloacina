@@ -19,6 +19,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (CLOACINA-T-1649). The crate `cloacina-python` named the readme of the
   workspace and the Python manifest named the readme of the package folder.
   The two now name the readme of the package folder.
+- **`cloacinactl package`: path dependencies, a second upload of a failed
+  version, and the docs of the scaffold** (CLOACINA-T-1611).
+  - `package validate`, `pack` and `publish` refuse a Rust package with a
+    relative path dependency that leaves the package folder, for example
+    `path = "../provider"`. Such a package passed, and its build failed on
+    the server in `cargo fetch`. An absolute path gets a warning. `pack`
+    follows a symbolic link in the package folder, as before; the docs now
+    say so.
+  - A second upload of a version whose build failed is refused with
+    `Package already exists ... Raise the version`, also for the same
+    archive. Before, the same archive gave the id of the failed package with
+    exit 0 and no message. **Changed behavior:** `POST
+    /v1/tenants/{tenant}/workflows` answers 400 `upload_failed` there, where
+    it answered 201. The same archive while its build waits or runs still
+    gives the same id.
+  - The help of `package pack --out` and four docs pages gave the default
+    output as `<dir>/<name>.cloacina`. It is `<name>-<version>.cloacina` in
+    the current directory.
+  - The Python packaging page called `language` and `entry_module` required.
+    Both have defaults, and `package new` writes neither for a workflow.
+  - The `Cargo.toml` of a new Rust package had a work code of this project
+    in a comment.
+  - The tutorials and the first-package page explain the warning
+    `the runs of this package are held to priority 5 or lower` of
+    `package upload`.
 - **`angreal test ui-e2e` does not drop the database `cloacina`**
   (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
   of the dev Postgres (host port 15432) on each run, so it destroyed the
@@ -70,6 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task, workflow, trigger and reactor that the import registered. A trigger
   of an import that raised, or of a computation graph module, also no longer
   becomes a trigger of the Python package that loads next.
+- **A poll trigger no longer loses a fire while its package loads**
+  (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
+  about a second before its workflow, and after a restart the schedule of a
+  trigger is there before its package. A trigger that fired in that time
+  failed with `Workflow not found in registry`, and the fire was lost: the
+  next poll came one poll interval later. The scheduler now polls a trigger
+  only when its workflow is loaded, as it does for a cron schedule. A
+  trigger whose workflow is still not loaded after `trigger_poll_timeout`
+  gets the reason in `last_poll_error`.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no

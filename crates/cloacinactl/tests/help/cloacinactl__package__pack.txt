@@ -9,7 +9,7 @@ Arguments:
 
 Options:
       --out <OUT>
-          Output path (default: <dir>/<name>.cloacina)
+          Output path (default: <name>-<version>.cloacina in the current folder)
 
   -v, --verbose
           Enable verbose logging
@@ -72,7 +72,7 @@ Arguments:
 
 Options:
       --out <OUT>
-          Output path (default: <dir>/<name>.cloacina)
+          Output path (default: <name>-<version>.cloacina in the current folder)
   -v, --verbose
           Enable verbose logging
       --home <HOME>
