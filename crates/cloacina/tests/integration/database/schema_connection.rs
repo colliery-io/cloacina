@@ -27,8 +27,7 @@ use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use serial_test::serial;
 
-const BASE_URL: &str = "postgres://cloacina:cloacina@localhost:15432";
-const DATABASE_URL: &str = "postgres://cloacina:cloacina@localhost:15432/cloacina";
+use crate::fixtures::postgres_test_url;
 
 #[derive(QueryableByName)]
 struct PathRow {
@@ -45,7 +44,7 @@ fn new_name(prefix: &str) -> String {
 }
 
 fn admin_sql(sql: &str) {
-    let mut conn = PgConnection::establish(DATABASE_URL).expect("connect");
+    let mut conn = PgConnection::establish(&postgres_test_url()).expect("connect");
     conn.batch_execute(sql).expect("admin sql");
 }
 
@@ -81,7 +80,7 @@ async fn checkout_error(db: &Database) -> String {
 async fn a_tenant_pool_sets_the_tenant_schema_first() {
     let schema = new_name("t1443_tenant");
     admin_sql(&format!("CREATE SCHEMA {schema};"));
-    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema));
+    let db = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
 
     let state = checkout_state(&db).await;
     assert_eq!(state.path, format!("{schema}, public"));
@@ -98,7 +97,7 @@ async fn a_tenant_pool_sets_the_tenant_schema_first() {
 async fn a_pool_with_a_search_path_head_sets_the_head_first() {
     let head = new_name("t1443_head");
     admin_sql(&format!("CREATE SCHEMA {head};"));
-    let db = Database::new(BASE_URL, "cloacina", 2)
+    let db = Database::new(&postgres_test_url(), "cloacina", 2)
         .with_search_path_head(&head)
         .expect("head");
     let state = checkout_state(&db).await;
@@ -106,7 +105,7 @@ async fn a_pool_with_a_search_path_head_sets_the_head_first() {
     assert_eq!(state.schema.as_deref(), Some(head.as_str()));
     db.close();
 
-    let public = Database::new(BASE_URL, "cloacina", 2)
+    let public = Database::new(&postgres_test_url(), "cloacina", 2)
         .with_search_path_head("public")
         .expect("head");
     let state = checkout_state(&public).await;
@@ -121,7 +120,7 @@ async fn a_pool_with_a_search_path_head_sets_the_head_first() {
 #[tokio::test]
 #[serial]
 async fn a_plain_pool_keeps_the_default_search_path() {
-    let db = Database::new(BASE_URL, "cloacina", 2);
+    let db = Database::new(&postgres_test_url(), "cloacina", 2);
     let state = checkout_state(&db).await;
     assert_eq!(state.path, "\"$user\", public");
     db.close();
@@ -136,7 +135,7 @@ async fn a_failed_set_role_returns_an_error_that_names_the_schema() {
     admin_sql(&format!("CREATE SCHEMA {schema};"));
     let missing_role = new_name("t1443_missing");
 
-    let tenant = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema))
+    let tenant = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema))
         .with_session_role(&missing_role)
         .expect("role");
     let err = checkout_error(&tenant).await;
@@ -147,7 +146,7 @@ async fn a_failed_set_role_returns_an_error_that_names_the_schema() {
     assert!(err.contains(&missing_role), "{err}");
     tenant.close();
 
-    let head = Database::new(BASE_URL, "cloacina", 2)
+    let head = Database::new(&postgres_test_url(), "cloacina", 2)
         .with_search_path_head(&schema)
         .and_then(|db| db.with_session_role(&missing_role))
         .expect("head and role");
@@ -173,7 +172,7 @@ async fn a_tenant_pool_takes_its_session_role() {
         "CREATE SCHEMA {schema}; CREATE ROLE {role} NOLOGIN; \
          GRANT {role} TO CURRENT_USER; GRANT USAGE ON SCHEMA {schema} TO {role};"
     ));
-    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema))
+    let db = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema))
         .with_session_role(&role)
         .expect("role");
 
@@ -181,7 +180,7 @@ async fn a_tenant_pool_takes_its_session_role() {
     assert_eq!(state.user_name, role);
     assert_eq!(state.schema.as_deref(), Some(schema.as_str()));
 
-    let head = Database::new(BASE_URL, "cloacina", 2)
+    let head = Database::new(&postgres_test_url(), "cloacina", 2)
         .with_search_path_head(&schema)
         .and_then(|db| db.with_session_role(&role))
         .expect("head and role");
@@ -210,7 +209,7 @@ async fn a_tenant_pool_takes_its_session_role() {
 #[serial]
 async fn the_strict_check_rejects_a_tenant_schema_that_does_not_exist() {
     let schema = new_name("t1443_absent");
-    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema));
+    let db = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
 
     let prev = is_strict_search_path();
     set_strict_search_path(false);
@@ -239,7 +238,7 @@ async fn the_strict_check_rejects_a_tenant_schema_that_does_not_exist() {
 async fn the_strict_check_accepts_the_tenant_schema() {
     let schema = new_name("t1443_strict");
     admin_sql(&format!("CREATE SCHEMA {schema};"));
-    let db = Database::new_with_schema(BASE_URL, "cloacina", 2, Some(&schema));
+    let db = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
 
     let prev = is_strict_search_path();
     set_strict_search_path(true);

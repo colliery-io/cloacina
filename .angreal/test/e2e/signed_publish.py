@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import RunDatabase, run_database
 
 from .._utils import print_final_success, print_section_header
 from .compiler import (
@@ -37,9 +38,7 @@ from .compiler import (
     _build_binaries,
     _cloacinactl,
     _kill,
-    _psql,
     _stage_fixture,
-    _start_postgres,
     _wait_http,
 )
 
@@ -48,7 +47,6 @@ test = angreal.command_group(
 )
 e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live server")
 
-DB_URL = "postgres://cloacina:cloacina@localhost:15432/cloacina"
 BOOTSTRAP_KEY = "test-bootstrap-signed-publish"
 SERVER_BIND = "127.0.0.1:18089"
 COMPILER_BIND = "127.0.0.1:19009"
@@ -183,7 +181,12 @@ def _get_json(path: str) -> dict:
 def signed_publish():
     print_section_header("package signing e2e")
     _build_binaries()
-    _start_postgres()
+    with run_database("signed-publish") as database:
+        _signed_publish_scenario(database)
+
+
+def _signed_publish_scenario(database: RunDatabase):
+    """Publish with no key, an unknown key and a trusted key, on `database`."""
     _assert_ports_free(18089, 19009)
 
     home = Path(tempfile.mkdtemp(prefix="signed-publish-e2e-"))
@@ -207,7 +210,7 @@ def signed_publish():
                 # CLOACINA-T-1075: tasks run in the server, no agents here.
                 "--single-trust",
                 "--home", str(home),
-                "--database-url", DB_URL,
+                "--database-url", database.url,
                 "--bind", SERVER_BIND,
                 "--bootstrap-key", BOOTSTRAP_KEY,
                 "--require-signatures",
@@ -236,7 +239,7 @@ def signed_publish():
             [
                 "target/debug/cloacina-compiler",
                 "--home", str(home),
-                "--database-url", DB_URL,
+                "--database-url", database.url,
                 "--bind", COMPILER_BIND,
                 "--tenant-schema", TENANT,
                 "--poll-interval-ms", "500",
@@ -279,7 +282,7 @@ def signed_publish():
         _assert_refused(server_log_path, result, "untrusted_signer", "untrusted key")
         print("  ok: publish signed by an untrusted key refused: untrusted_signer")
 
-        stored = _psql(f"SELECT count(*) FROM {TENANT}.workflow_packages;")
+        stored = database.text(f"SELECT count(*) FROM {TENANT}.workflow_packages;")
         if stored != "0":
             raise AssertionError(f"a refused publish stored a package: {stored} rows")
         print("  ok: no package stored by the refused publishes")
@@ -294,7 +297,7 @@ def signed_publish():
             raise AssertionError(f"publish --sign printed no package id: {out!r}")
         print(f"  ok: publish --sign accepted (package {pkg_id})")
 
-        signatures = _psql(f"SELECT count(*) FROM {TENANT}.package_signatures;")
+        signatures = database.text(f"SELECT count(*) FROM {TENANT}.package_signatures;")
         if signatures != "1":
             raise AssertionError(f"expected one signature row in {TENANT}: {signatures}")
         print(f"  ok: the signature is stored in {TENANT}'s schema")
@@ -317,7 +320,7 @@ def signed_publish():
         if [t.get("status") for t in tasks] != ["Completed"]:
             raise AssertionError(f"expected one Completed task: {tasks!r}")
         ctx = json.loads(
-            _psql(
+            database.text(
                 f"SELECT c.value FROM {TENANT}.contexts c "
                 f"JOIN {TENANT}.workflow_executions we ON we.context_id = c.id "
                 f"WHERE we.id = '{exec_id}';"

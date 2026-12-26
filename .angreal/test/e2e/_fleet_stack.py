@@ -19,6 +19,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from harness.postgres import RunDatabase, run_database
+
 from .compiler import (
     BIN_DIR,
     CARGO_PROFILE_ARGS,
@@ -30,16 +32,14 @@ from .compiler import (
     _kill,
     _poll_build_status,
     _stage_fixture,
-    _start_postgres,
     _upload,
     _wait_http,
 )
 
 # `CLOACINA_E2E_DATABASE_URL`: a database that is already up and empty (the
 # Postgres service container of the manual measurement job). Without it the
-# stack starts the compose Postgres and resets it.
+# stack makes a database of its own on the compose Postgres.
 EXTERNAL_DB_URL = os.environ.get("CLOACINA_E2E_DATABASE_URL")
-DB_URL = EXTERNAL_DB_URL or "postgres://cloacina:cloacina@localhost:15432/cloacina"
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -75,13 +75,28 @@ class FleetStack:
         # The agent processes, in start order (the fleet workers e2e reads a
         # process id and stops an agent for a while).
         self.agent_procs: list[subprocess.Popen] = []
+        # The database of the stack, from `__enter__` on.
+        self.database: RunDatabase
+        self._own_database = None
 
     # -- lifecycle ---------------------------------------------------------
 
     def __enter__(self):
         build_binaries()
         if EXTERNAL_DB_URL is None:
-            _start_postgres()
+            self._own_database = run_database(self.name)
+            self.database = self._own_database.__enter__()
+        else:
+            self.database = RunDatabase(EXTERNAL_DB_URL)
+        try:
+            self._start()
+        except BaseException as error:
+            self.__exit__(type(error), error, error.__traceback__)
+            raise
+        return self
+
+    def _start(self):
+        """Start the server and the compiler, and point `cloacinactl` at them."""
         _assert_ports_free(*self.ports)
         print(f"{self.name} home: {self.home}")
 
@@ -91,7 +106,7 @@ class FleetStack:
         self._server_argv = [
             f"{BIN_DIR}/cloacina-server",
             "--home", str(self.home),
-            "--database-url", DB_URL,
+            "--database-url", self.database.url,
             "--bind", self.server_bind,
             "--bootstrap-key", self.bootstrap_key,
             "--verbose",
@@ -113,7 +128,7 @@ class FleetStack:
             [
                 f"{BIN_DIR}/cloacina-compiler",
                 "--home", str(self.home),
-                "--database-url", DB_URL,
+                "--database-url", self.database.url,
                 "--bind", self.compiler_bind,
                 "--poll-interval-ms", "500",
                 "--cargo-target-dir", str(shared_target),
@@ -135,7 +150,6 @@ class FleetStack:
             "--default",
         )
         _cloacinactl(self.home, "config", "set", "compiler.local_addr", self.compiler_bind)
-        return self
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type is not None:
@@ -145,6 +159,8 @@ class FleetStack:
                 self.dump(f"agent-{i + 1}.log")
         for proc in reversed(self._procs):
             _kill(proc)
+        if self._own_database is not None:
+            self._own_database.__exit__(None, None, None)
         return False
 
     def restart_server(self) -> None:

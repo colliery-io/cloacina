@@ -66,7 +66,7 @@ async fn execute_sql(database: &Database, sql: String) {
 async fn postgres_saves_the_trigger_cursor_with_the_run_or_not_at_all() {
     let schema = format!("t1307_cursor_{}", uuid::Uuid::new_v4().simple());
     let database = Database::new_with_schema(
-        "postgres://cloacina:cloacina@localhost:15432",
+        &crate::fixtures::postgres_test_url(),
         "cloacina",
         5,
         Some(&schema),

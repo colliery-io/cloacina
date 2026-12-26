@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import RunDatabase, run_database
 
 from .._utils import print_final_success, print_section_header
 
@@ -39,20 +40,6 @@ def _build_binaries():
     subprocess.run(["cargo", "build", "-p", "cloacinactl"], check=True)
     # CLOACINA-T-0634: the fleet e2e scenario needs the agent binary.
     subprocess.run(["cargo", "build", "-p", "cloacina-agent"], check=True)
-
-
-def _start_postgres():
-    subprocess.run(
-        ["docker", "compose", "-f", ".angreal/docker-compose.yaml", "up", "-d"],
-        check=True,
-    )
-    # CLOACINA-T-0806: require CONSECUTIVE pg_isready successes — a single pass
-    # can land inside Postgres's init-restart window, and the next psql then
-    # races the bounce (exit 56). This is the shared entrypoint for the e2e
-    # lanes, so hardening here covers every caller.
-    from .._utils import wait_for_postgres_stable
-
-    wait_for_postgres_stable()
 
 
 def _wait_for_health(base_url: str, timeout_s: float = 30.0, server_proc=None):
@@ -81,24 +68,6 @@ def _cloacinactl(home: Path, *args, env=None, check=True):
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _psql(sql: str) -> str:
-    """Run a SQL statement against the e2e Postgres via docker compose exec and
-    return its tuples-only / unaligned stdout. Used by substrate contract tests
-    (CLOACINA-T-0629) to assert on `delivery_outbox` row state and to inject test
-    rows without going through the runner."""
-    r = subprocess.run(
-        [
-            "docker", "compose", "-f", ".angreal/docker-compose.yaml",
-            "exec", "-T", "postgres",
-            "psql", "-U", "cloacina", "-d", "cloacina",
-            "-t", "-A",
-            "-c", sql,
-        ],
-        capture_output=True, text=True, check=True,
-    )
-    return r.stdout
-
-
 @test()
 @e2e()
 @angreal.command(
@@ -118,9 +87,12 @@ def cli():
         reconfigure(line_buffering=True)
     print_section_header("cloacinactl e2e")
     _build_binaries()
-    _start_postgres()
+    with run_database("cli") as database:
+        _cli_scenarios(database)
 
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
+
+def _cli_scenarios(database: RunDatabase):
+    """Run every `cloacinactl` check against a server on `database`."""
     bootstrap_key = "test-bootstrap-e2e"
     bind = "127.0.0.1:18082"
     base_url = f"http://{bind}"
@@ -138,7 +110,7 @@ def cli():
                 # CLOACINA-T-1075: tasks run in the server, no agents here.
                 "--single-trust",
                 "--home", str(home),
-                "--database-url", db_url,
+                "--database-url", database.url,
                 "--bind", bind,
                 "--bootstrap-key", bootstrap_key,
             ],
@@ -621,7 +593,7 @@ def cli():
 
                 # Insert a substrate row directly. tenant_id NULL (admin auth
                 # context); payload = JSON event the CLI will print.
-                _psql(
+                database.text(
                     "INSERT INTO cloacina_global.delivery_outbox "
                     "(recipient, kind, tenant_id, payload, delivery_state, "
                     "delivery_attempts, created_at) VALUES "
@@ -636,10 +608,10 @@ def cli():
                 state = ""
                 while time.time() < deadline:
                     time.sleep(0.5)
-                    state = _psql(
+                    state = database.text(
                         "SELECT delivery_state FROM cloacina_global.delivery_outbox "
                         f"WHERE recipient = '{recipient}' ORDER BY id DESC LIMIT 1;"
-                    ).strip()
+                    )
                     if state == "acked":
                         break
                 if state != "acked":
@@ -703,9 +675,12 @@ def default_executor():
     """
     print_section_header("default-executor boot validation")
     _build_binaries()
-    _start_postgres()
+    with run_database("default-executor") as database:
+        _default_executor_scenarios(database.url)
 
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
+
+def _default_executor_scenarios(db_url: str):
+    """Boot a server with an unknown executor, then one with `fleet`."""
 
     # --- negative: unknown executor key aborts startup ----------------------
     with tempfile.TemporaryDirectory() as home_s:

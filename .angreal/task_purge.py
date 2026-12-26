@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.docker import remove_dev_services
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
 HOME = Path.home()
@@ -118,20 +119,15 @@ def _docker_compose_down(cwd: Path) -> int:
     and left `cloacina-demo` running for days."""
     if shutil.which("docker") is None:
         return 0
-    compose_files = [
-        cwd / ".angreal" / "docker-compose.yaml",    # backing services (angreal services / test integration)
-        cwd / "docker" / "docker-compose.demo.yml",  # demo / e2e stack (angreal ui)
-    ]
-    rc = 0
-    for compose_file in compose_files:
-        if not compose_file.exists():
-            continue
-        code = subprocess.run(
-            ["docker", "compose", "-f", str(compose_file), "down", "-v", "--remove-orphans"],
+    rc = remove_dev_services(orphans=True)  # angreal services
+    demo = cwd / "docker" / "docker-compose.demo.yml"  # angreal ui
+    if demo.exists():
+        demo_rc = subprocess.run(
+            ["docker", "compose", "-f", str(demo), "down", "-v", "--remove-orphans"],
             cwd=str(cwd),
             check=False,
         ).returncode
-        rc = rc or code
+        rc = rc or demo_rc
     return rc
 
 

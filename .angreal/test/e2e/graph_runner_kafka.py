@@ -126,7 +126,7 @@ def graph_runner_kafka():
                 'group = "demo-kafka-stream-rust-group"': f'group = "{group}"',
             },
         )
-        row = _wait("the reactor's row", lambda: _assignment(REACTOR))
+        row = _wait("the reactor's row", lambda: _assignment(stack, REACTOR))
         assert row["agent"] is None, row
         assert _committed(group, topic) is None, "the group committed before any agent ran"
         print("  ok: the package with a native stream provider loaded on the server")
@@ -135,14 +135,14 @@ def graph_runner_kafka():
         log_a = stack.start_agent(max_concurrency=4, env=agent_env)
         row = _wait(
             "the reactor to be given to the agent",
-            lambda: (_assignment(REACTOR) or {}).get("agent") and _assignment(REACTOR),
+            lambda: (_assignment(stack, REACTOR) or {}).get("agent") and _assignment(stack, REACTOR),
         )
         agent_a = row["agent"]
         _wait("the provider to start in the worker", lambda: STARTED in log_a.read_text(), timeout_s=180.0)
         assert STARTED not in stack.log_text("server.log"), "the server opened the native provider"
         _wait("the 5 messages to be taken", lambda: (_events(stack) or 0) >= 5, timeout_s=120.0)
         _wait("the committed offset to reach 5", lambda: _committed(group, topic) == 5, timeout_s=120.0)
-        row = _assignment(REACTOR)
+        row = _assignment(stack, REACTOR)
         assert row["version"] > 0, row
         print(f"  ok: {agent_a} took 5 messages; offset 5 is committed after checkpoint {row['version']}")
 
@@ -154,7 +154,7 @@ def graph_runner_kafka():
         _produce(topic, 5, 5)
         row = _wait(
             "the reactor to move to the second agent",
-            lambda: (_assignment(REACTOR) or {}).get("epoch") == 2 and _assignment(REACTOR),
+            lambda: (_assignment(stack, REACTOR) or {}).get("epoch") == 2 and _assignment(stack, REACTOR),
             timeout_s=240.0,
         )
         assert row["agent"] and row["agent"] != agent_a, row

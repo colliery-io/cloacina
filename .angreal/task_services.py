@@ -6,8 +6,8 @@ import shutil
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.docker import remove_dev_services, start_dev_services, stop_dev_services
 from test._python_utils import scrub_python_artifacts
-from utils import docker_clean, docker_down, docker_up
 
 # Define command group
 services = angreal.command_group(name="services", about="commands for managing backing services")
@@ -22,7 +22,8 @@ services = angreal.command_group(name="services", about="commands for managing b
 )
 def up():
     """Start backing services for local development."""
-    return docker_up()
+    start_dev_services()
+    return 0
 
 
 @services()
@@ -41,7 +42,7 @@ def up():
 )
 def down(volumes=False):
     """Stop backing services."""
-    return docker_down(volumes)
+    return remove_dev_services() if volumes else stop_dev_services()
 
 
 @services()
@@ -66,11 +67,12 @@ def down(volumes=False):
 )
 def reset(clean=False):
     """Reset local services (stop and restart)."""
-    exit_code = docker_down(clean)
+    exit_code = remove_dev_services() if clean else stop_dev_services()
     if exit_code != 0:
         return exit_code
 
-    return docker_up()
+    start_dev_services()
+    return 0
 
 
 @services()
@@ -89,7 +91,7 @@ def reset(clean=False):
 def clean():
     """Stop and remove services including volumes."""
     # First clean docker resources
-    exit_code = docker_clean()
+    exit_code = remove_dev_services()
     if exit_code != 0:
         return exit_code
 

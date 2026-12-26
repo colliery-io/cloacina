@@ -9,6 +9,8 @@ import sys
 import time
 
 import angreal  # type: ignore
+from harness.docker import start_dev_services
+from harness.postgres import RunDatabase, run_database
 from test._python_utils import _build_and_install_cloaca_unified
 from utils import run_example_or_tutorial
 
@@ -209,53 +211,46 @@ def _run_gold_path(
     """Stand up dev-stack postgres + a host server + a host compiler
     (--dev-workspace so the examples' crates.io version deps resolve against
     this checkout), pack + upload the example, wait for the build, then call
-    `run_steps(ctl, home)` for the example-specific run/observe assertions.
+    `run_steps(ctl, home, database)` for the example-specific run/observe assertions.
     `ctl(*args, check=True)` is a bound cloacinactl invoker. `server_env`
     adds/overrides env vars on the server process (e.g. the secrets KEK).
     `extra_services` names additional dev-stack compose services to bring up
-    (e.g. `("kafka",)`) AFTER the postgres reset but BEFORE the server starts,
+    (e.g. `("kafka",)`) BEFORE the server starts,
     so a stream accumulator's consumer can connect at reconcile time.
     `prepare(example_dir) -> Path` optionally transforms the example source
     before packing (e.g. rewriting the `__WORKSPACE__` placeholder in
     `[metadata.providers]` path deps to this checkout's absolute path)."""
+    from test.e2e.compiler import _build_binaries
+
+    print(f"=== {label}: packaged-workflow gold path ===")
+    _build_binaries()
+    # `wait`: the server's consumers connect when it loads the package, so the
+    # services must be healthy before it starts.
+    if extra_services:
+        print(f"  bringing up dev-stack services: {', '.join(extra_services)}")
+        start_dev_services(*extra_services, wait=True)
+    with run_database(label) as database:
+        return _gold_path_on(database, label, example_dirname, run_steps, server_env, prepare)
+
+
+def _gold_path_on(database: RunDatabase, label, example_dirname, run_steps, server_env, prepare):
+    """The gold path on the run's database: see `_run_gold_path`."""
     import tempfile
     from pathlib import Path
 
     from test.e2e.compiler import (
         _assert_ports_free,
-        _build_binaries,
         _cloacinactl,
         _kill,
         _poll_build_status,
-        _start_postgres,
         _upload,
         _wait_http,
     )
 
-    print(f"=== {label}: packaged-workflow gold path ===")
-    _build_binaries()
-    _start_postgres()
-    # Bring up any extra dev-stack services (e.g. kafka) AFTER the postgres
-    # reset (which does `down -v`, tearing the whole project down) but before
-    # the server. `--wait` blocks until they're healthy so the server's
-    # reconcile-time consumers can connect.
-    if extra_services:
-        print(f"  bringing up dev-stack services: {', '.join(extra_services)}")
-        rc = subprocess.run(
-            [
-                "docker", "compose", "-f", ".angreal/docker-compose.yaml",
-                "up", "-d", "--wait", *extra_services,
-            ],
-            cwd=str(PROJECT_ROOT),
-            check=False,
-        ).returncode
-        if rc != 0:
-            raise RuntimeError(f"failed to bring up dev-stack services {extra_services}")
     # Distinct ports from the other harnesses (compiler e2e 18083/19003,
     # ui e2e 18085/19001) so lanes can't collide on a shared machine.
     _assert_ports_free(18087, 19005)
 
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
     bootstrap_key = f"demo-{label}-key"
     server_bind = "127.0.0.1:18087"
     compiler_bind = "127.0.0.1:19005"
@@ -279,7 +274,7 @@ def _run_gold_path(
                 # CLOACINA-T-1075: the demos run tasks in the server.
                 "--single-trust",
                 "--home", str(home),
-                "--database-url", db_url,
+                "--database-url", database.url,
                 "--bind", server_bind,
                 "--bootstrap-key", bootstrap_key,
                 "--verbose",
@@ -301,7 +296,7 @@ def _run_gold_path(
             [
                 "target/debug/cloacina-compiler",
                 "--home", str(home),
-                "--database-url", db_url,
+                "--database-url", database.url,
                 "--bind", compiler_bind,
                 "--poll-interval-ms", "500",
                 "--cargo-target-dir", str(shared_target),
@@ -341,7 +336,7 @@ def _run_gold_path(
         def ctl(*args, check=True):
             return _cloacinactl(home, *args, check=check)
 
-        run_steps(ctl, home)
+        run_steps(ctl, home, database)
 
         print(
             f"\nSUCCESS: {label} gold path verified — "
@@ -438,7 +433,7 @@ def _run_to_completed(ctl, home, workflow_name, context_path=None, timeout_s=300
 
 
 def _default_workflow_steps(workflow_name):
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         exec_id = _run_to_completed(ctl, home, workflow_name)
 
         # CLOACINA-T-0893: `execution events` is the operator verb for "what
@@ -464,9 +459,6 @@ def _default_workflow_steps(workflow_name):
     return steps
 
 
-_MT_DB_URL = "postgres://cloacina:cloacina@localhost:15432/cloacina"
-
-
 def _multi_tenant_steps(workflow_name):
     """Prove the tenant isolation boundary — the FULL per-tenant deployment
     model — on the gold path. The package is already deployed in `public` (the
@@ -482,7 +474,7 @@ def _multi_tenant_steps(workflow_name):
     call here is `--tenant`-scoped (the shared poll helpers target `public`
     only, so this lane does its own tenant-aware run/poll)."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         from test.e2e.compiler import _cloacinactl, _kill, _wait_http
 
         def tctl(tenant, *args, check=True):
@@ -564,7 +556,7 @@ def _multi_tenant_steps(workflow_name):
                 [
                     "target/debug/cloacina-compiler",
                     "--home", str(mt_home),
-                    "--database-url", _MT_DB_URL,
+                    "--database-url", database.url,
                     "--bind", "127.0.0.1:19006",
                     "--tenant-schema", "mtbeta",
                     "--poll-interval-ms", "500",
@@ -644,7 +636,7 @@ def _graph_autofire_steps(label, reactor):
     endpoint and waits for it to increase, proving the packaged polling
     accumulator drives its Python poll fn on the interval (CLOACINA-T-0896)."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         from test.e2e.compiler import _get_json
 
         key = f"demo-{label}-key"
@@ -726,11 +718,11 @@ def _graph_kafka_steps(label, workflow_name, reactor, topic, payloads):
     proving the BUNDLED native kafka provider (`[metadata.providers]` +
     `[[metadata.accumulators]] provider = ..`) consumed them into the graph."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         from test.e2e.compiler import _get_json
 
         # Surface 1: the workflow invocation path still works.
-        _default_workflow_steps(workflow_name)(ctl, home)
+        _default_workflow_steps(workflow_name)(ctl, home, database)
 
         key = f"demo-{label}-key"
 
@@ -817,7 +809,7 @@ def _trigger_wait_steps(workflow_name, trigger_name=None):
     unrun documented command is how `accumulator inject` shipped with syntax
     that could not work."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         from test.e2e.compiler import _poll_execution_status
 
         fired = False
@@ -879,7 +871,7 @@ def _context_run_steps(workflow_name, context_json):
     The default lane runs `workflow run` with no context, which the execute route
     rejects for a workflow with required params (COLLIERY-I-0127 validation)."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         ctx = home / "ctx.json"
         ctx.write_text(context_json)
         _run_to_completed(ctl, home, workflow_name, context_path=ctx)
@@ -891,7 +883,7 @@ def _params_steps(workflow_name):
     """Run a params template twice with different bindings, then assert a
     missing-required-param run is rejected before execution."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         prod = home / "prod.json"
         prod.write_text('{"source": "/data/prod", "dst": "/backup/prod"}')
         _run_to_completed(ctl, home, workflow_name, context_path=prod)
@@ -921,7 +913,7 @@ def _secrets_steps(workflow_name):
     """Full tenant-secret lifecycle: create → $secret-bound run (Completed) →
     rotate → rerun → metadata-only get → literal binding rejected."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         token_file = home / "token.txt"
         token_file.write_text("s3cr3t-demo-token-value")
         ctl("secret", "create", "oncall_api", "--field", f"token=@{token_file}")
@@ -963,7 +955,7 @@ def _graph_inject_steps(label, reactor, accumulator, event, bad_event=None):
     rejects it (proves the typed inject surface — `@cloaca.boundary_schema` /
     `schemars::JsonSchema` — is wired)."""
 
-    def steps(ctl, home):
+    def steps(ctl, home, database):
         from test.e2e.compiler import _get_json
 
         key = f"demo-{label}-key"
@@ -1002,7 +994,7 @@ def _graph_inject_steps(label, reactor, accumulator, event, bad_event=None):
     return steps
 
 
-# name -> {"steps": <fn taking (ctl, home)>, "server_env": <dict|None>}
+# name -> {"steps": <fn taking (ctl, home, database)>, "server_env": <dict|None>}
 _PACKAGED_OVERRIDES = {
     # analytics_workflow declares a required `source_id` param → supply it.
     "packaged-workflows": {

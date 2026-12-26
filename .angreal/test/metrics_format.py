@@ -5,10 +5,16 @@ cloacina-compiler, validate both exposition outputs with
 """
 
 import contextlib
+import shutil
+import signal
 import subprocess
+import sys
+import time
+import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import run_database
 
 PROJECT_ROOT = Path(angreal.get_root()).parent
 
@@ -29,13 +35,6 @@ def metrics_format():
     fixture as test soak server). Requires `promtool` on PATH — see the
     Prometheus release binaries if not installed.
     """
-    import shutil
-    import signal
-    import sys
-    import time
-    import urllib.error
-    import urllib.request
-
     # The task's lines reach the CI log only when flushed: angreal exits
     # without flushing Python's buffer, and a failure then showed no
     # promtool output at all.
@@ -70,28 +69,13 @@ def metrics_format():
         print(f"Compiler binary not found at {compiler_binary}")
         return 1
 
-    compose_file = PROJECT_ROOT / ".angreal" / "docker-compose.yaml"
-    print("Starting Postgres...")
-    up = subprocess.run(
-        ["docker", "compose", "-f", str(compose_file), "up", "-d"],
-        cwd=PROJECT_ROOT,
-        check=False,
-    )
-    if up.returncode != 0:
-        print("Failed to start Postgres.")
-        return up.returncode
+    with run_database("metrics-format") as database:
+        return _scrape_both(promtool, server_binary, compiler_binary, database.url)
 
-    # CLOACINA-T-0806: consecutive-success readiness — a single pg_isready pass
-    # can land inside the init-restart bounce (exit 56).
-    from ._utils import wait_for_postgres_stable
 
-    try:
-        wait_for_postgres_stable(compose_file=str(compose_file))
-    except RuntimeError:
-        subprocess.run(["docker", "compose", "-f", str(compose_file), "down", "-v"], check=False)
-        print("Postgres never became ready.")
-        return 1
-
+def _scrape_both(promtool, server_binary, compiler_binary, db_url) -> int:
+    """Boot the server and the compiler on `db_url`, and validate the metrics
+    of each one. Returns the exit code of the lane."""
     home = PROJECT_ROOT / "target" / "metrics-format-check"
     if home.exists():
         shutil.rmtree(home)
@@ -148,7 +132,7 @@ def metrics_format():
                 # CLOACINA-T-1075: tasks run in the server, no agents here.
                 "--single-trust",
                 "--home", str(home),
-                "--database-url", "postgres://cloacina:cloacina@localhost:15432/cloacina",
+                "--database-url", db_url,
                 "--bind", "127.0.0.1:18181",
                 "--bootstrap-key", "clk_metrics_format_check_dummy_key_000000000",
             ],
@@ -178,7 +162,7 @@ def metrics_format():
             [
                 str(compiler_binary),
                 "--home", str(compiler_home),
-                "--database-url", "postgres://cloacina:cloacina@localhost:15432/cloacina",
+                "--database-url", db_url,
                 "--bind", "127.0.0.1:18182",
             ],
             stdout=subprocess.DEVNULL,
@@ -201,8 +185,3 @@ def metrics_format():
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-        subprocess.run(
-            ["docker", "compose", "-f", str(compose_file), "down", "-v"],
-            capture_output=True,
-            check=False,
-        )

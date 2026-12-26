@@ -39,6 +39,7 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.postgres import run_database
 
 from .._utils import print_final_success, print_section_header
 from ..e2e.compiler import (
@@ -50,7 +51,6 @@ from ..e2e.compiler import (
     _poll_execution_status,
     _poll_run_workflow,
     _stage_fixture,
-    _start_postgres,
     _upload,
     _wait_http,
 )
@@ -146,10 +146,14 @@ def fleet():
     for pkg in ("cloacina-server", "cloacina-compiler", "cloacinactl", "cloacina-agent"):
         subprocess.run(["cargo", "build", "-p", pkg], cwd=REPO_ROOT, check=True)
 
-    _start_postgres()
-    _assert_ports_free(18088, 19008)
+    with run_database("fleet-soak") as database:
+        _fleet_soak(database.url)
 
-    db_url = "postgres://cloacina:cloacina@localhost:15432/cloacina"
+
+def _fleet_soak(db_url: str):
+    """Load a server, a compiler and the agents on `db_url`, and check that
+    the fleet stays stable."""
+    _assert_ports_free(18088, 19008)
     bootstrap_key = "soak-fleet-key"
     server_bind = "127.0.0.1:18088"
     compiler_bind = "127.0.0.1:19008"

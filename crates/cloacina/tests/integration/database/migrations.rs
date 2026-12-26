@@ -29,7 +29,7 @@ use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use serial_test::serial;
 
-const DATABASE_URL: &str = "postgres://cloacina:cloacina@localhost:15432/cloacina";
+use crate::fixtures::postgres_test_url;
 
 #[derive(QueryableByName)]
 struct Count {
@@ -46,7 +46,7 @@ fn count(conn: &mut PgConnection, sql: &str) -> i64 {
 
 /// A connection whose search path is a new, empty schema.
 fn connect_to(schema: &str) -> PgConnection {
-    let mut conn = PgConnection::establish(DATABASE_URL).expect("connect");
+    let mut conn = PgConnection::establish(&postgres_test_url()).expect("connect");
     conn.batch_execute(&format!(
         "CREATE SCHEMA IF NOT EXISTS {schema}; SET search_path TO {schema}, public;"
     ))
@@ -59,7 +59,7 @@ fn new_schema_name(prefix: &str) -> String {
 }
 
 fn drop_schema(schema: &str) {
-    let mut conn = PgConnection::establish(DATABASE_URL).expect("connect");
+    let mut conn = PgConnection::establish(&postgres_test_url()).expect("connect");
     conn.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
         .expect("drop schema");
 }
@@ -191,7 +191,7 @@ fn migration_060_merges_double_cron_schedules() {
 #[serial]
 async fn concurrent_upsert_cron_leaves_one_row() {
     let schema = new_schema_name("upsert_cron");
-    let database = Database::new_with_schema(DATABASE_URL, "cloacina", 4, Some(&schema));
+    let database = Database::new_with_schema(&postgres_test_url(), "cloacina", 4, Some(&schema));
     database.setup_schema(&schema).await.expect("schema");
     let dal = DAL::new(database.clone());
 

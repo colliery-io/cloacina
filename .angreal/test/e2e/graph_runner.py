@@ -61,7 +61,7 @@ from pathlib import Path
 import angreal  # type: ignore
 
 from .._utils import print_final_success, print_section_header
-from ._fleet_stack import DB_URL, FleetStack
+from ._fleet_stack import FleetStack
 from .compiler import FIXTURES, REPO_ROOT, _poll_build_status, _stage_fixture, _upload
 
 test = angreal.command_group(
@@ -88,19 +88,8 @@ STREAM_REACTOR = "tenant_code_stream_rx"
 STREAM_MARK = "NATIVE_STREAM_SOURCE_MARK"
 
 
-def _sql(query: str) -> list[list[str]]:
-    """Rows of a query, as text columns."""
-    out = subprocess.run(
-        ["psql", DB_URL, "-At", "-F", "\t", "-c", query],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return [line.split("\t") for line in out.splitlines() if line]
-
-
-def _assignment(reactor: str = REACTOR) -> dict | None:
-    rows = _sql(
+def _assignment(stack: FleetStack, reactor: str = REACTOR) -> dict | None:
+    rows = stack.database.rows(
         # CLOACINA-T-1379: the owner and the epoch are global; the checkpoint
         # is a row of the tenant's schema (the tenant of this lane is public).
         "select coalesce(a.agent_id, ''), a.epoch, coalesce(c.version, 0), "
@@ -116,17 +105,17 @@ def _assignment(reactor: str = REACTOR) -> dict | None:
     return {"agent": agent or None, "epoch": int(epoch), "version": int(version), "size": int(size)}
 
 
-def _events() -> dict[str, int]:
+def _events(stack: FleetStack) -> dict[str, int]:
     """The reactor's event rows by state."""
-    rows = _sql(
+    rows = stack.database.rows(
         "select delivery_state, count(*) from cloacina_global.delivery_outbox "
         f"where kind = '{EVENT_KIND}' group by 1"
     )
     return {state: int(count) for state, count in rows}
 
 
-def _firings() -> int:
-    return int(_sql(f"select count(*) from reactor_firings where reactor_name = '{REACTOR}'")[0][0])
+def _firings(stack: FleetStack) -> int:
+    return int(stack.database.rows(f"select count(*) from reactor_firings where reactor_name = '{REACTOR}'")[0][0])
 
 
 def _wait(what: str, ready, timeout_s: float = 120.0):
@@ -326,11 +315,11 @@ def graph_runner():
         stack.compile_fixture("demo-routing-rust", timeout_s=1800.0)
 
         # The package is loaded: the reactor has a row, and no owner.
-        row = _wait("the reactor's row", _assignment)
+        row = _wait("the reactor's row", lambda: _assignment(stack))
         assert row["agent"] is None and row["epoch"] == 0, row
         # An event with no owner waits.
         assert _inject(stack, "orderbook", ORDERBOOK) == 0
-        assert _events() == {"pending": 1}, _events()
+        assert _events(stack) == {"pending": 1}, _events(stack)
         listed = _reactor(stack)
         assert listed and listed["health"] == {"state": "unassigned"}, listed
         assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
@@ -341,7 +330,7 @@ def graph_runner():
         # 1. An agent: the reactor is placed and its worker runs.
         # Each reactor holds one slot of its agent for as long as it runs.
         log_a = stack.start_agent(max_concurrency=8)
-        row = _wait("the reactor to be given to the agent", lambda: (_assignment() or {}).get("agent") and _assignment())
+        row = _wait("the reactor to be given to the agent", lambda: (_assignment(stack) or {}).get("agent") and _assignment(stack))
         assert row["epoch"] == 1, row
         agent_a = row["agent"]
         _wait("the worker of the first agent to run", lambda: "the reactor's worker runs" in log_a.read_text())
@@ -349,10 +338,10 @@ def graph_runner():
 
         # 2. Events: acked after a stored checkpoint; the reactor fires.
         assert _inject(stack, "pricing", PRICING) == 1
-        _wait("the two events to be acked", lambda: _events() == {"acked": 2}, timeout_s=60.0)
-        row = _assignment()
+        _wait("the two events to be acked", lambda: _events(stack) == {"acked": 2}, timeout_s=60.0)
+        row = _assignment(stack)
         assert row["version"] > 0 and row["size"] > 0, row
-        fired = _wait("a firing row", lambda: _firings() or None, timeout_s=30.0)
+        fired = _wait("a firing row", lambda: _firings(stack) or None, timeout_s=30.0)
         print(f"  ok: both events acked; checkpoint {row['version']} of {row['size']} bytes stored; {fired} firing(s)")
 
         # The API, from the owner's report.
@@ -391,7 +380,7 @@ def graph_runner():
         )
         # CLOACINA-T-1400: the count comes with a report of the agent, so wait for it.
         counted = _wait_fires_above(stack, before, "the manual fire is not in the reactor's count")
-        fired = _firings()
+        fired = _firings(stack)
         print(
             "  ok: the API shows the reactor, its graph, accumulators and fires; a manual fire ran "
             f"({fired} firings; the count went from {before} to {counted})"
@@ -414,7 +403,7 @@ def graph_runner():
         stack.compile_fixture("demo-py-graph", timeout_s=900.0)
         _wait(
             "the Python reactor to be given to the agent",
-            lambda: (_assignment(PY_REACTOR) or {}).get("agent") == agent_a,
+            lambda: (_assignment(stack, PY_REACTOR) or {}).get("agent") == agent_a,
         )
         _wait(
             "the Python reactor's worker to report",
@@ -505,7 +494,7 @@ def graph_runner():
         _publish_with_provider(stack, "tenant-code-member-rust", provider, timeout_s=1800.0)
         _wait(
             "the member reactor to be given to the agent",
-            lambda: (_assignment(MEMBER_REACTOR) or {}).get("agent") == agent_a,
+            lambda: (_assignment(stack, MEMBER_REACTOR) or {}).get("agent") == agent_a,
         )
         _wait(
             "the member reactor's worker to report",
@@ -593,31 +582,31 @@ def graph_runner():
         _inject(stack, "pricing", {"mid_price": 101.0})
         row = _wait(
             "the reactor to move to the second agent",
-            lambda: (_assignment() or {}).get("epoch") == 2 and _assignment(),
+            lambda: (_assignment(stack) or {}).get("epoch") == 2 and _assignment(stack),
             timeout_s=180.0,
         )
         assert row["agent"] and row["agent"] != agent_a, row
         _wait("the worker of the second agent to run", lambda: "the reactor's worker runs" in log_b.read_text())
         print(f"  ok: the reactor moved to {row['agent']} at epoch 2, {time.time() - killed_at:.0f} s after the kill")
-        _wait("the third event to be acked", lambda: _events() == {"acked": 3}, timeout_s=60.0)
+        _wait("the third event to be acked", lambda: _events(stack) == {"acked": 3}, timeout_s=60.0)
         assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
-        _wait("the fourth event to be acked", lambda: _events() == {"acked": 4}, timeout_s=60.0)
+        _wait("the fourth event to be acked", lambda: _events(stack) == {"acked": 4}, timeout_s=60.0)
         _wait(
             f"a firing on the second agent (there were {fired} before the failover)",
-            lambda: _firings() > fired and _firings(),
+            lambda: _firings(stack) > fired and _firings(stack),
             timeout_s=30.0,
         )
-        after = _assignment()
+        after = _assignment(stack)
         assert after["agent"] == row["agent"] and after["epoch"] == 2, after
         listed = _reactor(stack)
         assert listed["owner_agent_id"] == row["agent"] and listed["epoch"] == 2, listed
         moved = _wait(
             "the Python reactor to move too",
-            lambda: (_assignment(PY_REACTOR) or {}).get("epoch") == 2 and _assignment(PY_REACTOR),
+            lambda: (_assignment(stack, PY_REACTOR) or {}).get("epoch") == 2 and _assignment(stack, PY_REACTOR),
             timeout_s=60.0,
         )
         assert moved["agent"] == row["agent"], moved
-        print(f"  ok: no event lost; {_firings()} firing(s); checkpoint of {after['size']} bytes from the second agent")
+        print(f"  ok: no event lost; {_firings(stack)} firing(s); checkpoint of {after['size']} bytes from the second agent")
 
         # CLOACINA-T-1378: across the failover a Rust polling accumulator
         # behaves as a Python one. Each starts on the second agent from the
@@ -628,7 +617,7 @@ def graph_runner():
         ):
             moved = _wait(
                 f"the {language} polling reactor to move",
-                lambda: (_assignment(reactor) or {}).get("epoch") == 2 and _assignment(reactor),
+                lambda: (_assignment(stack, reactor) or {}).get("epoch") == 2 and _assignment(stack, reactor),
                 timeout_s=60.0,
             )
             assert moved["agent"] == row["agent"], moved
