@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `cloaca` package states the license Apache-2.0** (CLOACINA-T-1646).
+  Its manifest said `MIT OR Apache-2.0` with an MIT classifier. The
+  workspace and the `LICENSE` file say Apache-2.0, and that is the license
+  of the project. The manifest, its classifier and the description for PyPI
+  now say Apache-2.0. The change applies from the next release: each release
+  of `cloaca` that is already published keeps the license text it was
+  published with. A check now fails when a manifest states a license that is
+  not the license of the workspace.
 - **The Python tutorials give the install line `pip install cloaca`**
   (CLOACINA-T-1647). Five tutorial files said `pip install cloaca[sqlite]`
   or `pip install cloaca[postgres]`. The package has no extras: one wheel

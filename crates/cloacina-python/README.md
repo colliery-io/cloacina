@@ -52,4 +52,4 @@ To call a Cloacina server over HTTP, use the client package [`cloacina-client`](
 
 ## License
 
-See the [LICENSE](https://github.com/colliery-io/cloacina/blob/main/LICENSE) file of the repository.
+Apache License 2.0. See the [LICENSE](https://github.com/colliery-io/cloacina/blob/main/LICENSE) file of the repository.
