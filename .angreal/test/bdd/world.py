@@ -26,6 +26,8 @@ from .suite import builds, rollout, workload
 # The two tenants. A schema name allows no hyphen (schema_validation.rs), so
 # `team_a`, not `team-a`.
 TENANTS = ("team_a", "team_b")
+# The statuses of a run that ended.
+TERMINAL = ("Completed", "Failed", "Cancelled")
 AGENT_SECRET_KEY = "api-key"  # the key inside the actuator-made agent Secret
 # The tenant's environment Secret, optional, as the actuator names it for
 # each agent (`TENANT_ENV_SECRET_NAME`, CLOACINA-T-1290).

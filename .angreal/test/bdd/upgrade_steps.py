@@ -15,9 +15,18 @@ import time
 
 from . import upgrade_plan
 from .gherkin import CannotJudge, StepRegistry
+from .step_helpers import wait
 from .suite import builds
-from .upgrade_world import (LATE_VERSION, LONG_HOLD_SECONDS, PY_PACKAGE, PY_WORKFLOW,
-                            RUST_PACKAGE, RUST_WORKFLOW, SHORT_HOLD_SECONDS, TERMINAL)
+from .upgrade_world import (
+    LATE_VERSION,
+    LONG_HOLD_SECONDS,
+    PY_PACKAGE,
+    PY_WORKFLOW,
+    RUST_PACKAGE,
+    RUST_WORKFLOW,
+    SHORT_HOLD_SECONDS,
+)
+from .world import TERMINAL
 
 steps = StepRegistry()
 
@@ -29,15 +38,6 @@ FEATURES = ("features/upgrade/rolling_upgrade.feature",
 # may take to record the interface of a package after the compilers start.
 FIRE_LAG_SECONDS = 90
 INTERFACE_WAIT_SECONDS = 900
-
-
-def _wait(seconds, check, every=10):
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
 
 
 def _need(world, key, what):
@@ -96,7 +96,7 @@ def s1_long_running(world):
     def started():
         return all(world.marks(tenant).get(tag) for tenant, (_e, tag) in world.long_runs.items())
 
-    assert _wait(300, started), "a long task did not start on an agent within 300 s"
+    assert wait(300, started, every=10), "a long task did not start on an agent within 300 s"
     for tenant, (execution, tag) in world.long_runs.items():
         pods = [pod for pod, _mark in world.marks(tenant)[tag]]
         world.note(f"{tenant}: long task on {', '.join(pods)}; status {world.status(tenant, execution)}")
@@ -109,7 +109,7 @@ def s1_fired(world):
     def fired():
         return all(len(world.fires(tenant)) >= 2 for tenant in world.tenants)
 
-    assert _wait(240, fired), "a schedule did not fire twice within 240 s"
+    assert wait(240, fired, every=10), "a schedule did not fire twice within 240 s"
     world.workload_ready = True
 
 
@@ -229,7 +229,7 @@ def f2_old_values(world):
 @steps.when("each team runs a short task on its agent of the previous release")
 def s2_short(world):
     # After a full stop the agents connect again on their own back-off.
-    _wait(300, lambda: all(any(t == tenant for t, _v in world.live_agents())
+    wait(300, lambda: all(any(t == tenant for t, _v in world.live_agents())
                            for tenant in world.tenants), every=5)
     world.observed["agents_before_roll"] = world.live_agents()
     runs = {tenant: world.start(tenant, PY_WORKFLOW, hold_seconds=SHORT_HOLD_SECONDS)
@@ -271,7 +271,7 @@ def s2_old_ctl(world):
     if code == 0:
         row = world.wait_build_status(tenant, PY_PACKAGE, {"success", "failed"},
                                       key=world.keys[tenant], version=LATE_VERSION, timeout_s=900)
-        _wait(120, lambda: (world.active_version(tenant, PY_PACKAGE, key=world.keys[tenant]) or {})
+        wait(120, lambda: (world.active_version(tenant, PY_PACKAGE, key=world.keys[tenant]) or {})
               .get("version") == LATE_VERSION, every=5)
     world.observed["old_ctl"] = {
         "listed": listed, "publish": {"code": code, "out": out[-800:], "err": err[-800:]},
@@ -307,7 +307,7 @@ def s2_version(world):
 def s2_agents_new(world):
     # A replaced agent keeps its last heartbeat in the roster for up to a
     # minute after its pod stops.
-    _wait(150, lambda: all(v == world.current.version for _t, v in world.live_agents()))
+    wait(150, lambda: all(v == world.current.version for _t, v in world.live_agents()), every=10)
     live = world.live_agents()
     world.note(f"live agents: {live}")
     wrong = [(t, v) for t, v in live if v != world.current.version]
@@ -485,7 +485,7 @@ def c5_fires(world):
     start = _need(world, "window_start", "the start of the upgrade") - 120
     end = _need(world, "window_end", "the end of the upgrade")
     start = max(start, world.observed.get("schedules_made", start) + 60)
-    _wait(FIRE_LAG_SECONDS + 30, lambda: time.time() > end + FIRE_LAG_SECONDS, every=5)
+    wait(FIRE_LAG_SECONDS + 30, lambda: time.time() > end + FIRE_LAG_SECONDS, every=5)
     expected = upgrade_plan.minute_fires(start, end)
     wrong = []
     for tenant in world.tenants:
@@ -507,7 +507,7 @@ def c5_fires_across_stop(world):
     end = _need(world, "window_end", "the end of the upgrade")
     down_start = _need(world, "down_start", "the stop of the servers")
     start = max(start, world.observed.get("schedules_made", start) + 60)
-    _wait(FIRE_LAG_SECONDS + 30, lambda: time.time() > end + FIRE_LAG_SECONDS, every=5)
+    wait(FIRE_LAG_SECONDS + 30, lambda: time.time() > end + FIRE_LAG_SECONDS, every=5)
     wrong = []
     for tenant in world.tenants:
         policy = world.catchup_policy(tenant)
@@ -580,7 +580,7 @@ def c7_interface(world):
                    for row in rows.values())
         return rows if done else None
 
-    rows = _wait(INTERFACE_WAIT_SECONDS, settled, every=15) or {
+    rows = wait(INTERFACE_WAIT_SECONDS, settled, every=15) or {
         tenant: _summary(world, tenant, RUST_PACKAGE) for tenant in world.tenants}
     listed = {}
     for tenant, row in rows.items():
@@ -608,7 +608,7 @@ def c7_rust_runs(world):
                                          for row in world.fires(tenant))
                    for tenant in world.tenants)
 
-    _wait(300, ran, every=15)
+    wait(300, ran, every=15)
     for tenant in world.tenants:
         after = [row for row in world.fires(tenant) if int(row["fired"]) > end]
         world.note(f"{tenant}: fires after the upgrade: "

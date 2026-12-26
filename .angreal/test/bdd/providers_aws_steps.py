@@ -22,7 +22,14 @@ from __future__ import annotations
 import uuid
 
 from .gherkin import StepRegistry
-from .providers_steps import RUN_WAIT_SECONDS, TEAMS, TERMINAL, _rows, _wait, _windows
+from .step_helpers import (
+    TEAMS,
+    disturbance_snapshot,
+    start_tagged_run,
+    tagged_run,
+    tagged_run_completes,
+    workflow_runs,
+)
 from .suite import aws_emulator, workload
 from .suite.rules import providers_aws as rules
 
@@ -30,21 +37,6 @@ steps = StepRegistry()
 
 CHAPTER = "providers_aws"
 FEATURES = ("features/providers_aws/providers_aws.feature",)
-
-
-def _runs(world, tenant):
-    """The runs of the AWS workflow of a tenant, as the rules read them."""
-    by_run = {}
-    for row in _rows(world, rules.TASKS_SQL.replace("{schema}", tenant)):
-        by_run.setdefault(row.get("run_id"), []).append(row)
-    return [rules.Run(tenant, rows) for rows in by_run.values()]
-
-
-def _run(world):
-    tenant, execution = world.scratch["aws_run"]
-    found = next((run for run in _runs(world, tenant) if str(run.id) == str(execution)), None)
-    assert found is not None, f"{tenant}: the run {execution} has no task row"
-    return found
 
 
 # --- Background ---------------------------------------------------------------
@@ -74,46 +66,29 @@ def bg_emulator(world):
 
 @steps.when(r"team (A|B|C) starts the AWS workflow by hand")
 def start(world, team):
-    tenant = TEAMS[team]
-    tag = f"providers-aws-{uuid.uuid4()}"
-    _, body = world.api("POST",
-                        f"/v1/tenants/{tenant}/workflows/{workload.AWS_WORKFLOW}/execute",
-                        key=world.keys[tenant], body={"context": {workload.RUN_TAG_KEY: tag}},
-                        expect=(200, 201, 202))
-    execution = body.get("execution_id") if isinstance(body, dict) else None
-    assert execution, f"starting the AWS workflow gave no execution id: {str(body)[:200]}"
-    world.scratch["aws_run"] = (tenant, execution)
-    world.note(f"{tenant}: run {execution}, tag {tag}")
+    start_tagged_run(world, TEAMS[team], workload.AWS_WORKFLOW, f"providers-aws-{uuid.uuid4()}")
 
 
 @steps.then("the run of the AWS workflow completes")
 def completes(world):
-    tenant, execution = world.scratch["aws_run"]
-
-    def status():
-        code, body = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution}",
-                               key=world.keys[tenant], expect=None)
-        return body.get("status") if code == 200 and isinstance(body, dict) else None
-
-    _wait(RUN_WAIT_SECONDS, lambda: status() in TERMINAL)
-    assert status() == "Completed", f"{tenant}: the run {execution} is {status()}"
+    tagged_run_completes(world)
 
 
 @steps.then("each AWS provider task of the run has one attempt")
 def one_attempt(world):
-    run = _run(world)
+    run = tagged_run(world, rules)
     world.note(f"{run.name()}: " + ", ".join(f"{task} {run.attempts(task)}"
                                              for task, _provider in workload.AWS_TASKS))
-    faults = rules.task_faults(_windows(world), run)
+    faults = rules.task_faults(disturbance_snapshot(world), run)
     assert not faults, "; ".join(faults)
 
 
 @steps.then(r"the run wrote one object, the Glue table and one Iceberg snapshot in team "
             r"(A|B|C)'s bucket and database")
 def wrote_once(world, team):
-    run = _run(world)
+    run = tagged_run(world, rules)
     assert run.tenant == TEAMS[team], f"the run is of {run.tenant}"
-    faults, counted = rules.written(_windows(world), run, _runs(world, run.tenant))
+    faults, counted = rules.written(disturbance_snapshot(world), run, workflow_runs(world, rules, run.tenant))
     world.note(f"{run.name()}: result {run.result}; snapshots counted: {counted}")
     assert not faults, "; ".join(faults)
     assert run.result, f"{run.name()}: the run's context has no result"
@@ -121,7 +96,7 @@ def wrote_once(world, team):
 
 @steps.then("the run read back the row with its id from the result of the Athena query")
 def reads_back(world):
-    run = _run(world)
+    run = tagged_run(world, rules)
     faults = rules.read_back(run)
     assert not faults, "; ".join(faults)
     assert run.result.get("athena_rows"), f"{run.name()}: the run's context has no rows"

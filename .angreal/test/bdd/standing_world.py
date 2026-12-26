@@ -21,11 +21,16 @@ import subprocess
 import time
 from pathlib import Path
 
-from .suite import (alerts, aws_emulator, mysql_pod, provider_services, receiver, redpanda,
-                    workload)
+from .suite import (
+    alerts,
+    aws_emulator,
+    mysql_pod,
+    provider_services,
+    receiver,
+    redpanda,
+    workload,
+)
 from .world import PublishWorld
-
-TERMINAL = ("Completed", "Failed", "Cancelled")
 
 
 class StandingWorld(PublishWorld):

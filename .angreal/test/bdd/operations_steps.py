@@ -22,16 +22,14 @@ from __future__ import annotations
 
 import json
 import os
-import socket
-import subprocess
 import time
-import urllib.request
 
 from .gherkin import CannotJudge, StepRegistry
-from .standing_world import TERMINAL
+from .step_helpers import forward_get, psql_rows, run_tasks, start_run, wait
 from .suite import alerts, workload
 from .suite.engine import parse_metrics, parse_time
 from .suite.rules import operations as rules
+from .world import TERMINAL
 
 steps = StepRegistry()
 
@@ -63,54 +61,8 @@ AUDIT_PAGES = 50
 
 # --- helpers ------------------------------------------------------------------
 
-def _wait(seconds, check, every=5):
-    """Call `check` until it gives something true, for at most `seconds`."""
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
-
-
-def _rows(world, sql):
-    """The rows of one SELECT in the deployment's postgres, as dictionaries."""
-    raw = world.psql(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql}) q;")
-    try:
-        return json.loads(raw) if raw else []
-    except json.JSONDecodeError as exc:
-        raise AssertionError(f"postgres did not answer with JSON: {raw[:300]}") from exc
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def _forward_get(world, service, remote_port, path):
-    """GET `path` of a Service of the deployment's namespace, through a port-forward."""
-    port = _free_port()
-    forward = subprocess.Popen(["kubectl", "port-forward", f"svc/{service}", f"{port}:{remote_port}",
-                                "-n", world.ns], env=world._kube_env(),
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        deadline = time.time() + 20
-        while True:
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as answer:
-                    return answer.read().decode("utf-8", "replace")
-            except OSError:
-                if time.time() >= deadline:
-                    raise AssertionError(f"no answer from svc/{service}:{remote_port}{path} "
-                                         "through a port-forward")
-                time.sleep(1)
-    finally:
-        forward.terminate()
-
-
 def _alerts(world, since):
-    return json.loads(_forward_get(world, alerts.NAME, alerts.PORT,
+    return json.loads(forward_get(world, alerts.NAME, alerts.PORT,
                                    f"{alerts.PATH}?since={int(since) - 5}"))
 
 
@@ -120,7 +72,7 @@ def _alerts_for(world, execution, since):
 
 
 def _metrics(world):
-    return parse_metrics(_forward_get(world, f"{world.release}-cloacina-server-metrics",
+    return parse_metrics(forward_get(world, f"{world.release}-cloacina-server-metrics",
                                       METRICS_PORT, "/metrics"))
 
 
@@ -131,27 +83,14 @@ def _gauge(series, name, **labels):
     return sum(values) if values else None
 
 
-def _execute(world, workflow, context):
-    _, answer = world.api("POST", f"/v1/tenants/{TEAM}/workflows/{workflow}/execute",
-                          key=world.keys[TEAM], body={"context": context}, expect=(200, 201, 202))
-    assert isinstance(answer, dict) and answer.get("execution_id"), f"no execution id: {answer}"
-    return answer["execution_id"]
-
-
 def _execution(world, execution):
     _, body = world.api("GET", f"/v1/tenants/{TEAM}/executions/{execution}", key=world.keys[TEAM],
                         expect=(200,))
     return body or {}
 
 
-def _tasks(world, execution):
-    _, body = world.api("GET", f"/v1/tenants/{TEAM}/executions/{execution}/tasks",
-                        key=world.keys[TEAM], expect=(200,))
-    return (body or {}).get("tasks") or []
-
-
 def _wait_end(world, execution, timeout_s=600):
-    status = _wait(timeout_s, lambda: _execution(world, execution).get("status") in TERMINAL
+    status = wait(timeout_s, lambda: _execution(world, execution).get("status") in TERMINAL
                    and _execution(world, execution).get("status"), every=5)
     assert status, f"the run {execution} had not ended after {timeout_s} s"
     return status
@@ -159,7 +98,7 @@ def _wait_end(world, execution, timeout_s=600):
 
 def _start_fail_run(world, mode):
     marker = f"ops-{os.urandom(6).hex()}"
-    execution = _execute(world, FAIL_WORKFLOW, {"mode": mode, "marker": marker})
+    execution = start_run(world, TEAM, FAIL_WORKFLOW, {"mode": mode, "marker": marker})
     world.scratch.update({"run": execution, "marker": marker, "started": time.time()})
     world.scratch.setdefault("markers", []).append(marker)
     return execution
@@ -210,7 +149,7 @@ def bg_workload(world):
 
 @steps.given("the alert receiver of the deployment is up")
 def g_receiver(world):
-    answer = json.loads(_forward_get(world, alerts.NAME, alerts.PORT, "/health"))
+    answer = json.loads(forward_get(world, alerts.NAME, alerts.PORT, "/health"))
     assert answer.get("ok"), f"the alert receiver answered {answer}"
     world.scratch["receiver_since"] = _alerts(world, time.time()).get("started_at")
 
@@ -244,7 +183,7 @@ def t_failed(world):
 @steps.then("one alert for that run arrives within two minutes")
 def t_one_alert(world):
     run = world.scratch["run"]
-    got = _wait(ALERT_WAIT_SECONDS, lambda: _alerts_for(world, run, world.scratch["started"]), every=10)
+    got = wait(ALERT_WAIT_SECONDS, lambda: _alerts_for(world, run, world.scratch["started"]), every=10)
     world.note(f"alerts for the run: {len(got)}")
     assert got, f"no alert for the run {run} within {ALERT_WAIT_SECONDS} s"
     # A repeat can come: delivery is at least once. Wait a little, then count.
@@ -269,7 +208,7 @@ def t_alert_fields(world):
 @steps.then("the run ends Completed after a failed attempt")
 def t_completed_after_retry(world):
     status = _wait_end(world, world.scratch["run"])
-    tasks = _tasks(world, world.scratch["run"])
+    tasks = run_tasks(world, TEAM, world.scratch["run"])
     attempts = [task.get("attempt") for task in tasks]
     world.note(f"the run ended {status}; attempts {attempts}")
     assert status == "Completed", f"the run ended {status}"
@@ -278,7 +217,7 @@ def t_completed_after_retry(world):
 
 @steps.then("the failed attempt's error is on record with the run")
 def t_attempt_error(world):
-    errors = [error for task in _tasks(world, world.scratch["run"])
+    errors = [error for task in run_tasks(world, TEAM, world.scratch["run"])
               for error in task.get("attempt_errors") or []]
     world.note(f"attempt errors: {[(e.get('attempt'), e.get('message')) for e in errors]}")
     assert any("operations_fail: fails once" in str(error.get("message")) for error in errors), (
@@ -359,7 +298,7 @@ def t_other_record(world):
 @steps.when("team A starts more holds at once than its agents can take")
 def w_burst(world):
     world.scratch["holds"] = [
-        _execute(world, workload.HOLD_WORKFLOW, {"hold_seconds": workload.HOLD_SECONDS})
+        start_run(world, TEAM, workload.HOLD_WORKFLOW, {"hold_seconds": workload.HOLD_SECONDS})
         for _ in range(workload.HOLD_BURST)]
 
 
@@ -376,7 +315,7 @@ def t_waiting_up(world):
         value = _gauge(_metrics(world), rules.WAITING_GAUGE, tenant=TEAM, pool="default")
         return value if value else None
 
-    value = _wait(60, seen, every=5)
+    value = wait(60, seen, every=5)
     world.note(f"team A's waiting gauge (pool default): {value}")
     assert value, "team A's waiting gauge stayed at 0 while its holds waited"
 
@@ -387,8 +326,8 @@ def t_lag_up(world):
         value = _gauge(_metrics(world), rules.LAG_GAUGE, tenant=TEAM)
         return value if value and value > 30 else None
 
-    value = _wait(300, seen, every=10)
-    lag = _rows(world, rules.LAG_SQL.replace("{schema}", TEAM))
+    value = wait(300, seen, every=10)
+    lag = psql_rows(world, rules.LAG_SQL.replace("{schema}", TEAM))
     world.note(f"team A's lag gauge: {value}; in the database: {lag}")
     assert value, "team A's schedule lag gauge did not rise above 30 s"
 
@@ -412,7 +351,7 @@ def t_back_to_zero(world):
         world.scratch["last_gauges"] = (waiting, lag)
         return not waiting and not lag
 
-    ok = _wait(300, back, every=10)
+    ok = wait(300, back, every=10)
     world.note(f"team A's waiting and lag gauges after: {world.scratch.get('last_gauges')}")
     assert ok, f"the gauges did not go back to 0: {world.scratch.get('last_gauges')}"
 
@@ -426,12 +365,12 @@ def _keeper_runs(world):
 @steps.when("team A has a run of the job of the pool no agent serves")
 def w_keeper(world):
     if not _keeper_runs(world):
-        _execute(world, KEEPER_WORKFLOW, {})
+        start_run(world, TEAM, KEEPER_WORKFLOW, {})
 
 
 @steps.then("that run waits, and is active")
 def t_keeper_waits(world):
-    runs = _wait(60, lambda: _keeper_runs(world), every=5)
+    runs = wait(60, lambda: _keeper_runs(world), every=5)
     assert runs, "team A has no active run of the keeper job"
     world.note(f"the keeper run {runs[-1].get('id')} started {runs[-1].get('started_at')}, "
                f"is {runs[-1].get('status')}")
@@ -452,7 +391,7 @@ def g_retention_setting(world, days):
 
 @steps.given("team A has run for longer than the retention period")
 def g_old_enough(world):
-    row = _rows(world, rules.RETENTION_SQL.replace("{schema}", TEAM))[0]
+    row = psql_rows(world, rules.RETENTION_SQL.replace("{schema}", TEAM))[0]
     world.scratch["retention"] = row
     since = parse_time(row.get("tenant_since"))
     age = None if since is None else time.time() - since
@@ -469,7 +408,7 @@ def g_old_enough(world):
 def t_nothing_old(world):
     wrong = []
     for tenant in workload.TENANTS:
-        row = _rows(world, rules.RETENTION_SQL.replace("{schema}", tenant))[0]
+        row = psql_rows(world, rules.RETENTION_SQL.replace("{schema}", tenant))[0]
         world.note(f"{tenant}: {row.get('old_finished')} old finished runs, "
                    f"{row.get('orphan_tasks')} task rows with no run")
         if int(row.get("old_finished") or 0) or int(row.get("orphan_tasks") or 0):
@@ -510,7 +449,7 @@ def w_driver_ran(world):
         return [run for run in world.runs(TEAM, workload.DRIVER_WORKFLOW)
                 if run.get("status") == "Completed" and (parse_time(run.get("started_at")) or 0) > since]
 
-    runs = _wait(2 * workload.SLOT_SECONDS + 120, done, every=10)
+    runs = wait(2 * workload.SLOT_SECONDS + 120, done, every=10)
     assert runs, "the self-driving workflow of team A finished no run after the change"
     actions = world.driver_actions(TEAM, runs=1)
     errors = [a for a in actions if a.get("action") == "read_key" and a.get("error")]
@@ -542,7 +481,7 @@ def t_no_secret_in_log(world):
 @steps.then("the output of its failed attempt holds the line the task printed")
 def t_attempt_output(world):
     execution = world.scratch["run"]
-    tasks = _tasks(world, execution)
+    tasks = run_tasks(world, TEAM, execution)
     assert tasks, "the run has no task"
     code, body = world.api("GET", f"/v1/tenants/{TEAM}/executions/{execution}/tasks/"
                            f"{tasks[0].get('id')}/output", key=world.keys[TEAM], expect=None)

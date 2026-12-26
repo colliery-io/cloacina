@@ -16,6 +16,7 @@ import json
 import time
 
 from .gherkin import StepRegistry
+from .step_helpers import wait_run_end
 from .suite import builds
 from .world import TENANTS
 
@@ -85,20 +86,6 @@ def _wait_schedule_fires(world, tenant, workflow, *, key, timeout_s=90):
             return True
         time.sleep(3)
     return False
-
-
-def _poll_execution_status(world, tenant, execution_id, terminal, *, key, timeout_s=300):
-    deadline = time.time() + timeout_s
-    last = None
-    while time.time() < deadline:
-        code, body = world.api("GET", f"/v1/tenants/{tenant}/executions/{execution_id}",
-                               key=key, expect=None)
-        if code == 200 and isinstance(body, dict):
-            last = body.get("status")
-            if last in terminal:
-                return last
-        time.sleep(3)
-    raise AssertionError(f"execution {execution_id} never reached {terminal}; last {last!r}")
 
 
 # --- Background ------------------------------------------------------------
@@ -303,8 +290,7 @@ def s4_v2_active(world):
 
 @steps.then("the running execution finishes")
 def s4_finishes(world):
-    status = _poll_execution_status(world, TEAM_A, world.scratch["running_exec"],
-                                    {"Completed", "Failed", "Cancelled"}, key=world.keys[TEAM_A])
+    status = wait_run_end(world, TEAM_A, world.scratch["running_exec"], key=world.keys[TEAM_A])
     world.note(f"running execution finished in {status}, about "
                f"{int(time.time() - world.scratch['running_since'])}s after it started "
                "(its first task holds for 45s)")
@@ -329,8 +315,7 @@ def s4_pinned(world):
 def s4_new_v2(world):
     exec_id = _run_workflow(world, TEAM_A, ORDERS_WORKFLOW, key=world.keys[TEAM_A],
                             context={"hold_seconds": 0})
-    _poll_execution_status(world, TEAM_A, exec_id, {"Completed", "Failed", "Cancelled"},
-                           key=world.keys[TEAM_A])
+    wait_run_end(world, TEAM_A, exec_id, key=world.keys[TEAM_A])
     ctx = world.execution_context(TEAM_A, exec_id)
     world.note(f"new execution {exec_id[:8]} ran on version {ctx.get('second_task_version')}")
     assert ctx.get("second_task_version") == "0.2.0", (
@@ -366,8 +351,7 @@ def s5_v1_active(world):
 def s5_new_v1(world):
     exec_id = _run_workflow(world, TEAM_A, ORDERS_WORKFLOW, key=world.keys[TEAM_A],
                             context={"hold_seconds": 0})
-    _poll_execution_status(world, TEAM_A, exec_id, {"Completed", "Failed", "Cancelled"},
-                           key=world.keys[TEAM_A])
+    wait_run_end(world, TEAM_A, exec_id, key=world.keys[TEAM_A])
     ctx = world.execution_context(TEAM_A, exec_id)
     world.note(f"new execution ran on version {ctx.get('second_task_version')}")
     assert ctx.get("second_task_version") == "0.1.0", (

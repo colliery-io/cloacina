@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import api_forward, upgrade_plan
 from .suite import builds
-from .world import AGENT_SECRET_KEY, PublishWorld
+from .world import AGENT_SECRET_KEY, TERMINAL, PublishWorld
 
 TENANTS = ("team_a", "team_b")
 RUST_PACKAGE = "standing-rollup-rust"
@@ -49,7 +49,6 @@ SERVER_SELECTOR = "app.kubernetes.io/name=cloacina-server"
 AGENT_SELECTOR = "app.kubernetes.io/name=cloacina-agent"
 PROBE_POD = "upgrade-api-probe"
 PROBE_IMAGE = "curlimages/curl:8.7.1"
-TERMINAL = ("Completed", "Failed", "Cancelled")
 
 
 def compiler_name(tenant):

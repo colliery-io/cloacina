@@ -20,9 +20,10 @@ import stat
 import time
 
 from .gherkin import StepRegistry
-from .standing_world import TERMINAL
+from .step_helpers import INTERVAL_KEYS, wait
 from .suite import builds, workload
 from .suite.engine import parse_time
+from .world import TERMINAL
 
 steps = StepRegistry()
 
@@ -30,19 +31,7 @@ CHAPTER = "standing"
 FEATURES = ("features/standing/standing_workload.feature",)
 
 FIVE_MINUTE_JOBS = ("standing_rollup", "standing_extract", "standing_flaky", workload.DRIVER_WORKFLOW)
-# Where each data job writes the interval it was given.
-INTERVAL_KEYS = {"standing_rollup": "standing_rollup_done", "standing_extract": "standing_extract_loaded"}
 RUST_PACKAGE = "standing-rollup-rust"
-
-
-def _wait(seconds, check, every=5):
-    """Call `check` until it gives something true, for at most `seconds`."""
-    deadline = time.time() + seconds
-    while True:
-        value = check()
-        if value or time.time() >= deadline:
-            return value
-        time.sleep(every)
 
 
 def _accepted(record):
@@ -157,7 +146,7 @@ def _missing_schedules(world):
 @steps.then("each team's list of schedules holds every schedule of the workload")
 def s2_listed(world):
     # A package's own schedule appears when the server has loaded the package.
-    _wait(120, lambda: not _missing_schedules(world))
+    wait(120, lambda: not _missing_schedules(world))
     missing = _missing_schedules(world)
     assert not missing, "schedules not listed: " + "; ".join(missing)
 
@@ -204,7 +193,7 @@ def s3_finished(world):
         return [f"{tenant}/{workflow}" for tenant in world.tenants for workflow in FIVE_MINUTE_JOBS
                 if not _finished_since(world, tenant, workflow, since)]
 
-    _wait(300, lambda: not waiting(), every=10)
+    wait(300, lambda: not waiting(), every=10)
     still = waiting()
     assert not still, "no finished run since the fire time for: " + ", ".join(still)
 
@@ -243,7 +232,7 @@ def s4_wait(world):
                 if not any(run.get("status") == "Completed"
                            for run in world.runs(tenant, workload.DRIVER_WORKFLOW))]
 
-    _wait(2 * workload.SLOT_SECONDS + 120, lambda: not waiting(), every=10)
+    wait(2 * workload.SLOT_SECONDS + 120, lambda: not waiting(), every=10)
     still = waiting()
     assert not still, "no completed run of the self-driving workflow in: " + ", ".join(still)
     world.scratch["actions"] = {tenant: world.driver_actions(tenant) for tenant in world.tenants}
@@ -264,7 +253,7 @@ def s4_published(world):
         return waiting
 
     # The Rust target is compiled in the cluster.
-    _wait(900, lambda: not unbuilt(), every=10)
+    wait(900, lambda: not unbuilt(), every=10)
     still = unbuilt()
     assert not still, "no built version, published by the workflow itself, of: " + ", ".join(still)
 
