@@ -128,16 +128,12 @@ where
     let started = Instant::now();
     let mut on_missing = Some(on_missing);
     let mut unread_since: Option<Instant> = None;
-    let mut last_log: Option<Instant> = None;
+    let mut log = LogEvery::new(settings.log_every);
     loop {
         match exists().await {
             Ok(true) => {
                 if on_missing.is_none() {
-                    info!(
-                        tenant_schema = %schema,
-                        waited_s = started.elapsed().as_secs(),
-                        "the tenant schema exists now; the compiler goes on with its start"
-                    );
+                    log_schema_exists_now(schema, started.elapsed());
                 }
                 return Ok(());
             }
@@ -150,35 +146,75 @@ where
                 if let Some(first) = on_missing.take() {
                     first();
                 }
-                if last_log.is_none_or(|at| at.elapsed() >= settings.log_every) {
-                    warn!(
-                        tenant_schema = %schema,
-                        waited_s = started.elapsed().as_secs(),
-                        "waiting for the tenant schema: {message}"
-                    );
-                    last_log = Some(Instant::now());
+                if log.due() {
+                    log_schema_missing(schema, started.elapsed(), &message);
                 }
             }
             Err(e) => {
-                let since = *unread_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= settings.limit {
-                    return Err(format!(
-                        "the compiler does not start: the database does not say if the schema \
-                         '{schema}' exists ({e}). Waited {} s",
-                        since.elapsed().as_secs()
-                    ));
+                let unread = unread_since.get_or_insert_with(Instant::now).elapsed();
+                if unread >= settings.limit {
+                    return Err(unread_error(schema, &e, unread));
                 }
-                if last_log.is_none_or(|at| at.elapsed() >= settings.log_every) {
-                    warn!(
-                        tenant_schema = %schema,
-                        limit_s = settings.limit.as_secs(),
-                        "waiting for the database to say if the tenant schema exists: {e}"
-                    );
-                    last_log = Some(Instant::now());
+                if log.due() {
+                    log_schema_unread(schema, settings.limit, &e);
                 }
             }
         }
         tokio::time::sleep(settings.poll).await;
+    }
+}
+
+fn log_schema_exists_now(schema: &str, waited: Duration) {
+    info!(
+        tenant_schema = %schema,
+        waited_s = waited.as_secs(),
+        "the tenant schema exists now; the compiler goes on with its start"
+    );
+}
+
+fn log_schema_missing(schema: &str, waited: Duration, message: &str) {
+    warn!(
+        tenant_schema = %schema,
+        waited_s = waited.as_secs(),
+        "waiting for the tenant schema: {message}"
+    );
+}
+
+fn log_schema_unread(schema: &str, limit: Duration, cause: &str) {
+    warn!(
+        tenant_schema = %schema,
+        limit_s = limit.as_secs(),
+        "waiting for the database to say if the tenant schema exists: {cause}"
+    );
+}
+
+/// The error of a database that did not say for `unread` if `schema` exists.
+fn unread_error(schema: &str, cause: &str, unread: Duration) -> String {
+    format!(
+        "the compiler does not start: the database does not say if the schema '{schema}' \
+         exists ({cause}). Waited {} s",
+        unread.as_secs()
+    )
+}
+
+/// Says when a log line is due: the first time, then one time each `every`.
+struct LogEvery {
+    every: Duration,
+    last: Option<Instant>,
+}
+
+impl LogEvery {
+    fn new(every: Duration) -> Self {
+        Self { every, last: None }
+    }
+
+    /// True when a line is due. It then starts the next interval.
+    fn due(&mut self) -> bool {
+        let due = self.last.is_none_or(|at| at.elapsed() >= self.every);
+        if due {
+            self.last = Some(Instant::now());
+        }
+        due
     }
 }
 

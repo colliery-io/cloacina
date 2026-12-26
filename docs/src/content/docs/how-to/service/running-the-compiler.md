@@ -912,11 +912,17 @@ across kernels.
 The compiler serves `/health`, `/v1/status` and `/metrics` on `--bind`
 (default `127.0.0.1:9000`), or `/metrics` on `--metrics-bind`. The
 [Metrics Catalog](../../../reference/metrics-catalog/#compiler-metrics) lists
-the metrics. `/v1/status` has a `status` field: `ok` with the counts of the
-tenant, `starting` before the compiler has read its schema,
-`waiting_for_schema` while the schema of `--tenant-schema` does not exist,
-and `degraded` with an `error` when the compiler cannot read its tables.
-`/health` answers `ok` in each of these states.
-If `cloacina_compiler_sweep_resets_total` goes up all the time,
+the metrics. If `cloacina_compiler_sweep_resets_total` goes up all the time,
 compilers crash or builds hang. `--log-retention-days` sets how many daily
 log files the compiler keeps (default 14; `0` keeps all).
+
+`/v1/status` has a `status` field:
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The compiler builds. The answer has the counts of the tenant. |
+| `starting` | The compiler has not read its schema yet. |
+| `waiting_for_schema` | The schema of `--tenant-schema` does not exist. The `error` field has the name. |
+| `degraded` | The compiler cannot read its tables. The `error` field has the cause. |
+
+`/health` answers `ok` in each of these states.
