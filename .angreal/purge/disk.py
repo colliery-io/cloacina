@@ -22,8 +22,8 @@ from pathlib import Path
 import angreal  # type: ignore
 from harness.demo_stack import demo_compose
 from harness.docker import remove_dev_services
+from harness.paths import REPO_ROOT
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
 HOME = Path.home()
 
 
@@ -61,11 +61,11 @@ def _fmt(size: int) -> str:
 
 
 def _workspace_targets() -> list[Path]:
-    """Return every `target/` directory under PROJECT_ROOT, ignoring
+    """Return every `target/` directory under REPO_ROOT, ignoring
     anything inside the cargo home (which we treat separately)."""
     cargo_home = (HOME / ".cargo").resolve()
     out: list[Path] = []
-    for target in PROJECT_ROOT.rglob("target"):
+    for target in REPO_ROOT.rglob("target"):
         if not target.is_dir():
             continue
         try:
@@ -81,14 +81,14 @@ def _workspace_targets() -> list[Path]:
 
 def _python_venvs() -> list[Path]:
     """The `test-env-*` venvs angreal builds for python scenarios."""
-    return sorted(PROJECT_ROOT.glob("test-env-*"))
+    return sorted(REPO_ROOT.glob("test-env-*"))
 
 
 def _python_artifacts() -> list[Path]:
     """`__pycache__`, `.pytest_cache`, `*.egg-info` strewn across the tree."""
     out: list[Path] = []
     for pattern in ("__pycache__", ".pytest_cache", ".ruff_cache", "*.egg-info"):
-        out.extend(p for p in PROJECT_ROOT.rglob(pattern) if p.is_dir())
+        out.extend(p for p in REPO_ROOT.rglob(pattern) if p.is_dir())
     return out
 
 
@@ -141,7 +141,7 @@ def _report(label: str, paths: Iterable[Path]) -> tuple[int, list[tuple[Path, in
     # Show only the top 12 to keep output readable; total covers all.
     for path, size in sorted(rows, key=lambda r: r[1], reverse=True)[:12]:
         try:
-            rel = path.relative_to(PROJECT_ROOT)
+            rel = path.relative_to(REPO_ROOT)
         except ValueError:
             rel = path
         print(f"  {_fmt(size)}  {rel}")
@@ -221,7 +221,7 @@ def purge(dry_run: bool = False, cargo_cache: bool = False, keep_docker: bool = 
     """Disk purge with sized reporting."""
     mode = "dry-run" if dry_run else "executing"
     print(f"\n🧹 Cloacina purge — {mode}")
-    print(f"    root: {PROJECT_ROOT}")
+    print(f"    root: {REPO_ROOT}")
     if cargo_cache:
         print("    also dropping cargo registry + git caches (~/.cargo)")
     if keep_docker:

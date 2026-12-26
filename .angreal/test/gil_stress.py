@@ -10,7 +10,7 @@ assertion), with the diagnostics the nightly lane lacks:
   * per-iteration wall-clock + outcome log, artifacts kept on first failure.
 
 Usage (from the repo root):
-    .angreal/../test-env-unified/bin/python .angreal/gil_stress.py \
+    .angreal/../test-env-unified/bin/python .angreal/test/gil_stress.py \
         tests/python/test_scenario_30_task_callbacks.py --iters 200
 
 Run it via the venv python AFTER building the wheel once:
@@ -30,7 +30,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parents[2]
 VENV = REPO / "test-env-unified"
 
 

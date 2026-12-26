@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 ROOT = os.path.dirname(SCRIPTS)
 sys.path.insert(0, SCRIPTS)
-sys.path.insert(0, os.path.join(ROOT, ".angreal"))
+sys.path.insert(0, os.path.join(ROOT, ".angreal", "release"))
 
 import check_release_compat as gate  # noqa: E402
 import flag_reference  # noqa: E402

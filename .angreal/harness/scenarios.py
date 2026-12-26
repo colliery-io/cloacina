@@ -3,7 +3,7 @@
 No scenario may hang or crash and still pass. An earlier list of "known flaky"
 scenarios hid real faults: the hangs and crashes came from lost database writes
 and from threads that outlived the interpreter (COLLIERY-I-0139). So do not add
-such a list. Find the fault, for example with `.angreal/gil_stress.py`.
+such a list. Find the fault, for example with `.angreal/test/gil_stress.py`.
 """
 
 from __future__ import annotations

@@ -60,6 +60,7 @@ from harness.k3s import (
     server_logs,
 )
 from harness.output import print_section_header
+from harness.paths import REPO_ROOT
 from harness.processes import require_tool
 from harness.waits import wait_http
 
@@ -77,7 +78,6 @@ bdd = angreal.command_group(
     name="bdd", about="behaviour specs driven against a live deployment"
 )
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
 
 # A second standing deployment on one host: `CLOACINA_BDD_INSTANCE` names it
 # (its own compose project and work folder) and `CLOACINA_BDD_PORT_OFFSET`
@@ -95,7 +95,7 @@ SERVER_PORT = 18100 + _PORT_OFFSET
 # Not 15432: the dev Postgres of `angreal services up` holds that port, and a
 # forward there would fail or reach the wrong database.
 DATABASE_PORT = 15442 + _PORT_OFFSET
-REPORT_DIR = PROJECT_ROOT / "bdd-standing-report"
+REPORT_DIR = REPO_ROOT / "bdd-standing-report"
 # Days of finished runs the standing deployment keeps.
 RUN_HISTORY_DAYS = workload.RUN_HISTORY_DAYS
 # Server replicas of the standing deployment (Dylan, 2026-11-27, on
@@ -138,7 +138,7 @@ def _disturb_settings_path():
 
 def _dry_run():
     print_section_header("bdd standing — dry run (no cluster)")
-    lines, problems = chapters.dry_run(PROJECT_ROOT)
+    lines, problems = chapters.dry_run(REPO_ROOT)
     for line in lines:
         print(line)
     if problems:
@@ -193,7 +193,7 @@ def _check_features(chosen):
     """Step coverage of the chosen chapters, before any container starts."""
     problems = []
     for chapter in chosen:
-        for feature in chapters.load_features(chapter, PROJECT_ROOT):
+        for feature in chapters.load_features(chapter, REPO_ROOT):
             found, _ = gherkin.check(feature, chapter.steps)
             problems.extend(found)
     return problems
@@ -280,12 +280,12 @@ def _down():
 def _disk_gate(floor_gib, what):
     """Stop before `what` when the free disk is under the floor
     (CLOACINA-T-1316)."""
-    problem = disk.floor_problem(PROJECT_ROOT, floor_gib)
+    problem = disk.floor_problem(REPO_ROOT, floor_gib)
     if problem:
         print(f"stopped before {what}: {problem}", file=sys.stderr)
         sys.stderr.flush()
         sys.exit(1)
-    print(f"free disk: {disk.free_bytes(PROJECT_ROOT) / disk.GIB:.1f} GiB "
+    print(f"free disk: {disk.free_bytes(REPO_ROOT) / disk.GIB:.1f} GiB "
           f"(floor {floor_gib} GiB)")
 
 
@@ -475,12 +475,12 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
 
     # CLOACINA-T-1293: each build carries its commit.
-    revision, dirty = rollout.git_commit(PROJECT_ROOT)
+    revision, dirty = rollout.git_commit(REPO_ROOT)
     tag = rollout.choose_tag(tag, skip_build, revision, dirty)
     print(f"commit {revision}{' with changes not committed' if dirty else ''}; image tag {tag}")
 
     world = StandingWorld(
-        project_root=PROJECT_ROOT,
+        project_root=REPO_ROOT,
         kubeconfig=kubeconfig,
         release=RELEASE,
         namespace=NS,
@@ -503,7 +503,7 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         print("\n--- build/push server + agent images ---\n")
         if not skip_build:
             # CLOACINA-T-1316: the three builds use the repository as context.
-            print(disk.describe_context(PROJECT_ROOT))
+            print(disk.describe_context(REPO_ROOT))
             _disk_gate(floor_gib, "the server and agent images")
         prepare_images(tag, skip_build, fresh_agent=True)
         print("\n--- build/push the compiler image ---\n")
@@ -627,13 +627,13 @@ def standing(dry_run=False, self_test=False, check=False, disturb_run=False, dis
         world.build_cloacinactl()
 
         for one in chosen:
-            for feature in chapters.load_features(one, PROJECT_ROOT):
+            for feature in chapters.load_features(one, REPO_ROOT):
                 results = gherkin.run(feature, one.steps, world, only=only_set)
                 # CLOACINA-T-1293: the report names the commit it tested.
                 text = rollout.describe(deployed) + "\n\n" + gherkin.report(feature, results)
                 print("\n" + "=" * 64)
                 print(text)
-                report_file = PROJECT_ROOT / f"bdd-{one.name}-report.txt"
+                report_file = REPO_ROOT / f"bdd-{one.name}-report.txt"
                 report_file.write_text(text)
                 print(f"(written to {report_file})")
                 failed = failed or gherkin.run_failed(results)

@@ -4,7 +4,7 @@
 # `docker compose` directly: the task sets the variables below, and it checks
 # first that no other project uses this port, container, network or volume.
 # The port is set in one place: AWS_EMULATOR_PORT in
-# .angreal/task_aws_emulator.py.
+# .angreal/aws_emulator/emulator.py.
 #
 # The project is separate from `cloacina-dev` (`angreal services`), so
 # `angreal services down|clean|reset` do not touch it, and this file does not

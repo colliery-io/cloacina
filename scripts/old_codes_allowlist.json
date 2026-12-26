@@ -1,6 +1,6 @@
 {
   ".angreal/demos/features/features.py": 2,
-  ".angreal/task_ui.py": 1,
+  ".angreal/ui/demo.py": 1,
   ".angreal/test/e2e/cli.py": 1,
   ".angreal/test/e2e/compiler.py": 1,
   ".angreal/test/e2e/fleet.py": 1,

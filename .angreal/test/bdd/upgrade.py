@@ -69,6 +69,7 @@ from harness.k3s import (
     kubectl,
 )
 from harness.output import print_section_header
+from harness.paths import REPO_ROOT
 from harness.processes import require_tool, run
 from harness.waits import wait_http
 
@@ -83,14 +84,13 @@ bdd = angreal.command_group(
     name="bdd", about="behaviour specs driven against a live deployment"
 )
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
 FEATURES = {
-    "rolling": PROJECT_ROOT / "features" / "upgrade" / "rolling_upgrade.feature",
-    "full-stop": PROJECT_ROOT / "features" / "upgrade" / "full_stop_upgrade.feature",
+    "rolling": REPO_ROOT / "features" / "upgrade" / "rolling_upgrade.feature",
+    "full-stop": REPO_ROOT / "features" / "upgrade" / "full_stop_upgrade.feature",
 }
-REPORT_FILE = PROJECT_ROOT / "bdd-upgrade-report.txt"
-MIGRATIONS = PROJECT_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
-PLUGIN_SOURCE = PROJECT_ROOT / "crates" / "cloacina-workflow-plugin" / "src" / "lib.rs"
+REPORT_FILE = REPO_ROOT / "bdd-upgrade-report.txt"
+MIGRATIONS = REPO_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
+PLUGIN_SOURCE = REPO_ROOT / "crates" / "cloacina-workflow-plugin" / "src" / "lib.rs"
 
 RELEASE = "bdd-upgrade"
 NS = "cloacina-bdd-upgrade"
@@ -102,13 +102,13 @@ PREVIOUS_TAG = "upgrade-previous"
 
 
 def _git(*args):
-    proc = subprocess.run(["git", "-C", str(PROJECT_ROOT), *args], capture_output=True, text=True,
+    proc = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True,
                           check=False)
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
 def _build_version():
-    return upgrade_plan.workspace_version((PROJECT_ROOT / "Cargo.toml").read_text())
+    return upgrade_plan.workspace_version((REPO_ROOT / "Cargo.toml").read_text())
 
 
 def _resolve(previous, previous_ref, mode="rolling"):
@@ -187,9 +187,9 @@ def _current_release(tag, skip_build, build):
     for name, dockerfile in (("cloacina-server", "Dockerfile"),
                              ("cloacina-agent", "docker/Dockerfile.agent"),
                              ("cloacina-compiler", "deploy/docker/compiler.Dockerfile")):
-        _push(f"{REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, PROJECT_ROOT)
+        _push(f"{REGISTRY_HOST}/{name}:{tag}", skip_build, dockerfile, REPO_ROOT)
         refs[name] = f"{REGISTRY_K8S}/{name}:{tag}"
-    target = Path(os.environ.get("CARGO_TARGET_DIR") or (PROJECT_ROOT / "target"))
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or (REPO_ROOT / "target"))
     run(["cargo", "build", "-p", "cloacinactl"])
     return Release(label="this tree", version=build,
                    server_repository=f"{REGISTRY_K8S}/cloacina-server", server_tag=tag,
@@ -233,7 +233,7 @@ def _image_of_tag(name, dockerfile, tag, hostdir):
         return ref
     source = hostdir / "previous-source"
     if not source.exists():
-        run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), tag])
+        run(["git", "-C", str(REPO_ROOT), "worktree", "add", "--detach", str(source), tag])
     print(f"{ref} is not published: building it from {tag} ({dockerfile})")
     host_ref = f"{REGISTRY_HOST}/{name}:{PREVIOUS_TAG}"
     _push(host_ref, False, dockerfile, source)
@@ -258,7 +258,7 @@ def _previous_from_ref(ref, hostdir):
     already tagged for the local registry, else built from a worktree of the
     ref) and its cloacinactl, built from the same worktree."""
     source = hostdir / "previous-source"
-    run(["git", "-C", str(PROJECT_ROOT), "worktree", "add", "--detach", str(source), ref])
+    run(["git", "-C", str(REPO_ROOT), "worktree", "add", "--detach", str(source), ref])
     version = upgrade_plan.workspace_version((source / "Cargo.toml").read_text())
     refs = {}
     for name, dockerfile in (("cloacina-server", "Dockerfile"),
@@ -343,7 +343,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
         sys.exit(2)
     feature_path = FEATURES[mode]
     feature = gherkin.parse(feature_path.read_text(),
-                            path=str(feature_path.relative_to(PROJECT_ROOT)))
+                            path=str(feature_path.relative_to(REPO_ROOT)))
     registry = upgrade_steps.steps
     if dry_run:
         code = _dry_run(feature, registry)
@@ -404,7 +404,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
             previous_values_path=previous_values_path, mode=mode,
             plugin_interface=upgrade_plan.plugin_interface_version(PLUGIN_SOURCE.read_text()),
             newest_migration=upgrade_plan.newest_migration(os.listdir(MIGRATIONS)),
-            project_root=PROJECT_ROOT, kubeconfig=kubeconfig, release=RELEASE, namespace=NS,
+            project_root=REPO_ROOT, kubeconfig=kubeconfig, release=RELEASE, namespace=NS,
             bootstrap_key=BOOTSTRAP_KEY, secret_kek=SECRET_KEK, tag=tag,
         )
 
@@ -441,7 +441,7 @@ def upgrade(dry_run=False, plan=False, previous="", previous_ref="", skip_build=
             print(f"\n--- cleanup: docker compose -p {project} down -v ---\n")
             k3s_compose(["down", "-v"], project, env=compose_env)
             if source.exists():
-                run(["git", "-C", str(PROJECT_ROOT), "worktree", "remove", "--force",
+                run(["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force",
                           str(source)], check=False)
             shutil.rmtree(hostdir, ignore_errors=True)
         sys.stdout.flush()

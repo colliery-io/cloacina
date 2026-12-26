@@ -40,6 +40,7 @@ from harness.k3s import (
     start_port_forward,
 )
 from harness.output import print_section_header
+from harness.paths import REPO_ROOT
 from harness.processes import require_tool, stop_process
 from harness.waits import wait_http
 
@@ -54,9 +55,8 @@ bdd = angreal.command_group(
     name="bdd", about="behaviour specs driven against a live deployment"
 )
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
-FEATURE = PROJECT_ROOT / "features" / "publishing" / "independent_publish.feature"
-REPORT_FILE = PROJECT_ROOT / "bdd-publish-report.txt"
+FEATURE = REPO_ROOT / "features" / "publishing" / "independent_publish.feature"
+REPORT_FILE = REPO_ROOT / "bdd-publish-report.txt"
 
 # This lane's own identity, so it never clashes with the e2e / soak lanes.
 RELEASE = "bdd-publish"
@@ -68,7 +68,7 @@ REUSE_PROJECT = "cloacina-k8s-bdd-publish-keep"
 
 def _load_feature():
     text = FEATURE.read_text()
-    return gherkin.parse(text, path=str(FEATURE.relative_to(PROJECT_ROOT)))
+    return gherkin.parse(text, path=str(FEATURE.relative_to(REPO_ROOT)))
 
 
 def _build_registry():
@@ -167,7 +167,7 @@ def publish(dry_run=False, no_cleanup=False, skip_build=False, only="", tag="bdd
     compose_env["CLOACINA_K8S_E2E_HOSTDIR"] = str(hostdir)
 
     world = PublishWorld(
-        project_root=PROJECT_ROOT,
+        project_root=REPO_ROOT,
         kubeconfig=kubeconfig,
         release=RELEASE,
         namespace=NS,

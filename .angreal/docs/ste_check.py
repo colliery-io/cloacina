@@ -29,9 +29,9 @@ baseline has a baseline of zero.
 
 Standard library only, so that CI can run it with any Python 3.9 or later:
 
-    python3 .angreal/ste_check.py                 # check against the baseline
-    python3 .angreal/ste_check.py --report PATH   # list each finding of a file or folder
-    python3 .angreal/ste_check.py --update        # write the baseline again
+    python3 .angreal/docs/ste_check.py                 # check against the baseline
+    python3 .angreal/docs/ste_check.py --report PATH   # list each finding of a file or folder
+    python3 .angreal/docs/ste_check.py --update        # write the baseline again
 """
 
 import argparse
@@ -40,7 +40,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 PAGES = ROOT / "docs" / "src" / "content" / "docs"
 BASELINE = ROOT / "docs" / "ste-baseline.json"
 CRATES = ROOT / "crates"
@@ -303,14 +303,14 @@ def compare(name, baseline_path, results):
     if worse:
         print(f"\nThese {name} have more STE findings than "
               f"{baseline_path.relative_to(ROOT)} (CLOACINA-D-0020).\n"
-              "List them with: python3 .angreal/ste_check.py --report <file>\n",
+              "List them with: python3 .angreal/docs/ste_check.py --report <file>\n",
               file=sys.stderr)
         return False
     print(f"STE check: {sum(counts.values())} findings in {len(counts)} {name}, "
           f"none over the baseline.")
     if better:
         print(f"{len(better)} {name} are under their baseline. "
-              "Lower it with: python3 .angreal/ste_check.py --update")
+              "Lower it with: python3 .angreal/docs/ste_check.py --update")
     return True
 
 

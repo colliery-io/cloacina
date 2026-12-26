@@ -29,9 +29,9 @@ import urllib.request
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness.paths import REPO_ROOT
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
-AWS_EMULATOR_DIR = PROJECT_ROOT / "providers" / "aws-emulator"
+AWS_EMULATOR_DIR = REPO_ROOT / "providers" / "aws-emulator"
 AWS_EMULATOR_COMPOSE_FILE = AWS_EMULATOR_DIR / "compose.yaml"
 AWS_EMULATOR_SMOKE_MANIFEST = AWS_EMULATOR_DIR / "smoke" / "Cargo.toml"
 
@@ -44,7 +44,7 @@ AWS_EMULATOR_NETWORK = "cloacina-aws-emulator"
 # The tag that compose.yaml gives the image it builds.
 AWS_EMULATOR_IMAGE = "cloacina-aws-emulator:local"
 # The host folder that receives the emulator's files (ca.pem, config).
-AWS_EMULATOR_HOME = PROJECT_ROOT / "target" / "aws-emulator"
+AWS_EMULATOR_HOME = REPO_ROOT / "target" / "aws-emulator"
 AWS_EMULATOR_REGION = "us-east-1"
 # Fixed test credentials. The emulator runs with `--auth off`.
 AWS_EMULATOR_ACCESS_KEY = "cloacina-test"
@@ -361,5 +361,5 @@ def aws_emulator_smoke():
     run_env.update(_awsemu_test_env())
     return subprocess.run(
         ["cargo", "run", "--manifest-path", str(AWS_EMULATOR_SMOKE_MANIFEST)],
-        cwd=PROJECT_ROOT, env=run_env, check=False,
+        cwd=REPO_ROOT, env=run_env, check=False,
     ).returncode

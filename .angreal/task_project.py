@@ -1,20 +1,22 @@
-"""Root-level registrar — imports each subpackage so its commands register.
+"""The one root task file: it imports each package, and so registers its commands.
 
-Angreal auto-loads files matching `.angreal/task_*.py` at the top level; we
-keep this file small and delegate all real logic to subpackages.
+angreal loads each `task_*.py` at the root of `.angreal/` into one namespace. A
+top-level name of one file would replace the same name of a second file, so
+the commands are in packages, and this file has imports only.
 """
 
-# Test suites (unit, integration, macros, auth, all, coverage, metrics-format,
-# e2e {cli, compiler, ws}, soak {daemon, server}).
-# CI local mirrors — fast, full.
+import aws_emulator  # noqa: F401
+import check  # noqa: F401
 import ci  # noqa: F401
-
-# Demos — tutorials {rust, python}, features.
 import demos  # noqa: F401
-
-# Lint — fmt, clippy, credential-logging, all.
+import helm  # noqa: F401
 import lint  # noqa: F401
-
-# Performance — simple, pipeline, parallel, computation-graph-bench, all, quick.
 import performance  # noqa: F401
+import purge  # noqa: F401
+import release  # noqa: F401
+import services  # noqa: F401
 import test  # noqa: F401
+import ui  # noqa: F401
+
+import docs  # noqa: F401
+import providers  # noqa: F401

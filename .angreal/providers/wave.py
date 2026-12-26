@@ -9,37 +9,38 @@ preview the compat outcome, then print the exact tag commands. The tag push
 itself stays a HUMAN step (same convention as core's `release bump`).
 """
 
+import json
 import subprocess
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 
 import angreal  # type: ignore
+from harness.paths import REPO_ROOT
 
-PROJECT_ROOT = Path(angreal.get_root()).parent
-SCRIPT = PROJECT_ROOT / "scripts" / "provider_wave.py"
+SCRIPT = REPO_ROOT / "scripts" / "provider_wave.py"
 
 providers = angreal.command_group(name="providers", about="first-party provider wave tooling (T-0872)")
 
 
-# The name is not `_run`: angreal loads every root `task_*.py` into one
-# namespace, and `task_helm.py` has a `_run` of its own (CLOACINA-T-1044).
 def _wave(*args) -> int:
-    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=PROJECT_ROOT, check=False).returncode
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=REPO_ROOT, check=False).returncode
+
+
+def _classified() -> list:
+    """One row for each provider, with `candidate` true when the wave publishes it."""
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), "classify", "--json"],
+        cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+    )
+    return json.loads(out.stdout or "[]")
 
 
 @providers()
 @angreal.command(name="check", about="classify providers vs crates.io + run candidate guards")
 def check():
     rc = _wave("classify")
-    out = subprocess.run(
-        [sys.executable, str(SCRIPT), "classify", "--json"],
-        cwd=PROJECT_ROOT, capture_output=True, text=True,
-        check=False,
-    )
-    import json
     worst = rc
-    for row in json.loads(out.stdout or "[]"):
+    for row in _classified():
         if row["candidate"]:
             worst = max(worst, _wave("guard", row["dir"]))
     return worst
@@ -51,14 +52,7 @@ def wave():
     print("== classify ==")
     if _wave("classify") != 0:
         return 1
-    out = subprocess.run(
-        [sys.executable, str(SCRIPT), "classify", "--json"],
-        cwd=PROJECT_ROOT, capture_output=True, text=True,
-        check=False,
-    )
-    import json
-    rows = json.loads(out.stdout or "[]")
-    candidates = [r for r in rows if r["candidate"]]
+    candidates = [r for r in _classified() if r["candidate"]]
     print("\n== guards (candidates) ==")
     failed = 0
     for r in candidates:

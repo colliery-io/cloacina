@@ -11,10 +11,7 @@ NOT touched.
 
 import angreal  # type: ignore
 
-# version_lockstep.py sits beside this file; angreal puts .angreal on sys.path
-# (same as task_services.py's `from utils import ...`). It is not a `task_*`
-# module, so angreal does not load it as a task.
-import version_lockstep
+from . import version_lockstep
 
 release = angreal.command_group(
     name="release", about="version bump + drift guard (single source of version truth)"
@@ -31,7 +28,7 @@ release = angreal.command_group(
 def check():
     """Assert every core version touchpoint equals the canonical workspace version.
 
-    (The pre-commit hook runs `python .angreal/version_lockstep.py check` directly
+    (The pre-commit hook runs `python .angreal/release/version_lockstep.py check` directly
     for readable output — angreal swallows task stdout. Exit code is authoritative.)
     """
     return version_lockstep.run_check()

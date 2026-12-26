@@ -338,7 +338,7 @@ jobs:
               - '.github/workflows/signing-e2e.yml'
             aws:
               - 'providers/aws-emulator/**'
-              - '.angreal/task_aws_emulator.py'
+              - '.angreal/aws_emulator/**'
               - '.github/workflows/aws-emulator.yml'
               - 'providers/cloacina-provider-s3/**'
               - 'providers/cloacina-provider-athena/**'
@@ -352,7 +352,7 @@ jobs:
             # emulator runs that job too.
             aws-emulator-core:
               - 'providers/aws-emulator/**'
-              - '.angreal/task_aws_emulator.py'
+              - '.angreal/aws_emulator/**'
             images:
               - '.github/workflows/images.yml'
               - 'Dockerfile'
@@ -548,7 +548,7 @@ jobs:
       # CLOACI-T-0917: version lockstep was pre-commit-only (one --no-verify
       # from drift reaching main). Stdlib-only script, no build needed.
       - name: Version lockstep (single source of truth)
-        run: python3 .angreal/version_lockstep.py check
+        run: python3 .angreal/release/version_lockstep.py check
 
       # CLOACI-T-0917: the hand-maintained crates.io publish tiers in
       # unified_release.yml must cover every publishable workspace crate
@@ -1301,7 +1301,7 @@ jobs:
         uses: ./.github/actions/install-angreal
 
       # The same task a person runs (CLOACINA-T-1044): helm lint and every
-      # helm template variant of both charts live in .angreal/task_helm.py.
+      # helm template variant of both charts live in .angreal/helm/.
       - name: "Helm chart lint: helm lint + template variants"
         id: helm-lint
         if: env.HELM_LINT == 'true'
@@ -1309,7 +1309,7 @@ jobs:
 
       # helm-docs writes the values tables of the chart READMEs
       # (CLOACINA-T-1273). The version is HELM_DOCS_VERSION of
-      # .angreal/task_helm.py; the checksum is the release's checksums.txt
+      # .angreal/helm/docs.py; the checksum is the release's checksums.txt
       # entry for the Linux x86_64 tarball.
       - name: Install helm-docs
         if: ${{ !cancelled() && env.HELM_LINT == 'true' }}

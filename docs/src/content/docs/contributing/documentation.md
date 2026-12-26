@@ -83,11 +83,11 @@ Use these verbs: fire, claim, dispatch, reconcile, compile, sign, verify, provis
 
 ### Run the check
 
-The script `.angreal/ste_check.py` finds the rule breaks that a program can find. It finds long sentences, long paragraphs, the passive voice, chained gerunds and the terms that you must not write. Some findings are false hits.
+The script `.angreal/docs/ste_check.py` finds the rule breaks that a program can find. It finds long sentences, long paragraphs, the passive voice, chained gerunds and the terms that you must not write. Some findings are false hits.
 
 The script reads the pages and the doc comments (`///` and `//!`) of the Rust files in `crates/*/src/`. The docstrings of the `cloaca` Python package come from the doc comments of `crates/cloacina-python/src/`. The script skips code blocks and text in backticks.
 
-- Check all pages and doc comments: `angreal docs ste`, or `python3 .angreal/ste_check.py` without angreal.
+- Check all pages and doc comments: `angreal docs ste`, or `python3 .angreal/docs/ste_check.py` without angreal.
 - List the findings of one page: `angreal docs ste --report <page>`. The path of the page starts under `docs/src/content/docs/`, for example `how-to/service/manage-secrets.md`.
 - List the findings of a Rust file or a folder: `angreal docs ste --report <path>`, for example `crates/cloacina-agent/src/tls.rs`.
 

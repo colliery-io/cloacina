@@ -17,9 +17,7 @@ from harness.cargo import (
     run_cargo_command,
     sweep_target,
 )
-
-# Project root for accessing all crates (one level up from .angreal)
-PROJECT_ROOT = Path(angreal.get_root()).parent
+from harness.paths import REPO_ROOT
 
 # Define command group
 check = angreal.command_group(name="check", about="commands for checking code quality")
@@ -45,7 +43,7 @@ def find_all_cargo_projects() -> list[Path]:
             capture_output=True,
             text=True,
             check=True,
-            cwd=PROJECT_ROOT
+            cwd=REPO_ROOT
         )
 
         paths = []
@@ -56,7 +54,7 @@ def find_all_cargo_projects() -> list[Path]:
             rel_dir = str(Path(line).parent)
             if rel_dir in SKIP_CRATES:
                 continue
-            project_path = PROJECT_ROOT / Path(line).parent
+            project_path = REPO_ROOT / Path(line).parent
             if is_template_manifest(project_path):
                 templates += 1
                 continue
@@ -113,7 +111,7 @@ def check_single_crate(
 
     Each cargo command stops after `timeout_minutes`.
     """
-    relative_path = str(project_path.relative_to(PROJECT_ROOT))
+    relative_path = str(project_path.relative_to(REPO_ROOT))
     result = {
         "path": relative_path,
         "check": {"success": False, "warnings": [], "errors": []},
@@ -141,7 +139,7 @@ def check_single_crate(
 
     # Sweep the local target/ — only if this is a standalone workspace
     # (so we don't clobber crates that share the repo-root target/).
-    if cleanup and is_standalone_workspace(project_path, PROJECT_ROOT):
+    if cleanup and is_standalone_workspace(project_path, REPO_ROOT):
         result["freed_bytes"], result["sweep_warning"] = sweep_target(project_path)
 
     return result
@@ -228,7 +226,7 @@ def crate(path: str, no_warnings=False, timeout=None):
 
 
 def _crate(path: str, no_warnings: bool, timeout) -> int:
-    crate_path = PROJECT_ROOT / path
+    crate_path = REPO_ROOT / path
 
     if not crate_path.exists():
         print(f"❌ Path does not exist: {path}")
@@ -378,7 +376,7 @@ def _all_crates(warnings_only, no_warnings, jobs, serial, no_clean, timeout) -> 
         try:
             for future in concurrent.futures.as_completed(future_to_project):
                 project = future_to_project[future]
-                rel = str(project.relative_to(PROJECT_ROOT))
+                rel = str(project.relative_to(REPO_ROOT))
                 completed += 1
                 try:
                     result = future.result()

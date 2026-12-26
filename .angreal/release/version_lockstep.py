@@ -2,9 +2,9 @@
 Single source of version truth for Cloacina CORE (COLLIERY-I-0133).
 
 Standalone (no `angreal` import) so the pre-commit hook / CI can run it directly
-with `python .angreal/version_lockstep.py check` and get readable output — the
+with `python .angreal/release/version_lockstep.py check` and get readable output — the
 angreal task runner swallows task stdout, so the guard lives here and
-`task_release.py` is a thin wrapper.
+`versions.py` is a thin wrapper.
 
 Canonical version = `[workspace.package] version` in the root Cargo.toml.
 Every other CORE touchpoint inherits it (Rust `{ workspace = true }`) or is
@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
