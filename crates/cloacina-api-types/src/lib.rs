@@ -133,8 +133,8 @@ pub use triggers::{
 };
 pub use trusted_keys::{AddTrustedKeyRequest, TrustedKeyRevokedResponse, TrustedKeySummary};
 pub use workflows::{
-    NeedsNewBuild, PackageNeedingNewBuild, PackageSource, WorkflowDeletedResponse, WorkflowDetail,
-    WorkflowPauseResponse, WorkflowSourceFile, WorkflowSourceResponse, WorkflowSummary,
-    WorkflowTaskNode, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
-    WorkflowVersionSummary,
+    ListWorkflowsQuery, NeedsNewBuild, PackageNeedingNewBuild, PackageSource,
+    WorkflowDeletedResponse, WorkflowDetail, WorkflowPauseResponse, WorkflowSourceFile,
+    WorkflowSourceResponse, WorkflowSummary, WorkflowTaskNode, WorkflowUploadedResponse,
+    WorkflowVersionActivatedResponse, WorkflowVersionSummary,
 };

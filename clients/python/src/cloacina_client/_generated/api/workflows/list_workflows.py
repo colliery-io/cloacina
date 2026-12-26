@@ -10,18 +10,27 @@ from ...models.error_body import ErrorBody
 from ...models.tenant_list_response_workflow_summary import (
     TenantListResponseWorkflowSummary,
 )
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     tenant_id: str,
+    *,
+    include_unbuilt: bool | Unset = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["include_unbuilt"] = include_unbuilt
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
         "url": "/v1/tenants/{tenant_id}/workflows".format(
             tenant_id=quote(str(tenant_id), safe=""),
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -71,13 +80,16 @@ def sync_detailed(
     tenant_id: str,
     *,
     client: AuthenticatedClient,
+    include_unbuilt: bool | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseWorkflowSummary]:
     """List the workflows of a tenant
 
-     The registered workflow packages of the tenant.
+     The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the
+    list also has the packages with no version in service, each with its `build_status`.
 
     Args:
         tenant_id (str):
+        include_unbuilt (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -89,6 +101,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         tenant_id=tenant_id,
+        include_unbuilt=include_unbuilt,
     )
 
     response = client.get_httpx_client().request(
@@ -102,13 +115,16 @@ def sync(
     tenant_id: str,
     *,
     client: AuthenticatedClient,
+    include_unbuilt: bool | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseWorkflowSummary | None:
     """List the workflows of a tenant
 
-     The registered workflow packages of the tenant.
+     The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the
+    list also has the packages with no version in service, each with its `build_status`.
 
     Args:
         tenant_id (str):
+        include_unbuilt (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,6 +137,7 @@ def sync(
     return sync_detailed(
         tenant_id=tenant_id,
         client=client,
+        include_unbuilt=include_unbuilt,
     ).parsed
 
 
@@ -128,13 +145,16 @@ async def asyncio_detailed(
     tenant_id: str,
     *,
     client: AuthenticatedClient,
+    include_unbuilt: bool | Unset = UNSET,
 ) -> Response[ErrorBody | TenantListResponseWorkflowSummary]:
     """List the workflows of a tenant
 
-     The registered workflow packages of the tenant.
+     The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the
+    list also has the packages with no version in service, each with its `build_status`.
 
     Args:
         tenant_id (str):
+        include_unbuilt (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -146,6 +166,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         tenant_id=tenant_id,
+        include_unbuilt=include_unbuilt,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -157,13 +178,16 @@ async def asyncio(
     tenant_id: str,
     *,
     client: AuthenticatedClient,
+    include_unbuilt: bool | Unset = UNSET,
 ) -> ErrorBody | TenantListResponseWorkflowSummary | None:
     """List the workflows of a tenant
 
-     The registered workflow packages of the tenant.
+     The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the
+    list also has the packages with no version in service, each with its `build_status`.
 
     Args:
         tenant_id (str):
+        include_unbuilt (bool | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -177,5 +201,6 @@ async def asyncio(
         await asyncio_detailed(
             tenant_id=tenant_id,
             client=client,
+            include_unbuilt=include_unbuilt,
         )
     ).parsed

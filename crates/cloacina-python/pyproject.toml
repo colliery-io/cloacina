@@ -12,11 +12,12 @@ readme = "README.md"
 authors = [
     {name = "Cloacina Team"}
 ]
-license = {text = "MIT OR Apache-2.0"}
+# The license of the workspace (CLOACINA-T-1646). scripts/check_package_license.py
+# fails when this line, a classifier or the readme names a different one.
+license = {text = "Apache-2.0"}
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",

@@ -1256,6 +1256,42 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         record.map(inspected).transpose()
     }
 
+    /// The packages with no version in service (CLOACINA-T-1636). For each
+    /// package name that has no built, live row, the result has its newest
+    /// live row: `pending`, `building` or `failed`. `list_all_packages` gives
+    /// the packages in service.
+    pub async fn list_packages_not_in_service(
+        &self,
+    ) -> Result<Vec<InspectedPackage>, RegistryError> {
+        use crate::dal::unified::models::UnifiedWorkflowPackage;
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+
+        let dal = self.dal();
+        let (in_service, waiting): (Vec<String>, Vec<UnifiedWorkflowPackage>) =
+            crate::interact_on_backend!(dal, |conn| {
+                let in_service = workflow_packages::table
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .select(workflow_packages::package_name)
+                    .load::<String>(conn)?;
+                let waiting = workflow_packages::table
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.ne("success"))
+                    .order(workflow_packages::created_at.desc())
+                    .load::<UnifiedWorkflowPackage>(conn)?;
+                Ok::<_, diesel::result::Error>((in_service, waiting))
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut seen: std::collections::HashSet<String> = in_service.into_iter().collect();
+        waiting
+            .into_iter()
+            .filter(|record| seen.insert(record.package_name.clone()))
+            .map(inspected)
+            .collect()
+    }
+
     /// Deletes a package version by the ID of its row, as
     /// `delete_package_metadata` does (CLOACINA-T-1098).
     pub(super) async fn delete_package_metadata_by_id(
