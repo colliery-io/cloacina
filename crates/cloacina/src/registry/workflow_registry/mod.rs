@@ -1310,7 +1310,7 @@ mod tests {
     /// Scenario 3 of CLOACINA-T-1026 at the registry. An upload does not
     /// retire the version in service. A failed build leaves that version in
     /// service. Uploads of the same bytes are idempotent while the build
-    /// waits. After the build failed, the same bytes are refused
+    /// waits. After the build failed, the registry refuses the same bytes
     /// (CLOACINA-T-1611).
     #[cfg(feature = "sqlite")]
     #[tokio::test]

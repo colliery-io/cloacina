@@ -533,16 +533,17 @@ Sends a `.cloacina` archive as a multipart POST to
   [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-an-upload).
 - The active version stays active until the build of the new one succeeds. A
   failed build leaves the old version active.
-- A version is uploaded one time. A second upload of a version whose build
-  failed is refused with `Package already exists`, for the same archive and
-  for a new one. Raise the version. The same archive again while its build
-  waits or runs gives the same package ID.
+- You can upload a version one time. The server refuses a second upload of a
+  version whose build failed with `Package already exists`, for the same
+  archive and for a new one. Raise the version. The same archive again while
+  its build waits or runs gives the same package ID.
 - The server holds the executions of the package to the
   [priority](../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator)
   limit of the uploader. When the limit is not 0, `package upload` and
   `package publish` print the `priority_notice` of the answer on stderr as
-  `warning: …`. The upload succeeded. A key of the role `write` has the limit
-  5, so each upload with such a key prints the line.
+  `warning: …`.
+- The warning is not an error: the upload succeeded. A key of the role
+  `write` has the limit 5, so each upload with such a key prints the line.
 
 ### `package list`, `versions`, `activate`, `delete`
 

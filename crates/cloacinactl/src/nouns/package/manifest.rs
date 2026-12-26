@@ -292,10 +292,9 @@ fn classify_dependency_path(path: &str) -> DependencyPath {
     DependencyPath::Inside
 }
 
-/// The `path` of each dependency of a `Cargo.toml`, with the name of the
-/// dependency: `[dependencies]`, `[dev-dependencies]`,
-/// `[build-dependencies]`, the same tables of each `[target.<cfg>]`, and
-/// each `[patch.<source>]`.
+/// The name and the `path` of each path dependency of a `Cargo.toml`. It
+/// reads `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`,
+/// the same tables of each `[target.<cfg>]`, and each `[patch.<source>]`.
 fn dependency_paths(cargo: &toml::Value) -> Vec<(String, String)> {
     const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 

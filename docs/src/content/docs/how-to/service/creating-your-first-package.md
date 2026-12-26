@@ -190,14 +190,14 @@ warning: the runs of this package are held to priority 5 or lower: 5 is the high
 ```
 
 The upload succeeded. The line tells the
-[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of the key: the role `write` has the limit 5,
-which is also the priority of work that sets none. A package that declares
-no priority runs the same with or without the limit.
+[priority limit](../../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator) of the key. The role `write` has the limit 5. Work that sets no priority
+also has priority 5. Thus a package that declares no priority runs the same
+with or without the limit.
 
-A version is uploaded one time. When the build of a version fails, correct
+You can upload a version one time. When the build of a version fails, correct
 the source, raise the version in `package.toml` (and in `Cargo.toml`), then
-pack and upload again. A second upload of a failed version is refused with
-`Package already exists`.
+pack and upload again. The server refuses a second upload of a failed version
+with `Package already exists`.
 
 `cloacinactl package publish data-pipeline` does the build, the pack and the
 upload in one command. It takes `--release`, `--sign`, `--no-source`,
