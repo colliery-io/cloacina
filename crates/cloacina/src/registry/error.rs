@@ -86,7 +86,9 @@ pub enum RegistryError {
          (setting refuse_dirty_packages): commit the changes and pack again"
     )]
     DirtyPackage {
+        /// The name of the package
         package_name: String,
+        /// The version of the package
         version: String,
     },
 
@@ -94,7 +96,9 @@ pub enum RegistryError {
     /// server, or its build request is above its limit (CLOACINA-T-1485).
     #[error("package {package_name} v{version}: {reason}")]
     BuildLimitsRefused {
+        /// The name of the package
         package_name: String,
+        /// The version of the package
         version: String,
         /// Names the value and the cap.
         reason: String,

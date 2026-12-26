@@ -9627,10 +9627,12 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of the account, a UUID."
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "What the action did: `disabled` or `password_reset`."
           }
         }
       },
@@ -9645,16 +9647,20 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "The id of the account, a UUID."
           },
           "role": {
-            "type": "string"
+            "type": "string",
+            "description": "The role of the account in the tenant."
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "The status of the account. A new account is `active`."
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "description": "The username of the account."
           }
         }
       },
@@ -10341,7 +10347,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AgentProviderEntry"
-            }
+            },
+            "description": "The constructor providers of the package for the `target_triple` of the\nagent. The list is empty when the package uses no constructors."
           }
         }
       },
@@ -10775,13 +10782,16 @@
         ],
         "properties": {
           "password": {
-            "type": "string"
+            "type": "string",
+            "description": "The password of the new account, in plain text."
           },
           "role": {
-            "type": "string"
+            "type": "string",
+            "description": "The role of the account in the tenant: `read`, `write` or `admin`."
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "description": "The username of the new account."
           }
         }
       },
@@ -12126,16 +12136,20 @@
               ],
               "properties": {
                 "id": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The id of the account, a UUID."
                 },
                 "role": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The role of the account in the tenant."
                 },
                 "status": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The status of the account. A new account is `active`."
                 },
                 "username": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The username of the account."
                 }
               }
             },
@@ -13104,16 +13118,19 @@
         ],
         "properties": {
           "password": {
-            "type": "string"
+            "type": "string",
+            "description": "The password of the account, in plain text."
           },
           "tenant": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The tenant of the account. `None` selects a global account."
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "description": "The username of the account."
           }
         }
       },
@@ -13129,19 +13146,23 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The expiry of the key, an RFC 3339 timestamp. `None` when the key has no\nexpiry."
           },
           "key": {
-            "type": "string"
+            "type": "string",
+            "description": "The new bearer key, in plain text. The server shows it once only."
           },
           "role": {
-            "type": "string"
+            "type": "string",
+            "description": "The role of the key, such as `read` or `admin`."
           },
           "tenant_id": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The tenant of the key. `None` for a key with no tenant."
           }
         }
       },
@@ -13156,12 +13177,14 @@
       },
       "LogoutResponse": {
         "type": "object",
+        "description": "The answer of `POST /v1/auth/logout`.",
         "required": [
           "status"
         ],
         "properties": {
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "The outcome of the logout: `logged_out`."
           }
         }
       },
@@ -13592,7 +13615,8 @@
         ],
         "properties": {
           "password": {
-            "type": "string"
+            "type": "string",
+            "description": "The new password, in plain text."
           }
         }
       },

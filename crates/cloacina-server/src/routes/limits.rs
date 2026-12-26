@@ -47,6 +47,7 @@ use crate::tenants_file::guard::{self, Write};
 // CLOACINA-T-1287: the DTOs live in the shared wire-contract crate so
 // cloacina-client sends and reads the same types.
 pub use cloacina_api_types::{SetAgentLimitRequest, TenantAgentLimitInfo};
+use cloacina_service_dal::ServiceDal;
 
 /// Makes the full limit view of a tenant: default, exception and effective
 /// limit.

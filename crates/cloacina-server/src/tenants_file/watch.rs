@@ -51,12 +51,18 @@ pub const DEFAULT_POLL_SECONDS: u64 = 30;
 /// `--tenants-file-poll-s`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantsFileConfig {
+    /// The path of the tenants file (`--tenants-file`).
     pub path: PathBuf,
+    /// The time between two reads of the file (`--tenants-file-poll-s`).
     pub poll: Duration,
 }
 
 impl TenantsFileConfig {
     /// The setting of the flags. The function refuses a poll of 0 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when `poll_seconds` is 0.
     pub fn new(path: PathBuf, poll_seconds: u64) -> Result<Self, String> {
         if poll_seconds == 0 {
             return Err("--tenants-file-poll-s must be at least 1".to_string());
@@ -95,6 +101,10 @@ pub fn digest(bytes: &[u8]) -> String {
 
 /// Read the file at `path`, through its symlinks. Returns the content and
 /// its digest.
+///
+/// # Errors
+///
+/// Returns the I/O error when the read of the file fails.
 pub fn read(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
     let bytes = std::fs::read(path)?;
     let digest = digest(&bytes);
@@ -131,6 +141,10 @@ impl Watch {
 /// rules of a new digest go into the OIDC allowlist of this replica
 /// (CLOACINA-T-1521). The function gives a read error back; the watch keeps
 /// its state.
+///
+/// # Errors
+///
+/// Returns the I/O error when the read of the file fails.
 pub async fn read_and_apply(
     state: &AppState,
     path: &Path,
@@ -185,6 +199,10 @@ async fn pass_under_lock(_state: &AppState, _bytes: &[u8], _digest: &str) -> Opt
 /// listens, and then every poll. A file that the server cannot read at start
 /// stops the start: the flag says that a file is there. A file that is not
 /// valid does not stop it: the server applies nothing and reports the errors.
+///
+/// # Errors
+///
+/// Returns an error when the first read of the file fails.
 pub async fn start(
     state: AppState,
     config: TenantsFileConfig,

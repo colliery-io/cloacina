@@ -49,6 +49,10 @@ pub struct ScopedRuntime {
 impl ScopedRuntime {
     /// Installs `runtime` in the thread-local slot. It gives an error when
     /// this thread already has a different runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when this thread already has a runtime.
     pub fn new(runtime: Arc<Runtime>) -> Result<Self, String> {
         CURRENT_RUNTIME.with(|slot| {
             let mut borrow = slot.borrow_mut();

@@ -186,7 +186,7 @@ def _pack_rust(home: Path, fx: str, archive: Path):
     if staged.exists():
         shutil.rmtree(staged)
     (staged / "src").mkdir(parents=True)
-    for rel in ("package.toml", "Cargo.toml", "build.rs", "src/lib.rs"):
+    for rel in ("package.toml", "Cargo.toml", "src/lib.rs"):
         text = (src / rel).read_text().replace("__WORKSPACE__", str(PROJECT_ROOT))
         (staged / rel).write_text(text)
     cloacinactl = PROJECT_ROOT / "target" / "debug" / "cloacinactl"

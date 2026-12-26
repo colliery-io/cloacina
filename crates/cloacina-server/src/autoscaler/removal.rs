@@ -35,9 +35,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use cloacina::dal::unified::FleetAgent;
 use cloacina::dal::unified::task_execution::FleetPlacement;
 use cloacina_api_types::agent_pool_of;
+use cloacina_service_dal::FleetAgent;
 
 /// One agent, as the actuators find it: by id, or by the key that it
 /// registered with. The id of a Kubernetes agent is its pod name. A Docker

@@ -44,6 +44,11 @@ impl<'a> RecoveryEventDAL<'a> {
     }
 
     /// Creates a new recovery event record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection.
+    /// Also returns an error when the insert fails, or when the read of the new row fails.
     pub async fn create(
         &self,
         new_event: NewRecoveryEvent,

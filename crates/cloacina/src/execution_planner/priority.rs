@@ -155,8 +155,11 @@ pub(crate) fn task_priority(
 /// A smaller key goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WaitingOrder {
+    /// The aged priority of the workflow of the task.
     pub workflow_priority: u8,
+    /// The aged priority of the task itself.
     pub task_priority: u8,
+    /// The time from which the task waits.
     pub waiting_since: DateTime<Utc>,
 }
 

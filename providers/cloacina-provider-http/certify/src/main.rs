@@ -43,18 +43,19 @@
 #![allow(unexpected_cfgs)]
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
-use cloacina::models::schedule::NewSchedule;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, ProviderRuntime, package_constructor_provider,
-};
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
+use cloacina::runner::DefaultRunner;
 use cloacina::{Context, TaskError, WorkflowExecutor, WorkflowStatus, task, trigger, workflow};
 use cloacina_testing::http_server::{Reply, TestServer};
 use serde_json::{Value, json};
+
+#[path = "../../../certify-shared/runner.rs"]
+mod runner;
+use runner::{certify_main, fail, run, schedule_trigger, stage_provider, start_runner, wait_for};
 
 const PROVIDER: &str = "cloacina-provider-http";
 const PORT: u16 = 18735;
@@ -247,86 +248,23 @@ pub struct ServiceReady;
 )]
 pub struct JobDone;
 
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
-
-/// Package the provider and unpack it into `providers`.
-fn stage_provider(work: &std::path::Path, providers: &PathBuf) {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let archive = work.join(format!("{PROVIDER}.cloacina"));
-    let mut opts = ProviderPackageOptions::new(crate_dir);
-    opts.output = Some(archive.clone());
-    opts.release = true;
-    opts.runtime = ProviderRuntime::Wasm;
-    println!("==> Packaging {PROVIDER} (wasm32-wasip3, release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack: {e}")));
-    set_provider_search_path(providers);
-}
-
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(true)
-        .trigger_base_poll_interval(Duration::from_millis(100))
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
 async fn schedule_triggers(runner: &DefaultRunner) {
     for (trigger, wf) in [("ServiceReady", "on_ready"), ("JobDone", "on_job_done")] {
-        runner
-            .dal()
-            .schedule()
-            .upsert_trigger(NewSchedule::trigger(
-                trigger,
-                wf,
-                Duration::from_millis(200),
-            ))
-            .await
-            .unwrap_or_else(|e| fail(format!("schedule {trigger}: {e}")));
-    }
-}
-
-async fn run(runner: &DefaultRunner, name: &str) -> Context<Value> {
-    match runner.execute(name, Context::new()).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
-async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        if Instant::now() > deadline {
-            fail(format!("timed out waiting for {what}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        schedule_trigger(runner, trigger, wf).await;
     }
 }
 
 async fn certify(server: &TestServer) {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers);
+    stage_provider(work.path(), &providers, PROVIDER, ProviderRuntime::Wasm);
+    set_provider_search_path(&providers);
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, true).await;
 
     // ---- request: method, URL, headers from a credential, body ----
     server.on("POST", "/events", Reply::json(201, &json!({"id": 42})));
-    let out = run(&runner, "call_api").await;
+    let out = run(&runner, "call_api", Context::new()).await;
     if out.get("status") != Some(&json!(201)) || out.get("event_id") != Some(&json!(42)) {
         fail(format!(
             "call_api: status {:?} event_id {:?}",
@@ -350,7 +288,7 @@ async fn certify(server: &TestServer) {
 
     // ---- request: a body over 1 MiB goes to a file ----
     server.on("GET", "/big", Reply::large(200, 2 * MIB));
-    let out = run(&runner, "fetch_big").await;
+    let out = run(&runner, "fetch_big", Context::new()).await;
     let path = out
         .get("body_path")
         .and_then(Value::as_str)
@@ -411,7 +349,7 @@ async fn certify(server: &TestServer) {
             Reply::json(200, &json!({"ok": true})),
         ],
     );
-    let out = run(&runner, "busy_retry").await;
+    let out = run(&runner, "busy_retry", Context::new()).await;
     if out.get("status") != Some(&json!(200)) {
         fail(format!("busy_retry: status {:?}", out.get("status")));
     }
@@ -492,15 +430,7 @@ fn main() {
     unsafe {
         std::env::set_var("HTTP_CERTIFY_TOKEN", TOKEN);
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
     std::fs::create_dir_all(DATA_DIR).unwrap_or_else(|e| fail(format!("{DATA_DIR}: {e}")));
     let server = TestServer::start_on(PORT);
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify(&server));
-    println!("CERTIFIED: {PROVIDER}");
+    certify_main(PROVIDER, certify(&server));
 }

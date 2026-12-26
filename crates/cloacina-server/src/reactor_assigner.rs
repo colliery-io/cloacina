@@ -61,8 +61,6 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use cloacina::computation_graph::scheduler::TenantDals;
 use cloacina::dal::unified::DAL;
-use cloacina::dal::unified::fleet_agents::FleetAgent;
-use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
 use cloacina::fleet::{
     REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart,
     ReactorStartPacket, reactor_command_kind, reactor_event_kind, reactor_hold_recipient,
@@ -72,9 +70,12 @@ use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::reactor::host::{HostedReactorPart, ReactorHost, ReactorSpec};
 use cloacina::reactor::limits::ReactorLimits;
 use cloacina_fleet_protocol::{AGENT_RECIPIENT_PREFIX, ArtifactRef};
+use cloacina_service_dal::fleet_agents::FleetAgent;
+use cloacina_service_dal::reactor_assignments::ReactorAssignment;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
+use cloacina_service_dal::ServiceDal;
 
 /// The reactor host that the server registers before it makes a runner. The
 /// assigner needs the agent registry and the delivery relay, which the server
@@ -99,8 +100,12 @@ static CURRENT: std::sync::OnceLock<Arc<ReactorAssigner>> = std::sync::OnceLock:
 /// sends one.
 #[derive(Debug, Clone)]
 pub struct ReportedReactor {
+    /// The assignment row of the reactor.
     pub row: ReactorAssignment,
+    /// The spec of the reactor, read from the row. It is the default when the
+    /// row does not parse.
     pub spec: ReactorSpec,
+    /// The last report of the owner agent. `None` until an owner sends one.
     pub report: Option<cloacina::reactor::report::RunnerReport>,
     /// When the server stored that report.
     pub reported_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -125,14 +130,23 @@ impl ReportedReactor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventRoute {
     /// To the owner agent of the accumulator's reactor.
-    Sent { reactor: String, agent_id: String },
+    Sent {
+        /// The name of the reactor.
+        reactor: String,
+        /// The id of the owner agent.
+        agent_id: String,
+    },
     /// The reactor has no owner now: the event waits for one.
-    Held { reactor: String },
+    Held {
+        /// The name of the reactor.
+        reactor: String,
+    },
     /// No reactor of the tenant has an accumulator of that name.
     NoSuchAccumulator,
 }
 
 impl LateReactorHost {
+    /// Sets the assigner. A second call keeps the first value.
     pub fn set(&self, assigner: Arc<ReactorAssigner>) {
         let _ = CURRENT.set(assigner.clone());
         let _ = self.assigner.set(assigner);
@@ -259,6 +273,8 @@ fn tenant_of(row_tenant: &str) -> Option<String> {
 }
 
 impl ReactorAssigner {
+    /// Makes the assigner. It reads the package builds from the admin DAL and
+    /// the tenant DALs.
     pub fn new(
         dal: DAL,
         tenant_dals: Arc<dyn TenantDals>,
@@ -272,6 +288,7 @@ impl ReactorAssigner {
         Self::with_builds(dal, builds, agent_registry, delivery_wake)
     }
 
+    /// Makes the assigner with a given source of package builds.
     pub fn with_builds(
         dal: DAL,
         builds: Arc<dyn PackageBuilds>,
@@ -338,6 +355,11 @@ impl ReactorAssigner {
     /// `tenant`: of that tenant only. With no tenant (a platform admin key with no
     /// tenant): of each tenant, when exactly one has an accumulator of that name.
     /// When more than one has it, the error names them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the read of the rows fails, or more than one
+    /// tenant has the accumulator.
     pub async fn reactor_of_accumulator(
         &self,
         tenant: Option<&str>,
@@ -371,6 +393,11 @@ impl ReactorAssigner {
     /// (CLOACINA-T-1320). The event is an outbox row for the owner agent of the
     /// reactor. When the reactor has no owner, the event waits. The agent acks the
     /// row only after a stored checkpoint covers the event.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the lookup of the reactor fails, the payload does
+    /// not serialize, or the write of the outbox row fails.
     pub async fn route_event(
         &self,
         tenant: Option<&str>,
@@ -415,6 +442,11 @@ impl ReactorAssigner {
     /// The reactor `name`, with its row and the last report of its owner. With a
     /// `tenant`: of that tenant only. With no tenant (a platform admin key with no
     /// tenant): of each tenant, when exactly one has a reactor of that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the read of the reactors fails, or more than one
+    /// tenant has a reactor of that name.
     pub async fn reactor(
         &self,
         tenant: Option<&str>,
@@ -435,6 +467,10 @@ impl ReactorAssigner {
     }
 
     /// Each reactor, with its row and the last report of its owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the read of the rows fails.
     pub async fn reactors(&self) -> Result<Vec<ReportedReactor>, String> {
         let rows = self
             .dal
@@ -456,6 +492,11 @@ impl ReactorAssigner {
     /// Sends a command (fire, pause, resume) to the owner agent of the reactor
     /// (CLOACINA-T-1321). The command is an outbox row, as an event is. When the
     /// reactor has no owner, the command waits for one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the command does not serialize, or the write of
+    /// the outbox row fails.
     pub async fn send_command(
         &self,
         row: &ReactorAssignment,
@@ -872,10 +913,10 @@ impl ReactorHost for ReactorAssigner {
 mod tests {
     use super::*;
     use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
-    use cloacina::dal::unified::FleetAgentRegistration;
     use cloacina::database::Database;
     use cloacina::models::delivery_outbox::DeliveryOutbox;
     use cloacina_fleet_protocol::{CANCEL_PACKET_KIND, CancelPacket};
+    use cloacina_service_dal::FleetAgentRegistration;
     use std::time::Duration;
 
     const TENANT: &str = "acme";

@@ -56,6 +56,7 @@ pub const POLL_JOB_CAPABILITY: &str = "job:poll";
 /// One poll of one trigger, sent to an agent of its tenant.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PollWorkPacket {
+    /// The version of the agent protocol of the packet.
     pub protocol_version: u32,
     /// The rendezvous key: a new UUID for each poll. The agent reports it as the
     /// `task_execution_id` of its `AgentResultRequest`.
@@ -150,7 +151,9 @@ pub enum PollFailure {
     TriggerFailed(String),
     /// The agent did not run the trigger.
     Refused {
+        /// Why the agent did not run the trigger.
         reason: RefusalReason,
+        /// The message of the agent.
         message: String,
     },
     /// The answer of the agent is not a poll answer.
@@ -170,6 +173,12 @@ impl std::fmt::Display for PollFailure {
 }
 
 /// Reads the outcome of an agent for a poll as fire (with its context) or skip.
+///
+/// # Errors
+/// Returns `TriggerFailed` when the trigger failed on the agent, and `Refused` when the agent
+/// did not run it.
+/// Returns `BadAnswer` when the answer has no fire or skip decision, or the context is not an
+/// object.
 pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, PollFailure> {
     match outcome {
         AgentOutcome::Success { context } => {
@@ -204,6 +213,10 @@ pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, 
 /// An agent of a release before trigger cursors answers with no key `"cursor"`.
 /// Such an answer gives `sent` back, so the server keeps the stored cursor.
 /// `null` means no cursor.
+///
+/// # Errors
+/// Returns the error of [`poll_result_from_outcome`] when the outcome is not a usable poll
+/// answer.
 pub fn poll_answer_from_outcome(
     outcome: AgentOutcome,
     sent: Option<serde_json::Value>,

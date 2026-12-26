@@ -37,6 +37,11 @@ impl<'a> TaskExecutionDAL<'a> {
     /// still `Ready` keeps its value, so its wait does not restart. This is a
     /// task whose runner died between the claim and the start. Any other task
     /// waits from now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when the update of the transaction fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn reset_task_for_recovery(
         &self,
@@ -74,6 +79,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Calculates retry statistics for a specific workflow execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_all_tasks_for_workflow`: no database connection, or a failed query.
     pub async fn get_retry_stats(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -104,6 +113,10 @@ impl<'a> TaskExecutionDAL<'a> {
     }
 
     /// Gets the `Failed` tasks that have used all their attempts.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_all_tasks_for_workflow`: no database connection, or a failed query.
     pub async fn get_exhausted_retry_tasks(
         &self,
         workflow_execution_id: UniversalUuid,

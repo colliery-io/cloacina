@@ -43,7 +43,7 @@ use std::time::Instant;
 
 use cloacina::Database;
 use cloacina::database::DatabaseAdmin;
-use cloacina::security::{BindOutcome, SecretStore, tenant_org_id};
+use cloacina::security::{DataKeyState, SecretStore, tenant_org_id};
 use tracing::{error, info, warn};
 
 /// Which tenant schemas the start migrates.
@@ -53,6 +53,8 @@ pub enum TenantSchemas<'a> {
     All,
     /// These schemas only. For tests: the tests share the test database, and a
     /// test migrates the tenants that it made and no other.
+    // Only the tests build this variant: the server migrates all schemas.
+    #[cfg_attr(not(test), allow(dead_code))]
     Named(&'a [String]),
 }
 
@@ -84,8 +86,8 @@ pub enum StartMigrationError {
         tenants: usize,
         failures: Vec<TenantFailure>,
     },
-    /// The rewrite of stored secrets failed in some schemas, out of the
-    /// `schemas` that the start tried (CLOACINA-T-1071).
+    /// The check of stored secrets failed in some schemas, out of the
+    /// `schemas` that the start tried (CLOACINA-T-1139).
     Secrets {
         schemas: usize,
         failures: Vec<TenantFailure>,
@@ -108,9 +110,8 @@ impl std::fmt::Display for StartMigrationError {
             ),
             Self::Secrets { schemas, failures } => write!(
                 f,
-                "the stored secrets of {} of {schemas} schema(s) could not be rewritten in the \
-                 bound form: {}. Each of them is unchanged. The server does not start until \
-                 each is rewritten.",
+                "the stored secrets of {} of {schemas} schema(s) could not be checked for the \
+                 bound form: {}. The server does not start until each is checked.",
                 failures.len(),
                 describe(failures)
             ),
@@ -295,131 +296,117 @@ pub async fn split_global_at_start(
     Ok(split)
 }
 
-/// What the start rewrite of stored secrets did (CLOACINA-T-1071).
+/// What the start check of stored secrets found (CLOACINA-T-1139).
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct SecretsBound {
-    /// The schemas that the rewrite examined: `public` and each tenant schema.
+pub struct SecretsChecked {
+    /// The schemas that the check examined: `public` and each tenant schema.
     pub schemas: usize,
-    /// The schemas whose rows the rewrite changed to the bound form.
-    pub rewritten: Vec<String>,
-    /// The schemas whose data key unwraps in neither form; left unchanged.
+    /// The schemas whose data key does not unwrap in the bound form. The
+    /// server refuses their secrets.
     pub unreadable: Vec<String>,
 }
 
-/// Rewrites the stored secrets of `public` and each tenant schema in the
-/// bound form, once (CLOACINA-T-1071). Runs after [`migrate_at_start`].
+/// Checks that the data key of `public` and of each tenant schema unwraps in
+/// the bound form (CLOACINA-T-1139). Runs after [`migrate_at_start`].
 ///
-/// - Each schema is one transaction that first takes the migration lock
-///   ([`cloacina::security::SecretStore::bind_stored_rows`]). Replicas that
-///   start together rewrite each schema once.
-/// - A schema whose data key is in the bound form already costs one unwrap.
-///   A second start changes nothing. A start that stops between schemas
-///   leaves the rest for the next start.
-/// - The rewrite does not change a schema whose data key unwraps in neither
-///   form, or a secret row that does not decrypt. It logs them by name, and
-///   the start goes on.
-/// - The rewrite logs a database error in a schema and tries the other
+/// - The check reads one row of each schema and changes nothing
+///   ([`cloacina::security::SecretStore::check_data_key`]).
+/// - The check logs the name of each schema whose data key does not unwrap,
+///   and the start goes on. The server refuses the secrets of that schema. A tenant that no
+///   release from 0.13.0 to 0.15.x rewrote is such a schema.
+/// - The check logs a database error in a schema and tries the other
 ///   schemas. Then the start fails, and names each schema that failed.
-/// - With no KEK, the rewrite can read nothing and change nothing: the caller
-///   skips this function.
-// Cognitive complexity 52 (limit 25), 10 with no tracing macro calls. Clippy
-// counts the branches in each macro expansion; a split only hides the count.
-#[allow(clippy::cognitive_complexity)]
-pub async fn bind_secrets_at_start(
+/// - With no KEK, the check can read nothing: the caller skips this function.
+pub async fn check_secrets_at_start(
     database: &Database,
     database_url: &str,
     tenants: TenantSchemas<'_>,
     kek: &[u8],
-) -> Result<SecretsBound, StartMigrationError> {
-    let listed;
-    let tenants: &[String] = match tenants {
-        TenantSchemas::Named(names) => names,
-        TenantSchemas::All => {
-            listed = DatabaseAdmin::new(database.clone())
-                .list_migrated_tenant_schemas()
-                .await
-                .map_err(|e| StartMigrationError::ListTenants(e.to_string()))?;
-            &listed
-        }
-    };
-    let schemas: Vec<&str> = std::iter::once("public")
-        .chain(
-            tenants
-                .iter()
-                .map(String::as_str)
-                .filter(|t| *t != "public"),
-        )
-        .collect();
+) -> Result<SecretsChecked, StartMigrationError> {
+    let schemas = schemas_with_public(database, tenants).await?;
 
     let started = Instant::now();
-    let mut bound = SecretsBound {
+    let mut checked = SecretsChecked {
         schemas: schemas.len(),
-        ..SecretsBound::default()
+        ..SecretsChecked::default()
     };
     let mut failures = Vec::new();
-    for schema in schemas {
-        let db = if schema == "public" {
-            database.clone()
-        } else {
-            match Database::try_new_with_schema(database_url, "cloacina", 1, Some(schema)) {
-                Ok(db) => db,
-                Err(e) => {
-                    error!(tenant = %schema, error = %e, "secrets not rewritten: the schema could not be opened");
-                    failures.push(TenantFailure {
-                        tenant: schema.to_string(),
-                        error: e.to_string(),
-                    });
-                    continue;
-                }
+    for schema in &schemas {
+        match check_schema(database, database_url, schema, kek).await {
+            Ok(DataKeyState::NoDataKey) | Ok(DataKeyState::Bound) => {}
+            Ok(DataKeyState::Unreadable) => {
+                warn_unreadable(schema);
+                checked.unreadable.push(schema.to_string());
             }
-        };
-        let store = SecretStore::new(cloacina::dal::DAL::new(db));
-        match store.bind_stored_rows(tenant_org_id(schema), kek).await {
-            Ok(BindOutcome::NoDataKey) | Ok(BindOutcome::AlreadyBound) => {}
-            Ok(BindOutcome::Rewritten { secrets, skipped }) => {
-                info!(tenant = %schema, secrets, "secrets rewritten in the bound form");
-                for name in &skipped {
-                    warn!(
-                        tenant = %schema,
-                        secret = %name,
-                        "secret not rewritten: it does not decrypt under the tenant's data key; \
-                         left as it was, and it stays unreadable"
-                    );
-                }
-                bound.rewritten.push(schema.to_string());
-            }
-            Ok(BindOutcome::Unreadable) => {
-                warn!(
-                    tenant = %schema,
-                    "secrets not rewritten: the tenant's data key does not unwrap under this \
-                     KEK; the tenant is left as it was and its secrets cannot be read"
-                );
-                bound.unreadable.push(schema.to_string());
-            }
-            Err(e) => {
-                error!(tenant = %schema, error = %e, "secrets not rewritten; the schema is unchanged");
+            Err(error) => {
+                error!(tenant = %schema, error = %error, "secrets not checked");
                 failures.push(TenantFailure {
                     tenant: schema.to_string(),
-                    error: e.to_string(),
+                    error,
                 });
             }
         }
     }
     info!(
-        schemas = bound.schemas,
-        rewritten = bound.rewritten.len(),
-        unreadable = bound.unreadable.len(),
+        schemas = checked.schemas,
+        unreadable = checked.unreadable.len(),
         failed = failures.len(),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "stored secrets checked for the bound form"
     );
 
     if failures.is_empty() {
-        Ok(bound)
+        Ok(checked)
     } else {
         Err(StartMigrationError::Secrets {
-            schemas: bound.schemas,
+            schemas: checked.schemas,
             failures,
         })
     }
+}
+
+/// Logs a schema whose data key does not unwrap in the bound form.
+fn warn_unreadable(schema: &str) {
+    warn!(
+        tenant = %schema,
+        "secrets cannot be read: the tenant's data key does not unwrap in the bound \
+         form under this KEK (a different KEK, a damaged row, or a tenant that no \
+         release from 0.13.0 to 0.15.x rewrote)"
+    );
+}
+
+/// `public`, then each tenant schema of `tenants`, for [`check_secrets_at_start`].
+async fn schemas_with_public(
+    database: &Database,
+    tenants: TenantSchemas<'_>,
+) -> Result<Vec<String>, StartMigrationError> {
+    let tenants = match tenants {
+        TenantSchemas::Named(names) => names.to_vec(),
+        TenantSchemas::All => DatabaseAdmin::new(database.clone())
+            .list_migrated_tenant_schemas()
+            .await
+            .map_err(|e| StartMigrationError::ListTenants(e.to_string()))?,
+    };
+    Ok(std::iter::once("public".to_string())
+        .chain(tenants.into_iter().filter(|t| t != "public"))
+        .collect())
+}
+
+/// Opens the schema and checks its data key, for [`check_secrets_at_start`].
+async fn check_schema(
+    database: &Database,
+    database_url: &str,
+    schema: &str,
+    kek: &[u8],
+) -> Result<DataKeyState, String> {
+    let db = if schema == "public" {
+        database.clone()
+    } else {
+        Database::try_new_with_schema(database_url, "cloacina", 1, Some(schema))
+            .map_err(|e| format!("the schema could not be opened: {e}"))?
+    };
+    SecretStore::new(cloacina::dal::DAL::new(db))
+        .check_data_key(tenant_org_id(schema), kek)
+        .await
+        .map_err(|e| e.to_string())
 }

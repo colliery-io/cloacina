@@ -174,6 +174,10 @@ pub(crate) fn provider_runtime_for_crate(
 /// function returns the source directory of the crate (the parent of its
 /// `Cargo.toml`). Path, git and crates.io dependencies resolve the same way,
 /// because `cargo metadata` gives a `manifest_path` for each.
+///
+/// # Errors
+/// Returns `Metadata` when `cargo metadata` fails or its output does not parse.
+/// Returns `NotFound` when no dependency has the name, or no version matches the pin.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn resolve_provider_crate(
     consumer_dir: &Path,
@@ -291,6 +295,12 @@ pub(crate) fn resolve_provider_crate_with(
 ///
 /// `release` selects the build profile. The function builds a duplicate `from`
 /// name only once.
+///
+/// # Errors
+/// Returns `Metadata` or `NotFound` when a provider crate does not resolve.
+/// Returns `Package` when the build or the pack of a provider fails.
+/// Returns `Io` when the code cannot make, read or write a file or a folder.
+/// Returns `Io` when a bundled `provider.json` does not parse.
 pub fn bundle_providers(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],
@@ -392,6 +402,11 @@ pub struct PackedProvider {
 /// an unpacked `providers/` tree. The function builds a duplicate `from` name
 /// only once. `policy` gives the limits of every cargo child
 /// (CLOACINA-T-1054). The compiler service calls this function.
+///
+/// # Errors
+/// Returns `Metadata` or `NotFound` when a provider crate does not resolve.
+/// Returns `Package` when the build or the pack of a provider fails.
+/// Returns `Io` when the code cannot make, read or write a file or a folder.
 pub fn pack_providers_with(
     consumer_dir: &Path,
     provider_refs: &[ProviderRef],
@@ -466,6 +481,9 @@ pub fn pack_providers_with(
 /// The cargo children get the environment of the caller and no limit. A
 /// service that packs the providers of another party uses
 /// [`pack_providers_from_specs_with`].
+///
+/// # Errors
+/// Returns an error when [`pack_providers_from_specs_with`] fails.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pack_providers_from_specs(
     specs: &[(String, String)],
@@ -476,6 +494,11 @@ pub fn pack_providers_from_specs(
 
 /// [`pack_providers_from_specs`], with `policy` as the limits of every cargo
 /// child (CLOACINA-T-1054). The compiler service calls this function.
+///
+/// # Errors
+/// Returns `Io` when the code cannot write the scratch consumer crate.
+/// Returns an error when a path dependency of a provider has no crate.
+/// Returns an error when [`pack_providers_with`] fails.
 pub fn pack_providers_from_specs_with(
     specs: &[(String, String)],
     release: bool,

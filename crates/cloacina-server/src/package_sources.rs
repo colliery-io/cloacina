@@ -438,7 +438,7 @@ pub fn seal(
 
 /// The kind and settings of a stored row.
 pub fn row_settings(
-    row: &cloacina::dal::unified::TenantPackageSourceRow,
+    row: &cloacina_service_dal::TenantPackageSourceRow,
 ) -> Result<(PackageSourceKind, SourceSettings), SourceError> {
     let kind = PackageSourceKind::parse(&row.kind).ok_or_else(|| {
         SourceError::Stored(format!(
@@ -457,7 +457,7 @@ pub fn row_settings(
 
 /// The answer form of a stored row. It never holds a credential.
 pub fn info(
-    row: &cloacina::dal::unified::TenantPackageSourceRow,
+    row: &cloacina_service_dal::TenantPackageSourceRow,
 ) -> Result<PackageSourceInfo, SourceError> {
     let (kind, settings) = row_settings(row)?;
     Ok(PackageSourceInfo {
@@ -474,7 +474,7 @@ pub fn info(
 
 /// A stored row with its credentials decrypted with `kek`.
 pub fn open(
-    row: &cloacina::dal::unified::TenantPackageSourceRow,
+    row: &cloacina_service_dal::TenantPackageSourceRow,
     kek: Option<&[u8]>,
 ) -> Result<PackageSource, SourceError> {
     let (kind, settings) = row_settings(row)?;
@@ -871,7 +871,7 @@ mod tests {
         let text = String::from_utf8_lossy(&sealed);
         assert!(!text.contains(TOKEN));
 
-        let row = |tenant: &str, name: &str| cloacina::dal::unified::TenantPackageSourceRow {
+        let row = |tenant: &str, name: &str| cloacina_service_dal::TenantPackageSourceRow {
             tenant_id: tenant.into(),
             name: name.into(),
             kind: kind.clone(),

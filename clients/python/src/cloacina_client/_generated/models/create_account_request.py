@@ -14,9 +14,9 @@ class CreateAccountRequest:
     """Makes a local account in a tenant.
 
     Attributes:
-        password (str):
-        role (str):
-        username (str):
+        password (str): The password of the new account, in plain text.
+        role (str): The role of the account in the tenant: `read`, `write` or `admin`.
+        username (str): The username of the new account.
     """
 
     password: str

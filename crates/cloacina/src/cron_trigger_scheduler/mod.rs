@@ -290,6 +290,9 @@ impl Scheduler {
     /// at once on a cron change.
     ///
     /// The loop continues until a shutdown signal arrives.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs each failed check and goes on.
     // Cognitive complexity 71 (limit 25), 22 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]

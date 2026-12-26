@@ -43,7 +43,12 @@ pub enum ClientError {
     /// Any other status that is not 2xx: a business-logic refusal or a server
     /// fault. `body` is the raw response JSON, normally `{error, code}`.
     #[error("server rejected (HTTP {status}): {}", extract_message(.body))]
-    Server { status: u16, body: Value },
+    Server {
+        /// The HTTP status code of the response.
+        status: u16,
+        /// The response body as JSON.
+        body: Value,
+    },
 
     /// A problem of the configuration: the profile or a key scheme.
     #[error("configuration: {0}")]
@@ -56,7 +61,10 @@ pub enum ClientError {
     /// The server refuses the delivery protocol version of the client (close
     /// 4426). A reconnect cannot help. Upgrade the client.
     #[error("server does not speak delivery protocol v{client_version} (close 4426)")]
-    ProtocolVersion { client_version: u32 },
+    ProtocolVersion {
+        /// The delivery protocol version that the client sent.
+        client_version: u32,
+    },
 }
 
 impl ClientError {

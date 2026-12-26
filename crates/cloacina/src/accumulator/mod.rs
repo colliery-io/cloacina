@@ -96,12 +96,16 @@ pub(crate) fn health_channel() -> (
 /// An error of an accumulator.
 #[derive(Debug, thiserror::Error)]
 pub enum AccumulatorError {
+    /// The start of the accumulator failed. The value is the error text.
     #[error("accumulator init failed: {0}")]
     Init(String),
+    /// The run of the accumulator failed. The value is the error text.
     #[error("accumulator run failed: {0}")]
     Run(String),
+    /// The send of a boundary failed. The value is the error text.
     #[error("send failed: {0}")]
     Send(String),
+    /// A checkpoint save or load failed. The value is the error text.
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
     /// CLOACINA-T-1327: the boundary is over the value limit, and the sender
@@ -111,7 +115,12 @@ pub enum AccumulatorError {
          pointer, or raise {}",
         crate::reactor::limits::VALUE_SETTING
     )]
-    ValueTooLarge { bytes: usize, limit: u64 },
+    ValueTooLarge {
+        /// The size of the value, in bytes.
+        bytes: usize,
+        /// The value limit, in bytes.
+        limit: u64,
+    },
 }
 
 /// An accumulator takes events from a source and pushes boundaries to a
@@ -232,6 +241,9 @@ impl CheckpointHandle {
     }
 
     /// Stores the state of the accumulator.
+    ///
+    /// # Errors
+    /// Returns `Checkpoint` when `state` does not serialize, or the store cannot save it.
     pub async fn save<T: Serialize>(&self, state: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(state)
             .map_err(|e| AccumulatorError::Checkpoint(format!("serialization failed: {}", e)))?;
@@ -255,6 +267,10 @@ impl CheckpointHandle {
     }
 
     /// Loads the stored state of the accumulator.
+    ///
+    /// # Errors
+    /// Returns `Checkpoint` when the store cannot load the state, or the stored bytes do not
+    /// deserialize.
     pub async fn load<T: DeserializeOwned>(&self) -> Result<Option<T>, AccumulatorError> {
         let bytes = self
             .store
@@ -395,6 +411,7 @@ fn now_unix_ms() -> i64 {
 }
 
 impl BoundarySender {
+    /// Makes a sender that sends to `sender` under the name `source_name`, with no value limit.
     pub fn new(sender: mpsc::Sender<(SourceName, Vec<u8>)>, source_name: SourceName) -> Self {
         Self {
             inner: sender,
@@ -438,6 +455,10 @@ impl BoundarySender {
     /// send, it adds one to the sequence counter, as one atomic operation. It
     /// counts a boundary over the value limit, and does not send it
     /// (CLOACINA-T-1327).
+    ///
+    /// # Errors
+    /// Returns `Send` when `boundary` does not serialize, or the channel has no receiver.
+    /// Returns `ValueTooLarge` when the bytes are over the value limit.
     pub async fn send<T: Serialize>(&self, boundary: &T) -> Result<(), AccumulatorError> {
         let bytes = types::serialize(boundary)
             .map_err(|e| AccumulatorError::Send(format!("serialization failed: {}", e)))?;
@@ -1291,6 +1312,7 @@ pub struct StateAccumulator<T: Serialize + DeserializeOwned + Send + Clone + 'st
 }
 
 impl<T: Serialize + DeserializeOwned + Send + Clone + 'static> StateAccumulator<T> {
+    /// Makes a state accumulator with an empty buffer and this capacity.
     pub fn new(capacity: i32) -> Self {
         Self {
             buffer: std::collections::VecDeque::new(),

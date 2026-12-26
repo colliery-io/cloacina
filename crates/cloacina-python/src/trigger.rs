@@ -42,9 +42,13 @@ static PYTHON_TRIGGER_REGISTRY: Mutex<Vec<PythonTriggerDef>> = Mutex::new(Vec::n
 
 /// A collected Python trigger definition.
 pub struct PythonTriggerDef {
+    /// The trigger name: the `name` of the decorator, or the `__name__` of the function.
     pub name: String,
+    /// The time between two polls of the trigger. The default is 30 seconds.
     pub poll_interval: Duration,
+    /// True when a new execution can start while an earlier one still runs.
     pub allow_concurrent: bool,
+    /// The decorated Python function. A poll calls it, unless the definition has a provider member.
     pub python_function: Py<PyAny>,
     /// The workflow that this trigger fires, from `@cloaca.trigger(on=…)`.
     /// It is the Python form of the Rust `#[trigger(on = "…")]`
@@ -122,6 +126,15 @@ pub struct TriggerDecorator {
 
 #[pymethods]
 impl TriggerDecorator {
+    /// Registers `func` as a trigger, and gives back `func`.
+    ///
+    /// With a provider member, the method loads the member now. It does not call `func`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the decorator has no `name` and Python cannot read `__name__` of
+    /// `func`.
+    /// Returns a `ValueError` when the loader cannot resolve the provider member.
     pub fn __call__(&self, py: Python, func: Py<PyAny>) -> PyResult<Py<PyAny>> {
         let trigger_name = if let Some(name) = &self.name {
             name.clone()
@@ -212,6 +225,17 @@ impl TriggerDecorator {
 ///
 /// `poll_timeout` is only for a provider member (`from_` and `constructor`).
 /// The default is 60 s. A wrong value raises `ValueError`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when `poll_timeout` comes without a provider member, or when it is not a
+/// valid time.
+/// Returns a `ValueError` when the call gives both `cron` and `poll_interval`, or `cron` with no
+/// `on`.
+/// Returns a `ValueError` when `catchup` or `max_active_runs` comes with no `cron`, or has a value
+/// that is not valid.
+/// Returns a `ValueError` when `poll_interval` is not a valid time.
+/// Returns a `ValueError` when the provider member keywords are not valid.
 #[pyfunction]
 #[pyo3(signature = (*, name = None, on = None, poll_interval = None, cron = None, timezone = None, allow_concurrent = false, catchup = None, max_active_runs = None, from_ = None, constructor = None, config = None, grants = None, runtime = None, poll_timeout = None))]
 #[allow(clippy::too_many_arguments)]
@@ -414,6 +438,8 @@ unsafe impl Send for PythonTriggerWrapper {}
 unsafe impl Sync for PythonTriggerWrapper {}
 
 impl PythonTriggerWrapper {
+    /// Makes a wrapper from a trigger definition. It copies the fields and a new reference to the
+    /// function.
     pub fn new(def: &PythonTriggerDef) -> Self {
         let function = Python::attach(|py| def.python_function.clone_ref(py));
         Self {

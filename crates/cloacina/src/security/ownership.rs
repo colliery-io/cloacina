@@ -123,6 +123,12 @@ impl Principal {
     /// - The row has no owner (it is from before the owner column) and is in
     ///   this key's tenant: yes. The register claims the row.
     /// - Any other row: no.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Refusal::NoTenant` when the key has no tenant. Returns
+    /// `Refusal::OtherTenant` when the row is in another tenant. Returns
+    /// `Refusal::OtherKey` when another key holds the row.
     pub fn may_register_agent(&self, existing: Option<&AgentOwner>) -> Result<(), Refusal> {
         if self.tenant_id.is_none() {
             return Err(Refusal::NoTenant);
@@ -147,6 +153,12 @@ impl Principal {
     /// must hold it. A row with no owner is from before the owner column. A
     /// key of its tenant can use such a row until a register claims it. The
     /// server wrote those rows under that rule.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Refusal::UnknownAgent` when there is no row. Returns
+    /// `Refusal::OtherTenant` when the row is in another tenant. Returns
+    /// `Refusal::OtherKey` when another key holds the row.
     pub fn may_act_as_agent(&self, row: Option<&AgentOwner>) -> Result<(), Refusal> {
         let row = row.ok_or(Refusal::UnknownAgent)?;
         if row.tenant_id != self.tenant_id {
@@ -174,6 +186,15 @@ impl Principal {
     /// - `ops_metrics:*`: any key. The code that publishes the snapshots
     ///   decides which view a key gets. This function does not.
     /// - Any other recipient: no. The socket serves no other kind.
+    ///
+    /// # Errors
+    ///
+    /// For an `agent:<id>` recipient, returns `Refusal::UnknownAgent` when there is
+    /// no row, and `Refusal::OtherTenant` when the row is in another tenant. It
+    /// returns `Refusal::NoOwner` when the row has no owner, and `Refusal::OtherKey`
+    /// when another key holds the row. For `exec_events:<id>`, returns
+    /// `Refusal::NoTenant` when the key has no tenant and is not a platform admin key.
+    /// For any other recipient, returns `Refusal::UnknownRecipient`.
     pub fn may_subscribe(
         &self,
         recipient: &str,
@@ -253,11 +274,14 @@ impl<'a> RecipientKind<'a> {
 /// recipient, in its own tenant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryScope {
+    /// The recipient key of the connection, for example `agent:<id>`.
     pub recipient: String,
+    /// The tenant of the connection, or `None` for a connection with no tenant.
     pub tenant_id: Option<String>,
 }
 
 impl DeliveryScope {
+    /// Makes the scope of `recipient` in `tenant_id`.
     pub fn new(recipient: impl Into<String>, tenant_id: Option<String>) -> Self {
         Self {
             recipient: recipient.into(),
@@ -297,8 +321,11 @@ pub struct DispatchTarget {
 /// never come from the body alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportOrigin<'a> {
+    /// The tenant of the agent row.
     pub tenant_id: Option<&'a str>,
+    /// The agent id of the roster row.
     pub agent_id: &'a str,
+    /// The dispatch id that the report carries, when it carries one.
     pub dispatch_id: Option<&'a str>,
 }
 

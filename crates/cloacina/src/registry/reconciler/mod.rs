@@ -489,6 +489,11 @@ pub(crate) const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
 
 impl RegistryReconciler {
     /// Creates a registry reconciler.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Loader` when the package loader or the task
+    /// registrar cannot make its temporary directory.
     pub fn new(
         registry: Arc<dyn WorkflowRegistry>,
         config: ReconcilerConfig,
@@ -601,6 +606,12 @@ impl RegistryReconciler {
     /// Runs the background reconcile loop of a shared reconciler: a pass at
     /// start, then one pass each `reconcile_interval`. A holder of a different
     /// `Arc` can ask for a pass between them with [`Self::reconcile_now`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a failed pass when `continue_on_package_error` is
+    /// false. With `continue_on_package_error` true, the loop logs the error and
+    /// goes on.
     // Cognitive complexity 99 (limit 25), 15 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -683,6 +694,12 @@ impl RegistryReconciler {
 
     /// Runs one reconcile pass. If a pass runs now, it waits for that pass
     /// to end first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the list of the registry fails. It also
+    /// returns the error of a failed load or unload when
+    /// `continue_on_package_error` is false.
     pub async fn reconcile(&self) -> Result<ReconcileResult, RegistryError> {
         let _pass = self.pass_lock.lock().await;
         self.reconcile_pass().await

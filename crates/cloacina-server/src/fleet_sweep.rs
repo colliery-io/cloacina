@@ -126,7 +126,7 @@ async fn reclaim(
     registry: &AgentRegistry,
     outbox: &cloacina::dal::DAL,
     wake: &cloacina::delivery::WakeHandle,
-    dead: &[cloacina::dal::unified::FleetAgent],
+    dead: &[cloacina_service_dal::FleetAgent],
 ) {
     if dead.is_empty() {
         return;
@@ -202,10 +202,10 @@ async fn reclaim(
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use cloacina::dal::unified::FleetAgentRegistration;
     use cloacina::database::Database;
     use cloacina::delivery::{DeliveryOutcome, DeliverySink};
     use cloacina::models::delivery_outbox::DeliveryOutbox;
+    use cloacina_service_dal::FleetAgentRegistration;
     use std::time::Duration;
 
     const AGENT: &str = "agent-1";

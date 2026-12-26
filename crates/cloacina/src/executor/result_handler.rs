@@ -190,6 +190,9 @@ struct DurationTotals {
 }
 
 impl TaskResultHandler {
+    /// Makes a handler that writes task results through `dal`.
+    /// It counts the results in `total_executed` and `total_failed`, and guards the writes with
+    /// `runner_id`.
     pub fn new(
         dal: DAL,
         total_executed: Arc<AtomicU64>,

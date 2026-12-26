@@ -84,11 +84,7 @@ fn stage_rust_fixture(fixture: &str, extra_lib: &str) -> (tempfile::TempDir, Pat
         .unwrap()
         .replace("__WORKSPACE__", &root.display().to_string());
     std::fs::write(pkg.join("Cargo.toml"), cargo).unwrap();
-    for file in ["build.rs", "package.toml"] {
-        if source.join(file).exists() {
-            std::fs::copy(source.join(file), pkg.join(file)).unwrap();
-        }
-    }
+    std::fs::copy(source.join("package.toml"), pkg.join("package.toml")).unwrap();
     let mut lib = std::fs::read_to_string(source.join("src/lib.rs")).unwrap();
     lib.push_str(extra_lib);
     std::fs::write(pkg.join("src/lib.rs"), lib).unwrap();

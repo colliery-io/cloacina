@@ -108,6 +108,19 @@ fn record(declaration: cloacina_workflow_plugin::ConstructorPackageMetadata) {
 /// `grants` on wasm, but on native they are only ADVISORY. Thus `grants` for a
 /// provider that resolves to NATIVE is an error, unless you also give
 /// `runtime="native"`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when no workflow context is open on this thread.
+/// Returns a `ValueError` when a `config` key is not a string, or when a
+/// `config` value cannot become JSON.
+/// Returns a `ValueError` when a `grants` key is not a string, or when a
+/// `grants` value is not a list of strings.
+/// Returns a `ValueError` when `runtime` is not `"wasm"` or `"native"`.
+/// Returns a `ValueError` when a dependency is not a string or a function with
+/// a string `__name__`.
+/// Returns a `ValueError` when the loader cannot resolve the member from the
+/// provider, or when no runtime scope is open.
 // The parameters are the keyword arguments of the Python function.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]

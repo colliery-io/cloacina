@@ -478,6 +478,11 @@ pub enum ChildError {
 /// function kills the process group of the child and returns
 /// [`ChildError::TimedOut`]. The limit also covers the output. A process that
 /// outlives the child and holds its pipes cannot make the caller wait.
+///
+/// # Errors
+/// Returns `Spawn` when the program does not start, and `Wait` when the wait for the child
+/// fails.
+/// Returns `TimedOut` when the child or its output outlives the time limit of `policy`.
 pub fn run_build_child(
     mut cmd: Command,
     policy: &ChildPolicy,

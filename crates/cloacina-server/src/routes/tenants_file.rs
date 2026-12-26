@@ -22,12 +22,13 @@
 use axum::{Json, extract::State, response::IntoResponse};
 use tracing::warn;
 
-use cloacina::dal::unified::tenant_declarations::TenantsFileState;
 use cloacina_api_types::TenantsFileStatus;
+use cloacina_service_dal::tenant_declarations::TenantsFileState;
 
 use crate::AppState;
 use crate::routes::error::ApiError;
 use crate::tenants_file::{reconcile, watch};
+use cloacina_service_dal::ServiceDal;
 
 /// The `outcome` of the status, from the stored state of the file.
 pub(crate) fn outcome_of(state: Option<&TenantsFileState>) -> &'static str {

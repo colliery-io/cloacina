@@ -27,18 +27,24 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::warn;
 
-use cloacina::dal::unified::api_keys::ApiKeyInfo;
+use cloacina_service_dal::api_keys::ApiKeyInfo;
 
 use crate::AppState;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The data of an authenticated key, in the request extensions.
 #[derive(Clone, Debug)]
 pub struct AuthenticatedKey {
+    /// The id of the key row, a UUID.
     pub key_id: uuid::Uuid,
+    /// The name of the key.
     pub name: String,
+    /// The role of the key, such as `read` or `agent`.
     pub permissions: String,
+    /// The tenant of the key. `None` for a key with no tenant.
     pub tenant_id: Option<String>,
+    /// The platform admin flag of the key.
     pub is_admin: bool,
     /// The highest priority that the key can set (CLOACINA-T-1123). `None`: the
     /// default of its role.
@@ -123,12 +129,22 @@ pub const KEY_REVOKED_CHANNEL: &str = "cloacina_api_keys_revoked";
 /// theirs. Call it after a key revocation. An error means that the notice did
 /// not go out. The other servers then refuse the keys after at most the TTL of
 /// the cache.
+///
+/// # Errors
+///
+/// Returns the error text when the database connection or the `pg_notify`
+/// query fails. The local cache is clear in both cases.
 pub async fn announce_key_revocation(state: &AppState) -> Result<(), String> {
     announce_key_revocation_with(&state.database, &state.key_cache).await
 }
 
 /// [`announce_key_revocation`] for code that holds the database and the key
 /// cache, but no [`AppState`]: the fleet actuator (CLOACINA-T-1083).
+///
+/// # Errors
+///
+/// Returns the error text when the database connection or the `pg_notify`
+/// query fails. The function clears `key_cache` before it sends the notice.
 pub async fn announce_key_revocation_with(
     database: &cloacina::database::Database,
     key_cache: &KeyCache,
@@ -170,6 +186,7 @@ pub struct DbKeyRevocationNotice {
 }
 
 impl DbKeyRevocationNotice {
+    /// Makes a notice that sends on `database` and clears `key_cache`.
     pub fn new(
         database: cloacina::database::Database,
         key_cache: std::sync::Arc<KeyCache>,
@@ -238,6 +255,12 @@ pub fn key_expired_response() -> ApiError {
 ///
 /// The HTTP middleware and the WebSocket handlers share this logic. It looks in
 /// the LRU cache first, then in the DAL.
+///
+/// # Errors
+///
+/// Returns `ApiError` 401 when the key is unknown, revoked or expired. An
+/// expired key gets the code `key_expired`. Returns 500 when the key lookup
+/// fails.
 // Cognitive complexity 28 (limit 25), 7 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
@@ -433,7 +456,7 @@ impl WsTicketStore {
             match dal
                 .ws_tickets()
                 .issue(
-                    cloacina::dal::unified::WsTicketAuth {
+                    cloacina_service_dal::WsTicketAuth {
                         key_id: auth.key_id,
                         name: auth.name.clone(),
                         permissions: auth.permissions.clone(),

@@ -26,7 +26,9 @@ use std::time::Duration;
 /// The catch-up policies for the missed fires of a cron schedule.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CatchupPolicy {
+    /// Missed fires do not run. Stored as `skip`.
     Skip,
+    /// Each missed fire runs. Stored as `run_all`.
     RunAll,
 }
 
@@ -67,6 +69,10 @@ impl CatchupPolicy {
     /// Reads a declared policy: `"skip"` or `"run_all"`, nothing else
     /// (CLOACINA-T-1020). `From<&str>` reads a stored value and turns an
     /// unknown one into `Skip`; a declaration with a typing error must fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` is not `"skip"` or `"run_all"`.
     pub fn parse_declared(value: &str) -> Result<Self, String> {
         match value {
             "skip" => Ok(CatchupPolicy::Skip),
@@ -96,6 +102,11 @@ pub struct CronScheduleOptions {
 impl CronScheduleOptions {
     /// Builds the options from declared values, as the trigger metadata, the
     /// instance API and the Python bindings carry them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `max_active_runs` is 0 or does not fit in an `i32`.
+    /// Returns an error when `catchup_policy` is not `"skip"` or `"run_all"`.
     pub fn from_declared(
         catchup_policy: Option<&str>,
         max_active_runs: Option<u32>,
@@ -151,7 +162,9 @@ pub(crate) fn effective_max_active_runs(
 /// The type of a schedule. The type decides which fields apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScheduleType {
+    /// A schedule that fires on a cron expression. Stored as `cron`.
     Cron,
+    /// A schedule that polls a trigger. Stored as `trigger`.
     Trigger,
     /// A backfill: a bounded second schedule for one workflow
     /// (CLOACINA-T-1020).
@@ -190,34 +203,53 @@ impl std::fmt::Display for ScheduleType {
 /// apply to the `schedule_type` is `None`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
+    /// The id of the schedule row.
     pub id: UniversalUuid,
+    /// The type of the schedule as text: `cron`, `trigger` or `backfill`.
     pub schedule_type: String,
+    /// The name of the workflow that the schedule starts.
     pub workflow_name: String,
+    /// The deliberate on/off flag of the schedule.
     pub enabled: UniversalBool,
 
     // Cron-specific
+    /// The cron expression. `None` on a trigger row.
     pub cron_expression: Option<String>,
+    /// The timezone of the cron expression, for example `UTC`.
     pub timezone: Option<String>,
+    /// The catch-up policy as text: `skip` or `run_all`.
     pub catchup_policy: Option<String>,
+    /// The time before which the schedule does not fire, when it has one.
     pub start_date: Option<UniversalTimestamp>,
+    /// The time after which the schedule does not fire, when it has one.
     pub end_date: Option<UniversalTimestamp>,
 
     // Trigger-specific
+    /// The name of the trigger. `None` on a cron row.
     pub trigger_name: Option<String>,
+    /// The time between two polls of the trigger, in milliseconds.
     pub poll_interval_ms: Option<i32>,
+    /// Whether a trigger may start an execution while one with the same context
+    /// hash is active.
     pub allow_concurrent: Option<UniversalBool>,
 
     // Shared scheduling state
+    /// The next time at which the scheduler fires the schedule.
     pub next_run_at: Option<UniversalTimestamp>,
+    /// The time of the last fire that the scheduler took.
     pub last_run_at: Option<UniversalTimestamp>,
+    /// The time of the last poll of the trigger.
     pub last_poll_at: Option<UniversalTimestamp>,
 
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
 
     /// Transient operator pause (CLOACINA-T-0749). When set, the scheduler does
     /// not fire this schedule. Distinct from `enabled` (deliberate on/off).
     pub paused: UniversalBool,
+    /// The time of the pause, when the schedule has one.
     pub paused_at: Option<UniversalTimestamp>,
 
     // COLLIERY-I-0115: named parameterized instance (both NULL for anonymous
@@ -225,7 +257,11 @@ pub struct Schedule {
     // (JSON object, defaults snapshotted at instantiation); merged into the
     // context at every fire. `instance_name` = human management identity,
     // unique per workflow.
+    /// The bound parameters of a named instance, as a JSON object in text.
+    /// `None` for a schedule with no instance name.
     pub params: Option<String>,
+    /// The name of the instance, unique for each workflow. `None` for a schedule
+    /// with no instance name.
     pub instance_name: Option<String>,
 
     /// The most runs of this cron schedule that may be active at once
@@ -258,6 +294,10 @@ pub struct Schedule {
 impl Schedule {
     /// The cursor of this trigger (CLOACINA-T-1307), decoded from
     /// [`Schedule::trigger_cursor`]. `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `TriggerError` when the stored cursor is not valid JSON.
     pub fn trigger_cursor_value(
         &self,
     ) -> Result<Option<serde_json::Value>, crate::trigger::TriggerError> {
@@ -315,27 +355,42 @@ impl Schedule {
 /// The data of a new schedule record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewSchedule {
+    /// The type of the schedule as text: `cron`, `trigger` or `backfill`.
     pub schedule_type: String,
+    /// The name of the workflow that the schedule starts.
     pub workflow_name: String,
+    /// The deliberate on/off flag of the schedule.
     pub enabled: Option<UniversalBool>,
 
     // Cron-specific
+    /// The cron expression. `None` for a trigger schedule.
     pub cron_expression: Option<String>,
+    /// The timezone of the cron expression, for example `UTC`.
     pub timezone: Option<String>,
+    /// The catch-up policy as text: `skip` or `run_all`.
     pub catchup_policy: Option<String>,
+    /// The time before which the schedule does not fire, when it has one.
     pub start_date: Option<UniversalTimestamp>,
+    /// The time after which the schedule does not fire, when it has one.
     pub end_date: Option<UniversalTimestamp>,
 
     // Trigger-specific
+    /// The name of the trigger. `None` for a cron schedule.
     pub trigger_name: Option<String>,
+    /// The time between two polls of the trigger, in milliseconds.
     pub poll_interval_ms: Option<i32>,
+    /// Whether a trigger may start an execution while one with the same context
+    /// hash is active.
     pub allow_concurrent: Option<UniversalBool>,
 
     // Shared
+    /// The first time at which the scheduler fires the schedule.
     pub next_run_at: Option<UniversalTimestamp>,
 
     // COLLIERY-I-0115: named parameterized instance (None = anonymous schedule).
+    /// The bound parameters of a named instance, as a JSON object in text.
     pub params: Option<String>,
+    /// The name of the instance, unique for each workflow.
     pub instance_name: Option<String>,
 
     /// CLOACINA-T-1020: limit on active runs of a cron schedule (None = not
@@ -395,20 +450,32 @@ impl NewSchedule {
 /// A schedule execution record (domain type).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleExecution {
+    /// The id of the schedule execution row.
     pub id: UniversalUuid,
+    /// The id of the schedule that fired.
     pub schedule_id: UniversalUuid,
+    /// The id of the workflow execution that the fire started, when it started one.
     pub workflow_execution_id: Option<UniversalUuid>,
 
     // Cron-specific
+    /// The fire time of a cron schedule.
     pub scheduled_time: Option<UniversalTimestamp>,
+    /// The time at which the scheduler took the fire.
     pub claimed_at: Option<UniversalTimestamp>,
 
     // Trigger-specific
+    /// The hash of the context of a trigger fire. The scheduler uses it to find
+    /// an active execution with the same context.
     pub context_hash: Option<String>,
 
+    /// The start time of the schedule execution. The DAL sets it to the time of
+    /// the insert.
     pub started_at: UniversalTimestamp,
+    /// The time at which the execution completed, when it did.
     pub completed_at: Option<UniversalTimestamp>,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
 
     // Recovery accounting (CLOACINA-T-0926). These live on the audit row rather
@@ -429,10 +496,15 @@ pub struct ScheduleExecution {
 /// The data of a new schedule execution record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewScheduleExecution {
+    /// The id of the schedule that fired.
     pub schedule_id: UniversalUuid,
+    /// The id of the workflow execution that the fire started, when it started one.
     pub workflow_execution_id: Option<UniversalUuid>,
+    /// The fire time of a cron schedule.
     pub scheduled_time: Option<UniversalTimestamp>,
+    /// The time at which the scheduler took the fire.
     pub claimed_at: Option<UniversalTimestamp>,
+    /// The hash of the context of a trigger fire.
     pub context_hash: Option<String>,
 }
 

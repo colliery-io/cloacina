@@ -130,6 +130,7 @@ jobs:
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-python/**'
               - 'crates/cloacina-server/**'
+              - 'crates/cloacina-service-dal/**'
               # CLOACINA-T-1517: a server lib test compares the tenants file
               # types (some of them in cloacina-api-types) with the chart's
               # values schema.
@@ -194,6 +195,7 @@ jobs:
             # the generated SDK code derived from it (T-0645).
             api:
               - 'crates/cloacina-server/**'
+              - 'crates/cloacina-service-dal/**'
               - 'crates/cloacina-api-types/**'
               - 'docs/public/openapi.json'
               - 'clients/typescript/**'
@@ -272,6 +274,7 @@ jobs:
             fleet:
               - 'crates/cloacina-agent/**'
               - 'crates/cloacina-server/src/fleet_*.rs'
+              - 'crates/cloacina-service-dal/src/fleet_*.rs'
               - 'crates/cloacina-server/src/agent_registry.rs'
               - 'crates/cloacina-server/src/delivery_sink.rs'
               - 'crates/cloacina-server/src/routes/agent.rs'
@@ -444,6 +447,20 @@ jobs:
               - 'crates/cloacina-api-types/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            # CLOACINA-T-1587: the DAL of the server tables. Its tests use
+            # the Postgres service of the job.
+            crate-cloacina-service-dal:
+              - 'crates/cloacina-service-dal/**'
+              - 'crates/cloacina/**'
+              - 'crates/cloacina-fleet-protocol/**'
+              - 'crates/cloacina-api-types/**'
+              - 'crates/cloacina-workflow/**'
+              - 'crates/cloacina-workflow-plugin/**'
+              - 'crates/cloacina-computation-graph/**'
+              - 'crates/cloacina-macros/**'
+              - 'crates/cloacina-constructor-contract/**'
+              - 'Cargo.*'
+              - 'rust-toolchain.toml'
 
       # The crates of the `crate-tests` job: every one on a push, or when a
       # workflow changes; else the ones whose filter matched.
@@ -459,7 +476,7 @@ jobs:
               cloacina-agent cloacina-macros cloacina-workflow-plugin \
               cloacina-api-types cloacina-testing cloacina-constructor-contract \
               cloacina-python cloacina-client cloacina-tabular \
-              cloacina-fleet-protocol)
+              cloacina-fleet-protocol cloacina-service-dal)
           else
             crates=$(jq -c '[.[] | select(startswith("crate-")) | ltrimstr("crate-")]' <<<"$CHANGED")
           fi

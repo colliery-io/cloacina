@@ -66,6 +66,7 @@ use cloacina_fleet_protocol::{
     AGENT_PROTOCOL_VERSION, AgentOutcome, AgentResultRequest, AgentUndecodableRequest,
     FailureClassification, WORK_PACKET_KIND,
 };
+use cloacina_service_dal::ServiceDal;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tracing::{debug, info, warn};

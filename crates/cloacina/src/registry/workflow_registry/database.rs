@@ -28,8 +28,13 @@ use crate::registry::types::{WorkflowMetadata, WorkflowTaskNode};
 /// state.
 #[derive(Debug, Clone)]
 pub struct InspectedPackage {
+    /// The full metadata of the package.
     pub metadata: WorkflowMetadata,
+    /// The build state of the row, for example `pending`, `building`, `success`
+    /// or `failed`.
     pub build_status: String,
+    /// Why the build failed, or why the load refused the package. `None` when the
+    /// row records no error.
     pub build_error: Option<String>,
     /// CLOACINA-T-1074: why the compiler could not write the metadata
     /// document of the package. `None` when it could, or has not tried yet.
@@ -63,9 +68,14 @@ pub struct PackageVersion {
 /// the version pin, and the source of the version when the row still exists.
 #[derive(Debug, Clone)]
 pub struct PinnedPackage {
+    /// The ID of the pinned package row.
     pub package_id: Uuid,
+    /// The name of the pinned package.
     pub package_name: String,
+    /// The pinned version.
     pub version: String,
+    /// Where the version came from. `None` when the row no longer exists, or
+    /// records no source.
     pub source: Option<cloacina_api_types::PackageSource>,
 }
 
@@ -74,7 +84,9 @@ pub struct PinnedPackage {
 pub enum PackageVersionDelete {
     /// The delete removed the rows and their stored archives.
     Removed {
+        /// The IDs of the removed package rows.
         package_ids: Vec<Uuid>,
+        /// The `registry_id` of each removed row: the storage key of its archive.
         registry_ids: Vec<Uuid>,
     },
     /// No row of the name and version is in service or waits for a build.
@@ -89,8 +101,11 @@ pub enum PackageVersionDelete {
 /// [`WorkflowRegistryImpl::list_undescribed_packages`].
 #[derive(Debug, Clone)]
 pub struct UndescribedPackage {
+    /// The ID of the package row.
     pub id: Uuid,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
 }
 
@@ -111,8 +126,11 @@ pub struct StoredDescription {
 /// [`WorkflowRegistryImpl::list_packages_to_check_interface`].
 #[derive(Debug, Clone)]
 pub struct InterfaceCheck {
+    /// The ID of the package row.
     pub id: Uuid,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
     /// The interface version that the row records. `None`: the row records
     /// none.
@@ -137,8 +155,11 @@ pub struct InterfaceStatus {
 /// A package in service that needs a new publish (CLOACINA-T-1085).
 #[derive(Debug, Clone)]
 pub struct PackageNeedingNewBuild {
+    /// The ID of the package row.
     pub id: Uuid,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
     /// The interface version of its build. `None`: the library does not give
     /// it, and `reason` says so.
@@ -913,6 +934,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// build state. Each version tells if it is the active one. The list has
     /// the superseded and the failed rows. The method does not read the
     /// compiled bytes (CLOACINA-T-1018).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn list_package_versions(
         &self,
         package_name: &str,
@@ -996,6 +1021,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// sorted and without repeats (CLOACINA-T-1509). Each stored version
     /// counts, in each build state. A version that has no workflow name yet
     /// does not count. The search stays in the database of this registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn packages_holding_workflow(
         &self,
         workflow_name: &str,
@@ -1029,6 +1058,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The package versions that the execution `execution_id` runs on, from
     /// its version pins, with the source of each version (CLOACINA-T-1372). A
     /// version with no row has no source.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn pinned_packages_of_execution(
         &self,
         execution_id: Uuid,
@@ -1089,6 +1122,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// Errors: `PackageNotFound` when the version does not exist.
     /// `ValidationError` when the version has no successful build.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::PackageNotFound` when the version does not exist.
+    /// Returns `RegistryError::ValidationError` when the version has no successful
+    /// build. Returns `RegistryError::Database` when the transaction fails.
     pub async fn activate_package_version(
         &self,
         package_name: &str,
@@ -1202,6 +1241,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// It returns only rows with `superseded = false`: the active row or a
     /// candidate. `list_package_versions` gives the superseded history.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn inspect_package_by_id(
         &self,
         package_id: Uuid,
@@ -1229,6 +1272,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// state: active, candidate, failed or superseded (CLOACINA-T-1576). A
     /// package keeps each version number once, so the pair names one row.
     /// `None` when no such row exists, for example after a delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn inspect_package_version(
         &self,
         package_name: &str,
@@ -1270,6 +1317,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// Claims a pending build for the compiler. The result holds all that the
     /// compiler needs to get the source and make a cdylib.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the claim transaction fails.
     pub async fn claim_next_build(&self) -> Result<Option<ClaimedBuild>, RegistryError> {
         claim_next_build(&self.database).await
     }
@@ -1293,6 +1344,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// with `FOR UPDATE SKIP LOCKED`. Thus only one caller can hold the
     /// `building` state at a time. After the move to `success`, the filter
     /// of the second caller finds no row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the update fails, or when the claim
+    /// is stale.
     pub async fn mark_build_success(
         &self,
         package_id: Uuid,
@@ -1313,6 +1369,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// into the stored metadata (CLOACINA-T-0752). The key of `task_docs` is
     /// the local task ID. The method ignores IDs that match no task. A task
     /// that is not in the map keeps `None` docs.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the update fails, or when the claim
+    /// is stale. A failed read of the build metadata is not an error: the method
+    /// logs it and records the build.
     pub async fn mark_build_success_with_docs(
         &self,
         package_id: Uuid,
@@ -1381,6 +1443,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The swap of the active version is that of
     /// [`Self::mark_build_success_with_docs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when a query or the update fails, or when
+    /// the claim is stale. Returns `RegistryError::Serialization` when the metadata
+    /// or `document` does not convert to or from JSON.
     pub async fn mark_build_success_described(
         &self,
         package_id: Uuid,
@@ -1619,6 +1687,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Sets the `paused` flag of a package row by ID (CLOACINA-T-0749). Returns
     /// `true` when the method changed a row. The execute chokepoint refuses
     /// new executions of a paused package. Running executions continue.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn set_package_paused(
         &self,
         package_id: Uuid,
@@ -1876,6 +1948,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// state, it returns a `RegistryError::Database` error ("stale build
     /// claim"). This is the race guard of [`Self::mark_build_success`]
     /// (COR-16).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the update fails, or when the claim
+    /// is stale.
     pub async fn mark_build_failed(
         &self,
         package_id: Uuid,
@@ -1920,6 +1997,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The method changes only a `success` row, and never a running build.
     /// Returns `true` when the row changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn refuse_package(
         &self,
         package_id: Uuid,
@@ -1957,6 +2038,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// It changes only `success` and `failed` rows. It never changes a
     /// running `building` claim. Returns `true` when the row changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn request_recompile(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -1997,6 +2082,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The compiler checks each row once for each interface version. The
     /// check records `interface_checked_for`, also when it marks the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn list_packages_to_check_interface(
         &self,
         limit: i64,
@@ -2058,6 +2147,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// interface of this build. Its stored library opened, or its rebuild had
     /// the interface. It clears a mark. Returns `true` when the method wrote
     /// the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn record_interface_current(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -2090,6 +2183,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// package (no interface), or a library that does not open for a reason
     /// other than its interface. Returns `true` when the method wrote the
     /// row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn record_interface_checked(&self, package_id: Uuid) -> Result<bool, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -2119,6 +2216,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// When the caller gives `built_for`, the method writes it to
     /// `plugin_interface_version`. Dispatch then sends the package only to
     /// agents of that interface. Returns `true` when the method wrote the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn mark_needs_new_build(
         &self,
         package_id: Uuid,
@@ -2166,6 +2267,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// its last interface check (CLOACINA-T-1499), and its next try. The row
     /// is not due for its interface check for `wait`. Returns `true` when the
     /// method writes the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn record_fetch_failure(
         &self,
         package_id: Uuid,
@@ -2200,6 +2305,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// (CLOACINA-T-1499). The method counts no failed fetch. The maintenance
     /// fetch could not read the package sources of the tenant, and the fault
     /// is not in the package. Returns `true` when the method writes the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn defer_interface_check(
         &self,
         package_id: Uuid,
@@ -2231,6 +2340,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// and the record of the check. The caller uses it when the rebuild has
     /// the interface of this build. Returns `true` when the method wrote the
     /// row, and `false` when the row is no longer in service.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when a query or the update fails.
+    /// Returns `RegistryError::Serialization` when the metadata or `document`
+    /// does not convert to or from JSON.
     pub async fn replace_build_in_place(
         &self,
         package_id: Uuid,
@@ -2308,6 +2423,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// When the row has the check, the rebuild happened already. The method
     /// then marks the row "needs a new publish" with `reason`
     /// ([`InterfaceRebuild::Marked`]). It never changes a running build.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn request_interface_rebuild(
         &self,
         package_id: Uuid,
@@ -2362,6 +2481,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// library, and the mark "needs a new publish". It stays in service. For
     /// any other build, the method writes nothing and returns `false`. A new
     /// upload of another interface fails as a build does.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn end_interface_rebuild(
         &self,
         package_id: Uuid,
@@ -2401,6 +2524,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The packages in service that need a new publish (CLOACINA-T-1085),
     /// by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn list_packages_needing_new_build(
         &self,
     ) -> Result<Vec<PackageNeedingNewBuild>, RegistryError> {
@@ -2442,6 +2569,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The interface status of each package row of this registry, by row ID
     /// (CLOACINA-T-1085). A Python row has no interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn interface_statuses(
         &self,
     ) -> Result<std::collections::HashMap<Uuid, InterfaceStatus>, RegistryError> {
@@ -2477,6 +2608,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The interface status of one package row (CLOACINA-T-1085). `None`
     /// when the row does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn interface_status(
         &self,
         package_id: Uuid,
@@ -2519,6 +2654,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// have a build that recorded no document. A row with a failed
     /// describe has the version of that try. The list then leaves it out
     /// until the format changes or a new build of the package happens.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn list_undescribed_packages(
         &self,
         limit: i64,
@@ -2560,6 +2699,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
     /// The compiled library of a package row, by ID. `None` when the row does
     /// not exist or holds no library (a Python package holds an empty one).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn get_compiled_data_by_id(
         &self,
         package_id: Uuid,
@@ -2586,6 +2729,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// document existed. The method writes only a `success` row. The build
     /// state, the library and the `metadata` JSON do not change. Returns
     /// `true` when the method wrote the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Serialization` when `document` does not convert to
+    /// JSON. Returns `RegistryError::Database` when the update fails.
     pub async fn store_package_description(
         &self,
         package_id: Uuid,
@@ -2623,6 +2771,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// format, because it does not describe the package in the current
     /// format. The build state does not change. Returns `true` when the
     /// method wrote the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn store_describe_error(
         &self,
         package_id: Uuid,
@@ -2668,6 +2820,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// `reactor` and `accumulators`. They come from any package, as a
     /// reactor can be in a package of its own. A document that does not
     /// parse gives no docs.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn graph_docs(
         &self,
         graph_name: &str,
@@ -2718,6 +2874,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// The `build_status` of one row, superseded or not. `None` when no row
     /// has this ID. A compiler run with `--build-id` reads it before it
     /// builds (CLOACINA-T-1408).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn build_status(&self, package_id: Uuid) -> Result<Option<String>, RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -2738,6 +2898,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Refreshes `build_claimed_at`, so the sweeper of stale builds does not
     /// reset the row. It does nothing when the row is no longer in the
     /// `building` state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn heartbeat_build(&self, package_id: Uuid) -> Result<(), RegistryError> {
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -2763,6 +2927,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// than `stale_threshold`. A live row goes back to `pending`. A
     /// superseded row ends `skipped` (CLOACINA-T-1173). Returns the number of
     /// changed rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
     pub async fn sweep_stale_builds(
         &self,
         stale_threshold: std::time::Duration,
@@ -2847,12 +3015,21 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// all rows. For each time, the method loads one row, in the order of the
     /// related column. `DbTimestamp` has no `MAX` aggregation, so
     /// `ORDER BY … DESC LIMIT 1` is the simplest portable replacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
     pub async fn build_queue_stats(&self) -> Result<BuildQueueStats, RegistryError> {
         build_queue_stats(&self.database).await
     }
 
     /// The stored metadata document of a package row, with the reason of a
     /// failed describe. `None` when the row does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails. Returns
+    /// `RegistryError::Serialization` when the stored document does not parse.
     pub async fn get_package_description(
         &self,
         package_id: Uuid,
@@ -2909,6 +3086,10 @@ fn retry_at_after(
 /// are the rows of `interface_due` in [`build_queue_stats`] that declare one.
 /// The server
 /// sizes the maintenance build for the largest of them.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database query fails.
 pub async fn maintenance_build_limits(
     database: &crate::database::Database,
 ) -> Result<Vec<String>, RegistryError> {
@@ -2951,6 +3132,10 @@ pub async fn maintenance_build_limits(
 /// endpoint for the compiler status on the server also uses it
 /// (COLLIERY-I-0123). That endpoint has a `Database`, and must not make a
 /// full registry (with its FFI loader) for each request.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database query fails.
 pub async fn build_queue_stats(
     database: &crate::database::Database,
 ) -> Result<BuildQueueStats, RegistryError> {
@@ -3040,7 +3225,9 @@ pub async fn build_queue_stats(
 /// A snapshot of the build queue for the status endpoint of the compiler.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct BuildQueueStats {
+    /// The count of live rows in `pending`.
     pub pending: u64,
+    /// The count of live rows in `building`.
     pub building: u64,
     /// CLOACINA-T-1074: the packages in service with no metadata document of
     /// the current format. The compiler describes them from the stored build.
@@ -3052,8 +3239,11 @@ pub struct BuildQueueStats {
     /// package whose maintenance fetch waits for its next try
     /// (CLOACINA-T-1499).
     pub interface_due: u64,
+    /// The `compiled_at` time of the most recent successful build, in UTC.
     pub last_success_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last update time of the most recently changed failed row, in UTC.
     pub last_failure_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The most recent `build_claimed_at` time of a row in `building`, in UTC.
     pub heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -3065,13 +3255,20 @@ pub struct BuildQueueStats {
 /// publisher of the server uses it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ReconcilerStats {
+    /// The count of active rows with a successful build.
     pub built: u64,
+    /// The count of active rows with a failed build.
     pub failed: u64,
+    /// The `compiled_at` time of the most recent successful build, in UTC.
     pub last_built_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Computes [`ReconcilerStats`] through a raw
 /// [`Database`](crate::database::Database) handle.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database query fails.
 pub async fn reconciler_stats(
     database: &crate::database::Database,
 ) -> Result<ReconcilerStats, RegistryError> {
@@ -3109,6 +3306,11 @@ pub async fn reconciler_stats(
 /// `build_claimed_at` set to now. The claim loop of the compiler calls it
 /// through [`WorkflowRegistryImpl::claim_next_build`]. The server calls it
 /// before it starts a build Job for the row (CLOACINA-T-1409).
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the connection or the claim
+/// transaction fails.
 pub async fn claim_next_build(
     database: &crate::database::Database,
 ) -> Result<Option<ClaimedBuild>, RegistryError> {
@@ -3213,6 +3415,10 @@ pub async fn claim_next_build(
 /// The creation time of the oldest live `pending` row (CLOACINA-T-1409). The
 /// server starts the builds of the tenants in this order. `None`: no such
 /// row.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database query fails.
 pub async fn oldest_pending_build_at(
     database: &crate::database::Database,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, RegistryError> {
@@ -3236,6 +3442,10 @@ pub async fn oldest_pending_build_at(
 /// The IDs of the rows in `building`, superseded or not (CLOACINA-T-1409).
 /// The server compares them with its live build Jobs. A row with no Job
 /// goes back through [`release_build`].
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database query fails.
 pub async fn building_build_ids(
     database: &crate::database::Database,
 ) -> Result<Vec<Uuid>, RegistryError> {
@@ -3257,6 +3467,10 @@ pub async fn building_build_ids(
 /// (CLOACINA-T-1409). The server does it for a build Job that ended with no
 /// result. `Ok(false)`: the row is not `building`, because the build wrote
 /// its own result. The function then writes nothing.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database update fails.
 pub async fn fail_building_build(
     database: &crate::database::Database,
     package_id: Uuid,
@@ -3290,6 +3504,10 @@ pub async fn fail_building_build(
 /// A live row goes back to `pending`, and a superseded row ends `skipped`.
 /// [`WorkflowRegistryImpl::sweep_stale_builds`] does the same, but this
 /// function works by ID. `Ok(false)`: the row is not `building`.
+///
+/// # Errors
+///
+/// Returns `RegistryError::Database` when the database update fails.
 pub async fn release_build(
     database: &crate::database::Database,
     package_id: Uuid,
@@ -3334,10 +3552,15 @@ pub async fn release_build(
 /// needs to find the source and write back the results.
 #[derive(Debug, Clone)]
 pub struct ClaimedBuild {
+    /// The ID of the package row.
     pub id: Uuid,
+    /// The `registry_id` of the row: the storage key of the source archive.
     pub registry_id: Uuid,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
+    /// The `metadata` column of the row: the package metadata as JSON.
     pub metadata: String,
     /// CLOACINA-T-1485: `[metadata.build]` of the package, as JSON. `None`:
     /// the package declares none.

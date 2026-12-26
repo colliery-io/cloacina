@@ -90,11 +90,20 @@ pub enum TriggerRule {
     /// Always execute the task (default behavior).
     Always,
     /// Execute only if all conditions are true.
-    All { conditions: Vec<TriggerCondition> },
+    All {
+        /// The conditions to check.
+        conditions: Vec<TriggerCondition>,
+    },
     /// Execute if any condition is true.
-    Any { conditions: Vec<TriggerCondition> },
+    Any {
+        /// The conditions to check.
+        conditions: Vec<TriggerCondition>,
+    },
     /// Execute only if no condition is true.
-    None { conditions: Vec<TriggerCondition> },
+    None {
+        /// The conditions to check.
+        conditions: Vec<TriggerCondition>,
+    },
 }
 
 /// One condition of a trigger rule.
@@ -146,15 +155,27 @@ pub enum TriggerRule {
 #[serde(tag = "type")]
 pub enum TriggerCondition {
     /// A condition on the successful completion of a task.
-    TaskSuccess { task_name: String },
+    TaskSuccess {
+        /// The name of the task.
+        task_name: String,
+    },
     /// A condition on the failure of a task.
-    TaskFailed { task_name: String },
+    TaskFailed {
+        /// The name of the task.
+        task_name: String,
+    },
     /// A condition on a skip of a task.
-    TaskSkipped { task_name: String },
+    TaskSkipped {
+        /// The name of the task.
+        task_name: String,
+    },
     /// A condition on a context value.
     ContextValue {
+        /// The context key to read.
         key: String,
+        /// The operator that compares the context value with `value`.
         operator: ValueOperator,
+        /// The value to compare with.
         value: serde_json::Value,
     },
 }

@@ -485,13 +485,13 @@ async fn fleet_pool_wrap_unwrap_end_to_end_and_exhaustion() {
 mod refusals {
     use super::*;
     use cloacina::dal::DAL;
-    use cloacina::dal::unified::fleet_agents::FleetAgentRegistration;
     use cloacina::database::Database;
     use cloacina::database::universal_types::UniversalTimestamp;
     use cloacina::models::task_execution::{NewTaskExecution, TaskExecution};
     use cloacina::models::workflow_execution::NewWorkflowExecution;
     use cloacina::retry::RetryCondition;
     use cloacina_fleet_protocol::RefusalReason;
+    use cloacina_service_dal::fleet_agents::FleetAgentRegistration;
 
     const AGENT: &str = "agent-1";
     const TASK: &str = "public::full_pkg::full_wf::long_task";

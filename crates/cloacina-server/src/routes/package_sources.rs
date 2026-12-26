@@ -23,7 +23,7 @@
 //!
 //! A credential is write-only: no answer, log, error or audit row holds it.
 //! The builds get the sources at their next start (see
-//! [`crate::package_sources`]).
+//! `crate::package_sources`).
 
 use axum::{
     Extension, Json,
@@ -43,6 +43,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
+use cloacina_service_dal::ServiceDal;
 
 /// The HTTP envelope of a [`SourceError`]. Its message names a source and a
 /// field, never a credential.

@@ -98,7 +98,9 @@ pub enum ReactorHealth {
     Starting,
     /// Some accumulators are healthy. The reactor waits for all of them.
     Warming {
+        /// The names of the accumulators that are healthy.
         healthy: Vec<String>,
+        /// The names of the accumulators that the reactor waits for.
         waiting: Vec<String>,
     },
     /// All accumulators are healthy, and the reactor reads its criteria.
@@ -106,7 +108,10 @@ pub enum ReactorHealth {
     /// The reactor was live, and an accumulator disconnected. The reactor
     /// runs on with old data. A reactor whose state writes failed many times
     /// in a row also shows this state, with `"persist"` in `disconnected`.
-    Degraded { disconnected: Vec<String> },
+    Degraded {
+        /// The names of the accumulators that disconnected, or `"persist"`.
+        disconnected: Vec<String>,
+    },
 }
 
 impl std::fmt::Display for ReactorHealth {
@@ -635,6 +640,9 @@ pub struct ReactorRuntime {
 }
 
 impl ReactorRuntime {
+    /// Makes a reactor runtime that runs `graph` with these criteria and this input strategy.
+    /// It reads boundaries from `accumulator_rx` and manual commands from `manual_rx`. It stops
+    /// on `shutdown`.
     pub fn new(
         graph: CompiledGraphFn,
         criteria: ReactionMode,

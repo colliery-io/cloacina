@@ -41,6 +41,7 @@ use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 use crate::tenant_provision::{ProvisionError, provision_tenant};
 use crate::tenants_file::guard::{self, Write};
+use cloacina_service_dal::ServiceDal;
 
 /// CLOACINA-T-0812: computes the first `desired_count` that the server provisions
 /// for a new tenant. The operator sets `initial_agents`

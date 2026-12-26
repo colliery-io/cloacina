@@ -27,6 +27,7 @@ use serde_json;
 #[pyclass(name = "Context", from_py_object)]
 #[derive(Debug)]
 pub struct PyContext {
+    /// The wrapped Rust context. Its values are JSON values.
     pub inner: cloacina::Context<serde_json::Value>,
 }
 
@@ -34,6 +35,11 @@ pub struct PyContext {
 impl PyContext {
     /// Creates a context. It is empty, or it holds the keys of the optional
     /// `data` dict.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a key of `data` is not a string, or when a value cannot become JSON.
+    /// Returns a `ValueError` when the context refuses a key.
     #[new]
     #[pyo3(signature = (data = None))]
     pub fn new(data: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -56,6 +62,10 @@ impl PyContext {
     }
 
     /// Gives the value of `key`, or `default` when the key is not there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value cannot become a Python object.
     #[pyo3(signature = (key, default = None))]
     pub fn get(&self, key: &str, default: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         match self.inner.get(key) {
@@ -76,6 +86,11 @@ impl PyContext {
     }
 
     /// Sets a value in the context. It inserts a new key or updates a key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` cannot become JSON.
+    /// Returns a `ValueError` when the insert or the update of the key fails.
     pub fn set(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
 
@@ -93,6 +108,11 @@ impl PyContext {
     }
 
     /// Updates the value of a key. A key that is not there raises `KeyError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` cannot become JSON. Returns a `KeyError` when the key is not
+    /// there.
     pub fn update(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
         self.inner.update(key, json_value).map_err(|e| {
@@ -101,6 +121,11 @@ impl PyContext {
     }
 
     /// Inserts a new key. A key that is there raises `ValueError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `value` cannot become JSON. Returns a `ValueError` when the key is
+    /// there.
     pub fn insert(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let json_value: serde_json::Value = depythonize(value)?;
         self.inner.insert(key, json_value).map_err(|e| {
@@ -109,6 +134,10 @@ impl PyContext {
     }
 
     /// Removes a key and gives its value, or `None` when the key is not there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value cannot become a Python object.
     pub fn remove(&mut self, key: &str) -> PyResult<Option<Py<PyAny>>> {
         match self.inner.remove(key) {
             Some(value) => Python::attach(|py| Ok(Some(pythonize(py, &value)?.into()))),
@@ -117,11 +146,20 @@ impl PyContext {
     }
 
     /// Gives the context as a Python dict.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the data cannot become a Python object.
     pub fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(pythonize(py, self.inner.data())?.into())
     }
 
     /// Sets each key of a Python dict in the context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a key of `data` is not a string, or when a value cannot become JSON.
+    /// Returns a `ValueError` when the insert or the update of a key fails.
     pub fn update_from_dict(&mut self, data: &Bound<'_, PyDict>) -> PyResult<()> {
         for (key, value) in data.iter() {
             let key_str: String = key.extract()?;
@@ -143,6 +181,10 @@ impl PyContext {
     }
 
     /// Writes the context as a JSON string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the context cannot become JSON.
     pub fn to_json(&self) -> PyResult<String> {
         self.inner.to_json().map_err(|e| {
             PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
@@ -153,6 +195,10 @@ impl PyContext {
     }
 
     /// Creates a context from a JSON string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `json_str` is not a valid JSON form of a context.
     #[staticmethod]
     pub fn from_json(json_str: &str) -> PyResult<Self> {
         let context = cloacina::Context::from_json(json_str.to_string()).map_err(|e| {
@@ -184,6 +230,11 @@ impl PyContext {
 
     /// Gives the value of a key, as a dict does. A key with the value `None`
     /// gives `None`. Only a key that is not there raises `KeyError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `KeyError` when the key is not there.
+    /// Returns an error when the value cannot become a Python object.
     pub fn __getitem__(&self, key: &str) -> PyResult<Py<PyAny>> {
         match self.inner.get(key) {
             Some(value) => Python::attach(|py| Ok(pythonize(py, value)?.into())),
@@ -195,11 +246,20 @@ impl PyContext {
     }
 
     /// Sets the value of a key, as a dict does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `set`.
     pub fn __setitem__(&mut self, key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.set(key, value)
     }
 
     /// Deletes a key, as a dict does. A key that is not there raises `KeyError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `KeyError` when the key is not there.
+    /// Returns an error when the removed value cannot become a Python object.
     pub fn __delitem__(&mut self, key: &str) -> PyResult<()> {
         match self.remove(key)? {
             Some(_) => Ok(()),
@@ -229,6 +289,11 @@ impl PyContext {
     ///   `CLOACINA_SECRET_KEK`), or the backend fails.
     /// - `KeyError`: the secret does not exist.
     /// - `PermissionError`: the execution has no grant for the name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of the list above.
+    /// Returns an error when Python cannot set an item of the dict.
     pub fn secret(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         let fields = crate::gil::py_block_on(py, self.inner.secret(name))
             .map_err(secret_access_error_to_pyerr)?;
@@ -245,6 +310,11 @@ impl PyContext {
     /// The resolver, the aliases, the no-leak rule and the errors are the same
     /// as for [`Self::secret`]. Also, a secret with no field of that name
     /// raises `KeyError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `secret`. Returns a `KeyError` when the secret has no field of that
+    /// name.
     pub fn secret_field(&self, py: Python<'_>, name: &str, field: &str) -> PyResult<String> {
         crate::gil::py_block_on(py, self.inner.secret_field(name, field))
             .map_err(secret_access_error_to_pyerr)

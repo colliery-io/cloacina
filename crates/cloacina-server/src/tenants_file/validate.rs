@@ -146,6 +146,11 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
 /// resources, as for `PUT .../pools/{pool}`.
 ///
 /// Returns the file, or every error of it.
+///
+/// # Errors
+///
+/// Returns one `FileError` when the text is not YAML or not a mapping.
+/// Otherwise returns each error that the checks find.
 pub fn parse_and_validate(
     text: &str,
     defaults: &AgentResources,

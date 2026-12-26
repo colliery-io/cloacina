@@ -26,7 +26,7 @@
 //!    have a free slot, an architecture that can run the build, and the
 //!    capability `job:poll`. An agent of a release before poll packets
 //!    registers no capability, and never gets a poll;
-//! 3. registers a wait for the agent's report on the [`FleetCoordinator`]
+//! 3. registers a wait for the agent's report on the `FleetCoordinator`
 //!    under a new poll id, and adds a [`PollWorkPacket`] to the delivery
 //!    outbox;
 //! 4. reads the report as fire (with the trigger's context) or skip.
@@ -48,7 +48,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cloacina::cloacina_workflow::{TriggerError, TriggerResult};
-use cloacina::dal::unified::FleetAgent;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::fleet::{
     POLL_JOB_CAPABILITY, POLL_PACKET_KIND, PollFailure, PollWorkPacket, poll_answer_from_outcome,
@@ -56,10 +55,12 @@ use cloacina::fleet::{
 use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::trigger::{PollDispatcher, PollRequest};
 use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, ArtifactRef};
+use cloacina_service_dal::FleetAgent;
 use tracing::{debug, info, warn};
 
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 use crate::fleet_coordinator::FleetCoordinator;
+use cloacina_service_dal::ServiceDal;
 
 /// How long the server waits for the answer past the time limit of the poll.
 /// The agent starts the clock after it took the packet and loaded the
@@ -76,6 +77,10 @@ static POLL_TIMEOUT_SECONDS: std::sync::atomic::AtomicU64 =
 /// Sets the time that an agent lets one poll run (`--fleet-poll-timeout-s`).
 /// The server calls it once at start, before it makes the runners. The
 /// function refuses 0.
+///
+/// # Errors
+///
+/// Returns a message when `seconds` is 0 or above `u32::MAX`.
 pub fn set_poll_timeout_seconds(seconds: u64) -> Result<(), String> {
     if seconds == 0 || seconds > u32::MAX as u64 {
         return Err(format!(
@@ -195,6 +200,8 @@ pub(crate) fn poll_work_packet(
 }
 
 impl FleetPollDispatcher {
+    /// Makes the dispatcher on the tenant DAL `dal` and the admin DAL `outbox_dal`.
+    /// `poll_timeout` is the time that an agent lets one poll run.
     pub fn new(
         dal: cloacina::dal::DAL,
         outbox_dal: cloacina::dal::DAL,
@@ -503,6 +510,10 @@ impl FleetPollDispatcher {
 /// Whether one schema has code that polls on the tenant's agents: an
 /// enabled, unpaused poll trigger (CLOACINA-T-1077). Read from the
 /// database, so each replica that leads a tick sees the same answer.
+///
+/// # Errors
+///
+/// Returns the text of the database error when the read fails.
 pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> {
     dal.schedule()
         .has_active_poll_triggers()
@@ -519,6 +530,11 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// code gets a floor of one agent in its pool `default`. Polls go to that
 /// pool. Thus its polls have an agent to run on. A tenant without such code
 /// keeps the configured floor and can scale to zero.
+///
+/// # Errors
+///
+/// Returns the text of the database error when the list of the tenant schemas
+/// fails. Other read failures go to the log, and the function skips them.
 // Cognitive complexity 39 (limit 25), 11 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
@@ -571,7 +587,7 @@ pub async fn tenants_with_polls(
 
 /// The tenants with a reactor that can run: its spec has a package.
 pub fn tenants_with_reactors(
-    rows: &[cloacina::dal::unified::reactor_assignments::ReactorAssignment],
+    rows: &[cloacina_service_dal::reactor_assignments::ReactorAssignment],
 ) -> std::collections::HashSet<String> {
     rows.iter()
         .filter(|row| {

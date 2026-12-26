@@ -92,15 +92,19 @@ const STDLIB_DENY_LIST: &[&str] = &[
 /// The error type of the Python package loader.
 #[derive(Debug, thiserror::Error)]
 pub enum PythonLoaderError {
+    /// The import of the Python module failed, or a package file shadows a stdlib module.
     #[error("Python import failed: {0}")]
     ImportError(String),
 
+    /// The check of the workflow or of its reactor subscriptions failed.
     #[error("Workflow validation failed: {0}")]
     ValidationError(String),
 
+    /// The import registered nothing, or a registration failed.
     #[error("Task registration failed: {0}")]
     RegistrationError(String),
 
+    /// A fault of the Python runtime, such as a Python exception, a panic or an import timeout.
     #[error("Python runtime error: {0}")]
     RuntimeError(String),
 }
@@ -117,6 +121,10 @@ impl From<PyErr> for PythonLoaderError {
 /// server has no `cloaca` wheel from pip. Thus, in the server, this function
 /// adds a `cloaca` module to `sys.modules`. `crate::register_authoring` fills
 /// it, as for the wheel.
+///
+/// # Errors
+///
+/// Returns an error when the import of `sys` fails, or when Python cannot make or add the module.
 pub fn ensure_cloaca_module(py: Python) -> PyResult<()> {
     let sys_modules = py.import("sys")?.getattr("modules")?;
 
@@ -146,6 +154,11 @@ pub fn ensure_cloaca_module(py: Python) -> PyResult<()> {
 /// The function reads `workflow_dir` and `vendor_dir` for `.py` files or
 /// directories with the name of a known stdlib module. It gives an error if
 /// it finds one.
+///
+/// # Errors
+///
+/// Returns `PythonLoaderError::ImportError` when an entry has the name of a module of the stdlib
+/// deny list.
 pub fn validate_no_stdlib_shadowing(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -195,6 +208,10 @@ pub fn validate_no_stdlib_shadowing(
 /// * `package_name` — The package name from the manifest.
 /// * `tenant_id` — The tenant of the namespace.
 /// * `runtime` — The `Runtime` that gets the registrations.
+///
+/// # Errors
+///
+/// Returns the errors of [`import_and_register_python_workflow_named`].
 pub fn import_and_register_python_workflow(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -217,6 +234,15 @@ pub fn import_and_register_python_workflow(
 
 /// Does the same as [`import_and_register_python_workflow`], with a given
 /// `workflow_name`.
+///
+/// # Errors
+///
+/// Returns `PythonLoaderError::RuntimeError` when the interpreter has a wedge, or when the import
+/// passes its deadline.
+/// Returns `PythonLoaderError::ImportError` when a package file shadows a stdlib module, or when
+/// the import fails.
+/// Returns `PythonLoaderError::ValidationError` or `RegistrationError` when the registered tasks do
+/// not make a valid workflow.
 pub fn import_and_register_python_workflow_named(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -589,6 +615,15 @@ fn register_workflow(
 /// `GRAPH_EXECUTORS`. This function imports the module, so the registration
 /// occurs. It gives the registered graph name. The reconciler then gets the
 /// executor and wraps it.
+///
+/// # Errors
+///
+/// Returns `PythonLoaderError::RuntimeError` when the interpreter has a wedge, or when the import
+/// passes its deadline.
+/// Returns `PythonLoaderError::ImportError` when a package file shadows a stdlib module, or when
+/// the import fails.
+/// Returns `PythonLoaderError::RegistrationError` when the import registers no graph with the name
+/// `graph_name`.
 pub fn import_python_computation_graph(
     workflow_dir: &Path,
     vendor_dir: &Path,

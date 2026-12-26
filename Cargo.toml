@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cloacina", "crates/cloacina-api-types", "crates/cloacina-client", "crates/cloacina-build", "crates/cloacinactl", "crates/cloacina-server", "crates/cloacina-agent", "crates/cloacina-compiler", "crates/cloacina-macros", "crates/cloacina-workflow-plugin", "crates/cloacina-testing", "crates/cloacina-workflow", "crates/cloacina-computation-graph", "crates/cloacina-constructor-contract", "crates/cloacina-python", "crates/cloacina-tabular", "crates/cloacina-fleet-protocol"]
+members = ["crates/cloacina", "crates/cloacina-api-types", "crates/cloacina-client", "crates/cloacina-build", "crates/cloacinactl", "crates/cloacina-server", "crates/cloacina-agent", "crates/cloacina-compiler", "crates/cloacina-macros", "crates/cloacina-workflow-plugin", "crates/cloacina-testing", "crates/cloacina-workflow", "crates/cloacina-computation-graph", "crates/cloacina-constructor-contract", "crates/cloacina-python", "crates/cloacina-tabular", "crates/cloacina-fleet-protocol", "crates/cloacina-service-dal"]
 exclude = ["examples/*", "providers/*"]
 resolver = "2"
 
@@ -43,6 +43,7 @@ cloacina-testing = { version = "0.15.0", path = "crates/cloacina-testing" }
 cloacina-workflow-plugin = { version = "0.15.0", path = "crates/cloacina-workflow-plugin" }
 cloacina-constructor-contract = { version = "0.15.0", path = "crates/cloacina-constructor-contract" }
 cloacina-fleet-protocol = { version = "0.15.0", path = "crates/cloacina-fleet-protocol" }
+cloacina-service-dal = { version = "0.15.0", path = "crates/cloacina-service-dal", default-features = false }
 clap = { version = "4.0", features = ["derive", "env"] }
 anyhow = { version = "1.0" }
 toml = { version = "1" }

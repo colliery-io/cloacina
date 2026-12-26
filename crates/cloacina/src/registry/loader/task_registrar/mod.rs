@@ -55,6 +55,11 @@ pub struct TaskRegistrar {
 
 impl TaskRegistrar {
     /// Create a task registrar with its own temporary directory and handle cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::TempDirectory` when the function cannot make the
+    /// temporary directory.
     pub fn new() -> Result<Self, LoaderError> {
         let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
             error: e.to_string(),
@@ -68,6 +73,11 @@ impl TaskRegistrar {
     }
 
     /// Create a task registrar with a shared handle cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::TempDirectory` when the function cannot make the
+    /// temporary directory.
     pub fn with_handle_cache(
         cache: crate::registry::loader::package_loader::PluginHandleCache,
     ) -> Result<Self, LoaderError> {
@@ -100,6 +110,14 @@ impl TaskRegistrar {
     ///
     /// * `Ok(Vec<TaskNamespace>)` - The namespaces of the registered tasks
     /// * `Err(LoaderError)` - If the registration fails
+    ///
+    /// # Errors
+    ///
+    /// Returns `LoaderError::FileSystem` when the library does not write to a
+    /// temporary file. Returns `LoaderError::LibraryLoad` when the library does not
+    /// load, or its plugin interface version does not match. Returns
+    /// `LoaderError::MetadataExtraction` when the task metadata does not read, or
+    /// a dependency of a task does not parse.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn register_package_tasks(
         &self,
@@ -122,6 +140,11 @@ impl TaskRegistrar {
     /// (CLOACINA-T-1505). The file system copies the file, and this process
     /// does not read its bytes. Thus the load costs the same memory for any
     /// size of library. An agent loads the library in its cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `register_package_tasks`. The
+    /// `LoaderError::FileSystem` case is a failed copy of `library`.
     pub async fn register_package_tasks_from_file(
         &self,
         package_id: &str,
@@ -276,6 +299,10 @@ impl TaskRegistrar {
     /// # Returns
     ///
     /// * `Ok(())` - Always
+    ///
+    /// # Errors
+    ///
+    /// This function always returns `Ok(())`.
     pub fn unregister_package_tasks(&self, package_id: &str) -> Result<(), LoaderError> {
         // Remove from tracked registrations
         let namespaces = {

@@ -74,8 +74,9 @@ flag-reference = ["dep:clap"]
 test-support = ["dep:visibility", "server-internal"]
 # Not part of the public API, and not covered by semver. It is for the
 # binaries of this workspace only: cloacina-server, cloacina-agent and
-# cloacina-compiler turn it on. It compiles the code that only they use (the
-# service DAL, the fleet packets, the server parts of delivery, security and
+# cloacina-compiler turn it on, and cloacina-service-dal (CLOACINA-T-1587). It
+# compiles the code that only they use (the models of the service tables, the
+# fleet packets, the server parts of delivery, security and
 # the run alerts) and makes it public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
 # because the tests of the workspace test that code too.
 server-internal = ["dep:visibility"]
@@ -154,7 +155,6 @@ aes-gcm = { version = "0.11" }
 # fleet secret envelope wrap. Suite: X25519-HKDF-SHA256 / HKDF-SHA256 /
 # ChaCha20Poly1305.
 hpke = { version = "0.14", default-features = false, features = ["alloc", "x25519", "chacha", "getrandom"] }
-argon2 = { version = "0.6" }
 # Stays on 2: fidius-host 0.6 takes ed25519-dalek 2 VerifyingKeys in its API
 # (CLOACINA-T-0963).
 ed25519-dalek = { version = "2.1" }

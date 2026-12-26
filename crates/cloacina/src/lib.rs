@@ -201,11 +201,11 @@
 //! The `test-support` feature is only for the tests of the Cloacina crates.
 //! It is not part of the public API, and semver does not cover it.
 //!
-//! The `server-internal` feature is only for three binaries of Cloacina:
-//! `cloacina-server`, `cloacina-agent` and `cloacina-compiler`. It builds the
-//! code that only they use:
+//! The `server-internal` feature is only for three binaries of Cloacina,
+//! `cloacina-server`, `cloacina-agent` and `cloacina-compiler`, and for the
+//! crate `cloacina-service-dal`. It builds the code that only they use:
 //!
-//! - the DAL of the service tables;
+//! - the models of the service tables, for the DAL in `cloacina-service-dal`;
 //! - the poll and reactor packets of the fleet, and the release rules and
 //!   resource parsers of the agent;
 //! - the sweeper and the `LISTEN` loop of the delivery outbox;
@@ -218,6 +218,12 @@
 //!
 //! It is not part of the public API, and semver does not cover it. The
 //! `test-support` feature turns it on.
+
+// CLOACINA-T-1635: CI fails on a public item with no doc, and on a
+// function that returns `Result` with no `# Errors` section.
+#![warn(missing_docs)]
+#![warn(clippy::missing_errors_doc)]
+
 // Re-export cloacina_workflow crate for macro-generated code compatibility
 // This makes cloacina_workflow available to any crate that depends on cloacina
 pub extern crate cloacina_workflow;
@@ -350,6 +356,7 @@ pub use var::{var, var_or};
 #[cfg(test)]
 pub use logging::init_test_logging;
 
+/// Starts the test logging, for the unit tests of this crate.
 #[cfg(test)]
 pub fn setup_test() {
     init_test_logging();

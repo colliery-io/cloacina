@@ -21,6 +21,7 @@
 
 use super::oidc_group_changes::{MockIdp, current, make_due_for_a_check, with_map};
 use super::*;
+use cloacina_service_dal::ServiceDal;
 use std::collections::HashMap;
 
 /// A login that holds one key for each of `tenants` (`(tenant, role)`), as

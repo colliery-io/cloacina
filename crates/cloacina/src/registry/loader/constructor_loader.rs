@@ -143,39 +143,57 @@ use crate::trigger::{Trigger, TriggerResult};
 // `crate::trigger::TriggerError`, so the `impl Trigger` must use that type.
 use cloacina_workflow::TriggerError;
 
-/// The host copy of the TASK constructor interface. It has the SAME trait
-/// shape as the guest. The `crate = "fidius_core"` argument makes the fidius
-/// macro emit the matching `TaskConstructor_WASM_DESCRIPTOR`, in the
-/// `__fidius_TaskConstructor` module. The loader links the component against
-/// this descriptor. At load, the `fidius-interface-hash` export then checks
-/// the integrity (CLOACINA-T-0821).
-///
-/// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
-/// `async fn`. The host declares it sync here. `async` is not part of the
-/// interface hash, so the descriptors match. The host calls it by index with
-/// `call_method_async` (CLOACINA-T-1306). That call uses the async entry point
-/// of the member when it has one, and the blocking fallback of fidius when
-/// not.
-#[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
-pub trait TaskConstructor: Send + Sync {
-    /// Takes `JSON(TaskInvocation)` and returns `JSON(TaskOutcome)`.
-    fn execute(&self, invocation_json: String) -> String;
+// The fidius macro emits items with no docs next to the trait (a module,
+// a constant, a function and a client struct). A doc comment cannot reach
+// them, so the module allows `missing_docs`; the trait keeps the lint
+// (CLOACINA-T-1635).
+#[allow(missing_docs)]
+mod task_constructor_interface {
+    /// The host copy of the TASK constructor interface. It has the SAME trait
+    /// shape as the guest. The `crate = "fidius_core"` argument makes the fidius
+    /// macro emit the matching `TaskConstructor_WASM_DESCRIPTOR`, in the
+    /// `__fidius_TaskConstructor` module. The loader links the component against
+    /// this descriptor. At load, the `fidius-interface-hash` export then checks
+    /// the integrity (CLOACINA-T-0821).
+    ///
+    /// Interface version 2 (CLOACINA-T-1304): a provider declares `execute` as
+    /// `async fn`. The host declares it sync here. `async` is not part of the
+    /// interface hash, so the descriptors match. The host calls it by index with
+    /// `call_method_async` (CLOACINA-T-1306). That call uses the async entry point
+    /// of the member when it has one, and the blocking fallback of fidius when
+    /// not.
+    #[warn(missing_docs)]
+    #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
+    pub trait TaskConstructor: Send + Sync {
+        /// Takes `JSON(TaskInvocation)` and returns `JSON(TaskOutcome)`.
+        fn execute(&self, invocation_json: String) -> String;
+    }
 }
+pub use task_constructor_interface::*;
 
-/// The host copy of the TRIGGER constructor interface (CLOACINA-T-0824). It has
-/// the same trait shape as the guest. The fidius macro emits the matching
-/// `TriggerConstructor_WASM_DESCRIPTOR`, in `__fidius_TriggerConstructor`. The
-/// loader links the component against it. It has one SYNC method, the WASM
-/// counterpart of the async `cloacina_workflow::Trigger::poll`.
-///
-/// Interface version 2 (CLOACINA-T-1304): a provider declares `poll` as
-/// `async fn`. The host calls it with `call_method_async`, as for
-/// [`TaskConstructor`].
-#[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
-pub trait TriggerConstructor: Send + Sync {
-    /// Takes `JSON(TriggerInvocation)` and returns `JSON(PollOutcome)`.
-    fn poll(&self, invocation_json: String) -> String;
+// The fidius macro emits items with no docs next to the trait (a module,
+// a constant, a function and a client struct). A doc comment cannot reach
+// them, so the module allows `missing_docs`; the trait keeps the lint
+// (CLOACINA-T-1635).
+#[allow(missing_docs)]
+mod trigger_constructor_interface {
+    /// The host copy of the TRIGGER constructor interface (CLOACINA-T-0824). It has
+    /// the same trait shape as the guest. The fidius macro emits the matching
+    /// `TriggerConstructor_WASM_DESCRIPTOR`, in `__fidius_TriggerConstructor`. The
+    /// loader links the component against it. It has one SYNC method, the WASM
+    /// counterpart of the async `cloacina_workflow::Trigger::poll`.
+    ///
+    /// Interface version 2 (CLOACINA-T-1304): a provider declares `poll` as
+    /// `async fn`. The host calls it with `call_method_async`, as for
+    /// [`TaskConstructor`](super::TaskConstructor).
+    #[warn(missing_docs)]
+    #[fidius_macro::plugin_interface(version = 2, buffer = PluginAllocated, crate = "fidius_core")]
+    pub trait TriggerConstructor: Send + Sync {
+        /// Takes `JSON(TriggerInvocation)` and returns `JSON(PollOutcome)`.
+        fn poll(&self, invocation_json: String) -> String;
+    }
 }
+pub use trigger_constructor_interface::*;
 
 /// Whether the loader takes a member of `kind` that declares interface
 /// `version`. A task or trigger member of version 1 still loads
@@ -690,6 +708,10 @@ fn exec_err(task_id: &str, message: impl Into<String>) -> TaskError {
 /// is not a `Task`, or the interface version does not match the contract. The
 /// `fidius-interface-hash` export of fidius also checks the ABI integrity in
 /// `load_wasm_configured_with_grants`.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn load_task_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
@@ -819,6 +841,11 @@ pub(crate) fn load_task_constructor<C: Serialize>(
 ///
 /// An empty `verify_keys` skips the signature check (the unsigned flow for
 /// development). The archive checks still apply.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] when the unpack refuses the archive. It also
+/// returns one when the signature is missing or does not verify.
 pub fn unpack_provider_archive(
     archive: impl AsRef<Path>,
     dest: impl AsRef<Path>,
@@ -860,6 +887,10 @@ pub fn unpack_provider_archive(
 /// when one is necessary. It also fails when the package is missing, or the
 /// manifest does not read or is not a `Task`. It fails when the interface
 /// version does not match the contract.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[cfg(feature = "test-support")]
 pub fn load_task_constructor_from_package<C: Serialize>(
     archive: impl AsRef<Path>,
@@ -1065,6 +1096,10 @@ impl Trigger for WasmTriggerConstructor {
 /// and target workflow. The function fails closed when the package is missing
 /// or the manifest does not read. It also fails when the primitive is not a
 /// `Trigger`, or the interface version does not match the trigger contract.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn load_trigger_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
@@ -1182,6 +1217,11 @@ pub enum ConstructorBinding {
 /// The function fails closed when the [`ConstructorBinding`] variant does not
 /// match the declared `primitive_kind` of the constructor. It also fails on
 /// any error of the load below it.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] when the binding does not match the
+/// `primitive_kind`, or when the load fails.
 #[cfg(feature = "test-support")]
 pub fn load_constructor<C: Serialize>(
     runtime: &Runtime,
@@ -1249,15 +1289,24 @@ pub fn load_constructor<C: Serialize>(
 // method to hang a `spawn_blocking` off. This is consistent with the native
 // contract, whose `process` is sync CPU-bound work called sequentially.
 
-/// The host copy of the ACCUMULATOR constructor interface (CLOACINA-T-0828). It
-/// has the same trait shape as the guest. The fidius macro emits the matching
-/// `AccumulatorConstructor_WASM_DESCRIPTOR`, and the loader links against it.
-/// It has one SYNC method, the WASM counterpart of `Accumulator::process`.
-#[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
-pub trait AccumulatorConstructor: Send + Sync {
-    /// Takes `JSON(AccumulatorInvocation)` and returns `JSON(AccumulatorOutcome)`. SYNC.
-    fn ingest(&self, invocation_json: String) -> String;
+// The fidius macro emits items with no docs next to the trait (a module,
+// a constant, a function and a client struct). A doc comment cannot reach
+// them, so the module allows `missing_docs`; the trait keeps the lint
+// (CLOACINA-T-1635).
+#[allow(missing_docs)]
+mod accumulator_constructor_interface {
+    /// The host copy of the ACCUMULATOR constructor interface (CLOACINA-T-0828). It
+    /// has the same trait shape as the guest. The fidius macro emits the matching
+    /// `AccumulatorConstructor_WASM_DESCRIPTOR`, and the loader links against it.
+    /// It has one SYNC method, the WASM counterpart of `Accumulator::process`.
+    #[warn(missing_docs)]
+    #[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
+    pub trait AccumulatorConstructor: Send + Sync {
+        /// Takes `JSON(AccumulatorInvocation)` and returns `JSON(AccumulatorOutcome)`. SYNC.
+        fn ingest(&self, invocation_json: String) -> String;
+    }
 }
+pub use accumulator_constructor_interface::*;
 
 /// A loaded, configured WASM accumulator constructor wrapped as a cloacina
 /// [`Accumulator`].
@@ -1380,6 +1429,10 @@ impl Accumulator for WasmAccumulatorConstructor {
 /// The function fails closed when the package is missing or the manifest does
 /// not read. It also fails when the primitive is not an `Accumulator`, or the
 /// interface version does not match the accumulator contract.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[cfg(feature = "test-support")]
 pub fn load_accumulator_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
@@ -1616,6 +1669,12 @@ impl EventSource for ProviderStreamSource {
 /// the work of CLOACINA-T-0906 and CLOACINA-T-0907. The function fails closed when the member is
 /// not a native stream accumulator. `config` binds the `#[config]` of the
 /// member once at load, as in the other constructor loaders.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] when the native member does not load. It also
+/// returns one when the member is not a native stream accumulator. It returns
+/// `LoaderError::LibraryLoad` when the start of the `source` stream fails.
 pub async fn load_stream_accumulator_source<C: Serialize>(
     search_path: impl AsRef<Path>,
     package_name: &str,
@@ -1682,6 +1741,12 @@ pub async fn load_stream_accumulator_source<C: Serialize>(
 /// That directory is the root that the caller captured when it built the
 /// declaration of the accumulator. It is not the value of the process global
 /// at the time that the spawned stream task runs.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] when no native provider has `provider_name`, or
+/// the provider has no member `constructor_name`. It also returns one when
+/// `bind_config_by_name` refuses the map, or when the source does not start.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) async fn load_stream_accumulator_source_from_config_in(
     search_path: &Path,
@@ -1784,15 +1849,24 @@ pub(crate) async fn load_stream_accumulator_source_from_config_in(
 // is reused across reactor restarts. Threading the ref through the FFI
 // `ReactorPackageMetadata` (Rust cdylib packaging) remains a documented follow-on.
 
-/// The host copy of the REACTOR constructor interface (CLOACINA-T-0828). It has
-/// the same trait shape as the guest. The fidius macro emits the matching
-/// `ReactorConstructor_WASM_DESCRIPTOR`, and the loader links against it. It
-/// has one SYNC method, the WASM counterpart of the fire criteria of a reactor.
-#[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
-pub trait ReactorConstructor: Send + Sync {
-    /// Takes `JSON(ReactorInvocation)` and returns `JSON(ReactorOutcome)`. SYNC.
-    fn evaluate(&self, invocation_json: String) -> String;
+// The fidius macro emits items with no docs next to the trait (a module,
+// a constant, a function and a client struct). A doc comment cannot reach
+// them, so the module allows `missing_docs`; the trait keeps the lint
+// (CLOACINA-T-1635).
+#[allow(missing_docs)]
+mod reactor_constructor_interface {
+    /// The host copy of the REACTOR constructor interface (CLOACINA-T-0828). It has
+    /// the same trait shape as the guest. The fidius macro emits the matching
+    /// `ReactorConstructor_WASM_DESCRIPTOR`, and the loader links against it. It
+    /// has one SYNC method, the WASM counterpart of the fire criteria of a reactor.
+    #[warn(missing_docs)]
+    #[fidius_macro::plugin_interface(version = 1, buffer = PluginAllocated, crate = "fidius_core")]
+    pub trait ReactorConstructor: Send + Sync {
+        /// Takes `JSON(ReactorInvocation)` and returns `JSON(ReactorOutcome)`. SYNC.
+        fn evaluate(&self, invocation_json: String) -> String;
+    }
 }
+pub use reactor_constructor_interface::*;
 
 /// A loaded, configured WASM reactor constructor.
 ///
@@ -1815,6 +1889,12 @@ impl WasmReactorConstructor {
     /// The bridge of the fire decision. It takes `boundaries_json`, which the
     /// caller already serialized, and returns a [`ReactorOutcome`]. It runs the
     /// blocking wasmtime `evaluate` on a `spawn_blocking` thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `LoaderError::Validation` when the invocation does not serialize,
+    /// or the blocking task does not join. It also returns one when the FFI call
+    /// fails, or the outcome does not parse.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn evaluate(
         &self,
@@ -1905,6 +1985,10 @@ impl ReactorFireDecider for WasmReactorConstructor {
 /// The function fails closed when the package is missing or the manifest does
 /// not read. It also fails when the primitive is not a `Reactor`, or the
 /// interface version does not match the reactor contract.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn load_reactor_constructor<C: Serialize>(
     search_path: impl AsRef<Path>,
@@ -2702,6 +2786,10 @@ fn lint_constructor_grants(node_id: &str, from: &str, dir: &Path, grants: &Grant
 /// provider is missing, or has no member `constructor_name`. The manifest does
 /// not read, or the member is not a `Task`. The interface version does not
 /// match. A config kwarg is unknown, duplicated, missing or of the wrong type.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 pub fn load_constructor_node(
     node_id: &str,
     from: &str,
@@ -2733,6 +2821,10 @@ pub fn load_constructor_node(
 /// [`load_constructor_node_in`]). They still have protection: the rule for
 /// grants that the host does not enforce reads `grants`, and `grants` already
 /// cross the wire.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in the failure cases of [`load_constructor_node`].
 pub fn load_constructor_node_pinned(
     node_id: &str,
     from: &str,
@@ -2763,6 +2855,10 @@ pub fn load_constructor_node_pinned(
 /// explicit directory form. Such callers are the reconciler, the computation
 /// graph scheduler and the stream accumulators of providers. They resolve from
 /// spawned tasks that can live longer than any process global of the load.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in the failure cases of [`load_constructor_node`].
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn load_constructor_node_in(
     search_path: &Path,
@@ -3079,6 +3175,10 @@ impl Trigger for DeclaredMemberTrigger {
 /// provider is missing, or the member is absent or not a `Trigger`. The
 /// interface version does not match. A config kwarg is unknown, duplicated,
 /// missing or of the wrong type.
+///
+/// # Errors
+///
+/// Returns a [`LoaderError`] in each failure case above.
 #[allow(clippy::too_many_arguments)]
 pub fn load_trigger_constructor_node_pinned_in(
     search_path: &Path,

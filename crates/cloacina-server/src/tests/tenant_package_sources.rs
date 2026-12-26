@@ -32,6 +32,7 @@ use base64::Engine as _;
 use cloacina::security::KEK_ENV_VAR;
 
 use crate::actuator::compiler::{AdminPackageSources, PackageSourceReader};
+use cloacina_service_dal::ServiceDal;
 
 const TOKEN: &str = "t1483-git-token-value";
 const REGISTRY_TOKEN: &str = "t1483-registry-token-value";
@@ -40,7 +41,7 @@ const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nt1483-private-key-body\n
 const CREDENTIALS: [&str; 4] = [TOKEN, REGISTRY_TOKEN, PASSWORD, "t1483-private-key-body"];
 
 fn set_kek(bytes: [u8; 32]) {
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: the tests that read the KEK are `#[serial]`.
     unsafe {
         std::env::set_var(
             KEK_ENV_VAR,
@@ -50,7 +51,7 @@ fn set_kek(bytes: [u8; 32]) {
 }
 
 fn unset_kek() {
-    // FIXME: Audit that the environment access only happens in single-threaded code.
+    // SAFETY: as in `set_kek`.
     unsafe { std::env::remove_var(KEK_ENV_VAR) };
 }
 

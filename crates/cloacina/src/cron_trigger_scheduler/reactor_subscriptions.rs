@@ -55,6 +55,10 @@ impl Scheduler {
     /// firings and dispatches workflows. It is public, so integration tests can
     /// drive the loop deterministically, with no wait for the background tick.
     /// Operators can also start an immediate poll in ad-hoc scripts.
+    ///
+    /// # Errors
+    /// The current code returns no error. It logs a failed list of the subscriptions, and each
+    /// failed subscription.
     pub async fn poll_reactor_subscriptions_once(&self) -> Result<(), WorkflowExecutionError> {
         self.check_and_process_reactor_subscriptions().await
     }

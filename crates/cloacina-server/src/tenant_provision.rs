@@ -42,6 +42,7 @@ use cloacina::database::{AdminError, DatabaseAdmin, TenantConfig, TenantCredenti
 
 use crate::AppState;
 use crate::routes::tenants::initial_desired_count;
+use cloacina_service_dal::ServiceDal;
 
 /// Why the function made no tenant.
 #[derive(Debug)]

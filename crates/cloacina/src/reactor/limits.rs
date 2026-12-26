@@ -88,6 +88,7 @@ impl Default for ReactorLimits {
 /// How the size of a checkpoint stands to the limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointSize {
+    /// Within the warning size.
     Within,
     /// Over the warning size: sent.
     OverWarn,
@@ -146,7 +147,9 @@ const LOG_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// One accumulator and the bytes of its rows in a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccumulatorBytes {
+    /// The name of the accumulator.
     pub name: String,
+    /// The bytes of the rows of the accumulator.
     pub bytes: u64,
 }
 
@@ -155,6 +158,7 @@ pub struct AccumulatorBytes {
 pub struct CheckpointOverMax {
     /// The size of the checkpoint, without the queue.
     pub bytes: u64,
+    /// The checkpoint maximum, in bytes.
     pub max_bytes: u64,
     /// The largest accumulators of the checkpoint, the largest first.
     pub largest_accumulators: Vec<AccumulatorBytes>,
@@ -180,6 +184,7 @@ pub struct CheckpointWatch {
 }
 
 impl CheckpointWatch {
+    /// Makes a watch for `reactor` with these limits.
     pub fn new(limits: ReactorLimits, reactor: &str) -> Self {
         Self {
             limits,

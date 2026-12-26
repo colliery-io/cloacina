@@ -171,15 +171,6 @@ cloacina-macros = "0.15"
 cloacina-workflow = { version = "0.15", features = ["packaged"] }
 cloacina-workflow-plugin = "0.15"
 serde_json = "1.0"
-
-[build-dependencies]
-cloacina-build = "0.15"
-"""
-
-RUST_BUILD_RS = """\
-fn main() {
-    cloacina_build::configure();
-}
 """
 
 RUST_LIB_RS = """\
@@ -228,7 +219,6 @@ def target_files(kind, version, broken=False):
         return {
             "package.toml": RUST_PACKAGE_TOML.replace("@VERSION@", version),
             "Cargo.toml": RUST_CARGO_TOML.replace("@VERSION@", version),
-            "build.rs": RUST_BUILD_RS,
             "src/lib.rs": RUST_LIB_RS.replace("@BODY@", body).replace("@VERSION@", version),
         }
     raise ValueError(f"unknown target kind: {kind}")

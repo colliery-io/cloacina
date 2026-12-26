@@ -297,7 +297,6 @@ name = "certify-fs"
 version = "0.1.0"
 dependencies = [
  "cloacina",
- "cloacina-build",
  "cloacina-workflow",
  "serde_json",
  "tempfile",
@@ -448,15 +447,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cloacina-build"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a26fda886470798aa7d50228c662df5638fa3183a203d9eab2ae27f032362d12"
-dependencies = [
- "pyo3-build-config",
 ]
 
 [[package]]

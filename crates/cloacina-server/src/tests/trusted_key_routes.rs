@@ -29,6 +29,7 @@ use super::*;
 use base64::Engine as _;
 use cloacina::crypto::{GeneratedKeypair, generate_signing_keypair};
 use cloacina::security::{DbKeyManager, DetachedSignature, KeyManager, tenant_org_id};
+use cloacina_service_dal::ServiceDal;
 
 /// The codes of an upload that the signature check refused.
 const VERIFICATION_CODES: [&str; 6] = [

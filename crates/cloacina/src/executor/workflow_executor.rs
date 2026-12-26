@@ -94,29 +94,52 @@ pub struct TaskResult {
 /// execution failures and timeouts.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowExecutionError {
+    /// The database connection failed.
     #[error("Database connection failed: {message}")]
-    DatabaseConnection { message: String },
+    DatabaseConnection {
+        /// The text of the error.
+        message: String,
+    },
 
+    /// No workflow has this name.
     #[error("Workflow not found: {workflow_name}")]
-    WorkflowNotFound { workflow_name: String },
+    WorkflowNotFound {
+        /// The name of the workflow.
+        workflow_name: String,
+    },
 
+    /// The workflow execution failed.
     #[error("Workflow execution failed: {message}")]
-    ExecutionFailed { message: String },
+    ExecutionFailed {
+        /// The text of the error.
+        message: String,
+    },
 
+    /// The execution did not complete within the time limit.
     #[error("Workflow timeout after {timeout_seconds}s")]
-    Timeout { timeout_seconds: u64 },
+    Timeout {
+        /// The time limit, in seconds.
+        timeout_seconds: u64,
+    },
 
+    /// A validation error, from a [`ValidationError`].
     #[error("Validation error: {0}")]
     Validation(#[from] ValidationError),
 
+    /// A task error, from a [`TaskError`].
     #[error("Task execution error: {0}")]
     TaskExecution(#[from] TaskError),
 
+    /// An executor error, from an [`ExecutorError`].
     #[error("Executor error: {0}")]
     Executor(#[from] ExecutorError),
 
+    /// The configuration is not valid.
     #[error("Configuration error: {message}")]
-    Configuration { message: String },
+    Configuration {
+        /// The text of the error.
+        message: String,
+    },
 }
 
 /// The current state of a workflow execution.
@@ -222,6 +245,10 @@ impl WorkflowExecution {
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
     /// * `Err(WorkflowExecutionError)` - If the execution fails or has an error
+    ///
+    /// # Errors
+    /// Returns the error of the runner when it cannot read the status or the result of the
+    /// execution.
     pub async fn wait_for_completion(
         self,
     ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
@@ -238,6 +265,11 @@ impl WorkflowExecution {
     ///
     /// * `Ok(WorkflowExecutionResult)` - The final result of the workflow execution
     /// * `Err(WorkflowExecutionError)` - If the execution fails, passes the time limit, or has an error
+    ///
+    /// # Errors
+    /// Returns `Timeout` when the wait passes `timeout`.
+    /// Returns the error of the runner when it cannot read the status or the result of the
+    /// execution.
     pub async fn wait_for_completion_with_timeout(
         self,
         timeout: Option<Duration>,
@@ -276,6 +308,9 @@ impl WorkflowExecution {
     ///
     /// * `Ok(WorkflowStatus)` - The current status of the execution
     /// * `Err(WorkflowExecutionError)` - If the executor cannot read the status
+    ///
+    /// # Errors
+    /// Returns the error of the runner when it cannot read the status.
     pub async fn get_status(&self) -> Result<WorkflowStatus, WorkflowExecutionError> {
         self.executor.get_execution_status(self.execution_id).await
     }
@@ -288,6 +323,9 @@ impl WorkflowExecution {
     ///
     /// * `Ok(())` - If the cancel succeeded
     /// * `Err(WorkflowExecutionError)` - If the cancel failed
+    ///
+    /// # Errors
+    /// Returns the error of the runner when the cancel fails.
     pub async fn cancel(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.cancel_execution(self.execution_id).await
     }
@@ -305,6 +343,9 @@ impl WorkflowExecution {
     ///
     /// * `Ok(())` - If the pause succeeded
     /// * `Err(WorkflowExecutionError)` - If the pause failed
+    ///
+    /// # Errors
+    /// Returns the error of the runner when the pause fails.
     pub async fn pause(&self, reason: Option<&str>) -> Result<(), WorkflowExecutionError> {
         self.executor
             .pause_execution(self.execution_id, reason)
@@ -320,6 +361,9 @@ impl WorkflowExecution {
     ///
     /// * `Ok(())` - If the resume succeeded
     /// * `Err(WorkflowExecutionError)` - If the resume failed
+    ///
+    /// # Errors
+    /// Returns the error of the runner when the resume fails.
     pub async fn resume(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.resume_execution(self.execution_id).await
     }
@@ -539,6 +583,9 @@ impl WorkflowStatus {
     /// that input. COLLIERY-I-0109 / COR-18: callers must
     /// show unknown statuses explicitly. They must not silently change
     /// them to `Failed`, which once hid schema drift.
+    ///
+    /// # Errors
+    /// Returns the input string when it is not a known status name.
     pub fn parse_status(s: &str) -> Result<Self, String> {
         match s {
             "Pending" => Ok(WorkflowStatus::Pending),

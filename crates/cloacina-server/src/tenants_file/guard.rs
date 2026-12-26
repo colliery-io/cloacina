@@ -30,11 +30,12 @@
 
 use axum::http::StatusCode;
 use cloacina::dal::DAL;
-use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use cloacina_api_types::{DEFAULT_AGENT_POOL, ManagedBy};
+use cloacina_service_dal::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 
 use crate::AppState;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The code of the refusal.
 pub const DECLARED_IN_TENANTS_FILE: &str = "declared_in_tenants_file";
@@ -49,16 +50,37 @@ pub enum Write<'a> {
     /// pool. It also refuses a new pool when the file declares the tenant:
     /// the file lists the pools of the tenant. A pool that exists and that
     /// no file declares stays writable.
-    SetPool { tenant: &'a str, pool: &'a str },
+    SetPool {
+        /// The tenant of the pool.
+        tenant: &'a str,
+        /// The name of the pool.
+        pool: &'a str,
+    },
     /// `DELETE` of a pool. The guard refuses it when the file declares the
     /// pool.
-    DeletePool { tenant: &'a str, pool: &'a str },
+    DeletePool {
+        /// The tenant of the pool.
+        tenant: &'a str,
+        /// The name of the pool.
+        pool: &'a str,
+    },
     /// A write to a stored secret. The guard refuses it when the file
     /// declares a workflow secret of that name for the tenant.
-    Secret { tenant: &'a str, name: &'a str },
+    Secret {
+        /// The tenant of the secret.
+        tenant: &'a str,
+        /// The name of the secret.
+        name: &'a str,
+    },
 }
 
 /// `Ok(())` when the API may do `write`; else the `409` that says why.
+///
+/// # Errors
+///
+/// Returns a `409` with the code [`DECLARED_IN_TENANTS_FILE`] when the file
+/// declares the subject of the write. Returns a different `ApiError` when a
+/// read of the database fails.
 pub async fn guard(state: &AppState, write: Write<'_>) -> Result<(), ApiError> {
     match write {
         Write::Tenant(tenant) => {
@@ -99,6 +121,10 @@ pub async fn guard(state: &AppState, write: Write<'_>) -> Result<(), ApiError> {
 }
 
 /// Each row of `tenant_declarations`, for the `managed_by` of the answers.
+///
+/// # Errors
+///
+/// Returns an internal `ApiError` when the read of the rows fails.
 pub async fn declaration_rows(state: &AppState) -> Result<Vec<TenantDeclarationRow>, ApiError> {
     DAL::new(state.database.clone())
         .tenant_declarations()

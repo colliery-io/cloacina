@@ -19,7 +19,7 @@
 //! `POST /v1/auth/local/login` is **public**: the caller has no bearer key yet.
 //! The route checks a password against `local_accounts`. On success, it
 //! makes a bearer key with a short TTL, tagged `issued_via =
-//! local:<account_id>`. It uses [`crate::identity::mint_for_principal`], which
+//! local:<account_id>`. It uses `crate::identity::mint_for_principal`, which
 //! works for each provider. The key goes through the `guard` middleware and
 //! the authorization matcher, as each other key does.
 //!
@@ -31,7 +31,7 @@
 //!
 //! Argon2id makes each guess expensive for the *server*. It does not limit
 //! the number of guesses of an attacker. Thus the counters of
-//! [`cloacina::dal::unified::login_throttle`] gate each attempt, and record
+//! [`cloacina_service_dal::login_throttle`] gate each attempt, and record
 //! each failure. The counters are in the database, not in a map per replica.
 //! Thus a lockout holds across replicas. That module explains why there are
 //! two keys (username and source IP).
@@ -50,18 +50,19 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use utoipa::ToSchema;
 
-use cloacina::dal::unified::login_throttle::{
-    SCOPE_IP, SCOPE_USERNAME, ThrottlePolicy, ip_key, username_key,
-};
-use cloacina::dal::unified::{LocalAccount, LoginOutcome};
 use cloacina::security::audit;
 use cloacina_api_types::common::ListResponse;
+use cloacina_service_dal::login_throttle::{
+    SCOPE_IP, SCOPE_USERNAME, ThrottlePolicy, ip_key, username_key,
+};
+use cloacina_service_dal::{LocalAccount, LoginOutcome};
 
 use crate::AppState;
 use crate::identity::{DEFAULT_MINTED_KEY_TTL, ResolvedPrincipal, mint_for_principal};
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// The settings of the brute-force throttle, which an operator can tune. The
 /// server reads them once at start and keeps them on [`AppState`]
@@ -198,8 +199,11 @@ fn throttled_response(retry_after_secs: i64) -> Response {
 /// (`None` = a global account).
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LocalLoginRequest {
+    /// The username of the account.
     pub username: String,
+    /// The password of the account, in plain text.
     pub password: String,
+    /// The tenant of the account. `None` selects a global account.
     #[serde(default)]
     pub tenant: Option<String>,
 }
@@ -208,9 +212,14 @@ pub struct LocalLoginRequest {
 /// exactly once. The SPA stores it (sessionStorage) and sends it as `Bearer`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct LocalLoginResponse {
+    /// The new bearer key, in plain text. The server shows it once only.
     pub key: String,
+    /// The tenant of the key. `None` for a key with no tenant.
     pub tenant_id: Option<String>,
+    /// The role of the key, such as `read` or `admin`.
     pub role: String,
+    /// The expiry of the key, an RFC 3339 timestamp. `None` when the key has no
+    /// expiry.
     pub expires_at: Option<String>,
 }
 
@@ -403,30 +412,40 @@ pub async fn local_login(
 /// Makes a local account in a tenant.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAccountRequest {
+    /// The username of the new account.
     pub username: String,
+    /// The password of the new account, in plain text.
     pub password: String,
+    /// The role of the account in the tenant: `read`, `write` or `admin`.
     pub role: String,
 }
 
 /// Resets the password of a local account. Only an admin resets a password.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResetPasswordRequest {
+    /// The new password, in plain text.
     pub password: String,
 }
 
 /// The public view of a local account (never the password hash).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountInfo {
+    /// The id of the account, a UUID.
     pub id: String,
+    /// The username of the account.
     pub username: String,
+    /// The role of the account in the tenant.
     pub role: String,
+    /// The status of the account. A new account is `active`.
     pub status: String,
 }
 
 /// The outcome of a disable or a reset.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountActionResponse {
+    /// What the action did: `disabled` or `password_reset`.
     pub status: String,
+    /// The id of the account, a UUID.
     pub id: String,
 }
 

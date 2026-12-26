@@ -14,15 +14,20 @@
  *  limitations under the License.
  */
 
-//! Build-time helper for binaries that depend on cloacina.
+//! Build-time helper for binaries that embed Python through `cloacina-python`.
 //!
-//! A binary crate that links against `cloacina` needs the rpath of the Python
-//! shared library at link time, because `cloacina` embeds Python through PyO3.
-//! Without it, a binary on a macOS framework build of Python stops at launch with:
+//! A binary crate that links `cloacina-python` needs the rpath of the Python
+//! shared library at link time, because `cloacina-python` embeds Python
+//! through PyO3. Without it, a binary on a macOS framework build of Python
+//! stops at launch with:
 //!
 //! ```text
 //! dyld: Library not loaded: @rpath/Python3.framework/Versions/3.x/Python3
 //! ```
+//!
+//! A crate that depends only on `cloacina` links no Python and does not need
+//! this crate. A package does not need it: the compiler adds the build
+//! settings of a package.
 //!
 //! # Usage
 //!
@@ -45,6 +50,19 @@
 ///    depends on `pyo3` directly.
 /// 2. Sets the rpath linker argument, so the loader finds the Python shared
 ///    library at runtime.
+///
+/// # The interpreter
+///
+/// A crate that depends on `pyo3` directly gets the library folder from the
+/// PyO3 configuration. For each other crate, the function asks `PYO3_PYTHON`
+/// for the library folder. With no `PYO3_PYTHON`, it asks `python3` on `PATH`.
+///
+/// PyO3 uses a different order. It takes `PYO3_PYTHON`, then the interpreter
+/// of an active virtualenv (`VIRTUAL_ENV`) or conda environment
+/// (`CONDA_PREFIX`), then `python` and `python3` on `PATH`. When
+/// the two find different interpreters, the rpath names the library folder of
+/// a Python that the binary does not link. Set `PYO3_PYTHON` to give both the
+/// same interpreter.
 pub fn configure() {
     // pyo3-build-config 0.29 hands its interpreter config only to crates that
     // depend on pyo3 directly (CLOACINA-T-0962). Those get pyo3's cfgs and
@@ -75,8 +93,9 @@ pub fn configure() {
     }
 }
 
-/// `sysconfig`'s LIBDIR from the interpreter pyo3 builds against: `PYO3_PYTHON`
-/// when set, else `python3`. `None` when no interpreter answers.
+/// `sysconfig`'s LIBDIR from `PYO3_PYTHON`, or from `python3` on `PATH` with
+/// no `PYO3_PYTHON`. This is not always the interpreter of PyO3: see
+/// [`configure`]. `None` when no interpreter answers.
 fn interpreter_lib_dir() -> Option<String> {
     println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
     let python = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());

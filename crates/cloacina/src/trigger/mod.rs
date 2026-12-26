@@ -65,7 +65,10 @@ pub use dispatched::{
 pub enum TriggerError {
     /// An error during a poll of a trigger
     #[error("Trigger poll error: {message}")]
-    PollError { message: String },
+    PollError {
+        /// The text of the error.
+        message: String,
+    },
 
     /// An error when the trigger makes the context of the workflow
     #[error("Context creation error: {0}")]
@@ -73,7 +76,10 @@ pub enum TriggerError {
 
     /// The registry does not have the trigger
     #[error("Trigger not found: {name}")]
-    TriggerNotFound { name: String },
+    TriggerNotFound {
+        /// The name of the trigger.
+        name: String,
+    },
 
     /// A database error during a trigger operation
     #[error("Database error: {0}")]
@@ -85,12 +91,22 @@ pub enum TriggerError {
 
     /// The schedule of the workflow failed
     #[error("Failed to schedule workflow '{workflow}': {message}")]
-    WorkflowSchedulingFailed { workflow: String, message: String },
+    WorkflowSchedulingFailed {
+        /// The name of the workflow.
+        workflow: String,
+        /// The text of the error.
+        message: String,
+    },
 
     /// The cursor a poll returned is larger than the limit (CLOACINA-T-1307).
     /// The poll fails: nothing fires and the old cursor stays.
     #[error("Trigger cursor is {size} bytes; the limit is {limit} bytes")]
-    CursorTooLarge { size: usize, limit: usize },
+    CursorTooLarge {
+        /// The size of the cursor, in bytes.
+        size: usize,
+        /// The cursor limit, in bytes.
+        limit: usize,
+    },
 }
 
 impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for TriggerError {

@@ -20,7 +20,7 @@
 //! [`pass`] checks the file and, if it is valid, applies it:
 //!
 //! - For a tenant of the file that does not exist, the pass calls
-//!   [`provision_tenant`], the steps of `POST /v1/tenants`.
+//!   `provision_tenant`, the steps of `POST /v1/tenants`.
 //! - The pass adopts a tenant that exists and that no file declares. The
 //!   file wins: its values replace the stored ones.
 //! - The pass writes the agent limit, `refuse_dirty_packages` and each pool
@@ -52,9 +52,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cloacina::dal::DAL;
-use cloacina::dal::unified::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use cloacina::database::DatabaseAdmin;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL, TenantDeclarationInfo};
+use cloacina_service_dal::tenant_declarations::{DeclarationStatus, TenantDeclarationRow};
 use tracing::{info, warn};
 
 use crate::AppState;
@@ -67,6 +67,7 @@ use crate::tenant_provision::provision_tenant;
 
 use super::format::{TenantEntry, TenantsFile};
 use super::validate::{FileError, parse_and_validate};
+use cloacina_service_dal::ServiceDal;
 
 /// The outcome of one pass over a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,9 +94,14 @@ impl Outcome {
 /// What one apply did, by tenant name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
+    /// The tenants that the apply created.
     pub created: Vec<String>,
+    /// The tenants that existed with no declaration, and that the file now declares.
     pub adopted: Vec<String>,
+    /// The declared tenants that the apply changed.
     pub updated: Vec<String>,
+    /// The tenants that left the file. The apply marks them undeclared and does
+    /// not remove them.
     pub undeclared_tenants: Vec<String>,
     /// `(tenant, pool)`.
     pub undeclared_pools: Vec<(String, String)>,
@@ -719,6 +725,10 @@ pub fn member_rules(file: &TenantsFile) -> Vec<MappingRule> {
 /// `Ok(Some(n))`: the function installed `n` rules. `Ok(None)`: the file is
 /// not valid, and the rules of the last good file stay. `Err`: the function
 /// could not read the database; the next read tries again.
+///
+/// # Errors
+///
+/// Returns a message when the read of the database fails.
 pub async fn install_members(state: &AppState, bytes: &[u8]) -> Result<Option<usize>, String> {
     let Ok(file) = check(state, bytes).await? else {
         return Ok(None);
@@ -737,6 +747,11 @@ pub async fn install_members(state: &AppState, bytes: &[u8]) -> Result<Option<us
 
 /// Each declaration row, and each pool of a declared tenant that no row
 /// declares: the status of `GET /v1/tenants-file`.
+///
+/// # Errors
+///
+/// Returns a message when the read of the declaration rows or of the pools
+/// fails.
 pub async fn declarations(state: &AppState) -> Result<Vec<TenantDeclarationInfo>, String> {
     let dal = DAL::new(state.database.clone());
     let rows = dal

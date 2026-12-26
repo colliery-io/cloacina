@@ -52,8 +52,11 @@ pub(crate) const LEFT_OUT: &str = "cloacina_reactor_metrics_left_out_total";
 /// What kind of metric a name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricKind {
+    /// A counter.
     Counter,
+    /// A gauge.
     Gauge,
+    /// A histogram.
     Histogram,
 }
 
@@ -146,12 +149,15 @@ pub const RELAYED_METRICS: &[(&str, MetricKind, &[&str])] = &[
 /// One series: a metric name and its labels, in the order of their keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Series {
+    /// The name of the metric.
     pub name: String,
+    /// The labels as `(key, value)` pairs, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<(String, String)>,
 }
 
 impl Series {
+    /// Makes a series from a metric name and its labels. It sorts the labels.
     pub fn new(name: &str, labels: &[(&str, &str)]) -> Self {
         let mut labels: Vec<(String, String)> = labels
             .iter()
@@ -192,6 +198,7 @@ pub struct MetricsDelta {
 }
 
 impl MetricsDelta {
+    /// Whether the delta has no counter, no gauge and no histogram.
     pub fn is_empty(&self) -> bool {
         self.counters.is_empty() && self.gauges.is_empty() && self.histograms.is_empty()
     }
@@ -330,6 +337,9 @@ impl RelayRecorder {
     }
 
     /// Makes a recorder and sets it as the recorder of this process.
+    ///
+    /// # Errors
+    /// Returns an error text when this process has a metrics recorder already.
     pub fn install(reactor: &str) -> Result<Self, String> {
         let recorder = Self::new(reactor);
         metrics::set_global_recorder(recorder.clone())

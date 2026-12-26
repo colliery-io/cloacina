@@ -57,9 +57,10 @@
 
 use std::time::Duration;
 
-use cloacina::dal::unified::{DAL, RunHistoryDeleted};
+use cloacina::dal::unified::DAL;
 use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::error::ValidationError;
+use cloacina_service_dal::{RunHistoryDeleted, ServiceDal};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 

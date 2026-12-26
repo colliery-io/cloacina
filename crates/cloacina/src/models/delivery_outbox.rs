@@ -35,8 +35,12 @@ use serde::{Deserialize, Serialize};
 /// redelivery path of the sweeper and of a reconnect (CLOACINA-T-0628 / CLOACINA-T-0627).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryState {
+    /// The row waits for the relay to push it. Stored as `pending`.
     Pending,
+    /// The relay pushed the row, and the ack has not come. Stored as
+    /// `delivered`.
     Delivered,
+    /// The recipient acked the row. Stored as `acked`.
     Acked,
 }
 
@@ -99,8 +103,12 @@ impl DeliveryOutbox {
 /// timestamps. Callers give only the address and the payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewDeliveryOutbox {
+    /// The recipient key, for example `agent:<uuid>`.
     pub recipient: String,
+    /// The kind of the payload, for example `work`.
     pub kind: String,
+    /// The tenant id, or `None` when the row has no tenant scope.
     pub tenant_id: Option<String>,
+    /// The payload bytes.
     pub payload: Vec<u8>,
 }

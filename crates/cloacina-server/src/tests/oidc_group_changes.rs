@@ -19,6 +19,7 @@
 //! Postgres, like the other router tests.
 
 use super::*;
+use cloacina_service_dal::ServiceDal;
 
 /// A login session of one tenant row, opened as the callback opens it: the
 /// claims on the row, and a `login_id`. Returns the key, its id and the login
@@ -275,10 +276,10 @@ async fn a_lower_group_at_the_idp_gives_the_lower_role() {
     assert_eq!(row.login_id, Some(login_id));
     assert!(row.claims.as_deref().unwrap().contains("viewers"));
     let kek = set_test_kek();
-    let token = cloacina::dal::unified::oidc_sessions::decrypt_token_bound(
+    let token = cloacina_service_dal::oidc_sessions::decrypt_token_bound(
         row.refresh_enc.as_deref().unwrap(),
         &kek,
-        cloacina::dal::unified::oidc_sessions::refresh_token_aad(login_id).as_bytes(),
+        cloacina_service_dal::oidc_sessions::refresh_token_aad(login_id).as_bytes(),
     )
     .unwrap();
     assert_eq!(token, b"rt-2");

@@ -44,6 +44,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Store package metadata in the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::InvalidUuid` when `registry_id` is not a UUID.
+    /// Returns `RegistryError::Serialization` when it cannot serialize the metadata to JSON.
+    /// Returns `RegistryError::PackageExists` when a row with this name and version exists.
+    /// Returns `RegistryError::Database` for each other database error.
     pub async fn store_package_metadata(
         &self,
         registry_id: &str,
@@ -104,6 +111,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// Retrieve package metadata by UUID from the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse.
     pub async fn get_package_metadata_by_id(
         &self,
         package_id: Uuid,
@@ -186,6 +198,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// The server dispatches the later tasks of that execution from this row and
     /// its artifacts. A pin of a finished execution does not count. A pin of an
     /// execution that retention removed (CLOACINA-T-1023) does not count.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::PackageInUse` when an unfinished execution has a version pin on this version.
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when a statement of the transaction fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
     pub(crate) async fn delete_package_metadata(
         &self,
@@ -272,6 +289,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Delete a package version by the UUID of its row, as
     /// `delete_package_metadata` does. A row that is not there is not
     /// an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Also returns the errors of `delete_package_metadata`.
     pub async fn delete_package_metadata_by_id(
         &self,
         package_id: Uuid,
@@ -304,6 +326,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Returns `Ok(None)` when no successful primary build and no per-target
     /// artifact has the digest. The partial index `idx_wfp_content_hash_success`
     /// (PostgreSQL migration 022, SQLite migration 019) keeps this lookup fast.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_build_by_content_hash`.
     pub async fn get_compiled_data_by_content_hash(
         &self,
         content_hash: &str,
@@ -321,6 +347,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// reads it (CLOACINA-T-1201). For a document that records no target, it
     /// is the target of this process. Empty bytes (a Python package: no
     /// library) have no target.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when one of the queries fails.
     pub async fn get_build_by_content_hash(
         &self,
         content_hash: &str,
@@ -385,6 +415,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// version of the row that it dispatches: the active version, or the pin of
     /// the execution. Thus an agent of a second architecture never gets the
     /// library of another version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_artifact_digest_for_target(
         &self,
         package_name: &str,
@@ -415,6 +449,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// no build exists for that target. The reconciler loads one specific
     /// package version, so the version is part of the selection. Without it,
     /// the artifact of an old version could serve the load of a new version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_artifact_data_for_target(
         &self,
         package_name: &str,
@@ -446,6 +484,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// It dispatches a package only to an agent whose architecture has a cdylib.
     /// Thus an agent never gets a WorkPacket that it must refuse.
     /// CLOACINA-T-1018: the set is for `version` only, like the digest lookup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_artifact_triples_for_package(
         &self,
         package_name: &str,
@@ -467,6 +509,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// CLOACINA-T-0780: store (replace) the per-target artifact for
     /// `(package, version, tenant, target_triple)`. A target-scoped compiler
     /// calls it. A delete, then an insert, keeps it idempotent across rebuilds.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn upsert_artifact(
         &self,
         package_name: &str,
@@ -522,6 +568,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// under the key `python-vendor:<platform>`. The function removes the rows
     /// of the version that are not in `sets`. Thus a build with no vendored set
     /// leaves none behind: the package ships `vendor/`, or has no dependencies.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn replace_python_vendor_artifacts(
         &self,
         package_name: &str,
@@ -570,6 +620,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
     /// CLOACINA-T-1073: the platforms that a Python package version has a
     /// vendored set for, sorted.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn python_vendor_platforms(
         &self,
         package_name: &str,
@@ -603,6 +657,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// `platform`, or `None` when the compiler stored none for it. The set of
     /// another platform never serves: environment markers make the sets differ
     /// even when no wheel holds compiled code.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `get_artifact_data_for_target`.
     pub async fn get_python_vendor_artifact(
         &self,
         package_name: &str,
@@ -618,6 +676,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// package row: the platforms a compiler vendored compiled code for, or
     /// `None` for any platform. Fleet dispatch reads it
     /// ([`DispatchPackage::python_platforms`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query or the update fails.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse, or cannot go back to JSON.
     pub async fn set_python_platforms(
         &self,
         package_id: Uuid,
@@ -658,6 +721,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// primary row. A delete and an insert run in one transaction, as in
     /// [`Self::upsert_artifact`]. Thus a rebuild replaces the previous row for
     /// the same package, tenant, provider and target (CLOACINA-T-0908).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when a statement of the transaction fails.
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_provider(
         &self,
@@ -726,6 +793,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// CLOACINA-T-0836: every packed provider row for a consumer package. The
     /// reconciler unpacks this set into `providers/` before it resolves the
     /// `constructor!` nodes. Empty for packages that use no constructors.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_providers_for_package(
         &self,
         package_name: &str,
@@ -758,6 +829,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// from kept source on the target arch, packs its native providers again.
     /// The rebuild stores rows with the triple as key. WASM providers do not
     /// depend on the architecture, so they never appear here.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when one of the queries fails.
     pub async fn find_packages_missing_target_provider(
         &self,
         target_triple: &str,
@@ -846,6 +921,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// limits the scan to one package, to keep the emulated demo build cheap.
     /// Returns (id, name, version), so the caller can call `execute_build(id)`
     /// and then `upsert_artifact`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when one of the queries fails.
     pub async fn find_packages_missing_target_artifact(
         &self,
         target_triple: &str,
@@ -910,6 +989,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// The active build of a package as a [`DispatchPackage`]: the row id and
     /// version, with the digest and the language. The active-row filter is that
     /// of `get_active_row_for_package`. (CLOACINA-T-1018)
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_active_dispatch(
         &self,
         package_name: &str,
@@ -933,6 +1016,13 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Returns `Ok(None)` when there is no pin and no active version. Returns
     /// an error when the pinned version has no successful build or no longer
     /// exists: the execution does not move to another version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Internal` when the pinned version has no successful build or no longer exists.
+    /// It also returns `RegistryError::Internal` when three pin writes in a row find the active version gone.
+    /// It also returns `RegistryError::Internal` when the read of the new pin finds no pin.
+    /// Returns `RegistryError::Database` when a database query or write fails.
     pub async fn resolve_dispatch_for_execution(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1014,6 +1104,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// The version pin of an execution for a package, if the table has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_execution_pin(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1040,6 +1134,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// execution pins that version. Each later task gets the stored pin back,
     /// which can name another version. Returns an error when a delete removed
     /// the version that `package_id` names before the pin write.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Internal` when a delete removes the version of `package_id` before the pin write.
+    /// It also returns `RegistryError::Internal` when the read of the new pin finds no pin.
+    /// Returns `RegistryError::Database` when a database query or write fails.
     pub async fn pin_execution_to_version(
         &self,
         workflow_execution_id: UniversalUuid,
@@ -1091,6 +1191,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Returns `Ok(None)` when the row has no task list (metadata from before
     /// the task list): the caller uses the loaded task. Returns an error when
     /// the row does not exist, or lists tasks but not `task`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `version_task_edges`.
+    /// Returns `RegistryError::Internal` when the version does not list `task`, or when a dependency does not parse.
     pub async fn task_dependencies_in_version(
         &self,
         package_id: Uuid,
@@ -1108,6 +1213,12 @@ impl<'a> WorkflowPackagesDAL<'a> {
     ///
     /// Returns `Ok(None)` when the row has no task list, and an error when
     /// the row does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Internal` when no row has the id `package_id`.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse.
     pub async fn version_task_edges(
         &self,
         package_id: Uuid,
@@ -1149,6 +1260,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Returns `Ok(None)` in three cases: the row has no document, the document
     /// does not parse, or the document does not list the task. The caller then
     /// uses the loaded task. Returns an error when the row does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Internal` when no row has the id `package_id`.
     pub async fn task_settings_in_version(
         &self,
         package_id: Uuid,
@@ -1223,6 +1339,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// Python package, it is the importable `workflow/` + `vendor/` tree
     /// (`compiled_data` is empty). `GET /v1/agent/source/{digest}` serves it,
     /// so a DB-less agent can fetch and import a Python package (CLOACINA-T-0716).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_package_archive_by_content_hash(
         &self,
         content_hash: &str,
@@ -1255,6 +1375,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// (content-addressed), but `package_providers` uses name and version as
     /// key. The `/v1/agent/providers/{digest}` route uses this function as the
     /// bridge.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_package_name_version_by_content_hash(
         &self,
         content_hash: &str,
@@ -1276,6 +1400,11 @@ impl<'a> WorkflowPackagesDAL<'a> {
 #[cfg(any(test, feature = "test-support"))]
 impl<'a> WorkflowPackagesDAL<'a> {
     /// Retrieve package metadata from the database.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse.
     pub async fn get_package_metadata(
         &self,
         package_name: &str,
@@ -1304,6 +1433,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     }
 
     /// List all packages in the registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn list_all_packages(&self) -> Result<Vec<WorkflowPackage>, RegistryError> {
         let results: Vec<UnifiedWorkflowPackage> = crate::interact_on_backend!(self.dal, |conn| {
             workflow_packages::table.load::<UnifiedWorkflowPackage>(conn)
@@ -1320,6 +1453,10 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// `WorkPacket`, so the agent loads the package the right way (dlopen or
     /// PyO3 import). The active-row filter is that of
     /// `get_active_row_for_package`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
     pub async fn get_active_dispatch_for_package(
         &self,
         package_name: &str,
@@ -1349,6 +1486,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
 pub struct DispatchPackage {
     /// The `workflow_packages` row.
     pub package_id: Uuid,
+    /// The version of the package row.
     pub version: String,
     /// Digest of the primary build (the uploaded archive's content hash).
     pub content_hash: String,
@@ -1406,6 +1544,11 @@ impl VersionTaskEdges {
     /// The dependencies of `task` in this version. Local ids and templates
     /// resolve in the tenant, package and workflow of `task`, as the task
     /// registrar does. Returns an error when the version does not list the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Internal` when this version does not list `task`.
+    /// It also returns `RegistryError::Internal` when a dependency template does not parse as a task namespace.
     pub fn dependencies_of(
         &self,
         task: &crate::task::TaskNamespace,

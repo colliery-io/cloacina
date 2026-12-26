@@ -102,9 +102,13 @@ impl SecretAllow {
 #[derive(Debug, thiserror::Error)]
 pub enum SecretResolverConfigError {
     #[error("environment variable {0} is not set")]
+    /// The environment variable has no value. The field holds the name of the
+    /// variable. `kek_from_env` returns it.
     MissingEnv(&'static str),
 
     #[error("{0} must be base64 or hex encoding of exactly 32 bytes")]
+    /// The KEK text is not base64 or hex of 32 bytes. The field holds the name of
+    /// the variable. `parse_kek` returns it.
     InvalidKek(&'static str),
 }
 
@@ -202,6 +206,11 @@ impl SecretStoreResolver {
     }
 
     /// Parses a KEK from a base64 (standard) or hex string. The KEK must be 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretResolverConfigError::InvalidKek` when `raw` is not base64 or
+    /// hex of exactly 32 bytes.
     pub fn parse_kek(raw: &str) -> Result<Vec<u8>, SecretResolverConfigError> {
         let raw = raw.trim();
         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw)
@@ -218,6 +227,12 @@ impl SecretStoreResolver {
     }
 
     /// Reads and parses the server KEK from `CLOACINA_SECRET_KEK`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretResolverConfigError::MissingEnv` when the variable is not
+    /// there. Returns `SecretResolverConfigError::InvalidKek` when its value is not
+    /// base64 or hex of exactly 32 bytes.
     pub fn kek_from_env() -> Result<Vec<u8>, SecretResolverConfigError> {
         let raw = std::env::var(KEK_ENV_VAR)
             .map_err(|_| SecretResolverConfigError::MissingEnv(KEK_ENV_VAR))?;
@@ -228,6 +243,11 @@ impl SecretStoreResolver {
     ///
     /// It returns `Ok(None)` when the variable has no value: this deployment
     /// has no secrets. It returns `Err` when the value has a bad format.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SecretResolverConfigError::InvalidKek` when the value is not base64
+    /// or hex of exactly 32 bytes.
     pub fn from_env(
         store: SecretStore,
         org_id: UniversalUuid,

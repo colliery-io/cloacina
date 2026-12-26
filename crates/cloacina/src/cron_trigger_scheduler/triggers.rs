@@ -649,6 +649,9 @@ impl Scheduler {
     /// # Arguments
     /// * `trigger` - The trigger instance to register
     /// * `workflow_name` - Name of the workflow to fire when the trigger fires
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the database upsert of the schedule fails.
     pub async fn register_trigger(
         &self,
         trigger: &dyn Trigger,
@@ -665,6 +668,10 @@ impl Scheduler {
     }
 
     /// Disables a trigger by name.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the database read or update fails. An unknown name is
+    /// not an error.
     pub async fn disable_trigger(&self, trigger_name: &str) -> Result<(), ValidationError> {
         if let Some(schedule) = self
             .dal
@@ -679,6 +686,10 @@ impl Scheduler {
     }
 
     /// Enables a trigger by name.
+    ///
+    /// # Errors
+    /// Returns a `ValidationError` when the database read or update fails. An unknown name is
+    /// not an error.
     pub async fn enable_trigger(&self, trigger_name: &str) -> Result<(), ValidationError> {
         if let Some(schedule) = self
             .dal

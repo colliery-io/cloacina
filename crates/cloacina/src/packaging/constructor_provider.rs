@@ -269,6 +269,14 @@ pub enum ProviderPackageError {
 /// The cargo children get the environment of the caller and no limit. This is
 /// the entry point for the own machine of an author. A service that builds the
 /// crate of another party uses [`package_constructor_provider_with`].
+///
+/// # Errors
+/// Returns `Io` when the crate or a build artifact is missing, or the code cannot read it.
+/// Returns `Build` when `cargo build` or `cargo run` fails, and `Manifest` when the manifest
+/// does not parse.
+/// Returns `PathDependency` when a path dependency has no crate.
+/// Returns `SigningKey` when the signing key is not valid, and `Pack` when the fidius pack
+/// fails.
 pub fn package_constructor_provider(
     opts: &ProviderPackageOptions,
 ) -> Result<ProviderPackageResult, ProviderPackageError> {
@@ -279,6 +287,14 @@ pub fn package_constructor_provider(
 /// children (CLOACINA-T-1054). The compiler service gives a confined policy.
 /// So the build scripts and the manifest binary of the provider crate get an
 /// empty environment, a time limit and resource limits.
+///
+/// # Errors
+/// Returns `Io` when the crate or a build artifact is missing, or the code cannot read it.
+/// Returns `Build` when `cargo build` or `cargo run` fails, and `Manifest` when the manifest
+/// does not parse.
+/// Returns `PathDependency` when a path dependency has no crate.
+/// Returns `SigningKey` when the signing key is not valid, and `Pack` when the fidius pack
+/// fails.
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) fn package_constructor_provider_with(
     opts: &ProviderPackageOptions,

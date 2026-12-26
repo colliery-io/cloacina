@@ -78,6 +78,10 @@ pub struct BackfillSpec {
 
 impl BackfillSpec {
     /// Reads the spec of a backfill row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `json` does not parse as a `BackfillSpec`.
     pub fn parse(json: &str) -> Result<Self, String> {
         serde_json::from_str(json).map_err(|e| format!("invalid backfill range: {}", e))
     }
@@ -88,6 +92,10 @@ impl BackfillSpec {
     /// The count comes from the position of the row, not from the schedule
     /// execution rows. Run-history retention deletes those with their
     /// finished runs, but the position stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cron evaluation of the next fire time fails.
     pub fn remaining_after(
         &self,
         evaluator: &CronEvaluator,
@@ -127,13 +135,17 @@ impl BackfillSpec {
 /// A backfill to create: the values of its `schedules` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewBackfill {
+    /// The name of the workflow that each run executes.
     pub workflow_name: String,
+    /// The cron expression that gives the fire times.
     pub cron_expression: String,
+    /// The timezone of the cron expression, for example `UTC`.
     pub timezone: String,
     /// The most runs of the backfill that may be active at once.
     pub max_active_runs: i32,
     /// Params for each run, a JSON object as text.
     pub params: Option<String>,
+    /// The range of the backfill.
     pub spec: BackfillSpec,
     /// The first value of `last_run_at`: the fire time before the range.
     pub seed_last_run_at: DateTime<Utc>,
@@ -152,6 +164,14 @@ fn backfill_max_active_runs(max_active_runs: Option<u32>) -> Result<i32, String>
 impl NewBackfill {
     /// A backfill of each fire time `F` of the expression with
     /// `start <= F <= end`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `max_active_runs` is 0 or does not fit in an `i32`.
+    /// Returns an error when `end` is before `start`, or when the cron expression
+    /// or the timezone is not valid. Returns an error when the cron evaluation
+    /// fails. Returns an error when the range holds no interval, or more than
+    /// [`MAX_BACKFILL_INTERVALS`].
     pub fn for_range(
         workflow_name: &str,
         cron_expression: &str,
@@ -230,6 +250,14 @@ impl NewBackfill {
     /// A backfill of the given fire times only: the retry of the failed
     /// intervals of the backfill `retry_of`. Each time must be a fire time of
     /// the expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `max_active_runs` is 0 or does not fit in an `i32`.
+    /// Returns an error when the cron expression or the timezone is not valid.
+    /// Returns an error when `fire_times` is empty, or holds more than
+    /// [`MAX_BACKFILL_INTERVALS`] times. Returns an error when a time is not a
+    /// fire time of the expression, or when the cron evaluation fails.
     pub fn for_fire_times(
         workflow_name: &str,
         cron_expression: &str,

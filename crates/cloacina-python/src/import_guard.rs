@@ -127,6 +127,11 @@ pub fn import_timeout() -> Duration {
 /// forever for a GIL that no thread releases. Each attempt then loses a
 /// thread, and a clear failure becomes a hang. This function fails at once,
 /// with the first cause. Only a restart removes the wedge.
+///
+/// # Errors
+///
+/// Returns `PythonLoaderError::RuntimeError` when the interpreter has a wedge, with its first
+/// cause.
 pub fn ensure_python_runtime_usable(label: &str) -> Result<(), PythonLoaderError> {
     match cloacina::python_runtime::python_runtime_wedged_reason() {
         Some(reason) => Err(PythonLoaderError::RuntimeError(format!(
@@ -144,6 +149,7 @@ pub fn ensure_python_runtime_usable(label: &str) -> Result<(), PythonLoaderError
 pub struct ImportThreadIdent(AtomicI64);
 
 impl ImportThreadIdent {
+    /// Creates an empty slot. Its value is `-1` until the import thread records its ID.
     pub fn new() -> Arc<Self> {
         Arc::new(Self(AtomicI64::new(-1)))
     }
@@ -251,6 +257,13 @@ fn join_within<T>(handle: &std::thread::JoinHandle<T>, timeout: Duration) -> boo
 /// `label` names the package (or the graph) in the logs and in the wedge
 /// reason. `ident` must be the slot that the import thread filled with
 /// [`ImportThreadIdent::record`].
+///
+/// # Errors
+///
+/// Returns the error of the import thread, or `PythonLoaderError::RuntimeError` when the thread
+/// panics.
+/// Returns `PythonLoaderError::RuntimeError` when the import passes the deadline.
+/// After an interrupt that fails, the function also marks the interpreter as wedged.
 pub fn supervise_import<T>(
     label: &str,
     handle: std::thread::JoinHandle<Result<T, PythonLoaderError>>,

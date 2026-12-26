@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Type stubs for the `cloaca` wheel** (CLOACINA-T-1584). The wheel has
+  `cloaca/__init__.pyi` and `cloaca/py.typed`, so type checkers and editors
+  see the types of its public names. The Python test suite compares the
+  stubs with the built module (mypy `stubtest`) and checks an example with
+  `mypy --strict`.
 - **The memberships of a sign-in** (CLOACINA-T-1598).
   `POST /v1/auth/memberships` takes one live key of an OIDC sign-in and gives
   a new key for each tenant that the allowlist maps the identity to now. Each
@@ -27,8 +32,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switcher stays removed until the next sign-in. Disconnect logs out each
   key that a sign-in made; an API key that you pasted is only forgotten.
 
+### Changed
+
+- **The data access of the server tables is in a new crate,
+  `cloacina-service-dal`** (CLOACINA-T-1587). The 20 DAL modules that only
+  `cloacina-server` uses (API keys, local accounts, sign-in sessions, the
+  agent fleet, pools and limits, tenant settings and declarations, retention
+  and others) move out of `cloacina`. The `server-internal` feature of
+  `cloacina` no longer has them. That feature is internal to the server and
+  has no API promise. The database schema does not change.
+
 ### Changed (breaking)
 
+- **The server no longer rewrites stored secrets of the old form**
+  (CLOACINA-T-1139). Releases 0.13.0 to 0.15.x rewrote them once at start,
+  bound to their tenant and name (CLOACINA-T-1071). The server now reads the
+  bound form only: a data key or a secret row in the old form is refused,
+  like any row that does not decrypt. At start, the server checks the data
+  key of `public` and of each tenant schema, changes no row, and logs a
+  warning that names each tenant whose data key does not unwrap in the bound
+  form. `SecretStore::bind_stored_rows` and `BindOutcome` are removed from
+  the `cloacina` crate. `SecretStore::check_data_key(org_id, kek)` returns a
+  `DataKeyState` (`NoDataKey`, `Bound` or `Unreadable`) and changes nothing.
 - **Logout ends the whole sign-in** (CLOACINA-T-1598). `POST /v1/auth/logout`
   with a key of an OIDC sign-in revokes the key of each tenant of that
   sign-in, not only the caller's key. The audit record gets one `auth.logout`
@@ -36,6 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made, are as before.
 
 ### Upgrade notes
+
+- **An upgrade from 0.12 or older passes through 0.13.0 to 0.15.x**
+  (CLOACINA-T-1139). Only those releases rewrite stored secrets of the old
+  form. Upgrade to one of them first, and start it once with
+  `CLOACINA_SECRET_KEK` set. A tenant that was not rewritten shows at start
+  as a warning, `secrets cannot be read: the tenant's data key does not
+  unwrap in the bound form`, with the tenant name. Its secrets are refused:
+  restore the pre-upgrade backup and upgrade through 0.15.x, or create the
+  secrets again. An embedded program that stores secrets with `SecretStore`
+  and did not call `bind_stored_rows` on 0.13.0 to 0.15.x must call it on
+  one of those releases first.
 
 ## [0.15.0] - 2026-12-23
 

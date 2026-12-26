@@ -102,6 +102,10 @@ impl PyWorkflowBuilder {
     /// Sets the priority of the workflow: an integer from 0 (the highest) to
     /// 10. The default is 5 (CLOACINA-T-1045). Another value raises
     /// `ValueError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `priority` is not from 0 to 10.
     pub fn priority(&mut self, priority: i64) -> PyResult<()> {
         let priority = cloacina_workflow::priority::validate_priority(priority)
             .map_err(|e| PyValueError::new_err(format!("WorkflowBuilder.priority: {e}")))?;
@@ -115,6 +119,13 @@ impl PyWorkflowBuilder {
     }
 
     /// Adds a task to the workflow, by task ID or by function reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when no runtime scope is open, or when the runtime has no task with
+    /// this ID.
+    /// Returns a `ValueError` when `task` is not a string or a function with a string `__name__`.
+    /// Returns a `ValueError` when the Rust `add_task` refuses the task.
     pub fn add_task(&mut self, py: Python, task: Py<PyAny>) -> PyResult<()> {
         match task.extract::<String>(py) {
             Ok(task_id) => {
@@ -198,6 +209,10 @@ impl PyWorkflowBuilder {
     }
 
     /// Builds the workflow. A build error raises `ValueError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the build of the workflow fails.
     pub fn build(&self) -> PyResult<PyWorkflow> {
         let workflow = self
             .inner
@@ -223,6 +238,11 @@ impl PyWorkflowBuilder {
     /// When the block ends inside a constructor that
     /// `register_workflow_constructor` runs, this method registers nothing.
     /// That call registers the workflow under its own name (CLOACINA-T-1267).
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when no runtime scope is open, or when the workflow refuses a task.
+    /// Returns a `ValueError` when the validation of the workflow fails.
     pub fn __exit__(
         &mut self,
         _py: Python,
@@ -326,6 +346,10 @@ impl PyWorkflow {
     }
 
     /// Gives the tasks in topological order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the sort of the tasks fails.
     pub fn topological_sort(&self) -> PyResult<Vec<String>> {
         self.inner
             .topological_sort()
@@ -334,6 +358,10 @@ impl PyWorkflow {
     }
 
     /// Gives the execution levels. The tasks of one level can run in parallel.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the Rust `get_execution_levels` fails.
     pub fn get_execution_levels(&self) -> PyResult<Vec<Vec<String>>> {
         self.inner
             .get_execution_levels()
@@ -365,6 +393,10 @@ impl PyWorkflow {
     }
 
     /// Validates the workflow. A validation error raises `ValueError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when the validation fails.
     pub fn validate(&self) -> PyResult<()> {
         self.inner
             .validate()
@@ -746,6 +778,12 @@ with WorkflowBuilder("plain_workflow") as builder:
 /// Python sees it as `register_workflow_constructor`, for backward
 /// compatibility. The Rust name is `py_register_workflow`, so that it does
 /// not collide with the deleted `cloacina::register_workflow_constructor`.
+///
+/// # Errors
+///
+/// Returns a `ValueError` when the call of `constructor` fails, or when its result is not a
+/// `Workflow`.
+/// Returns a `ValueError` when no runtime scope is open.
 #[pyfunction(name = "register_workflow_constructor")]
 pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()> {
     Python::attach(|py| {
@@ -890,6 +928,10 @@ static WORKFLOW_REACTOR_SUBSCRIPTIONS: parking_lot::Mutex<
 /// The Python loader calls it before the import of a package, to drop old
 /// entries, and after the import. A reactor that the list names twice gives
 /// an error with the reactor name.
+///
+/// # Errors
+///
+/// Returns an error message when the declarations name one reactor more than once.
 pub fn drain_workflow_reactor_subscriptions()
 -> Result<Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>, String> {
     let declared = std::mem::take(&mut *WORKFLOW_REACTOR_SUBSCRIPTIONS.lock());
@@ -919,6 +961,11 @@ pub fn drain_workflow_reactor_subscriptions()
 ///
 /// An entry that is not a subscription raises `TypeError`. A reactor that
 /// one call names twice raises `ValueError`.
+///
+/// # Errors
+///
+/// Returns a `TypeError` when an entry of `triggers` is not a subscription.
+/// Returns a `ValueError` when `triggers` names one reactor more than once.
 #[pyfunction]
 #[pyo3(name = "workflow", signature = (*, triggers))]
 pub fn workflow_declaration(triggers: Vec<Bound<'_, PyAny>>) -> PyResult<()> {

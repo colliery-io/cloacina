@@ -1939,9 +1939,9 @@ mod tests {
     // ── CLOACINA-T-1321: a reactor on an agent, from its row and its report ──
 
     use crate::reactor_assigner::ReportedReactor;
-    use cloacina::dal::unified::reactor_assignments::ReactorAssignment;
     use cloacina::reactor::host::ReactorSpec;
     use cloacina::reactor::report::{REPORT_STALE_AFTER, RunnerReport};
+    use cloacina_service_dal::reactor_assignments::ReactorAssignment;
 
     /// A reactor `rx` of tenant `acme` at epoch 3. Its owner `owner` reported
     /// `age` ago that it runs, with 7 fires.

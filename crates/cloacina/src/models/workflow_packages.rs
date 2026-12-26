@@ -34,6 +34,7 @@ pub enum StorageType {
 }
 
 impl StorageType {
+    /// Returns the text form of the storage type: `database` or `filesystem`.
     pub fn as_str(&self) -> &'static str {
         match self {
             StorageType::Database => "database",
@@ -63,22 +64,41 @@ impl std::fmt::Display for StorageType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg(any(test, feature = "test-support"))]
 pub struct WorkflowPackage {
+    /// The id of the package row.
     pub id: UniversalUuid,
+    /// The id of the registry entry of the package binary.
     pub registry_id: UniversalUuid,
+    /// The name of the package.
     pub package_name: String,
+    /// The version of the package.
     pub version: String,
+    /// The description of the package, when it has one.
     pub description: Option<String>,
+    /// The author of the package, when it has one.
     pub author: Option<String>,
+    /// The metadata of the package, as text.
     pub metadata: String,
+    /// Where the package binary is: in the database or on the file system.
     pub storage_type: StorageType,
+    /// The time of the creation of the row.
     pub created_at: UniversalTimestamp,
+    /// The time of the last update of the row.
     pub updated_at: UniversalTimestamp,
+    /// The tenant id of the package, or `None` when it has no tenant.
     pub tenant_id: Option<String>,
+    /// The digest of the package content.
     pub content_hash: String,
+    /// The `superseded` flag. An active package has `false` here and
+    /// `build_status` `success`.
     pub superseded: bool,
+    /// The bytes of the compiled package, when the row holds them.
     pub compiled_data: Option<Vec<u8>>,
+    /// The compile status as text: `pending`, `building`, `success` or `failed`.
     pub build_status: String,
+    /// The error of the last compile, when it failed.
     pub build_error: Option<String>,
+    /// The time at which a compiler claimed the compile, when one did.
     pub build_claimed_at: Option<UniversalTimestamp>,
+    /// The time at which the compile ended, when it did.
     pub compiled_at: Option<UniversalTimestamp>,
 }

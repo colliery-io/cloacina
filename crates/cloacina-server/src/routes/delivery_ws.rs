@@ -52,8 +52,15 @@ use tracing::{debug, info, warn};
 use crate::AppState;
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use cloacina_service_dal::ServiceDal;
 
 /// `GET /v1/ws/delivery/{recipient}`: the substrate delivery subscription.
+///
+/// # Errors
+///
+/// Returns `ApiError` 403 when the key may not open `recipient`, or when the key
+/// has no tenant and is not an admin key. Returns 500 when the roster lookup
+/// fails, or when the tenant database of an agent connection does not open.
 #[utoipa::path(
     get,
     path = "/v1/ws/delivery/{recipient}",
@@ -552,7 +559,7 @@ async fn owned_reactor_event(
 /// (CLOACINA-T-1379). The first compares the owner and the epoch of the global
 /// row. The second compares the epoch of the checkpoint row in the tenant's
 /// schema, in the statement that writes it. The second compare holds across a
-/// takeover between the two: see [`cloacina::dal::unified::reactor_checkpoints`].
+/// takeover between the two: see [`cloacina_service_dal::reactor_checkpoints`].
 ///
 /// The checkpoint goes through the tenant's pool. The server then writes the
 /// firings of a stored checkpoint for the tenant's subscribed workflows, in the

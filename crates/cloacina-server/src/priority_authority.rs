@@ -46,6 +46,7 @@ use cloacina_api_types::{LOWEST_PRIORITY, PriorityGrant};
 use tracing::warn;
 
 use crate::routes::authz::{LimitKind, Role};
+use cloacina_service_dal::ServiceDal;
 
 /// The audit action of a change of the priority given to the runs of a
 /// package or a schedule.

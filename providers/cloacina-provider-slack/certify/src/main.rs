@@ -38,18 +38,15 @@
 // `#[workflow]` emits `cfg(feature = "packaged")` arms; this crate has none.
 #![allow(unexpected_cfgs)]
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use cloacina::database::universal_types::UniversalUuid;
-use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, ProviderRuntime, package_constructor_provider,
-};
-use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
-use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::{Context, TaskError, WorkflowExecutor, WorkflowStatus, task, workflow};
+use cloacina::packaging::constructor_provider::ProviderRuntime;
+use cloacina::registry::loader::set_provider_search_path;
+use cloacina::{Context, TaskError, task, workflow};
 use cloacina_testing::http_server::{Reply, TestServer};
 use serde_json::{Value, json};
+
+#[path = "../../../certify-shared/runner.rs"]
+mod runner;
+use runner::{certify_main, fail, run, run_fails, stage_provider, start_runner};
 
 const PROVIDER: &str = "cloacina-provider-slack";
 const PORT: u16 = 18736;
@@ -155,77 +152,6 @@ pub mod no_token {
     );
 }
 
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("CERTIFY FAILED: {msg}");
-    std::process::exit(1);
-}
-
-/// Package the provider and unpack it into `providers`.
-fn stage_provider(work: &std::path::Path, providers: &PathBuf) {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let archive = work.join(format!("{PROVIDER}.cloacina"));
-    let mut opts = ProviderPackageOptions::new(crate_dir);
-    opts.output = Some(archive.clone());
-    opts.release = true;
-    opts.runtime = ProviderRuntime::Wasm;
-    println!("==> Packaging {PROVIDER} (wasm32-wasip3, release build)...");
-    package_constructor_provider(&opts).unwrap_or_else(|e| fail(format!("package: {e}")));
-    unpack_provider_archive(&archive, providers, &[])
-        .unwrap_or_else(|e| fail(format!("unpack: {e}")));
-    set_provider_search_path(providers);
-}
-
-async fn start_runner(url: &str) -> DefaultRunner {
-    let config = DefaultRunnerConfig::builder()
-        .enable_cron_scheduling(false)
-        .enable_trigger_scheduling(false)
-        .enable_registry_reconciler(false)
-        .build()
-        .unwrap_or_else(|e| fail(format!("runner config: {e}")));
-    DefaultRunner::builder()
-        .database_url(url)
-        .with_config(config)
-        .runtime_arc(Arc::new(cloacina::Runtime::new()))
-        .build()
-        .await
-        .unwrap_or_else(|e| fail(format!("runner: {e}")))
-}
-
-async fn run(runner: &DefaultRunner, name: &str) -> Context<Value> {
-    match runner.execute(name, Context::new()).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => r.final_context,
-        Ok(r) => fail(format!("{name}: {:?} {:?}", r.status, r.error_message)),
-        Err(e) => fail(format!("{name}: {e}")),
-    }
-}
-
-/// Run `name` and expect it to fail. Gives the last error of the failed
-/// task and its number of attempts. The engine retries a failed task by its
-/// retry policy (H4): the member itself sends one request per attempt.
-async fn run_fails(runner: &DefaultRunner, name: &str) -> (String, i32) {
-    let result = match runner.execute(name, Context::new()).await {
-        Ok(r) if r.status == WorkflowStatus::Completed => fail(format!("{name}: passed")),
-        Ok(r) => r,
-        Err(e) => fail(format!("{name}: {e}")),
-    };
-    let tasks = runner
-        .dal()
-        .task_execution()
-        .get_all_tasks_for_workflow(UniversalUuid::from(result.execution_id))
-        .await
-        .unwrap_or_else(|e| fail(format!("{name}: task executions: {e}")));
-    let failed = tasks
-        .iter()
-        .find(|t| t.last_error.is_some() || t.error_details.is_some())
-        .unwrap_or_else(|| fail(format!("{name}: no task error in {tasks:?}")));
-    let error = failed
-        .last_error
-        .clone()
-        .or_else(|| failed.error_details.clone())
-        .unwrap_or_default();
-    (error, failed.attempt)
-}
-
 /// The member sent one request for each attempt of the engine: it does not
 /// retry.
 fn one_request_per_attempt(server: &TestServer, before: usize, attempts: i32, what: &str) {
@@ -254,9 +180,10 @@ fn sent_body(server: &TestServer, i: usize) -> Value {
 async fn certify(server: &TestServer) {
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
-    stage_provider(work.path(), &providers);
+    stage_provider(work.path(), &providers, PROVIDER, ProviderRuntime::Wasm);
+    set_provider_search_path(&providers);
     let url = format!("sqlite://{}", work.path().join("runner.db").display());
-    let runner = start_runner(&url).await;
+    let runner = start_runner(&url, false).await;
 
     // ---- post the config text ----
     server.on(
@@ -267,7 +194,7 @@ async fn certify(server: &TestServer) {
             &json!({"ok": true, "channel": "C0CERTIFY01", "ts": "1700000000.000100"}),
         ),
     );
-    let out = run(&runner, "notify").await;
+    let out = run(&runner, "notify", Context::new()).await;
     if out.get("channel") != Some(&json!("C0CERTIFY01"))
         || out.get("posted_ts") != Some(&json!("1700000000.000100"))
     {
@@ -284,7 +211,7 @@ async fn certify(server: &TestServer) {
     println!("ok   post_message: text posted with the token; channel and ts in the context");
 
     // ---- text and blocks from a task ----
-    let out = run(&runner, "notify_blocks").await;
+    let out = run(&runner, "notify_blocks", Context::new()).await;
     let body = sent_body(server, 1);
     if body["text"] != json!("3 jobs failed")
         || body["blocks"][0]["text"]["text"] != json!("*3* jobs failed")
@@ -336,7 +263,7 @@ async fn certify(server: &TestServer) {
         ],
     );
     let before = server.requests().len();
-    let out = run(&runner, "notify_retry").await;
+    let out = run(&runner, "notify_retry", Context::new()).await;
     if out.get("ts") != Some(&json!("1700000000.000300")) {
         fail(format!("notify_retry: ts {:?}", out.get("ts")));
     }
@@ -375,14 +302,6 @@ fn main() {
     unsafe {
         std::env::set_var("SLACK_CERTIFY_TOKEN", TOKEN);
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "cloacina=warn".into()))
-        .init();
     let server = TestServer::start_on(PORT);
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(certify(&server));
-    println!("CERTIFIED: {PROVIDER}");
+    certify_main(PROVIDER, certify(&server));
 }

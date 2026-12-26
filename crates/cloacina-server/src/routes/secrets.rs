@@ -42,12 +42,12 @@ use axum::{
 };
 use tracing::warn;
 
-use cloacina::dal::unified::workflow_secret_refs::WorkflowSecretRef;
 use cloacina::security::{SecretError, SecretMetadata, SecretStore, SecretStoreResolver};
 use cloacina_api_types::{
     CreateSecretRequest, ListResponse, RotateSecretRequest, SECRET_KIND_KUBERNETES,
     SECRET_KIND_STORED, SecretDeletedResponse, SecretMetadataResponse,
 };
+use cloacina_service_dal::workflow_secret_refs::WorkflowSecretRef;
 
 use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
@@ -55,6 +55,7 @@ use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::json_body::ApiJson;
 use crate::tenants_file::guard::{self, Write};
+use cloacina_service_dal::ServiceDal;
 
 /// Maps the [`SecretMetadata`] of the engine to the wire type: names and
 /// timestamps only, never a value.

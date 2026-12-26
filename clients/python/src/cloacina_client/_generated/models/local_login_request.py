@@ -17,9 +17,9 @@ class LocalLoginRequest:
     (`None` = a global account).
 
         Attributes:
-            password (str):
-            username (str):
-            tenant (None | str | Unset):
+            password (str): The password of the account, in plain text.
+            username (str): The username of the account.
+            tenant (None | str | Unset): The tenant of the account. `None` selects a global account.
     """
 
     password: str

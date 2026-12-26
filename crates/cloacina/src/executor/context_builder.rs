@@ -66,6 +66,8 @@ pub struct TaskContextBuilder {
 }
 
 impl TaskContextBuilder {
+    /// Makes a `TaskContextBuilder` on `dal`, with no secret resolver, the default size limits
+    /// and no secret grant limit.
     pub fn new(dal: DAL) -> Self {
         Self {
             dal,
@@ -124,6 +126,11 @@ impl TaskContextBuilder {
     ///
     /// The function measures the context. A context over the hard size limit gives
     /// [`ExecutorError::ContextTooLarge`] (CLOACINA-T-1047).
+    ///
+    /// # Errors
+    /// Returns `ContextLoadFailed` when the dependency contexts do not load or a context does
+    /// not parse.
+    /// Returns `ContextTooLarge` when the context is over the hard size limit.
     // Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]

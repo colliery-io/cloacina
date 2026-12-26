@@ -14,7 +14,7 @@ list the development tasks, run `angreal tree`.
 
 ```
 cloacina/
-  crates/                          # Rust workspace members (17)
+  crates/                          # Rust workspace members (18)
     cloacina/                      # Engine: tasks, workflows, runner, DAL, executor, registry, computation graph runtime
     cloacina-agent/                # Agent binary (cloacina-agent), with no database
     cloacina-api-types/            # Shared HTTP/WS wire types (list envelopes, health, delivery, reactor)
@@ -27,6 +27,7 @@ cloacina/
     cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator and constructor macros
     cloacina-python/               # PyO3 crate of the `cloaca` Python module
     cloacina-server/               # Server binary (cloacina-server)
+    cloacina-service-dal/          # Data access of the server tables (internal to the server)
     cloacina-tabular/              # Parquet and CSV writer of the database providers
     cloacina-testing/              # Test utilities: TestRunner, BoundaryEmitter
     cloacina-workflow/             # Small crate for workflow authors (Trigger trait, RetryPolicy, types)
@@ -125,6 +126,11 @@ file at the repository root. Each crate has its integration tests in
 
 - **`cloacina-server`**: the multi-tenant server binary, on PostgreSQL. See
   the [HTTP API Reference](../../reference/http-api/).
+- **`cloacina-service-dal`**: the data access of the tables that only the
+  server uses. It has API keys, local accounts, sign-in sessions, the agent
+  fleet, pools and limits, tenant settings and declarations, and retention. The
+  extension trait `ServiceDal` gives the `DAL` of `cloacina` a method for each
+  one. The schema and the models stay in `cloacina`.
 - **`cloacina-agent`**: the agent binary, with no database connection.
 - **`cloacinactl`**: the CLI binary. See the [CLI Reference](../../reference/cli/).
 

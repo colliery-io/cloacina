@@ -51,13 +51,20 @@ pub(crate) const TABLE: &str = "cloacina_schema_release";
 /// A release `major.minor.patch`. The parse ignores a pre-release or build suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Release {
+    /// The major number.
     pub major: u64,
+    /// The minor number.
     pub minor: u64,
+    /// The patch number.
     pub patch: u64,
 }
 
 impl Release {
     /// Reads `0.13.2`, `0.13.2-rc.1` or `0.13.2+build`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text when the part before a `-` or `+` is not three numbers with dots between them.
     pub fn parse(text: &str) -> Result<Self, String> {
         let core = text
             .trim()
@@ -168,7 +175,12 @@ pub enum CompilerSchema {
     Ready,
     /// The schema lacks `pending` migrations of this binary: the server has
     /// not migrated it yet. Wait for it.
-    Behind { pending: usize, message: String },
+    Behind {
+        /// The count of migrations of this binary that the schema lacks.
+        pending: usize,
+        /// The text that tells the operator what to do.
+        message: String,
+    },
     /// The schema is too new for this binary: exit at once.
     TooNew(String),
 }
@@ -411,6 +423,11 @@ pub(crate) fn run_pending_sqlite_migrations_guarded(
 
 /// The release row and the pending migrations of the schema of `database`,
 /// read with no write: the compiler's check (CLOACINA-T-1087).
+///
+/// # Errors
+///
+/// Returns an error text when it cannot get a database connection.
+/// It also returns an error text when the read of the release row or of the migrations fails.
 pub async fn schema_status(database: &crate::Database) -> Result<SchemaStatus, String> {
     match database.backend() {
         #[cfg(feature = "postgres")]
