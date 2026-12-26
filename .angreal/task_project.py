@@ -6,6 +6,7 @@ the commands are in packages, and this file has imports only.
 """
 
 import aws_emulator  # noqa: F401
+import build_times  # noqa: F401
 import check  # noqa: F401
 import ci  # noqa: F401
 import demos  # noqa: F401
