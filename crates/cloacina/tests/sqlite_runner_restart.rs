@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use cloacina::models::schedule::NewSchedule;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
-use cloacina::trigger;
+use cloacina::{Context, TaskError, task, trigger, workflow};
 use cloacina_workflow::TriggerResult;
 use serde_json::{Value, json};
 
@@ -40,6 +40,21 @@ pub async fn busy_poll(
 ) -> Result<(TriggerResult, Option<Value>), cloacina_workflow::TriggerError> {
     let n = cursor.as_ref().and_then(|c| c["n"].as_u64()).unwrap_or(0) + 1;
     Ok((TriggerResult::Skip, Some(json!({ "n": n }))))
+}
+
+/// The workflow of the trigger. The scheduler polls a trigger only when
+/// the runtime has its workflow (CLOACINA-T-1641).
+#[workflow(
+    name = "restart_wf",
+    description = "The workflow that the trigger names"
+)]
+pub mod restart_wf {
+    use super::*;
+
+    #[task(id = "nothing", dependencies = [])]
+    pub async fn nothing(_context: &mut Context<Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
 }
 
 async fn start(url: &str) -> DefaultRunner {

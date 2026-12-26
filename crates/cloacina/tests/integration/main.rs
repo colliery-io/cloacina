@@ -61,6 +61,10 @@ pub mod signing;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`. The
 // `sqlite_` prefix puts its tests in the SQLite lane's name filter.
 #[cfg(feature = "sqlite")]
+pub mod sqlite_poll_trigger_load_window;
+// It opens a SQLite database; the Postgres lane builds without `sqlite`. The
+// `sqlite_` prefix puts its tests in the SQLite lane's name filter.
+#[cfg(feature = "sqlite")]
 pub mod sqlite_runner_graph_supervision;
 // It opens a SQLite database; the Postgres lane builds without `sqlite`. The
 // `sqlite_` prefix puts its tests in the SQLite lane's name filter.

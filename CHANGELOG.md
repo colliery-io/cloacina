@@ -60,6 +60,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task, workflow, trigger and reactor that the import registered. A trigger
   of an import that raised, or of a computation graph module, also no longer
   becomes a trigger of the Python package that loads next.
+- **A poll trigger no longer loses a fire while its package loads**
+  (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
+  about a second before its workflow, and after a restart the schedule of a
+  trigger is there before its package. A trigger that fired in that time
+  failed with `Workflow not found in registry`, and the fire was lost: the
+  next poll came one poll interval later. The scheduler now polls a trigger
+  only when its workflow is loaded, as it does for a cron schedule. A
+  trigger whose workflow is still not loaded after `trigger_poll_timeout`
+  gets the reason in `last_poll_error`.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
