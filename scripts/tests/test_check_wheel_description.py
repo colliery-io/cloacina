@@ -44,8 +44,10 @@ class CheckCase(unittest.TestCase):
 
 
 class ManifestTests(CheckCase):
-    def manifest(self, text: str) -> None:
+    def manifest(self, text: str, crate: str = 'readme = "README.md"') -> None:
         (self.package / "pyproject.toml").write_text(text)
+        (self.package / "Cargo.toml").write_text(
+            f'[package]\nname = "cloacina-python"\n{crate}\n\n[lib]\nname = "x"\n')
 
     def test_passes_with_a_readme_of_absolute_links(self) -> None:
         self.manifest(MANIFEST + 'readme = "README.md"\n')
@@ -61,6 +63,16 @@ class ManifestTests(CheckCase):
         code, out = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("names no readme", out)
+
+    def test_fails_when_the_crate_names_a_different_readme(self) -> None:
+        # The readme of the workspace, as in 0.15.0, and a different path.
+        for crate in ("readme.workspace = true", 'readme = "../../README.md"', ""):
+            self.manifest(MANIFEST + 'readme = "README.md"\n', crate)
+            (self.package / "README.md").write_text("# Cloaca\n")
+            code, out = self.run_check()
+            self.assertEqual(code, 1, crate)
+            self.assertIn('Cargo.toml: the [package] table does not name the readme '
+                          'of pyproject.toml; write readme = "README.md"', out)
 
     def test_fails_when_the_readme_is_not_there_or_is_empty(self) -> None:
         self.manifest(MANIFEST + 'readme = "README.md"\n')

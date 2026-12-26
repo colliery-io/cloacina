@@ -9,7 +9,9 @@ With no argument, the check reads the manifest
 `crates/cloacina-python/pyproject.toml`. It fails when the `[project]` table
 names no `readme`, when the file is not there or is empty, or when the text
 has a relative link. PyPI shows the text away from the repository, so a
-relative link or image is broken there.
+relative link or image is broken there. It also fails when the `Cargo.toml`
+of the folder does not name the same readme (CLOACINA-T-1649): with a
+different one, the build of the source distribution gives a warning.
 
     python3 scripts/check_wheel_description.py
 
@@ -38,9 +40,11 @@ README_KEY = re.compile(r'^readme\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 LINK = re.compile(r"\]\(\s*([^)\s]+)")
 
 
-def readme_name(manifest: str) -> str | None:
-    """The `readme` of the `[project]` table of a pyproject.toml, or None."""
-    table = re.search(r"^\[project\]\s*$(.*?)(?=^\[|\Z)", manifest, re.MULTILINE | re.DOTALL)
+def readme_name(manifest: str, table_name: str = "project") -> str | None:
+    """The `readme` of one table of a manifest, or None. The table is
+    `[project]` of a pyproject.toml or `[package]` of a Cargo.toml."""
+    table = re.search(rf"^\[{table_name}\]\s*$(.*?)(?=^\[|\Z)", manifest,
+                      re.MULTILINE | re.DOTALL)
     found = README_KEY.search(table.group(1)) if table else None
     return found.group(1) if found else None
 
@@ -57,6 +61,10 @@ def check_manifest(root: Path = ROOT) -> list[str]:
     name = readme_name(manifest.read_text())
     if name is None:
         return [f"{PACKAGE}/pyproject.toml: the [project] table names no readme"]
+    crate = root / PACKAGE / "Cargo.toml"
+    if readme_name(crate.read_text() if crate.is_file() else "", "package") != name:
+        return [f"{PACKAGE}/Cargo.toml: the [package] table does not name the "
+                f"readme of pyproject.toml; write readme = \"{name}\""]
     readme = root / PACKAGE / name
     if not readme.is_file():
         return [f"{PACKAGE}/{name}: the readme of the manifest is not there"]
