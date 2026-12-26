@@ -96,8 +96,6 @@ Currently marked destructive:
 - `services purge`   — wipes docker volumes, all `target/` dirs, Python venvs
 - `services clean`   — wipes docker volumes + `target/` dirs
 - `services reset`   — restart; with `--clean`, removes volumes
-- `demos tutorials python <NN>` and `all` — marked before each run had its own
-  database; they remove no volume now
 
 ## The dev Postgres and its volume
 
