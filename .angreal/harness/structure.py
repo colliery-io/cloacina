@@ -158,9 +158,10 @@ def root_task_files(found: list[Module]) -> list[str]:
                 continue
             else:
                 errors.append(f"{module.path}:{node.lineno}: has code; a root task file has imports only")
-                names = [getattr(node, "name", "")] + [n.id for n in ast.walk(node)
-                                                       if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
-            for name in filter(None, names):
+                names = [node.name] if hasattr(node, "name") else [
+                    n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                ]
+            for name in names:
                 owner = owners.setdefault(name, module.path)
                 if owner != module.path:
                     errors.append(f"{module.path}:{node.lineno}: `{name}` is a name of {owner} too")
