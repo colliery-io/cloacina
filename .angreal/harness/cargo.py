@@ -26,6 +26,10 @@ DEFAULT_TIMEOUT_MINUTES = 30
 # The start of the error text of a command that did not finish in time.
 TIMEOUT_PREFIX = "TIMEOUT:"
 
+# Test programs of `crates/cloacina/tests` beside `integration`. They use a
+# SQLite file and no service, so they belong to the SQLite backend.
+EMBEDDED_RUNNER_TESTS = ("sqlite_runner_restart", "trigger_cursor_embedded")
+
 
 def pin_toolchain() -> None:
     """Make cargo use the toolchain of `rust-toolchain.toml` in each folder.
@@ -72,6 +76,35 @@ def run_cargo_command(
         )
     except Exception as e:
         return False, "", f"Error running command: {e}"
+
+
+def core_test_commands(
+    backend: str, feature_args: list[str], name_filter: str | None = None
+) -> list[list[str]]:
+    """The cargo commands of the Rust tests of the `cloacina` crate for one
+    backend of `angreal test integration`: `postgres` or `sqlite`.
+
+    The first command runs the test program `integration` for the backend.
+    The SQLite backend has a second command, for EMBEDDED_RUNNER_TESTS: a test
+    program that this task does not run is run by a CI step only, or by
+    nothing (CLOACINA-T-1658).
+    """
+    integration = ["cargo", "test", "-p", "cloacina", "--test", "integration"] + feature_args
+    if backend == "postgres":
+        integration += ["--", "--test-threads=1", "--nocapture", "--skip", "sqlite"]
+    else:
+        integration += ["--", "--test-threads=1", "--nocapture", "sqlite"]
+    if name_filter:
+        integration.append(name_filter)
+    commands = [integration]
+    if backend == "sqlite":
+        embedded = ["cargo", "test", "-p", "cloacina"] + feature_args
+        for name in EMBEDDED_RUNNER_TESTS:
+            embedded += ["--test", name]
+        if name_filter:
+            embedded += ["--", name_filter]
+        commands.append(embedded)
+    return commands
 
 
 def is_timeout(errors: list[str]) -> bool:
