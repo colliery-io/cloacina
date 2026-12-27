@@ -41,7 +41,7 @@ mod verification;
 #[cfg(feature = "server-internal")]
 pub mod workflow_secret;
 
-pub use crate::tenant_org::tenant_org_id;
+pub use cloacina_storage::tenant_org::tenant_org_id;
 pub use db_key_manager::DbKeyManager;
 #[cfg(feature = "server-internal")]
 pub use fleet_secret::{

@@ -23,7 +23,9 @@
 
 use super::Scheduler;
 use crate::context::Context;
-use crate::dal::unified::{ReactorFiring, ReactorSubscription, truncate_predicate_text};
+use crate::dal::unified::reactor_subscriptions::{
+    ReactorFiring, ReactorSubscription, compile_predicate, truncate_predicate_text,
+};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::executor::WorkflowExecutionError;
 use chrono::Utc;
@@ -535,8 +537,7 @@ impl Scheduler {
                     // panics on some malformed input, and this runs inside
                     // the scheduler's poll task.
                     let prog = Arc::new(
-                        crate::dal::unified::compile_predicate(expr)
-                            .map_err(|e| format!("compile error: {}", e))?,
+                        compile_predicate(expr).map_err(|e| format!("compile error: {}", e))?,
                     );
                     cache.insert(sub_id, (expr.to_string(), prog.clone()));
                     prog

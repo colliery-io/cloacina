@@ -27,7 +27,7 @@
 
 use crate::task::namespace::parse_namespace;
 
-pub use crate::error_details::{
+pub use cloacina_storage::error_details::{
     ERROR_DETAILS_MARKER, MAX_ERROR_DETAILS_BYTES, bound_error_details, error_message,
     split_error_details, with_error_details,
 };

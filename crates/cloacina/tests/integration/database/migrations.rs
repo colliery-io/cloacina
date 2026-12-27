@@ -144,7 +144,7 @@ fn migration_060_merges_double_cron_schedules() {
     .expect("doubles");
 
     let up = include_str!(
-        "../../../src/database/migrations/postgres/060_unique_cron_schedule_identity/up.sql"
+        "../../../../cloacina-storage/src/database/migrations/postgres/060_unique_cron_schedule_identity/up.sql"
     );
     let migrated = conn.batch_execute(up);
 

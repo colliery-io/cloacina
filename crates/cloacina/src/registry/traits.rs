@@ -21,9 +21,9 @@
 
 use async_trait::async_trait;
 
-pub use crate::registry::backend::RegistryStorage;
 use crate::registry::error::RegistryError;
 use crate::registry::types::{LoadedWorkflow, WorkflowMetadata, WorkflowPackageId};
+pub use cloacina_storage::registry::backend::RegistryStorage;
 
 /// A package whose stored signature passed the load check
 /// ([`WorkflowRegistry::verify_package_signature`]).

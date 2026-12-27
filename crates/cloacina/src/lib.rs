@@ -162,7 +162,7 @@
 //! - [`accumulator`]: the accumulator traits, their runtimes and the stream
 //!   backends.
 //!
-//! Storage:
+//! Storage, whose code is in the crate `cloacina-storage`:
 //!
 //! - [`database`]: connections, migrations and admin of the database.
 //! - [`dal`]: the data access layer over both backends.
@@ -213,8 +213,10 @@
 //!   hashes;
 //! - the run alerts.
 //!
-//! It also makes public the parts of the outbox, audit, priority and
-//! owner-address DAL that the core uses too.
+//! It also shows in the docs the parts of the outbox, audit, priority and
+//! owner-address DAL that the core uses too. An item of [`dal`] or [`models`]
+//! that the docs hide is not part of the public API, and semver does not cover
+//! it.
 //!
 //! It is not part of the public API, and semver does not cover it. The
 //! `test-support` feature turns it on.
@@ -292,21 +294,23 @@ pub mod prelude {
     pub use cloacina_macros::{task, workflow};
 }
 
+// The storage layer is the crate `cloacina-storage`.
+#[cfg(feature = "server-internal")]
+pub use cloacina_storage::run_alerts;
+pub use cloacina_storage::{
+    context, dal, database, dispatch_backend, error, interact_on_backend, models,
+};
+
 pub mod accumulator;
 pub mod computation_graph;
-pub mod context;
 pub mod cron_evaluator;
 pub mod cron_recovery;
 /// Cron and event-trigger schedule management.
 /// For task readiness and workflow execution planning, see [`execution_planner`].
 pub mod cron_trigger_scheduler;
 pub mod crypto;
-pub mod dal;
-pub mod database;
 pub mod delivery;
 pub mod dispatcher;
-pub mod error;
-mod error_details;
 /// Evaluates task readiness, processes workflows and sweeps stale claims.
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
@@ -319,14 +323,11 @@ pub mod input_interface;
 pub mod inventory_entries;
 pub mod logging;
 pub mod metric_labels;
-pub mod models;
 pub mod packaging;
 pub mod python_runtime;
 pub mod reactor;
 pub mod registry;
 pub mod retry;
-#[cfg_attr(feature = "server-internal", visibility::make(pub))]
-pub(crate) mod run_alerts;
 pub mod runner;
 pub mod runtime;
 pub mod workflow_instance;
@@ -346,7 +347,6 @@ pub use tracing;
 pub mod security;
 pub mod task;
 pub mod task_logs;
-mod tenant_org;
 pub mod tenant_scope;
 pub mod trigger;
 pub mod var;

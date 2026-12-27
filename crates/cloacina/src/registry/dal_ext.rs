@@ -21,10 +21,10 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::dal::DAL;
-use crate::dal::unified::WorkflowPackagesDAL;
-use crate::registry::backend::RegistryStorage;
+use crate::dal::unified::workflow_packages::WorkflowPackagesDAL;
 use crate::registry::error::RegistryError;
 use crate::registry::package_description::PackageDescription;
+use crate::registry::traits::RegistryStorage;
 use crate::registry::workflow_registry::WorkflowRegistryImpl;
 
 /// Makes a workflow registry from a [`DAL`].

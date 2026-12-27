@@ -701,7 +701,7 @@ async fn test_stale_recovery_claim_is_taken_over() {
                 .claim_for_recovery(audit_id, dead_owner, Duration::from_secs(120))
                 .await
                 .expect("dead owner claims"),
-            cloacina::dal::unified::RecoveryClaimResult::Claimed
+            cloacina::dal::unified::schedule_execution::RecoveryClaimResult::Claimed
         ),
         "the first claimant wins"
     );

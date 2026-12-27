@@ -25,7 +25,7 @@ use tempfile::TempDir;
 use tokio::fs;
 
 use crate::registry::error::LoaderError;
-pub use crate::registry::package_metadata::{PackageMetadata, TaskDocs, TaskMetadata};
+pub use cloacina_storage::registry::package_metadata::{PackageMetadata, TaskDocs, TaskMetadata};
 
 /// Get the dynamic library extension of this platform.
 pub fn get_library_extension() -> &'static str {

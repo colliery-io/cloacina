@@ -51,15 +51,12 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub mod cursor;
 pub mod dispatched;
-mod error;
 
-pub use cursor::{CursorSave, TRIGGER_CURSOR_MAX_BYTES};
+pub use cloacina_storage::trigger::{CursorSave, TRIGGER_CURSOR_MAX_BYTES, TriggerError, cursor};
 pub use dispatched::{
     DispatchedTrigger, PollDispatcher, PollDispatcherSlot, PollRequest, empty_poll_dispatcher_slot,
 };
-pub use error::TriggerError;
 
 // CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: TriggerResult relocated to cloacina-workflow
 // so the leaf-crate `Trigger` trait can use it directly. Re-exported here
