@@ -42,7 +42,9 @@ A request of these checks that fails gets more tries: `scripts/fetch_retry.py` h
 
 A step that downloads a tool with `curl` writes to a file and tries again: `curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o <file> <address>`. A `curl` that writes to a pipe has `--retry 5 --retry-connrefused` only. With `--retry-all-errors`, a new try after the first bytes writes those bytes to the pipe a second time.
 
-`scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action and each CI script. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none. A download from Python in an angreal task uses `fetch_retry.fetch`.
+`scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action, each CI script and each Dockerfile. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none, and a package named `curl` in an install list is not a download. A download from Python in an angreal task uses `fetch_retry.fetch`.
+
+Unit Tests and Crate Tests each use two runners. The unit tests of `cloacinactl` have one, because they compile the crate `cloacina` with other features. The tests of `cloacina-python` have one, because they take about as long as the tests of the other crates together.
 
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 

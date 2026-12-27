@@ -23,7 +23,8 @@ RUN set -eu; \
       *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     pkg="aws-emulator-${EMULATOR_VERSION}-1-${arch}.rpm"; \
-    curl -fsSLo "/tmp/${pkg}" "https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/${pkg}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o "/tmp/${pkg}" \
+        "https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/${pkg}"; \
     echo "${sum}  /tmp/${pkg}" | sha256sum -c -; \
     rpm -i "/tmp/${pkg}"; \
     rm -f "/tmp/${pkg}"; \

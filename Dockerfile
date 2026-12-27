@@ -39,8 +39,10 @@ RUN case "$TARGETARCH" in \
       arm64) T=aarch64-unknown-linux-gnu ;; \
       *) T=x86_64-unknown-linux-gnu ;; \
     esac \
- && curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-${T}.tar.gz" \
-    | tar -xz -C /usr/local/bin trunk
+ && curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o /tmp/trunk.tar.gz \
+      "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-${T}.tar.gz" \
+ && tar -xzf /tmp/trunk.tar.gz -C /usr/local/bin trunk \
+ && rm /tmp/trunk.tar.gz
 WORKDIR /build
 # The whole tree: ui/ path-depends on crates/cloacina-client, which inherits
 # workspace fields from the root manifest.
