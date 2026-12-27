@@ -16,16 +16,16 @@
 
 //! # Cloacina storage
 //!
-//! The storage layer of the workflow engine [`cloacina`]: the connections to
-//! PostgreSQL and SQLite, the migrations, the data access layer, the database
-//! models and the error types.
+//! The storage layer of the workflow engine [`cloacina`]. It has the database
+//! connections (PostgreSQL and SQLite), the migrations, the data access layer,
+//! the database models and the error types.
 //!
 //! Do not depend on this crate. Depend on [`cloacina`]: it has the public
 //! modules of this crate at its own paths (`cloacina::dal`,
 //! `cloacina::database`, `cloacina::models`, `cloacina::error`,
-//! `cloacina::context`). The two crates have the same version. An item that
-//! is hidden in these docs is for the crates of Cloacina only, and semver does
-//! not cover it.
+//! `cloacina::context`). The two crates have the same version. Some
+//! items have the attribute `doc(hidden)`: they are for the crates of Cloacina
+//! only, and semver does not cover them.
 //!
 //! ## Modules
 //!
@@ -37,6 +37,7 @@
 //! - [`registry`]: the errors, the storage trait and the package metadata of
 //!   the package registry.
 //! - [`trigger`]: the trigger error and the stored trigger cursor.
+//! - [`tenant_org`]: the id of a tenant in the key and signature tables.
 //! - [`error_details`]: the failure text of a task, with its details.
 //! - `run_alerts` (feature `server-internal`): run-finished notices for the
 //!   alert webhook of the server.

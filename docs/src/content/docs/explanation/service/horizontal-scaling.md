@@ -16,7 +16,7 @@ runners.
 Before a runner runs a task, it claims it: it writes its own id into the
 task's `claimed_by` with one conditional update that matches only while
 `claimed_by` is empty and the task is `Ready`
-(`claim_for_runner`, `crates/cloacina/src/dal/unified/task_execution/claiming.rs`).
+(`claim_for_runner`, `crates/cloacina-storage/src/dal/unified/task_execution/claiming.rs`).
 One runner's update matches; every other runner's matches no row, and that
 runner skips the task. A runner that comes to the claim after another runner
 has run the task and released its claim also matches no row: the task is no

@@ -120,7 +120,7 @@ jobs:
         run: cargo build -p cloacina ${{ matrix.features.flags }}
 
       - name: Run unit tests (${{ matrix.features.name }})
-        run: cargo test -p cloacina --lib ${{ matrix.features.flags }}
+        run: cargo test -p cloacina -p cloacina-storage --lib ${{ matrix.features.flags }}
 
       - name: Build cloaca extension without libpq (sqlite-only)
         if: matrix.features.backend == 'sqlite'

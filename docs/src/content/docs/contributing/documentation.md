@@ -151,7 +151,7 @@ To name an API item, link to the page of its module in `reference/api/` with a r
 For example, from a page in `explanation/engine/`:
 
 ```markdown
-[`cloacina::models`](../../../reference/api/rust/cloacina/models/)
+[`cloacina::models`](../../../reference/api/rust/cloacina-storage/models/)
 [`Context`](../../../reference/api/rust/cloacina-workflow/context/#struct.Context)
 ```
 
