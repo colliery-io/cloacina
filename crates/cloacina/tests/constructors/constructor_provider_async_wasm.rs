@@ -34,7 +34,6 @@
 //!
 //! Feature-gated (`constructors-wasm`). Needs the `wasm32-wasip2` and
 //! `wasm32-wasip3` targets.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

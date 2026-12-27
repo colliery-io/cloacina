@@ -34,7 +34,6 @@
 //!
 //! Feature-gated (`constructors-wasm`, which pulls wasmtime). Excluded from the
 //! default build.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,10 +44,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-mod common {
-    pub mod macro_manifest;
-}
-
+use crate::macro_manifest::macro_manifest_json;
 use cloacina::accumulator::Accumulator;
 use cloacina::cloacina_computation_graph::ReactorConstructorRef;
 use cloacina::computation_graph::scheduler::{
@@ -58,7 +54,6 @@ use cloacina::computation_graph::scheduler::{
 use cloacina::computation_graph::types::{GraphResult, InputCache, SourceName};
 use cloacina::reactor::endpoints::EndpointRegistry;
 use cloacina::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
-use common::macro_manifest::macro_manifest_json;
 
 // ---------------------------------------------------------------------------
 // Fixture build + staging (mirrors constructor_reactor_wasm.rs)

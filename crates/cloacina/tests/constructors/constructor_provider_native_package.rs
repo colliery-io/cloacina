@@ -37,7 +37,6 @@
 //!
 //! Requires BOTH `constructor-packaging` (the packager) and `constructors-wasm`
 //! (the loader). Excluded from the default build.
-#![cfg(all(feature = "constructor-packaging", feature = "constructors-wasm"))]
 
 use std::path::PathBuf;
 

@@ -15,25 +15,25 @@
  */
 
 //! The provider manifest that the macros of a fixture emit (CLOACINA-T-1453).
-//!
-//! A test program uses it with `mod common { pub mod macro_manifest; }`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 /// The provider manifest JSON that the `emit_manifest` binary of the fixture
 /// at `fixture` prints.
 ///
-/// The first call runs `cargo run --bin emit_manifest` in `fixture`, with the
-/// target folder of the fixture. The test program keeps the output for each
-/// later call. A test program uses one fixture: a call with a different
-/// fixture panics.
+/// The first call for a fixture runs `cargo run --bin emit_manifest` in
+/// `fixture`, with the target folder of the fixture. The test program keeps
+/// the output for each later call.
 pub fn macro_manifest_json(fixture: &Path) -> &'static str {
-    static JSON: OnceLock<(PathBuf, String)> = OnceLock::new();
-    let (first, json) = JSON.get_or_init(|| (fixture.to_path_buf(), emit_manifest(fixture)));
-    assert_eq!(first, fixture, "a test program uses one fixture");
-    json
+    static JSON: Mutex<Option<HashMap<PathBuf, &'static str>>> = Mutex::new(None);
+    // A test that failed in `emit_manifest` left the map as it was.
+    let mut json = JSON.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    json.get_or_insert_default()
+        .entry(fixture.to_path_buf())
+        .or_insert_with(|| emit_manifest(fixture).leak())
 }
 
 /// Runs `emit_manifest` in `fixture` and returns what it prints.
