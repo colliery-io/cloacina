@@ -92,7 +92,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 
 | Image | Contents | The jobs that use it |
 |---|---|---|
-| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
+| `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, HTTP Provider Tests, Provider Tests (cloacina-provider-postgres), the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the other provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
 | `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Build Jobs e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
@@ -315,6 +315,8 @@ A test lane is a job that runs `cargo test`. Only one lane builds each test prog
 4. If the job starts one of the four binaries, use the job `Debug Binaries`.
 
 ### The provider jobs
+
+A debug build of the runtime compiles each WASM provider with Cranelift when it loads the provider. The file `.cargo/config.toml` in the root of the repository builds Cranelift with optimization, also in a debug build. Without it, a loader test takes about 10 times as long. The file applies to each cargo command below the root, thus also to the providers, their certify harnesses and the examples.
 
 The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
 

@@ -1083,6 +1083,13 @@ jobs:
       # The image `duckdb` has the compiled dependencies of the DuckDB
       # provider and of its certify harness, with DuckDB (debug and
       # release). The steps below then compile no C++.
+      # The loader tests of the Postgres provider (CLOACINA-T-1674).
+      - name: Compiled dependencies (CI image)
+        if: matrix.provider == 'cloacina-provider-postgres'
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
+
       - name: Compiled DuckDB and dependencies (CI image)
         if: matrix.provider == 'cloacina-provider-duckdb'
         uses: ./.github/actions/ci-image
@@ -1227,9 +1234,12 @@ jobs:
         with:
           targets: wasm32-wasip3
 
-      # CLOACINA-T-1374: no build cache (see `provider-tests`). The cache
-      # of the root workspace saved 1 minute in the first loader test, and
-      # its restore took 2 minutes.
+      # CLOACINA-T-1674: the image has the third-party crates of the loader
+      # tests (`cargo test -p cloacina --features constructors-wasm`).
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
 
       - name: "cloacina-provider-http: fmt, clippy and tests"
         if: ${{ !cancelled() }}

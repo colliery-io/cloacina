@@ -234,7 +234,7 @@ emit release_images "$release_images"
 missing() { jq -e --arg n "$1" 'index($n) != null' <<<"$IMAGES_MISSING" >/dev/null; }
 uses_deps=false
 if $tests_heavy || $compiler_tests || $crate_tests || $spec_check \
-  || $examples || $debug_binaries; then
+  || $examples || $debug_binaries || $provider_tests || $http_provider_tests; then
   uses_deps=true
 fi
 uses_duckdb=$provider_tests
