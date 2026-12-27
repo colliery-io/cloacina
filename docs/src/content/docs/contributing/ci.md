@@ -32,6 +32,8 @@ Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`,
 
 Quick Checks also runs the unit tests of the developer harness, and `.angreal/harness/structure.py`. That script checks the structure of the harness: no lane imports a second lane, and no test removes the volume of the development database. The rules are in `.angreal/README.md`.
 
+Unit Tests and Crate Tests each use two runners. The unit tests of `cloacinactl` have one, because they compile the crate `cloacina` with other features. The tests of `cloacina-python` have one, because they take about as long as the tests of the other crates together.
+
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 
 The base branch of a pull request also decides some jobs. Some jobs run only for a pull request to `main` or to `develop`. These are Quick Checks, Helm chart lint, OpenAPI Spec Drift, UI Checks and the jobs that build the Rust crates. The release gate runs for a pull request to `main` or to an integration branch: a branch whose name starts with `burn-down-` or with `colliery-i-`. The jobs that `ci.yml` calls run for each base branch. The label `full-ci` takes these limits away: see [A pull request into an integration branch](#a-pull-request-into-an-integration-branch).
