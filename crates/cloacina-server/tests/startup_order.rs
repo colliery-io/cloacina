@@ -22,7 +22,7 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -58,13 +58,17 @@ const SHUTDOWN_LINES: &[&str] = &[
     "API server shutdown complete",
 ];
 
-/// A free local port. The listener closes before the server binds the port.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind a free port")
-        .local_addr()
-        .expect("local address")
-        .port()
+/// The port in the start line of the server, `... running on
+/// http://127.0.0.1:<port>`.
+fn port_of(start_line: &str) -> u16 {
+    let (_, address) = start_line
+        .rsplit_once("http://")
+        .expect("the start line has the address");
+    let (_, port) = address
+        .trim()
+        .rsplit_once(':')
+        .expect("the address has a port");
+    port.parse().expect("the port is a number")
 }
 
 /// The status line of `GET <path>` on `port`.
@@ -100,10 +104,11 @@ fn assert_in_order(log: &[String], expected: &[&str]) {
 #[test]
 fn start_phases_and_shutdown_run_in_order() {
     let home = tempfile::tempdir().expect("make a home");
-    let port = free_port();
+    // Port 0: the server binds a port that the system chooses and names it
+    // in its start line (CLOACINA-T-1633). A port that the test finds and
+    // releases first can go to another process before the server binds it.
     let mut child = Command::new(SERVER_BIN)
-        .args(["--database-url", TEST_DB_URL, "--bind"])
-        .arg(format!("127.0.0.1:{port}"))
+        .args(["--database-url", TEST_DB_URL, "--bind", "127.0.0.1:0"])
         .arg("--home")
         .arg(home.path())
         .env("RUST_LOG", "info")
@@ -129,11 +134,13 @@ fn start_phases_and_shutdown_run_in_order() {
 
     let mut log = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(180);
-    let mut running = false;
-    while !running && Instant::now() < deadline {
+    let mut port = None;
+    while port.is_none() && Instant::now() < deadline {
         match lines_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
-                running = line.contains("API server is running on http://");
+                if line.contains("API server is running on http://") {
+                    port = Some(port_of(&line));
+                }
                 log.push(line);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -147,14 +154,14 @@ fn start_phases_and_shutdown_run_in_order() {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    if !running {
+    let Some(port) = port else {
         let exited = child.try_wait();
         let _ = child.kill();
         panic!(
             "the server did not start (exit: {exited:?}); stderr:\n{}",
             log.join("\n")
         );
-    }
+    };
 
     let health = get_status_line(port, "/health");
     assert!(health.contains(" 200 "), "GET /health: {health}");

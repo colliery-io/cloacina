@@ -368,14 +368,14 @@ mod tests {
 
     #[tokio::test]
     async fn result_post_is_retried_when_the_server_is_not_reachable_yet() {
-        // Nothing listens on the port at first: a connection error.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        // Port 1 of this host: nothing listens there, so each try is a
+        // connection error (CLOACINA-T-1633). A port that the test binds
+        // and frees can stay open in a child process that a different test
+        // starts.
         let http = reqwest::Client::new();
         let got = report_with_policy(
             &http,
-            &format!("http://{addr}"),
+            "http://127.0.0.1:1",
             "key",
             &a_report(),
             Instant::now(),

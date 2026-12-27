@@ -532,13 +532,13 @@ impl ThreadTaskExecutor {
         // executed (parity with the fleet path; CLOACINA-T-0639). Workflow
         // executions otherwise go Pending → Completed directly — the completion
         // guards accept any non-terminal status — so a long in-process run would
-        // read Pending the whole time. Best-effort + idempotent (only ever
-        // Pending→Running or Running→Running, since the scheduler only dispatches
-        // tasks for active executions).
+        // read Pending the whole time. Best-effort + idempotent. The write is
+        // Pending→Running only (CLOACINA-T-1633): a pause or a cancel that came
+        // after the scheduler chose this task stays.
         if let Err(e) = self
             .dal
             .workflow_execution()
-            .update_status(event.workflow_execution_id, "Running")
+            .mark_running(event.workflow_execution_id)
             .await
         {
             tracing::warn!(

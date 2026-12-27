@@ -1342,11 +1342,10 @@ mod tests {
 
     #[tokio::test]
     async fn alert_send_reports_a_down_receiver_without_the_url() {
-        // Bind a port, then free it: nothing listens there.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let sender = sender(&format!("http://{addr}/hook/token-in-path"), None);
+        // Port 1 of this host: nothing listens there, so the connection is
+        // refused (CLOACINA-T-1633). A port that the test binds and frees
+        // can stay open in a child process that a different test starts.
+        let sender = sender("http://127.0.0.1:1/hook/token-in-path", None);
 
         let result = sender
             .send("workflow_execution.failed", "exec-1", b"{}".to_vec())

@@ -1590,6 +1590,81 @@ async fn test_claim_next_build_returns_pending_row() {
     assert!(registry.claim_next_build().await.unwrap().is_none());
 }
 
+/// CLOACINA-T-1633: a claim on SQLite waits for another writer. A second
+/// connection writes to the table without a stop, as the services of a
+/// runner write to their tables. Each of 200 claims gets its row. Before the
+/// fix a claim failed with the SQLite lock error when the other connection
+/// committed between the read and the update of the claim.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_claim_on_sqlite_waits_for_another_writer() {
+    use diesel::RunQueryDsl;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const CLAIMS: usize = 200;
+    // A database file, as a runner has it: the connections of a database in
+    // memory share one cache and lock by table.
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("claims.db").display());
+    let db = Database::new(&url, "", 5);
+    db.run_migrations().await.expect("migrations");
+    let registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+    let reg_id = Uuid::new_v4().to_string();
+    for n in 0..CLAIMS {
+        registry
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata(&format!("busy-{n}"), "1"),
+                &format!("hash-busy-{n}"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let db = db.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            let conn = db.get_sqlite_connection().await.unwrap();
+            let mut round = 0u64;
+            while !stop.load(Ordering::SeqCst) {
+                round += 1;
+                conn.interact(move |conn| {
+                    diesel::sql_query(format!(
+                        "UPDATE workflow_packages SET build_error = 'round {round}' \
+                         WHERE build_status = 'building'"
+                    ))
+                    .execute(conn)
+                })
+                .await
+                .unwrap()
+                .expect("the write of the other connection");
+            }
+        })
+    };
+
+    let mut failures = Vec::new();
+    for _ in 0..CLAIMS {
+        match claim_next_build(&db).await {
+            Ok(Some(_)) => {}
+            Ok(None) => failures.push("no row".to_string()),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    writer.await.unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} claims failed: {:?}",
+        failures.len(),
+        failures.first()
+    );
+}
+
 /// CLOACINA-T-1409: the server claims a row and lists the `building`
 /// rows. It writes the reason of a Job that ended with no result. It puts
 /// back a row that has no Job.

@@ -57,7 +57,10 @@ pub(crate) async fn serve(
     };
 
     let (listener, metrics_listener) = bind_listeners(config).await?;
-    log_routes(config);
+    // The address of the listener, not of the config: with port 0 the
+    // system chooses the port.
+    let bound = listener.local_addr().unwrap_or(config.bind);
+    log_routes(config, bound);
 
     // Shared shutdown signal — used by supervision loop and graceful shutdown.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -127,9 +130,9 @@ async fn bind_listeners(
 // Cognitive complexity 72 (limit 25), 2 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-fn log_routes(config: &ServerRunConfig) {
+fn log_routes(config: &ServerRunConfig, bound: std::net::SocketAddr) {
     info!(target: LOG_TARGET, "");
-    info!(target: LOG_TARGET, "API server is running on http://{}", config.bind);
+    info!(target: LOG_TARGET, "API server is running on http://{}", bound);
     info!(target: LOG_TARGET, "  GET  /health     — liveness check");
     info!(target: LOG_TARGET, "  GET  /ready      — readiness check");
     match config.metrics_bind {
