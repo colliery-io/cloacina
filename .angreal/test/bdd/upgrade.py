@@ -50,7 +50,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -72,6 +71,9 @@ from harness.output import print_section_header
 from harness.paths import REPO_ROOT
 from harness.processes import require_tool, run
 from harness.waits import wait_http
+
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import fetch_retry
 
 from . import gherkin, upgrade_plan
 from .server_values import SECRET_KEK, fleet_server_values, with_kept_database
@@ -204,8 +206,7 @@ def _download_cloacinactl(tag, hostdir):
     folder.mkdir(exist_ok=True)
     archive = folder / asset
     print(f"downloading {RELEASES_URL}/{tag}/{asset}")
-    with urllib.request.urlopen(f"{RELEASES_URL}/{tag}/{asset}", timeout=120) as resp:
-        archive.write_bytes(resp.read())
+    archive.write_bytes(fetch_retry.fetch(f"{RELEASES_URL}/{tag}/{asset}").body)
     with tarfile.open(archive) as tar:
         member = tar.getmember("cloacinactl")
         tar.extract(member, folder)

@@ -689,6 +689,13 @@ jobs:
       - name: Request with retries tests
         run: python3 -I scripts/tests/test_fetch_retry.py
 
+      # CLOACINA-T-1695: each `curl` of a workflow, an action or a CI script
+      # that reads an outside address has `--retry`. No network.
+      - name: Download retries check and tests
+        run: |
+          python3 -I scripts/tests/test_check_download_retries.py
+          python3 scripts/check_download_retries.py
+
       # CLOACINA-T-1628: the manifest of the `cloaca` package names a readme
       # that PyPI can show. The check of a built wheel is in the job
       # `Python Wheel` and in the release workflow.
@@ -844,8 +851,9 @@ jobs:
 
       - name: Install trunk
         run: |
-          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz -C /usr/local/bin trunk
+          curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o "$RUNNER_TEMP/trunk.tar.gz" \
+            "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C /usr/local/bin trunk
 
       # CLOACINA-T-1374: every run restores this cache; a run on `main`
       # saves it.
@@ -1436,7 +1444,7 @@ jobs:
           HELM_DOCS_SHA256: a8cf72ada34fad93285ba2a452b38bdc5bd52cc9a571236244ec31022928d6cc
         run: |
           tarball="helm-docs_${HELM_DOCS_VERSION}_Linux_x86_64.tar.gz"
-          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+          curl -sSfL --retry 5 --retry-all-errors --retry-connrefused -o "$RUNNER_TEMP/$tarball" \
             "https://github.com/norwoodj/helm-docs/releases/download/v${HELM_DOCS_VERSION}/${tarball}"
           echo "${HELM_DOCS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/helm-docs"
