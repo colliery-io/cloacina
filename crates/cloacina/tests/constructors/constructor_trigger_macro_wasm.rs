@@ -34,21 +34,16 @@
 //!
 //! Feature-gated (`constructors-wasm`, which pulls wasmtime). Excluded from the
 //! default build.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-mod common {
-    pub mod macro_manifest;
-}
-
+use crate::macro_manifest::macro_manifest_json;
 use cloacina::registry::loader::constructor_loader::{TriggerBinding, load_trigger_constructor};
 use cloacina::trigger::TriggerResult;
 use cloacina_constructor_contract::{PrimitiveKind, ProviderManifest};
-use common::macro_manifest::macro_manifest_json;
 use serde::Serialize;
 
 /// Per-instance config the loader binds once at load (mirrors the fixture's

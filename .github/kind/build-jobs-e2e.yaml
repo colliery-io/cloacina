@@ -4,8 +4,16 @@
 # `volume` with ReadWriteOnce) has a choice to make. The kubelet keeps its
 # default `memory.oom.group`: at its memory limit the kernel kills every
 # process of the container, and the pod ends `OOMKilled`.
+#
+# `syncFrequency`: the kubelet writes a changed ConfigMap or Secret into a
+# running pod at its next sync. The default is 1 minute, and the checks of
+# the tenants file change a ConfigMap about 12 times.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    syncFrequency: 5s
 nodes:
   - role: control-plane
   - role: worker
