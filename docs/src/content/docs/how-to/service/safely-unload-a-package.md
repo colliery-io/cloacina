@@ -114,7 +114,8 @@ execution ends on the version that it started with.
 At the change, the reconciler unloads the old version and loads the new one
 in one pass. This is not an atomic swap: for a short time, no version takes
 new requests on that server. To prevent downtime, run two servers behind a
-load balancer.
+load balancer. A cron fire in that time runs after the load, by the catch-up
+policy of its trigger. A paused trigger stays paused in the new version.
 
 A new version can build and then fail to load. The server then goes back
 to the old version in the same pass. The old version is in service again,

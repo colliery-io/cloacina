@@ -31,7 +31,7 @@ use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
 use crate::database::schema::unified::schedules;
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
-use crate::models::schedule::{CronScheduleOptions, NewSchedule, Schedule};
+use crate::models::schedule::{CatchupPolicy, CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
 
 /// One fire time that a claim of a cron schedule can take (CLOACINA-T-1020).
@@ -590,36 +590,79 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Moves the next run of a schedule back to `next_run`, when its next
-    /// run is later (CLOACINA-T-1664). A schedule whose next run is at
-    /// `next_run` or before it does not change. Returns `true` when the row
-    /// changed.
+    /// Takes each name of `trigger_names` from the schedules `replaced`
+    /// (CLOACINA-T-1697), so that a new version of their package can use it.
+    /// A cron schedule loses the name. When `cron` is true, the names are for
+    /// cron schedules. The function then deletes a poll schedule with such a
+    /// name, because the name is its identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement fails.
+    pub async fn release_trigger_names(
+        &self,
+        replaced: Vec<UniversalUuid>,
+        trigger_names: Vec<String>,
+        cron: bool,
+    ) -> Result<(), ValidationError> {
+        let now = UniversalTimestamp::now();
+        crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                diesel::update(
+                    schedules::table
+                        .filter(schedules::id.eq_any(&replaced))
+                        .filter(schedules::schedule_type.eq("cron"))
+                        .filter(schedules::trigger_name.eq_any(&trigger_names)),
+                )
+                .set((
+                    schedules::trigger_name.eq(None::<String>),
+                    schedules::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+                if cron {
+                    diesel::delete(
+                        schedules::table
+                            .filter(schedules::id.eq_any(&replaced))
+                            .filter(schedules::schedule_type.eq("trigger"))
+                            .filter(schedules::trigger_name.eq_any(&trigger_names)),
+                    )
+                    .execute(conn)?;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Writes the options of a cron schedule (CLOACINA-T-1697). An option that
+    /// the declaration does not have gets its default. `upsert_cron_declared` keeps the
+    /// value of the row for it.
     ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when the update fails.
-    pub async fn move_next_run_back(
+    pub async fn replace_cron_options(
         &self,
         id: UniversalUuid,
-        next_run: DateTime<Utc>,
-    ) -> Result<bool, ValidationError> {
-        let next_run_ts = UniversalTimestamp::from(next_run);
+        options: &CronScheduleOptions,
+    ) -> Result<(), ValidationError> {
+        let policy = options
+            .catchup_policy
+            .as_ref()
+            .unwrap_or(&CatchupPolicy::Skip)
+            .as_str();
+        let max_active_runs = options.max_active_runs;
         let now = UniversalTimestamp::now();
-
-        let changed: usize = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                schedules::table
-                    .find(id)
-                    .filter(schedules::next_run_at.gt(next_run_ts)),
-            )
-            .set((
-                schedules::next_run_at.eq(Some(next_run_ts)),
-                schedules::updated_at.eq(now),
-            ))
-            .execute(conn)
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(schedules::table.find(id))
+                .set((
+                    schedules::catchup_policy.eq(Some(policy)),
+                    schedules::max_active_runs.eq(max_active_runs),
+                    schedules::updated_at.eq(now),
+                ))
+                .execute(conn)
         })?;
-
-        Ok(changed > 0)
+        Ok(())
     }
 
     /// Gives a cron schedule the name of its trigger (CLOACINA-T-1612), so

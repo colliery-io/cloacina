@@ -31,6 +31,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::models::schedule::{NewScheduleExecution, Schedule};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{
     CronWorkflowRegistrar, PackageLoadMode, ReconcilerConfig, RegistryReconciler,
@@ -166,6 +167,31 @@ entry_module = "{top_level}.tasks"
     std::fs::read(&archive).unwrap()
 }
 
+/// A reconciler that loads the packages of `db` in the process, and the
+/// sender that keeps it from a stop.
+fn reconciler(
+    db: &cloacina::database::Database,
+    runtime: Arc<cloacina::Runtime>,
+    schedules: Arc<dyn CronWorkflowRegistrar>,
+) -> (RegistryReconciler, tokio::sync::watch::Sender<bool>) {
+    let registry: Arc<Registry> = Arc::new(
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
+            .expect("registry"),
+    );
+    let config = ReconcilerConfig {
+        default_tenant_id: "public".to_string(),
+        package_load_mode: PackageLoadMode::InProcess,
+        ..ReconcilerConfig::default()
+    };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let reconciler = RegistryReconciler::new(registry, config, stopped)
+        .expect("reconciler")
+        .with_runtime(runtime)
+        .with_cron_registrar(schedules)
+        .with_subscription_registrar(Arc::new(DalReactorSubscriptionRegistrar::new(db.clone())));
+    (reconciler, stop)
+}
+
 /// A registry, a reconciler that loads in the process, and its schedules.
 struct Server {
     db: cloacina::database::Database,
@@ -187,25 +213,9 @@ impl Server {
         );
         let db = cloacina::database::Database::new(&url, "", 5);
         db.run_migrations().await.expect("migrations");
-        let registry: Arc<Registry> = Arc::new(
-            WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-                .expect("registry"),
-        );
-        let config = ReconcilerConfig {
-            default_tenant_id: "public".to_string(),
-            package_load_mode: PackageLoadMode::InProcess,
-            ..ReconcilerConfig::default()
-        };
-        let (stop, stopped) = tokio::sync::watch::channel(false);
         let runtime = Arc::new(cloacina::Runtime::empty());
         let schedules = Arc::new(Schedules::default());
-        let reconciler = RegistryReconciler::new(registry, config, stopped)
-            .expect("reconciler")
-            .with_runtime(runtime.clone())
-            .with_cron_registrar(schedules.clone())
-            .with_subscription_registrar(Arc::new(DalReactorSubscriptionRegistrar::new(
-                db.clone(),
-            )));
+        let (reconciler, stop) = reconciler(&db, runtime.clone(), schedules.clone());
         Self {
             db,
             reconciler,
@@ -215,9 +225,17 @@ impl Server {
         }
     }
 
-    /// Uploads a version and runs one pass of the reconciler. Returns the
-    /// reason when the load of the version failed.
-    async fn upload(&self, archive: Vec<u8>) -> Option<String> {
+    /// Moves the server to the database of `runner`. Its triggers become
+    /// schedules of that runner.
+    fn use_runner(&mut self, runner: &cloacina::runner::DefaultRunner) {
+        self.db = runner.database().clone();
+        (self.reconciler, self._stop) =
+            reconciler(&self.db, self.runtime.clone(), runner.cron_registrar());
+    }
+
+    /// Stores a version as built, as after an upload and its build. Returns
+    /// the id of its row.
+    async fn publish(&self, archive: Vec<u8>) -> uuid::Uuid {
         let mut writer: Registry = WorkflowRegistryImpl::new(
             UnifiedRegistryStorage::new(self.db.clone()),
             self.db.clone(),
@@ -233,6 +251,13 @@ impl Server {
             .mark_build_success(id, Vec::new())
             .await
             .expect("record the build");
+        id
+    }
+
+    /// Uploads a version and runs one pass of the reconciler. Returns the
+    /// reason when the load of the version failed.
+    async fn upload(&self, archive: Vec<u8>) -> Option<String> {
+        let id = self.publish(archive).await;
         let result = self.reconciler.reconcile().await.expect("reconcile");
         result
             .packages_failed
@@ -684,4 +709,436 @@ async fn a_trigger_in_a_graph_module_registers_nothing() {
     assert_eq!(server.upload(other).await, None);
     assert_eq!(server.trigger_names(), Vec::<String>::new());
     assert_eq!(server.schedules.now(), Vec::<String>::new());
+}
+
+/// A cron trigger with the catch-up policy `skip`, each 3 s from second 0.
+const SKIP_CRON: &str = "*/3 * * * * *";
+/// A cron trigger with the catch-up policy `run_all`, each 3 s from second 1.
+const RUN_ALL_CRON: &str = "1-59/3 * * * * *";
+
+/// The module text of the triggers of the tests that run a schedule.
+fn window_triggers() -> String {
+    format!(
+        r#"
+@cloaca.trigger(on="t1631_py", cron="{SKIP_CRON}")
+def t1697_skip():
+    pass
+
+@cloaca.trigger(on="t1631_py", cron="{RUN_ALL_CRON}", catchup="run_all")
+def t1697_run_all():
+    pass
+"#
+    )
+}
+
+/// One run that a cron schedule started.
+struct CronRun {
+    /// The time of its fire.
+    fire: chrono::DateTime<chrono::Utc>,
+    /// The time of its start.
+    started: chrono::DateTime<chrono::Utc>,
+}
+
+/// A server whose schedules are rows of the database of a runner. When its
+/// scheduler runs, each fire starts a run.
+struct RunningServer {
+    server: Server,
+    runner: cloacina::runner::DefaultRunner,
+    _db_dir: tempfile::TempDir,
+}
+
+impl RunningServer {
+    async fn start(scheduler: bool) -> Self {
+        let db_dir = tempfile::TempDir::new().expect("tempdir");
+        let url = format!("sqlite://{}", db_dir.path().join("window.db").display());
+        let config = cloacina::runner::DefaultRunnerConfig::builder()
+            .enable_registry_reconciler(false)
+            .enable_cron_scheduling(scheduler)
+            .enable_trigger_scheduling(scheduler)
+            .build()
+            .expect("config");
+        let mut server = Server::start().await;
+        let runner = cloacina::runner::DefaultRunner::builder()
+            .database_url(&url)
+            .with_config(config)
+            .runtime_arc(server.runtime.clone())
+            .build()
+            .await
+            .expect("runner");
+        server.use_runner(&runner);
+        Self {
+            server,
+            runner,
+            _db_dir: db_dir,
+        }
+    }
+
+    fn dal(&self) -> cloacina::dal::DAL {
+        cloacina::dal::DAL::new(self.server.db.clone())
+    }
+
+    /// The schedule rows, by the name of their trigger.
+    async fn rows(&self) -> BTreeMap<String, Schedule> {
+        let rows = self
+            .dal()
+            .schedule()
+            .list(None, false, 100, 0)
+            .await
+            .expect("list the schedules");
+        let count = rows.len();
+        let rows: BTreeMap<String, Schedule> = rows
+            .into_iter()
+            .map(|row| (row.trigger_name.clone().unwrap_or_default(), row))
+            .collect();
+        assert_eq!(rows.len(), count, "each schedule has a name of its own");
+        rows
+    }
+
+    /// What each schedule row fires, by the name of its trigger.
+    async fn fires(&self) -> Vec<(String, String)> {
+        self.rows()
+            .await
+            .into_iter()
+            .map(|(name, row)| (name, row.cron_expression.unwrap_or("poll".to_string())))
+            .collect()
+    }
+
+    /// The runs of the schedule with this cron expression, by fire time.
+    async fn runs(&self, expression: &str) -> Vec<CronRun> {
+        let dal = self.dal();
+        let mut runs = Vec::new();
+        for run in dal
+            .workflow_execution()
+            .list_recent(1000)
+            .await
+            .expect("list the runs")
+        {
+            let context = dal
+                .context()
+                .read::<serde_json::Value>(run.context_id.expect("the context of a cron run"))
+                .await
+                .expect("read the context");
+            if context.get("schedule_expression") == Some(&expression.into()) {
+                let fire = context
+                    .get("scheduled_time")
+                    .and_then(|time| time.as_str())
+                    .expect("the fire time of a cron run");
+                runs.push(CronRun {
+                    fire: fire.parse().expect("a time"),
+                    started: run.created_at.0,
+                });
+            }
+        }
+        runs.sort_by_key(|run| run.fire);
+        runs
+    }
+
+    /// Waits until both schedules have a run for a fire after `time`.
+    async fn wait_for_fires_after(&self, time: chrono::DateTime<chrono::Utc>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        for expression in [SKIP_CRON, RUN_ALL_CRON] {
+            while !self.runs(expression).await.iter().any(|r| r.fire > time) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no run of '{expression}' for a fire after {time}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    }
+
+    /// Asserts that no fire was lost or ran twice while no version was
+    /// loaded. `loaded` is the time just after the load, which took 8 s or more.
+    async fn assert_kept_fires(&self, loaded: chrono::DateTime<chrono::Utc>) {
+        // A time when no version was loaded, some seconds after the unload.
+        let waiting = loaded - chrono::Duration::seconds(2);
+        let skip = self.runs(SKIP_CRON).await;
+        assert!(
+            skip.windows(2).all(|pair| pair[0].fire < pair[1].fire),
+            "a fire of the skip schedule ran twice"
+        );
+        assert_eq!(
+            skip.iter()
+                .filter(|run| run.fire < waiting && run.started >= waiting)
+                .count(),
+            1,
+            "skip: one run for the fires while no version was loaded"
+        );
+
+        // The schedule takes each fire, in order: 3 s from one to the next.
+        let run_all: Vec<_> = self.runs(RUN_ALL_CRON).await;
+        for pair in run_all.windows(2) {
+            assert_eq!(
+                pair[1].fire - pair[0].fire,
+                chrono::Duration::seconds(3),
+                "run_all: the fire after {}",
+                pair[0].fire
+            );
+        }
+    }
+}
+
+/// CLOACINA-T-1697: a cron fire between the unload of the old version and the
+/// load of the new one runs after the load, by the catch-up policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_cron_fire_while_a_new_python_version_loads_runs_after_the_load() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let running = RunningServer::start(true).await;
+    let module = format!("{TASK}{}", window_triggers());
+    let start = chrono::Utc::now();
+    let first = pack(tmp.path(), "1.0.0", &module);
+    assert_eq!(running.server.upload(first).await, None);
+    running.wait_for_fires_after(start).await;
+
+    let slow = format!("import time\ntime.sleep(8)\n{module}");
+    let second = pack(tmp.path(), "1.1.0", &slow);
+    assert_eq!(running.server.upload(second).await, None);
+    let loaded = chrono::Utc::now();
+    running.wait_for_fires_after(loaded).await;
+
+    running.assert_kept_fires(loaded).await;
+    running.runner.shutdown().await.expect("shutdown");
+}
+
+/// CLOACINA-T-1697: the same when the new version fails to load and the
+/// server goes back to the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_cron_fire_while_a_python_version_fails_to_load_runs_after_the_return() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let running = RunningServer::start(true).await;
+    let module = format!("{TASK}{}", window_triggers());
+    let start = chrono::Utc::now();
+    let first = pack(tmp.path(), "1.0.0", &module);
+    assert_eq!(running.server.upload(first).await, None);
+    running.wait_for_fires_after(start).await;
+
+    let raises = format!("import time\ntime.sleep(8)\n{module}\nraise RuntimeError(\"no\")\n");
+    let second = pack(tmp.path(), "1.1.0", &raises);
+    assert!(running.server.upload(second).await.is_some());
+    let loaded = chrono::Utc::now();
+    assert_eq!(
+        running.server.loaded().await,
+        vec!["t1631-py 1.0.0".to_string()]
+    );
+    running.wait_for_fires_after(loaded).await;
+
+    running.assert_kept_fires(loaded).await;
+    running.runner.shutdown().await.expect("shutdown");
+}
+
+/// The module text of a cron trigger `name`, with more options of the
+/// decorator.
+fn named_cron(name: &str, expression: &str, options: &str) -> String {
+    format!(
+        "\n@cloaca.trigger(on=\"t1631_py\", cron=\"{expression}\"{options})\ndef {name}():\n    pass\n"
+    )
+}
+
+/// The module text of a poll trigger `name`.
+fn named_poll(name: &str) -> String {
+    format!(
+        "\n@cloaca.trigger(name=\"{name}\", on=\"t1631_py\", poll_interval=\"30s\")\ndef {name}():\n    return cloaca.TriggerResult.skip()\n"
+    )
+}
+
+/// CLOACINA-T-1697, CLOACINA-T-1640: a trigger that both versions declare
+/// keeps its schedule row, with its times, its pause, its cursor and the
+/// link to its runs. The options are those of the new version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_new_python_version_takes_the_schedule_rows_of_the_old_one() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let running = RunningServer::start(false).await;
+    let first = format!(
+        "{TASK}{}{}",
+        named_cron(
+            "hourly",
+            "0 * * * *",
+            ", catchup=\"run_all\", max_active_runs=2"
+        ),
+        named_poll("watch")
+    );
+    assert_eq!(
+        running
+            .server
+            .upload(pack(tmp.path(), "1.0.0", &first))
+            .await,
+        None
+    );
+
+    let before = running.rows().await;
+    let (hourly, watch) = (before["hourly"].id, before["watch"].id);
+    assert_eq!(before["hourly"].catchup_policy.as_deref(), Some("run_all"));
+    assert_eq!(before["hourly"].max_active_runs, Some(2));
+    let dal = running.dal();
+    let due = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let last_run = due - chrono::Duration::hours(1);
+    dal.schedule()
+        .update_schedule_times(hourly, last_run, due)
+        .await
+        .expect("the times");
+    dal.schedule().pause(watch).await.expect("pause");
+    dal.schedule()
+        .set_trigger_cursor(watch, Some("7".to_string()))
+        .await
+        .expect("the cursor");
+    dal.schedule_execution()
+        .create(NewScheduleExecution {
+            schedule_id: hourly,
+            workflow_execution_id: None,
+            scheduled_time: Some(last_run.into()),
+            claimed_at: None,
+            context_hash: None,
+        })
+        .await
+        .expect("a fire of the old version");
+
+    let second = format!(
+        "{TASK}{}{}",
+        named_cron("hourly", "0 * * * *", ""),
+        named_poll("watch")
+    );
+    assert_eq!(
+        running
+            .server
+            .upload(pack(tmp.path(), "1.1.0", &second))
+            .await,
+        None
+    );
+
+    let after = running.rows().await;
+    assert_eq!(after.len(), 2);
+    let row = &after["hourly"];
+    assert_eq!(row.id, hourly);
+    assert_eq!(
+        row.last_run_at.map(|t| t.0.timestamp()),
+        Some(last_run.timestamp())
+    );
+    assert_eq!(
+        row.next_run_at.map(|t| t.0.timestamp()),
+        Some(due.timestamp()),
+        "the fire that was due stays due"
+    );
+    assert_eq!(row.catchup_policy.as_deref(), Some("skip"));
+    assert_eq!(row.max_active_runs, None);
+    let fires = dal
+        .schedule_execution()
+        .list_by_schedule(hourly, 10, 0)
+        .await
+        .expect("the fires of the schedule");
+    assert_eq!(fires.len(), 1, "the fire of the old version has its origin");
+    let row = &after["watch"];
+    assert_eq!(row.id, watch);
+    assert!(row.paused.0, "the pause holds");
+    assert_eq!(row.trigger_cursor.as_deref(), Some("7"));
+}
+
+/// CLOACINA-T-1697: the schedule rows are those of the triggers that the new
+/// version declares, each with the name of its trigger, also when a name goes
+/// from one row to another. A failed load changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn the_schedule_rows_are_those_of_the_new_python_version() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let running = RunningServer::start(false).await;
+    let expected = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(name, fires)| (name.to_string(), fires.to_string()))
+            .collect()
+    };
+    let upload = async |version: &str, triggers: String| {
+        running
+            .server
+            .upload(pack(tmp.path(), version, &format!("{TASK}{triggers}")))
+            .await
+    };
+
+    let one = named_cron("a", "0 * * * *", "") + &named_poll("p");
+    assert_eq!(upload("1.0.0", one).await, None);
+    let first = running.rows().await;
+
+    // A new expression with the old name, and the old expression with a new
+    // name.
+    let two =
+        named_cron("a", "30 * * * *", "") + &named_cron("b", "0 * * * *", "") + &named_poll("p");
+    assert_eq!(upload("1.1.0", two).await, None);
+    assert_eq!(
+        running.fires().await,
+        expected(&[("a", "30 * * * *"), ("b", "0 * * * *"), ("p", "poll")])
+    );
+    assert_eq!(running.rows().await["b"].id, first["a"].id);
+
+    // Two triggers change their expressions with each other.
+    let three =
+        named_cron("a", "0 * * * *", "") + &named_cron("b", "30 * * * *", "") + &named_poll("p");
+    assert_eq!(upload("1.2.0", three).await, None);
+    assert_eq!(
+        running.fires().await,
+        expected(&[("a", "0 * * * *"), ("b", "30 * * * *"), ("p", "poll")])
+    );
+
+    // A cron trigger becomes a poll trigger, and the other way.
+    let four = named_poll("a") + &named_cron("p", "15 * * * *", "");
+    assert_eq!(upload("1.3.0", four).await, None);
+    let good = expected(&[("a", "poll"), ("p", "15 * * * *")]);
+    assert_eq!(running.fires().await, good);
+    let ids = |rows: BTreeMap<String, Schedule>| -> Vec<_> {
+        rows.into_values().map(|row| row.id).collect()
+    };
+    let good_ids = ids(running.rows().await);
+
+    // A load that fails after it registered other schedules.
+    let fails = named_poll("a")
+        + &named_cron("p", "45 * * * *", "")
+        + &named_cron("q", "15 * * * *", ", catchup=\"run_all\"")
+        + "\ncloaca.workflow(triggers=[cloaca.reactor(\"pricing\", when=\"payload.price >\")])\n";
+    assert!(upload("1.4.0", fails).await.is_some());
+    assert_eq!(
+        running.server.loaded().await,
+        vec!["t1631-py 1.3.0".to_string()]
+    );
+    assert_eq!(running.fires().await, good);
+    let rows = running.rows().await;
+    assert_eq!(rows["p"].catchup_policy.as_deref(), Some("skip"));
+    assert_eq!(ids(rows), good_ids);
+
+    // No trigger: no schedule.
+    assert_eq!(upload("1.5.0", String::new()).await, None);
+    assert_eq!(running.fires().await, expected(&[]));
+}
+
+/// CLOACINA-T-1697: in one pass, a trigger goes from a package to another
+/// one. The other package has the schedule after the pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_trigger_that_moves_to_another_package_keeps_its_schedule() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let running = RunningServer::start(false).await;
+    let server = &running.server;
+    let with_trigger = format!("{TASK}{}", named_poll("watch"));
+    assert_eq!(
+        server
+            .upload(pack(tmp.path(), "1.0.0", &with_trigger))
+            .await,
+        None
+    );
+    let before = running.rows().await["watch"].id;
+
+    // The other package loads first: it is the older upload.
+    let other = pack_package(
+        tmp.path(),
+        "t1697-other",
+        "1.0.0",
+        "workflow_name = \"t1697_other\"",
+        "t1697_other",
+        &with_trigger,
+    );
+    server.publish(other).await;
+    assert_eq!(server.upload(pack(tmp.path(), "1.1.0", TASK)).await, None);
+
+    let rows = running.rows().await;
+    assert_eq!(rows.keys().collect::<Vec<_>>(), vec!["watch"]);
+    assert_eq!(rows["watch"].id, before);
 }
