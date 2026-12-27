@@ -320,24 +320,39 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         Ok(std::collections::HashSet::new())
     }
 
-    /// Keeps the fires of a cron schedule since `since` (CLOACINA-T-1664).
-    /// When the first fire after `since` is before the next fire of the
-    /// schedule, the schedule gets that time as its next fire. The scheduler
-    /// then takes it as a missed fire, by the catch-up policy of the
-    /// schedule.
+    /// Makes the trigger names of a new version free (CLOACINA-T-1697).
+    /// `replaced` has the schedules of the version before it. They exist until
+    /// the end of the pass, and a trigger name is unique. The reconciler calls
+    /// this function before it registers the triggers of the new version.
     ///
-    /// The reconciler calls it for a version that it loaded again after the
-    /// load of a new version failed. `since` is the time of the unload. The
-    /// schedule of the reloaded version is a new row, and its next fire
-    /// counts from the load. The default does nothing, so an older
-    /// registrar still compiles. `DalCronRegistrar` moves the row. It leaves
-    /// a schedule that is not a cron schedule.
-    async fn keep_fires_since(
+    /// A cron schedule of `replaced` with a name in `trigger_names` loses the
+    /// name. When `cron` is true, the names are those of cron triggers. Then
+    /// the function deletes a poll schedule of `replaced` with such a name,
+    /// because a poll schedule cannot exist with no name.
+    ///
+    /// The default does nothing, so an older registrar still compiles.
+    async fn release_trigger_names(
+        &self,
+        replaced: &[String],
+        trigger_names: &[String],
+        cron: bool,
+    ) -> Result<(), String> {
+        let _ = (replaced, trigger_names, cron);
+        Ok(())
+    }
+
+    /// Gives a cron schedule that a new version took from the version before
+    /// it the options of the new version (CLOACINA-T-1697). An option that the
+    /// new version does not declare gets its default. The registration alone
+    /// keeps the old value.
+    ///
+    /// The default does nothing, so an older registrar still compiles.
+    async fn replace_cron_options(
         &self,
         schedule_id: &str,
-        since: chrono::DateTime<chrono::Utc>,
+        options: &crate::models::schedule::CronScheduleOptions,
     ) -> Result<(), String> {
-        let _ = (schedule_id, since);
+        let _ = (schedule_id, options);
         Ok(())
     }
 
@@ -477,6 +492,13 @@ pub struct RegistryReconciler {
     /// its rows and their watermark.
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
 
+    /// CLOACINA-T-1697: the schedules of the versions that this pass replaces
+    /// with another version of their package. Their rows stay while the new
+    /// version loads, and a trigger that it declares takes its row. At the end
+    /// of the pass, the reconciler deletes each one that no loaded package
+    /// holds.
+    pub(super) replaced_schedule_ids: tokio::sync::Mutex<Vec<String>>,
+
     /// CLOACINA-T-1027: the check of the task placements of a package (agent
     /// pool, CPU and memory requests) at load. `None` loads every package.
     /// The constructor takes it from the process-wide registration
@@ -554,6 +576,7 @@ impl RegistryReconciler {
             cron_registrar: None,
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
+            replaced_schedule_ids: tokio::sync::Mutex::new(Vec::new()),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
@@ -813,6 +836,9 @@ impl RegistryReconciler {
     /// Runs one pass. The caller holds `pass_lock`.
     async fn reconcile_pass(&self) -> Result<ReconcileResult, RegistryError> {
         let result = self.reconcile_inner().await;
+        // CLOACINA-T-1697: also after an error, so no schedule stays for a
+        // version that this pass did not load.
+        self.delete_replaced_schedules().await;
         if let Ok(result) = &result {
             *self.last_failed.write().await =
                 result.packages_failed.iter().map(|(id, _)| *id).collect();
@@ -896,7 +922,7 @@ impl RegistryReconciler {
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
             .map(|p| p.package_name.as_str())
             .collect();
-        let mut replaced: HashMap<String, earlier_version::ReplacedVersion> = HashMap::new();
+        let mut replaced: HashMap<String, WorkflowMetadata> = HashMap::new();
 
         debug!(
             "Reconciliation: {} packages to load, {} to unload",
@@ -914,22 +940,13 @@ impl RegistryReconciler {
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {
-            let earlier = self
-                .loaded_packages
-                .read()
-                .await
-                .get(&package_id)
-                .filter(|state| names_to_load.contains(state.metadata.package_name.as_str()))
-                .map(|state| earlier_version::ReplacedVersion {
-                    metadata: state.metadata.clone(),
-                    unloaded_at: chrono::Utc::now(),
-                });
+            let earlier = self.replace_version(package_id, &names_to_load).await;
             match self.unload_package(package_id).await {
                 Ok(()) => {
                     result.packages_unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
                     if let Some(earlier) = earlier {
-                        replaced.insert(earlier.metadata.package_name.clone(), earlier);
+                        replaced.insert(earlier.package_name.clone(), earlier);
                     }
                 }
                 Err(e) => {

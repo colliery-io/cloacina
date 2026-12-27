@@ -43,10 +43,11 @@ const TRIGGER_COMPLETION_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// of a trigger-fired run gives up and leaves the row open (CLOACINA-T-1019).
 const TRIGGER_COMPLETION_MAX_READ_ERRORS: u32 = 20;
 
-/// A trigger that is due and waits for its workflow (CLOACINA-T-1641).
+/// A trigger that is due and waits for the load of its workflow or of its
+/// code (CLOACINA-T-1641).
 #[derive(Clone)]
 pub(super) struct WaitingTrigger {
-    /// When the scheduler first found the trigger due with no workflow.
+    /// When the scheduler first found the trigger due and not loaded.
     since: Instant,
     /// The wait passed its limit, and the schedule row has the reason.
     reported: bool,
@@ -147,8 +148,19 @@ impl Scheduler {
             // cannot start its run and is lost. The trigger stays due: the
             // loop looks at it again on each tick, and polls it once the
             // workflow is loaded.
+            //
+            // The same for the trigger itself (CLOACINA-T-1697): its row is
+            // there while a new version of its package loads, and its workflow
+            // can be in another package.
             if self.runtime.get_workflow(&schedule.workflow_name).is_none() {
-                self.wait_for_workflow(&schedule, &trigger_name, now).await;
+                let missing = format!("workflow '{}'", schedule.workflow_name);
+                self.wait_for_load(&schedule, &trigger_name, &missing, now)
+                    .await;
+                continue;
+            }
+            if self.runtime.get_trigger(&trigger_name).is_none() {
+                self.wait_for_load(&schedule, &trigger_name, "its code", now)
+                    .await;
                 continue;
             }
             self.triggers_waiting.remove(&schedule.id);
@@ -213,19 +225,26 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Notes that a due trigger waits for its workflow (CLOACINA-T-1641).
+    /// Notes that a due trigger waits for the load of `missing`, its workflow
+    /// or its code (CLOACINA-T-1641).
     ///
     /// The first tick of a wait logs a warning. A wait is normal for the time
     /// of a package load. A wait longer than `trigger_poll_timeout` is not a
     /// load. The scheduler then logs an error once and writes the reason on
     /// the schedule row, where the trigger list shows it. The trigger still
-    /// waits. The first poll after the workflow loads clears the reason.
-    async fn wait_for_workflow(&mut self, schedule: &Schedule, trigger_name: &str, now: Instant) {
+    /// waits. The first poll after the load clears the reason.
+    async fn wait_for_load(
+        &mut self,
+        schedule: &Schedule,
+        trigger_name: &str,
+        missing: &str,
+        now: Instant,
+    ) {
         let limit = self.config.trigger_poll_timeout;
         let waiting = self.triggers_waiting.entry(schedule.id).or_insert_with(|| {
             warn!(
-                "Trigger '{}' is due but its workflow '{}' is not loaded; it is not polled",
-                trigger_name, schedule.workflow_name
+                "Trigger '{}' is due but {} is not loaded; it is not polled",
+                trigger_name, missing
             );
             WaitingTrigger {
                 since: now,
@@ -236,12 +255,9 @@ impl Scheduler {
             return;
         }
         waiting.reported = true;
-        let reason = format!(
-            "workflow '{}' is not loaded; the trigger is not polled",
-            schedule.workflow_name
-        );
+        let reason = format!("{missing} is not loaded; the trigger is not polled");
         error!(
-            "Trigger '{}' waited {:?} for its workflow: {}",
+            "Trigger '{}' waited {:?} for a load: {}",
             trigger_name, limit, reason
         );
         self.record_poll_error(schedule, Some(reason)).await;

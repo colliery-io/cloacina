@@ -2512,6 +2512,9 @@ impl RegistryReconciler {
             return Ok(Vec::new());
         };
 
+        let replaced = self
+            .release_trigger_names(metadata, registrar.as_ref(), &cron_entries, true)
+            .await;
         let mut schedule_ids = Vec::new();
         for t in cron_entries {
             let expr = t
@@ -2564,6 +2567,17 @@ impl RegistryReconciler {
                         timezone,
                         id
                     );
+                    // CLOACINA-T-1697: a row of the version before keeps its
+                    // times, but the options are those of this version.
+                    if replaced.contains(&id)
+                        && let Err(e) = registrar.replace_cron_options(&id, &options).await
+                    {
+                        warn!(
+                            "Package {} v{}: cron schedule {} of workflow '{}' keeps the \
+                             options of the version before: {}",
+                            metadata.package_name, metadata.version, id, target_workflow, e
+                        );
+                    }
                     // CLOACINA-T-1612: the schedule row carries the name of
                     // its trigger. A name that another schedule holds leaves
                     // the row with no name; the schedule still fires.
@@ -2594,6 +2608,33 @@ impl RegistryReconciler {
         Ok(schedule_ids)
     }
 
+    /// Makes the names of `entries` free, when a schedule of a version that
+    /// this pass replaces holds one (CLOACINA-T-1697). Returns the ids of
+    /// those schedules.
+    async fn release_trigger_names(
+        &self,
+        metadata: &WorkflowMetadata,
+        registrar: &dyn super::CronWorkflowRegistrar,
+        entries: &[&cloacina_workflow_plugin::TriggerPackageMetadata],
+        cron: bool,
+    ) -> Vec<String> {
+        let replaced = self.replaced_schedule_ids.lock().await.clone();
+        if replaced.is_empty() {
+            return replaced;
+        }
+        let names: Vec<String> = entries.iter().map(|t| t.name.clone()).collect();
+        if let Err(e) = registrar
+            .release_trigger_names(&replaced, &names, cron)
+            .await
+        {
+            warn!(
+                "Package {} v{}: the trigger names of the version before are not free: {}",
+                metadata.package_name, metadata.version, e
+            );
+        }
+        replaced
+    }
+
     /// Load step 1b: stores `trigger`-type schedule rows for custom-poll
     /// (non-cron) triggers (COLLIERY-I-0123 / WS-6).
     ///
@@ -2604,6 +2645,9 @@ impl RegistryReconciler {
     /// as `step_load_cron_triggers` does. The IDs go into
     /// `PackageState::cron_schedule_ids`, because the unload deletes cron rows
     /// and poll rows by id. With no registrar, the step logs a warning and does nothing.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn step_persist_poll_schedules(
         &self,
         metadata: &WorkflowMetadata,
@@ -2629,6 +2673,8 @@ impl RegistryReconciler {
             return Ok(Vec::new());
         };
 
+        self.release_trigger_names(metadata, registrar.as_ref(), &poll_entries, false)
+            .await;
         let mut schedule_ids = Vec::new();
         for t in poll_entries {
             // Bind the schedule to the trigger's TARGET workflow (its

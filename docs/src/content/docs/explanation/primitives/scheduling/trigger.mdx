@@ -40,7 +40,10 @@ subscribe to its name. There are two kinds of firing rule:
   after `trigger_poll_timeout`, the scheduler sets `last_poll_error` to
   `workflow '<name>' is not loaded; the trigger is not polled`. The trigger
   still waits, and the first poll clears the error. A cron schedule waits
-  for its workflow in the same way.
+  for its workflow in the same way. A poll trigger also waits for its own
+  code, which can load later than a workflow of another package.
+- A new version of the package keeps the schedule row of a trigger with the
+  same name: its cursor, its pause and the time of its last fire stay.
 - **On a server** a poll trigger's code runs on an agent of the tenant, in a
   worker process with a memory limit and a kill at the poll time limit. A poll
   trigger needs a running agent and costs one dispatch per poll; a tenant with
