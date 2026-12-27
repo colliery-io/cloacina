@@ -317,7 +317,7 @@ impl WorkflowExecution {
 
     /// Cancels the workflow execution.
     ///
-    /// This method tries to stop the workflow execution cleanly.
+    /// The execution and each of its tasks that has not ended go `Cancelled`.
     ///
     /// # Returns
     ///
@@ -325,7 +325,8 @@ impl WorkflowExecution {
     /// * `Err(WorkflowExecutionError)` - If the cancel failed
     ///
     /// # Errors
-    /// Returns the error of the runner when the cancel fails.
+    /// Returns the error of the runner when the cancel fails, or when the
+    /// execution has already ended. The message then names its status.
     pub async fn cancel(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.cancel_execution(self.execution_id).await
     }
@@ -345,7 +346,8 @@ impl WorkflowExecution {
     /// * `Err(WorkflowExecutionError)` - If the pause failed
     ///
     /// # Errors
-    /// Returns the error of the runner when the pause fails.
+    /// Returns the error of the runner when the pause fails, or when the
+    /// execution is not `Pending` or `Running`. The message then names its status.
     pub async fn pause(&self, reason: Option<&str>) -> Result<(), WorkflowExecutionError> {
         self.executor
             .pause_execution(self.execution_id, reason)
@@ -363,7 +365,8 @@ impl WorkflowExecution {
     /// * `Err(WorkflowExecutionError)` - If the resume failed
     ///
     /// # Errors
-    /// Returns the error of the runner when the resume fails.
+    /// Returns the error of the runner when the resume fails, or when the
+    /// execution is not `Paused`. The message then names its status.
     pub async fn resume(&self) -> Result<(), WorkflowExecutionError> {
         self.executor.resume_execution(self.execution_id).await
     }
@@ -498,7 +501,7 @@ pub trait WorkflowExecutor: Send + Sync {
     /// # Returns
     ///
     /// * `Ok(())` - If the cancel succeeded
-    /// * `Err(WorkflowExecutionError)` - If the cancel failed
+    /// * `Err(WorkflowExecutionError)` - If the cancel failed (e.g., the workflow has already ended)
     async fn cancel_execution(&self, execution_id: Uuid) -> Result<(), WorkflowExecutionError>;
 
     /// Pauses a workflow execution that runs.
