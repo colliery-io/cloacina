@@ -91,7 +91,8 @@ The policy is declared with the schedule (see
 [`#[trigger]`](../../../reference/macros/#trigger) and the
 [CLI](../../../reference/cli/#instance)); another value is an error. A packaged
 trigger that declares no policy does not change the policy of a schedule that
-exists, so a policy an operator set survives a reload of the package.
+exists, so a policy an operator set survives a reload of the same version of
+the package. A new version sets the policy it declares, or `skip`.
 
 ### After a restart, with packaged workflows
 
@@ -103,6 +104,10 @@ looks again each second and when the reconciler registers a schedule. The reload
 follow the catch-up policy, in every tenant. A schedule whose workflow is never
 loaded stays due, and `cloacina_schedule_lag_seconds` grows for it. Unloading a
 package removes its schedule rows.
+
+A new version of a package is loaded in the same way: a schedule that both
+versions declare stays due while no version is loaded, and the fire times missed
+in that time follow the catch-up policy.
 
 ### How `run_all` works through a backlog
 
