@@ -214,6 +214,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when its workflow is loaded, as it does for a cron schedule. A
   trigger whose workflow is still not loaded after `trigger_poll_timeout`
   gets the reason in `last_poll_error`.
+- **A build is of the source of its own archive** (CLOACINA-T-1633). A
+  compiler with a shared cargo target folder (`--cargo-target-dir`, the
+  compiler image) could store the library of an earlier build for a package
+  of the same name and version with other source, when the files of the new
+  source were older than that build. Cargo read the new source as built
+  already. The compiler now gives the unpacked source the time of the
+  unpack.
+- **Two Python packages that load at the same time keep their own
+  triggers** (CLOACINA-T-1633). On a server with more than one tenant and
+  `--single-trust`, two imports at the same time could give a
+  `@cloaca.trigger` or a reactor subscription of one package to the other,
+  or drop it. One import now runs at a time.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no
