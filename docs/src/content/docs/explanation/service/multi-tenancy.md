@@ -63,8 +63,13 @@ of the tenant.
 Each tenant's tables (executions, tasks, schedules, packages, secrets, graph
 state) are in a schema of the tenant's name. Every connection of a tenant's
 pool runs `SET search_path TO <tenant>, public`; if that fails, the
-connection is an error, never a connection to `public`. The server also
-checks the search path after it is set.
+connection is an error, never a connection to `public`. PostgreSQL accepts
+that statement for a schema that does not exist, or that the role cannot
+use, and then finds each table in `public`. So each pool also reads the
+search path after it is set: when the tenant's schema is not first, the
+connection is an error that names the schema, and no query runs. This holds
+in each process that opens a tenant's schema: the server, the compiler,
+`cloacinactl` and an embedded runner.
 
 So a query of Cloacina's own code reaches the tenant's tables with no
 tenant filter in the SQL, and an index belongs to one tenant. The global

@@ -212,16 +212,20 @@ async fn mark_role_failed(conn: &deadpool::managed::Object<PgManager>, role: &st
 /// `current_user`. Thus it catches a `SET` that succeeded but gave the wrong
 /// schema or the wrong session role.
 ///
-/// `cloacina-server` sets the flag at start. Other processes, such as the
-/// daemon (one tenant, ADR-0005), leave it `false`. They save one round trip
-/// at each checkout. A failed `SET` always returns an error, with or without
-/// this flag. The flag controls only the second check.
-static STRICT_SEARCH_PATH: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// The flag is `true` in each process (CLOACINA-T-1686). PostgreSQL takes a
+/// `search_path` whose first schema does not exist, or that the role cannot
+/// use, and finds each table in `public`. Without the second check, a pool
+/// of such a schema reads and writes the tables of `public`. The check costs
+/// one round trip at each checkout of a pool with a tenant schema. A failed
+/// `SET` always returns an error, with or without this flag.
+static STRICT_SEARCH_PATH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Sets the strict search path flag of the process. CLOACINA-T-0582.
 /// A second call with the same value changes nothing. You can call it at
 /// any point of the process start.
+///
+/// The flag is on by default. `false` turns the second check off: then a
+/// pool whose tenant schema does not exist works in `public`.
 pub fn set_strict_search_path(enabled: bool) {
     STRICT_SEARCH_PATH.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
@@ -300,10 +304,30 @@ async fn check_head_session_role(
     Ok(())
 }
 
+/// The schema name as PostgreSQL holds it. The pool writes the name in SQL
+/// with no quotes, and PostgreSQL folds such a name to lower case. A valid
+/// schema name is ASCII.
+#[cfg(feature = "postgres")]
+fn folded_schema_name(schema: &str) -> String {
+    schema.to_ascii_lowercase()
+}
+
+/// The cause text of a search path whose first usable schema is not the
+/// tenant schema (CLOACINA-T-1686). `actual` is `current_schema()`.
+#[cfg(feature = "postgres")]
+fn schema_not_first_cause(expected_schema: &str, actual: Option<&str>) -> String {
+    format!(
+        "the schema '{expected_schema}' does not exist, or this role cannot use it. No query \
+         runs: it would read and write the tables of a different schema. \
+         search_path mismatch: expected '{expected_schema}', got {actual:?}"
+    )
+}
+
 /// The strict check of a pool with a tenant schema (CLOACINA-T-0582).
-/// `current_schema()` (the first schema in the path) must be
-/// `expected_schema`, and `current_user` must be `expected_role` when the
-/// pool has one. Each failure logs and returns an error.
+/// `current_schema()` must be `expected_schema`. It is the first schema in
+/// the path that exists and that the role can use. `current_user` must be
+/// `expected_role` when the pool has one. Each failure logs and returns an
+/// error.
 #[cfg(feature = "postgres")]
 // Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
@@ -313,15 +337,16 @@ async fn check_tenant_search_path(
     expected_schema: String,
     expected_role: Option<String>,
 ) -> Result<(), PgPoolError> {
+    let folded = folded_schema_name(&expected_schema);
     match probe_current_schema(conn).await {
         Ok(Ok(row))
-            if row.s.as_deref() == Some(expected_schema.as_str())
+            if row.s.as_deref() == Some(folded.as_str())
                 && expected_role.as_ref().is_none_or(|r| *r == row.u) =>
         {
             // Match — connection is good.
             Ok(())
         }
-        Ok(Ok(row)) if row.s.as_deref() == Some(expected_schema.as_str()) => {
+        Ok(Ok(row)) if row.s.as_deref() == Some(folded.as_str()) => {
             // CLOACINA-T-1080: the schema is right, the role is not.
             tracing::error!(
                 tenant_schema = %expected_schema,
@@ -348,10 +373,7 @@ async fn check_tenant_search_path(
             );
             Err(search_path_pool_error(
                 &expected_schema,
-                &format!(
-                    "search_path mismatch: expected '{}', got {:?}",
-                    expected_schema, row.s
-                ),
+                &schema_not_first_cause(&expected_schema, row.s.as_deref()),
             ))
         }
         Ok(Err(diesel_err)) => {
@@ -1094,6 +1116,7 @@ impl Database {
     /// Returns an error text when `schema` is not a valid schema name, or when the backend is SQLite.
     /// It also returns an error text when it cannot get a connection.
     /// It also returns an error text when a statement or a migration fails.
+    /// It also returns an error text when the role of the connection cannot use the schema.
     #[cfg(feature = "postgres")]
     pub async fn setup_schema(&self, schema: &str) -> Result<(), String> {
         use diesel::prelude::*;
@@ -1134,6 +1157,21 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to set search path: {}", e))?
         .map_err(|e| format!("Failed to set search path: {}", e))?;
+
+        // CLOACINA-T-1686: a role that cannot use the schema gets the tables
+        // of `public` from this search path. Then the migrations below would
+        // run in `public`.
+        let current = probe_current_schema(&conn)
+            .await
+            .map_err(|e| format!("Failed to read the search path: {}", e))?
+            .map_err(|e| format!("Failed to read the search path: {}", e))?
+            .s;
+        if current.as_deref() != Some(folded_schema_name(validated_schema).as_str()) {
+            return Err(format!(
+                "Failed to set search path: {}",
+                schema_not_first_cause(validated_schema, current.as_deref())
+            ));
+        }
 
         // Run migrations in the schema
         // The search path above names the schema, so its own
@@ -1183,7 +1221,7 @@ impl Database {
     /// - The method validates the tenant schema name again before it uses
     ///   the name in SQL. This check stops SQL injection. The constructors
     ///   validate the schema, the head and the role first.
-    /// - When the strict search path flag is on
+    /// - When the strict search path flag is on, as it is by default
     ///   ([`set_strict_search_path`]), the method reads `current_schema()`
     ///   and `current_user` after the `SET`. For a tenant pool, it compares
     ///   the schema, and the role when the pool has one. For a pool with a
@@ -1199,7 +1237,8 @@ impl Database {
     ///   is the tenant schema or the head.
     /// - A tenant schema name that is not valid: the same error.
     /// - A strict check that finds a different schema or role: the same
-    ///   error.
+    ///   error. A tenant schema that does not exist, or that the role cannot
+    ///   use, is such a case: `current_schema()` is then `public`.
     ///
     /// The method logs a failed `SET`. The pool can have a session role.
     /// Then a failed `SET` or a different role from the strict check sets
@@ -1408,7 +1447,7 @@ impl Database {
     pub async fn tenant_schema_exists(&self) -> Result<Option<bool>, String> {
         use diesel::prelude::*;
 
-        let Some(schema) = self.schema.clone() else {
+        let Some(schema) = self.schema.as_deref().map(folded_schema_name) else {
             return Ok(None);
         };
         #[cfg(feature = "sqlite")]
@@ -1738,14 +1777,27 @@ mod tests {
     // We don't have a serial-test gate here since this is the only writer
     // surface, but document the constraint for future maintainers.
 
+    /// CLOACINA-T-1686: the error of a tenant schema that is not first in
+    /// the search path names the schema and says that no query runs.
+    #[cfg(feature = "postgres")]
     #[test]
-    fn strict_search_path_default_off() {
-        // Snapshot then restore so we don't perturb other tests running
-        // serially after this one.
-        let prev = is_strict_search_path();
-        set_strict_search_path(false);
-        assert!(!is_strict_search_path());
-        set_strict_search_path(prev);
+    fn the_cause_of_a_missing_tenant_schema_names_the_schema() {
+        let cause = schema_not_first_cause("acme", Some("public"));
+        assert!(
+            cause.contains("the schema 'acme' does not exist, or this role cannot use it"),
+            "{cause}"
+        );
+        assert!(
+            cause.contains("search_path mismatch: expected 'acme', got Some(\"public\")"),
+            "{cause}"
+        );
+    }
+
+    /// PostgreSQL folds a schema name with no quotes to lower case.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn a_schema_name_is_compared_in_lower_case() {
+        assert_eq!(folded_schema_name("Tenant_A"), "tenant_a");
     }
 
     #[test]

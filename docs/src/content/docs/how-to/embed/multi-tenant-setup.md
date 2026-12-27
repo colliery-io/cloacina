@@ -18,6 +18,8 @@ let tenant_b = DefaultRunner::with_schema(database_url, "tenant_b").await?;
 
 Schema names must obey the [schema naming rules](../../../reference/configuration/#schema-naming-rules). Without PostgreSQL, give each tenant its own SQLite file.
 
+A runner works only in its own schema. If you drop the schema while the runner runs, each database call of the runner returns an error that names the schema: `the schema 'tenant_a' does not exist, or this role cannot use it`. The runner reads and writes nothing in `public`. Shut the runner down before you remove its schema. The check is one more round trip at each connection checkout.
+
 ## Give each tenant its own database user
 
 `DatabaseAdmin::create_tenant` creates a schema and a database user that can reach only that schema. The admin user needs `CREATEDB` and `CREATEROLE`. With an empty password, it makes a password:

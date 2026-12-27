@@ -91,8 +91,9 @@ entry file of [`changelog.d/`](changelog.d/README.md).
     status` prints the `status` and the `error` of a compiler that is not
     `ok`.
   - A compiler with a tenant schema checks at each database checkout that
-    the schema is still there. When its tenant is removed while it runs, its
-    claims fail and its status is `degraded`; it does not build for `public`.
+    the schema is still there. When its tenant is removed while it runs, it
+    does not build for `public`: it waits for the schema again, with the same
+    log line and `"status": "waiting_for_schema"` (CLOACINA-T-1686).
 - **`cloacina-server` refuses a database URL that is not PostgreSQL at
   once** (CLOACINA-T-1629). A server that got a SQLite URL tried the
   database for the whole `--database-wait-timeout-s` (60 s by default) and
