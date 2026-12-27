@@ -90,6 +90,28 @@ impl Trigger for OnceTrigger {
     }
 }
 
+/// Registers the workflow of the trigger, with one task that counts its runs.
+fn register_workflow(runtime: &Runtime, runs: &Arc<AtomicU32>) {
+    let workflow = Workflow::builder(WORKFLOW)
+        .add_task(Arc::new(CountTask { runs: runs.clone() }))
+        .unwrap()
+        .build()
+        .unwrap();
+    runtime.register_task(
+        TaskNamespace::new(
+            workflow.tenant(),
+            workflow.package(),
+            workflow.name(),
+            "count",
+        ),
+        {
+            let runs = runs.clone();
+            move || Arc::new(CountTask { runs: runs.clone() }) as Arc<dyn Task>
+        },
+    );
+    runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+}
+
 /// Waits until `done` is true, at most `limit`.
 async fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
@@ -142,24 +164,7 @@ async fn sqlite_a_poll_trigger_waits_for_its_workflow_and_keeps_its_fire() {
 
     // The workflow arrives, as at the end of the load.
     let runs = Arc::new(AtomicU32::new(0));
-    let workflow = Workflow::builder(WORKFLOW)
-        .add_task(Arc::new(CountTask { runs: runs.clone() }))
-        .unwrap()
-        .build()
-        .unwrap();
-    runtime.register_task(
-        TaskNamespace::new(
-            workflow.tenant(),
-            workflow.package(),
-            workflow.name(),
-            "count",
-        ),
-        {
-            let runs = runs.clone();
-            move || Arc::new(CountTask { runs: runs.clone() }) as Arc<dyn Task>
-        },
-    );
-    runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+    register_workflow(&runtime, &runs);
 
     let ran = wait_for(Duration::from_secs(20), || runs.load(Ordering::SeqCst) > 0).await;
     let row = dal.schedule().get_by_id(schedule.id).await.expect("row");
@@ -172,6 +177,48 @@ async fn sqlite_a_poll_trigger_waits_for_its_workflow_and_keeps_its_fire() {
         "one poll, the one that fired"
     );
     assert_eq!(row.last_poll_error, None);
+}
+
+/// CLOACINA-T-1697: the schedule row and the workflow are there, the trigger
+/// comes later, as when a new version of the package of the trigger loads and
+/// the workflow is in another package. The trigger is polled when it is there,
+/// not one poll interval later.
+#[tokio::test]
+async fn sqlite_a_poll_trigger_that_is_not_loaded_stays_due() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("trigger.db").display());
+    let runtime = Arc::new(Runtime::empty());
+    let runner = DefaultRunner::builder()
+        .database_url(&url)
+        .runtime_arc(runtime.clone())
+        .build()
+        .await
+        .expect("runner");
+    let dal = DAL::new(runner.database().clone());
+    let runs = Arc::new(AtomicU32::new(0));
+    register_workflow(&runtime, &runs);
+    let schedule = dal
+        .schedule()
+        .upsert_trigger(NewSchedule::trigger(
+            TRIGGER,
+            WORKFLOW,
+            Duration::from_secs(60),
+        ))
+        .await
+        .expect("trigger schedule");
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let waiting = dal.schedule().get_by_id(schedule.id).await.expect("row");
+    let trigger: Arc<dyn Trigger> = Arc::new(OnceTrigger {
+        polls: Arc::new(AtomicU32::new(0)),
+    });
+    runtime.register_trigger(TRIGGER.to_string(), move || trigger.clone());
+    let ran = wait_for(Duration::from_secs(20), || runs.load(Ordering::SeqCst) > 0).await;
+    runner.shutdown().await.expect("runner shutdown");
+
+    assert_eq!(waiting.last_poll_error, None);
+    assert!(waiting.last_poll_at.is_none(), "no poll was taken");
+    assert!(ran, "the trigger is polled when it is loaded");
 }
 
 /// A trigger whose workflow does not come is not polled, and after the limit

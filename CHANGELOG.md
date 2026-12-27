@@ -194,9 +194,7 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   workflow did not run until a person ran `cloacinactl package activate`.
   - **Changed behavior:** the server now goes back by itself. The pass that
     fails the load makes the earlier version active again in the registry
-    and loads it: its tasks, its workflow, its triggers and its schedules. A
-    cron fire between the unload and the return runs after the return, by
-    the catch-up policy of the schedule.
+    and loads it: its tasks, its workflow, its triggers and its schedules.
   - The version that failed is `superseded`, keeps its build status, and has
     the reason in `build_error` (`version <NEW> did not load: <error>; the
     server went back to version <EARLIER>`). `cloacinactl package versions`
@@ -205,10 +203,9 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   - A first version whose load fails has nothing to go back to: it stays
     active and not loaded, as before. The same holds when a single server
     restarts between the build of a new version and its first load.
-  - For registry and registrar implementations: `WorkflowRegistry` has a new
-    method `return_to_earlier_version`, and `CronWorkflowRegistrar` has a
-    new method `keep_fires_since`. Each has a default, so an implementation
-    from before still compiles.
+  - For registry implementations: `WorkflowRegistry` has a new method
+    `return_to_earlier_version`. It has a default, so an implementation from
+    before still compiles.
 - **A poll trigger no longer loses a fire while its package loads**
   (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
   about a second before its workflow, and after a restart the schedule of a
