@@ -242,18 +242,6 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   with no `--latest=false`, so `releases/latest` went to a wave, which has no
   `cloacinactl` archive. A wave release is now not the latest, and the
   nightly run fails when the latest release is not a `vX.Y.Z` release.
-- **The start of a task does not undo a pause or a cancel**
-  (CLOACINA-T-1633). When the scheduler had chosen a task and the execution
-  was paused or cancelled before the executor started the task, the executor
-  wrote `Running` over the new status. The pause was lost, and a resume
-  failed with "Cannot resume workflow with status 'Running'". The executor
-  now writes `Running` only over `Pending`.
-- **A build claim on SQLite waits for another writer** (CLOACINA-T-1633). A
-  claim could fail with "database is locked" when another connection wrote
-  between its read and its update. The claim now takes the write lock first.
-- **`cloacina-server` names the port it listens on** (CLOACINA-T-1633). With
-  `--bind` on port 0 the start line gave port 0; it now gives the port that
-  the system chose.
 - **The install command of `cloacinactl` works** (CLOACINA-T-1601). The
   install page, the README and `scripts/install.sh` gave the address
   `https://get.cloacina.dev/install.sh`, which does not resolve. The address is
