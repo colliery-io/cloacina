@@ -72,15 +72,10 @@ fn check_database_url(url: &str) -> Result<()> {
     )
 }
 
-/// Sets the process-wide state of the server: the strict `search_path`
-/// check, and the Python runtime of the reconciler.
+/// Sets the process-wide state of the server: the Python runtime of the
+/// reconciler. The strict `search_path` check of each tenant pool is on in
+/// each process, by the default of the library (CLOACINA-T-1686).
 pub(crate) fn prepare_process() {
-    // CLOACINA-T-0582: enable strict search_path checking on the server.
-    // Adds a `current_schema()` round-trip on every tenant-scoped
-    // connection acquire, catching silent search_path drift. The daemon
-    // (single-tenant per ADR-0005) leaves this off to avoid the cost.
-    cloacina::database::connection::set_strict_search_path(true);
-
     // Register the Python runtime in cloacina core's dispatch slot so the
     // reconciler can load uploaded Python-language packages. The compiler
     // service deliberately never does this — it has no business touching

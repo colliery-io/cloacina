@@ -230,6 +230,22 @@ the schema and run its migrations before the tenant can use it.
 `cloaca.DatabaseAdmin(url).create_tenant(cloaca.TenantConfig("tenant_acme", "acme_user", None))`
 (Python, PostgreSQL only). See [DatabaseAdmin](../database-admin/).
 
+### "the schema does not exist, or this role cannot use it"
+
+**Symptom:** a database call fails with
+`search_path setup failed for tenant 'tenant_acme': the schema 'tenant_acme' does not exist, or this role cannot use it. No query runs: ...`.
+A runner logs it for each poll, `cloacinactl admin cleanup-events --tenant`
+ends with it, and a compiler shows `waiting_for_schema`.
+
+**Cause:** the tenant schema of the process is not in the database.
+Somebody removed the tenant while the process ran, or the name is wrong. Or
+the database user has no `USAGE` right on the schema. PostgreSQL would find
+each table in `public` then, so the pool gives no connection.
+
+**Fix:** stop the process of a removed tenant. For a wrong name, start it
+with the correct one. For a missing right, grant `USAGE` on the schema to
+the database user, or use the user that `DatabaseAdmin::create_tenant` made.
+
 ### Data of one tenant shows in another tenant
 
 **Symptom:** workflows of tenant A show for tenant B, or tasks run with the

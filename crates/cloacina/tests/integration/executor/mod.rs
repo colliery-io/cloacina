@@ -17,6 +17,7 @@
 pub mod claim_loss_cancellation;
 pub mod context_merging;
 pub mod defer_until;
+pub mod missing_tenant_schema;
 pub mod multi_tenant;
 pub mod pause_resume;
 pub mod retry_condition;
