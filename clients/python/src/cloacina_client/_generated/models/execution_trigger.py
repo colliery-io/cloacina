@@ -13,12 +13,13 @@ T = TypeVar("T", bound="ExecutionTrigger")
 
 @_attrs_define
 class ExecutionTrigger:
-    """The schedule that started an execution (CLOACINA-T-1568). The fields have
-    the names of the trigger list.
+    """The schedule that started an execution (CLOACINA-T-1568), as it was at
+    that time. It stays after a delete of the schedule (CLOACINA-T-1640). The
+    fields have the names of the trigger list.
 
         Attributes:
             id (str): Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
-                `name` for a `cron` or `trigger` schedule.
+                `name` for a `cron` or `trigger` schedule that exists.
             schedule_type (str): `cron`, `trigger` or `backfill`.
             workflow_name (str): The workflow that the schedule starts.
             cron_expression (None | str | Unset): The cron expression of a `cron` schedule.

@@ -62,6 +62,25 @@ mod unified_schema {
         }
     }
 
+    // The schedule that started a run (CLOACINA-T-1640): columns of
+    // `workflow_executions`. They have a table definition of their own, so a
+    // read of a run does not load them.
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp};
+
+        #[sql_name = "workflow_executions"]
+        workflow_execution_schedules (id) {
+            id -> DbUuid,
+            schedule_id -> Nullable<DbUuid>,
+            schedule_type -> Nullable<Text>,
+            schedule_workflow_name -> Nullable<Text>,
+            schedule_trigger_name -> Nullable<Text>,
+            schedule_cron_expression -> Nullable<Text>,
+            schedule_time -> Nullable<DbTimestamp>,
+        }
+    }
+
     diesel::table! {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};

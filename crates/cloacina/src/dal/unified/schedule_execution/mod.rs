@@ -66,6 +66,17 @@ pub enum RecoveryHeartbeatResult {
     ClaimLost,
 }
 
+/// The schedule of a schedule execution: its id, type, workflow, trigger name
+/// and cron expression, and the fire time.
+type ScheduleOrigin = (
+    UniversalUuid,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<UniversalTimestamp>,
+);
+
 /// Data access layer for schedule executions. It selects the backend at runtime.
 #[derive(Clone)]
 pub struct ScheduleExecutionDAL<'a> {
@@ -108,6 +119,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
                 .values(&new_unified)
                 .execute(conn)
         })?;
+        if let Some(workflow_execution_id) = new_execution.workflow_execution_id {
+            self.update_workflow_execution_id(id, workflow_execution_id)
+                .await?;
+        }
 
         let result: UnifiedScheduleExecution = crate::interact_on_backend!(self.dal, |conn| {
             schedule_executions::table.find(id).first(conn)
@@ -203,7 +218,10 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(count > 0)
     }
 
-    /// Updates the workflow execution ID for a schedule execution.
+    /// Links a schedule execution to the workflow execution that it started.
+    /// The workflow execution also gets the schedule, as it is now
+    /// (CLOACINA-T-1640). So a delete of the schedule, which deletes the link,
+    /// does not take the origin of the run.
     ///
     /// # Errors
     ///
@@ -214,15 +232,46 @@ impl<'a> ScheduleExecutionDAL<'a> {
         id: UniversalUuid,
         workflow_execution_id: UniversalUuid,
     ) -> Result<(), ValidationError> {
+        use crate::database::schema::unified::{schedules, workflow_execution_schedules};
+
         let now = UniversalTimestamp::now();
 
         crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(schedule_executions::table.find(id))
-                .set((
-                    schedule_executions::workflow_execution_id.eq(Some(workflow_execution_id)),
-                    schedule_executions::updated_at.eq(now),
-                ))
-                .execute(conn)
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                diesel::update(schedule_executions::table.find(id))
+                    .set((
+                        schedule_executions::workflow_execution_id.eq(Some(workflow_execution_id)),
+                        schedule_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                let schedule: Option<ScheduleOrigin> = schedule_executions::table
+                    .inner_join(schedules::table)
+                    .filter(schedule_executions::id.eq(id))
+                    .select((
+                        schedules::id,
+                        schedules::schedule_type,
+                        schedules::workflow_name,
+                        schedules::trigger_name,
+                        schedules::cron_expression,
+                        schedule_executions::scheduled_time,
+                    ))
+                    .first(conn)
+                    .optional()?;
+                let Some((schedule_id, kind, workflow, trigger, cron, time)) = schedule else {
+                    return Ok(());
+                };
+                diesel::update(workflow_execution_schedules::table.find(workflow_execution_id))
+                    .set((
+                        workflow_execution_schedules::schedule_id.eq(Some(schedule_id)),
+                        workflow_execution_schedules::schedule_type.eq(Some(kind)),
+                        workflow_execution_schedules::schedule_workflow_name.eq(Some(workflow)),
+                        workflow_execution_schedules::schedule_trigger_name.eq(trigger),
+                        workflow_execution_schedules::schedule_cron_expression.eq(cron),
+                        workflow_execution_schedules::schedule_time.eq(time),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
         })?;
 
         Ok(())
@@ -780,6 +829,20 @@ mod tests {
 
         let updated = dal.schedule_execution().get_by_id(exec.id).await.unwrap();
         assert_eq!(updated.workflow_execution_id, Some(wf_exec.id));
+
+        // CLOACINA-T-1640: the run has its schedule after a delete of the
+        // schedule, which deletes the link.
+        dal.schedule().delete(sched_id).await.unwrap();
+        assert!(dal.schedule_execution().get_by_id(exec.id).await.is_err());
+        let origin: Option<UniversalUuid> = crate::interact_on_backend!(&dal, |conn| {
+            use crate::database::schema::unified::workflow_execution_schedules as origins;
+            origins::table
+                .find(wf_exec.id)
+                .select(origins::schedule_id)
+                .first(conn)
+        })
+        .unwrap();
+        assert_eq!(origin, Some(sched_id));
     }
 
     // ── get_latest_by_schedule ──────────────────────────────────────
