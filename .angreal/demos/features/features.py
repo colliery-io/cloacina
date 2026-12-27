@@ -12,6 +12,7 @@ from pathlib import Path
 import angreal  # type: ignore
 from harness.api import request_json
 from harness.binaries import binary, build_binaries
+from harness.shards import shard_examples
 from harness.cloacinactl import (
     cloacinactl,
     last_line,
@@ -103,25 +104,18 @@ def matrix(shards=None):
     package.toml), and the one bespoke wheel demo (python-workflow).
 
     With --shards N the same set is dealt into N groups for a sharded CI
-    matrix (one runner per shard, examples run in sequence inside it). One
-    runner per example spent ~7 min per leg cold-compiling the same
-    dependency graph; inside a shard the compiler's shared target dir makes
-    every example after the first incremental. Packaged (server gold-path)
-    examples are the expensive ones, so they are dealt round-robin first and
-    the cheap `cargo run` examples fill in behind them."""
+    matrix (one runner per shard, examples run in sequence inside it). Inside
+    a shard the shared target dirs make every example after the first
+    incremental; `harness/shards.py` has the rule."""
     embedded = sorted(name.replace("_", "-") for name in _rust_feature_commands)
     packaged = sorted(list(_packaged_commands) + ["python-workflow", "fs-grant-demo"])
     if not shards:
         print(json.dumps(sorted(embedded + packaged)))
         return 0
 
-    n = max(1, int(shards))
-    groups = [[] for _ in range(n)]
-    for i, name in enumerate(packaged + embedded):
-        groups[i % n].append(name)
     print(json.dumps([
         {"shard": i + 1, "examples": " ".join(g)}
-        for i, g in enumerate(groups) if g
+        for i, g in enumerate(shard_examples(embedded, packaged, int(shards)))
     ]))
     return 0
 
