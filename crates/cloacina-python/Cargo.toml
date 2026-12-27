@@ -14,7 +14,7 @@ readme = "README.md"
 
 [lib]
 name = "cloacina_python"
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
 
 [features]
 # Default includes postgres + sqlite + macros so the maturin-built `cloaca`
