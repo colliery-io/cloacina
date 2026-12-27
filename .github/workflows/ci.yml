@@ -73,6 +73,7 @@ jobs:
       helm_lint: ${{ steps.plan.outputs.helm_lint }}
       release_gate: ${{ steps.plan.outputs.release_gate }}
       provider_guard: ${{ steps.plan.outputs.provider_guard }}
+      outside_addresses: ${{ steps.plan.outputs.outside_addresses }}
       spec_check: ${{ steps.plan.outputs.spec_check }}
       ui_checks: ${{ steps.plan.outputs.ui_checks }}
       tests: ${{ steps.plan.outputs.tests }}
@@ -379,6 +380,23 @@ jobs:
               - 'plissken.toml'
               - 'crates/*/src/**'
               - '.github/workflows/docs.yml'
+            # CLOACINA-T-1687: the files that the checks of outside
+            # addresses read (scripts/check_install_address.py and
+            # scripts/check_package_links.py), and the checks.
+            address-pages:
+              - 'README.md'
+              - 'scripts/install.sh'
+              - 'docs/src/content/docs/**'
+              - 'charts/*/Chart.yaml'
+              - 'charts/*/README.md'
+              - 'charts/*/README.md.gotmpl'
+              - 'charts/*/values.yaml'
+              - 'charts/*/templates/NOTES.txt'
+              - 'crates/cloacina-python/pyproject.toml'
+              - 'crates/cloacina-python/README.md'
+              - 'scripts/check_install_address.py'
+              - 'scripts/check_package_links.py'
+              - 'scripts/fetch_retry.py'
             # The provider guard.
             provider-any:
               - 'providers/**'
@@ -640,7 +658,7 @@ jobs:
 
       # CLOACINA-T-1601: scripts/install.sh takes the highest core release,
       # and the check of the install address finds a dead address. No
-      # network: the check itself runs in the job `Docs`.
+      # network: the check itself runs in the job `Repository Checks`.
       - name: Install script and install address tests
         run: |
           python3 -I scripts/tests/test_install_sh.py
@@ -661,9 +679,15 @@ jobs:
         run: python3 -I scripts/tests/test_ste_check.py
 
       # CLOACINA-T-1616: the check of the chart and Python package links
-      # finds a dead link. No network: the check itself runs in the job `Docs`.
+      # finds a dead link. No network: the check itself runs in the job
+      # `Repository Checks`.
       - name: Chart and Python package links tests
         run: python3 -I scripts/tests/test_check_package_links.py
+
+      # CLOACINA-T-1687: the request of each check that opens an outside
+      # address tries again after a 503. No network.
+      - name: Request with retries tests
+        run: python3 -I scripts/tests/test_fetch_retry.py
 
       # CLOACINA-T-1628: the manifest of the `cloaca` package names a readme
       # that PyPI can show. The check of a built wheel is in the job
@@ -1325,9 +1349,9 @@ jobs:
       examples: false
       documentation: true
 
-  # CLOACINA-T-1373: three short checks that build no Rust, in one job (each
-  # was a job of less than 1 minute). Each check has its own steps and its
-  # own condition; a check that fails does not stop the next one.
+  # CLOACINA-T-1373: short checks that build no Rust, in one job (each of
+  # the first three was a job of less than 1 minute). Each check has its own
+  # steps and its own condition; a check that fails does not stop the next one.
   #   - Helm chart lint + template (CLOACI-I-0111 / T-0605).
   #   - The release gate (CLOACINA-T-1089): compares the head with the last
   #     v* tag (OpenAPI document, chart values and a render of the chart with
@@ -1341,6 +1365,8 @@ jobs:
   #     version on crates.io) and carry a matching CHANGELOG entry.
   #     Config-schema changes are BREAKING even when no Rust signature moves
   #     (providers/PROVIDERS.md). certify/ harness changes are exempt.
+  #   - The checks of outside addresses (CLOACINA-T-1687), on a pull request
+  #     only: the install address and the chart and Python package links.
   repo-checks:
     name: Repository Checks
     needs: changes
@@ -1357,6 +1383,7 @@ jobs:
       HELM_LINT: ${{ needs.changes.outputs.helm_lint }}
       RELEASE_GATE: ${{ needs.changes.outputs.release_gate }}
       PROVIDER_GUARD: ${{ needs.changes.outputs.provider_guard }}
+      OUTSIDE_ADDRESSES: ${{ needs.changes.outputs.outside_addresses }}
       # "true": the gate reports its failures as warnings and the job passes.
       # "false": a failure fails the job.
       RELEASE_GATE_WARN_ONLY: "false"
@@ -1462,6 +1489,23 @@ jobs:
             base="origin/$BASE_REF"
           fi
           python3 scripts/provider_wave.py pr-check --base "$base"
+
+      # --- Outside addresses ---
+      # CLOACINA-T-1687: the two checks that open an outside address. They
+      # run on a pull request that changes a file they read, and in the
+      # nightly run (which a release calls). They do not run in the merge
+      # queue. A request that fails gets more tries (scripts/fetch_retry.py).
+      # CLOACINA-T-1601: the address of the install command (install page,
+      # README, scripts/install.sh) answers with the install script.
+      - name: "Outside addresses: the install address"
+        if: ${{ !cancelled() && env.OUTSIDE_ADDRESSES == 'true' }}
+        run: python3 scripts/check_install_address.py
+
+      # CLOACINA-T-1616: each link in the Helm chart files, the manifest of
+      # the Python package and the PyPI description answers.
+      - name: "Outside addresses: the chart and Python package links"
+        if: ${{ !cancelled() && env.OUTSIDE_ADDRESSES == 'true' }}
+        run: python3 scripts/check_package_links.py
 
   # End-to-end Helm chart install on a kind cluster (CLOACI-I-0111 / T-0605).
   # Builds the cloacina-server image, loads it into kind, helm-installs the

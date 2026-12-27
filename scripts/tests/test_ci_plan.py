@@ -136,6 +136,24 @@ class PlanTests(ScriptCase):
                     "cli_e2e", "debug_binaries"):
             self.assertEqual(on_main[job], "true", job)
 
+    def test_the_outside_address_checks_run_on_a_pull_request_only(self):
+        """CLOACINA-T-1687: the merge queue and a push do not open an outside
+        address. A pull request that changes a file of the checks does, for
+        each base branch."""
+        pages = '["address-pages"]'
+        for base in ("main", "colliery-i-0735", "release-0.15"):
+            plan = self.plan(BASE_REF=base, EVENT_LABELS="[]", CHANGED=pages)
+            self.assertEqual(plan["outside_addresses"], "true", base)
+            self.assertEqual(plan["repo_checks"], "true", base)
+        workflows = self.plan(BASE_REF="main", EVENT_LABELS="[]", CHANGED='["workflows"]')
+        self.assertEqual(workflows["outside_addresses"], "true")
+        rust = self.plan(BASE_REF="main", EVENT_LABELS="[]", CHANGED='["rust", "docs"]')
+        self.assertEqual(rust["outside_addresses"], "false")
+        for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1"),
+                           ("push", "refs/heads/main")):
+            plan = self.plan(EVENT=event, REF=ref, CHANGED='["address-pages", "workflows"]')
+            self.assertEqual(plan["outside_addresses"], "false", event)
+
     def test_another_label_changes_nothing(self):
         self.assertEqual(
             self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS='["bug"]'),

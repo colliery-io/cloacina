@@ -32,7 +32,15 @@ def up():
     name="down",
     about="stop backing services",
     when_to_use=["ending development session", "freeing system resources", "troubleshooting"],
-    when_not_to_use=["during active development", "when other processes depend on services"]
+    when_not_to_use=["during active development", "when other processes depend on services"],
+    tool=angreal.ToolDescription(
+        "Stop the dev services (Postgres, MySQL, Kafka, Dex). Each checkout on this machine uses "
+        "the same services, so a test or a demo of a different session fails when they stop. "
+        "With `--volumes`, it also removes the volumes: each database of the dev Postgres is "
+        "gone, the databases of runs in progress too. Do not use `--volumes` unless the "
+        "user asks for it.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="volumes",
