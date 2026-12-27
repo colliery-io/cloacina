@@ -1459,8 +1459,14 @@ async fn a_claim_on_sqlite_waits_for_another_writer() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const CLAIMS: usize = 200;
-    let registry = create_test_registry().await;
-    let db = registry.database.clone();
+    // A database file, as a runner has it: the connections of a database in
+    // memory share one cache and lock by table.
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("claims.db").display());
+    let db = Database::new(&url, "", 5);
+    db.run_migrations().await.expect("migrations");
+    let registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
     let reg_id = Uuid::new_v4().to_string();
     for n in 0..CLAIMS {
         registry
