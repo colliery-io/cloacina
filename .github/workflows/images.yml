@@ -11,13 +11,19 @@ name: "Images"
 #     request or a merge group that touches a Dockerfile or this file (the
 #     filter `images` of the `Detect Changes` job there): the same builds
 #     run with no registry login and no push. Each image is loaded into the
-#     runner's Docker and answers `--version`.
+#     runner's Docker and answers `--version`. With `prebuilt_amd64` the
+#     amd64 images come from the job `Release Images` of that run
+#     (CLOACINA-T-1673).
 
 on:
   workflow_call:
     inputs:
       publish:
         description: "Push the images and the manifests to ghcr.io. Needs a tag ref."
+        type: boolean
+        default: false
+      prebuilt_amd64:
+        description: "Take the amd64 images from the artifacts of the job Release Images of ci.yml"
         type: boolean
         default: false
 
@@ -96,7 +102,7 @@ jobs:
       # the stage themselves (`DEPS_IMAGE=deps`).
       - name: Dependency layer (CI image)
         id: deps
-        if: ${{ !inputs.publish && matrix.target.arch == 'amd64' }}
+        if: ${{ !inputs.publish && matrix.target.arch == 'amd64' && !inputs.prebuilt_amd64 }}
         uses: ./.github/actions/ci-image
         with:
           image: ${{ matrix.image.deps }}
@@ -105,6 +111,7 @@ jobs:
       # image into the runner's Docker; nothing leaves the runner.
       - name: Build (native ${{ matrix.target.platform }})
         id: build
+        if: ${{ !(inputs.prebuilt_amd64 && matrix.target.arch == 'amd64') }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -119,6 +126,19 @@ jobs:
           # export AFTER the image has already been pushed — a lost cache is
           # not worth a red release.
           cache-to: ${{ inputs.publish && matrix.image.cache != '' && format('type=gha,mode=max,ignore-error=true,scope={0}-{1}', matrix.image.cache, matrix.target.arch) || '' }}
+
+      - name: Take the image of this run (amd64)
+        if: ${{ inputs.prebuilt_amd64 && matrix.target.arch == 'amd64' }}
+        uses: ./.github/actions/release-images
+        with:
+          images: ${{ matrix.image.name }}
+
+      - name: Name the image of this run (amd64)
+        if: ${{ inputs.prebuilt_amd64 && matrix.target.arch == 'amd64' }}
+        env:
+          SOURCE: ${{ matrix.image.name }}:e2e
+          IMAGE: ${{ steps.img.outputs.image }}
+        run: docker tag "$SOURCE" "${IMAGE}:dry-run"
 
       - name: Export digest
         if: inputs.publish

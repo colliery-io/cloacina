@@ -1,6 +1,6 @@
 # CLOACINA-T-1334: a WASM provider that uses the shared HTTP base
 # (`cloacina-constructor-contract`, feature `http`), built for `wasm32-wasip3`.
-# `crates/cloacina/tests/constructor_provider_http_base.rs` runs it against
+# `crates/cloacina/tests/constructors/constructor_provider_http_base.rs` runs it against
 # the in-process test server of `cloacina-testing`.
 #
 # Standalone crate, outside the cloacina workspace (empty [workspace] table).

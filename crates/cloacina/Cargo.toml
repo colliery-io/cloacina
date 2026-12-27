@@ -18,7 +18,7 @@ ignored = ["libsqlite3-sys", "wasmtime", "wasmtime-wasi", "wasmtime-wasi-http"]
 
 [lib]
 name = "cloacina"
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
 
 [features]
 # CLOACINA-T-0898: no `kafka` feature — event-source backends live in constructor

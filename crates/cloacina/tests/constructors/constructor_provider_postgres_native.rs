@@ -24,7 +24,6 @@
 //!
 //! Needs the `angreal services` Postgres (localhost:15432, or `PG_TEST_HOST`
 //! and `PG_TEST_PORT`). With no database there, the test passes with a note.
-#![cfg(feature = "constructors-wasm")]
 
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};

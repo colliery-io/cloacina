@@ -27,7 +27,6 @@
 //!   * a host outside the `http` grant is refused.
 //!
 //! Feature-gated (`constructors-wasm`). Needs the `wasm32-wasip3` target.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

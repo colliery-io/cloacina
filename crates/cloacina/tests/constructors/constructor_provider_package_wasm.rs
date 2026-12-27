@@ -38,7 +38,6 @@
 //!
 //! Feature-gated (`constructors-wasm`, which pulls wasmtime + implies
 //! `constructor-packaging`). Excluded from the default build.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::PathBuf;
 

@@ -58,7 +58,7 @@ for crate in cloacina-agent cloacina-python cloacina-macros \
 done
 group cargo test --no-run -p cloacina-constructor-contract --features http
 
-# The nightly constructor suite.
+# The nightly constructor suite, and the loader tests of the providers.
 group cargo test --no-run -p cloacina --features constructors-wasm
 
 # The job Build Cache of the examples.

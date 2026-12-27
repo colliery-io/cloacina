@@ -1,0 +1,21 @@
+# CLOACINA-T-1674: the settings of each cargo build in this repository: the
+# workspace, and the providers, their certify harnesses and the examples,
+# which have workspaces of their own.
+#
+# Cranelift compiles a WASM provider when the runtime loads it. In a dev build
+# with no optimization that takes 10 times as long: a loader test with 6 cases
+# ran 48 s, and runs 4 s with these lines. Only these crates are optimized, so
+# the build is about half a minute longer, one time.
+[profile.dev.package]
+cranelift-bforest.opt-level = 2
+cranelift-bitset.opt-level = 2
+cranelift-codegen.opt-level = 2
+cranelift-entity.opt-level = 2
+cranelift-frontend.opt-level = 2
+gimli.opt-level = 2
+object.opt-level = 2
+regalloc2.opt-level = 2
+wasmparser.opt-level = 2
+wasmtime.opt-level = 2
+wasmtime-environ.opt-level = 2
+wasmtime-internal-cranelift.opt-level = 2
