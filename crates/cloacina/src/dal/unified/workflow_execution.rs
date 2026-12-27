@@ -240,6 +240,9 @@ fn listed_tasks(
     out
 }
 
+/// The run statuses a pause moves to `Paused`.
+const PAUSABLE_RUN_STATUSES: [&str; 2] = ["Pending", "Running"];
+
 /// The run statuses a cancel moves to `Cancelled` (CLOACINA-T-1166).
 pub(crate) const CANCELLABLE_RUN_STATUSES: [&str; 3] = ["Pending", "Running", "Paused"];
 
@@ -389,6 +392,9 @@ impl<'a> WorkflowExecutionDAL<'a> {
 
     /// Writes `status` as the status of a workflow execution, and writes now as its `updated_at`.
     ///
+    /// An execution that has ended (`Completed`, `Failed`, `Cancelled`) stays
+    /// as it is.
+    ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when the update fails.
@@ -400,12 +406,16 @@ impl<'a> WorkflowExecutionDAL<'a> {
         let status = status.to_string();
         let now = UniversalTimestamp::now();
         crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(workflow_executions::table.find(id))
-                .set((
-                    workflow_executions::status.eq(status),
-                    workflow_executions::updated_at.eq(now),
-                ))
-                .execute(conn)
+            diesel::update(
+                workflow_executions::table.find(id).filter(
+                    workflow_executions::status.ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
+                ),
+            )
+            .set((
+                workflow_executions::status.eq(status),
+                workflow_executions::updated_at.eq(now),
+            ))
+            .execute(conn)
         })?;
 
         Ok(())
@@ -471,6 +481,9 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// When the server switched on run-finished notices for completed runs
     /// (`run_alerts`), the same transaction also writes the notice row.
     ///
+    /// An execution that has ended stays as it is. A `Paused` one completes:
+    /// the pause came while the last task ended, and the run has no more work.
+    ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
@@ -491,7 +504,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
-                // Only transition from Running to Completed — prevents duplicate
+                // Only a run that has not ended — prevents duplicate
                 // WorkflowCompleted events when two scheduler ticks race. A
                 // cancelled run stays cancelled (CLOACINA-T-1166).
                 let rows = diesel::update(workflow_executions::table.find(id).filter(
@@ -597,7 +610,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
             conn.transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
-                // Only transition from Running to Failed — prevents duplicate
+                // Only a run that has not ended — prevents duplicate
                 // WorkflowFailed events when two scheduler ticks race. A
                 // cancelled run stays cancelled (CLOACINA-T-1166).
                 let rows = diesel::update(workflow_executions::table.find(id).filter(
@@ -703,6 +716,15 @@ impl<'a> WorkflowExecutionDAL<'a> {
         let tenant = self.dal.database.schema().map(str::to_string);
         let outcome = crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<Option<RunCancel>, diesel::result::Error, _>(|conn| {
+                // CLOACINA-T-1704: a no-change update locks the row before
+                // the read. The end of the run can not come between the read
+                // and the write.
+                let open =
+                    diesel::update(workflow_executions::table.find(id).filter(
+                        workflow_executions::status.eq_any(CANCELLABLE_RUN_STATUSES.to_vec()),
+                    ))
+                    .set(workflow_executions::status.eq(workflow_executions::status))
+                    .execute(conn)?;
                 let status: Option<String> = workflow_executions::table
                     .find(id)
                     .select(workflow_executions::status)
@@ -711,28 +733,21 @@ impl<'a> WorkflowExecutionDAL<'a> {
                 let Some(previous_status) = status else {
                     return Ok(None);
                 };
-                let ended = RunCancel {
-                    previous_status: previous_status.clone(),
-                    cancelled: false,
-                    tasks_cancelled: 0,
-                    stopped_dispatches: Vec::new(),
-                };
-                if !CANCELLABLE_RUN_STATUSES.contains(&previous_status.as_str()) {
-                    return Ok(Some(ended));
+                if open == 0 {
+                    return Ok(Some(RunCancel {
+                        previous_status,
+                        cancelled: false,
+                        tasks_cancelled: 0,
+                        stopped_dispatches: Vec::new(),
+                    }));
                 }
-                let rows =
-                    diesel::update(workflow_executions::table.find(id).filter(
-                        workflow_executions::status.eq_any(CANCELLABLE_RUN_STATUSES.to_vec()),
-                    ))
+                diesel::update(workflow_executions::table.find(id))
                     .set((
                         workflow_executions::status.eq("Cancelled"),
                         workflow_executions::completed_at.eq(Some(now)),
                         workflow_executions::updated_at.eq(now),
                     ))
                     .execute(conn)?;
-                if rows == 0 {
-                    return Ok(Some(ended));
-                }
 
                 type OpenTask = (UniversalUuid, Option<String>, Option<String>, Option<i64>);
                 let open: Vec<OpenTask> = task_executions::table
@@ -898,7 +913,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(cancelled)
     }
 
-    /// Pauses a running workflow execution.
+    /// Pauses a workflow execution that is `Pending` or `Running`.
     ///
     /// Sets the workflow status to 'Paused', records the pause timestamp,
     /// and stores a reason for the pause when the caller gives one.
@@ -908,7 +923,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
+    /// Returns [`ValidationError::ExecutionFailed`] when the execution has another status. The message
+    /// names that status, and the execution stays as it is.
+    /// Returns an error when it cannot get a database connection, or when no workflow execution has this id.
+    /// Also returns an error when a statement of the transaction fails.
     pub async fn pause(
         &self,
         id: UniversalUuid,
@@ -917,12 +935,16 @@ impl<'a> WorkflowExecutionDAL<'a> {
         use diesel::connection::Connection;
 
         let reason = reason.map(|r| r.to_string());
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let refused_in = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
-                // Update workflow status
-                diesel::update(workflow_executions::table.find(id))
+                // CLOACINA-T-1704: the condition is in the write, so an end
+                // that comes first stays.
+                let rows =
+                    diesel::update(workflow_executions::table.find(id).filter(
+                        workflow_executions::status.eq_any(PAUSABLE_RUN_STATUSES.to_vec()),
+                    ))
                     .set((
                         workflow_executions::status.eq("Paused"),
                         workflow_executions::paused_at.eq(Some(now)),
@@ -930,6 +952,13 @@ impl<'a> WorkflowExecutionDAL<'a> {
                         workflow_executions::updated_at.eq(now),
                     ))
                     .execute(conn)?;
+                if rows == 0 {
+                    return workflow_executions::table
+                        .find(id)
+                        .select(workflow_executions::status)
+                        .first(conn)
+                        .map(Some);
+                }
 
                 // Insert execution event with pause reason
                 let event_data = reason.map(|r| serde_json::json!({ "reason": r }).to_string());
@@ -949,14 +978,21 @@ impl<'a> WorkflowExecutionDAL<'a> {
                     .values(&event)
                     .execute(conn)?;
 
-                Ok(())
+                Ok(None)
             })
         })?;
 
-        Ok(())
+        match refused_in {
+            None => Ok(()),
+            Some(status) => Err(ValidationError::ExecutionFailed {
+                message: format!(
+                    "Cannot pause workflow with status '{status}'. Only 'Pending' or 'Running' workflows can be paused."
+                ),
+            }),
+        }
     }
 
-    /// Resumes a paused workflow execution.
+    /// Resumes a `Paused` workflow execution.
     ///
     /// Sets the workflow status back to 'Running' and clears the pause metadata.
     ///
@@ -965,23 +1001,38 @@ impl<'a> WorkflowExecutionDAL<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
+    /// Returns [`ValidationError::ExecutionFailed`] when the execution has another status. The message
+    /// names that status, and the execution stays as it is.
+    /// Returns an error when it cannot get a database connection, or when no workflow execution has this id.
+    /// Also returns an error when a statement of the transaction fails.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
         use diesel::connection::Connection;
 
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let refused_in = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
-                // Update workflow status
-                diesel::update(workflow_executions::table.find(id))
-                    .set((
-                        workflow_executions::status.eq("Running"),
-                        workflow_executions::paused_at.eq(None::<UniversalTimestamp>),
-                        workflow_executions::pause_reason.eq(None::<String>),
-                        workflow_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
+                // CLOACINA-T-1704: the condition is in the write, so a cancel
+                // that comes first stays.
+                let rows = diesel::update(
+                    workflow_executions::table
+                        .find(id)
+                        .filter(workflow_executions::status.eq("Paused")),
+                )
+                .set((
+                    workflow_executions::status.eq("Running"),
+                    workflow_executions::paused_at.eq(None::<UniversalTimestamp>),
+                    workflow_executions::pause_reason.eq(None::<String>),
+                    workflow_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+                if rows == 0 {
+                    return workflow_executions::table
+                        .find(id)
+                        .select(workflow_executions::status)
+                        .first(conn)
+                        .map(Some);
+                }
 
                 // Insert execution event
                 let event = NewUnifiedExecutionEvent {
@@ -1000,11 +1051,18 @@ impl<'a> WorkflowExecutionDAL<'a> {
                     .values(&event)
                     .execute(conn)?;
 
-                Ok(())
+                Ok(None)
             })
         })?;
 
-        Ok(())
+        match refused_in {
+            None => Ok(()),
+            Some(status) => Err(ValidationError::ExecutionFailed {
+                message: format!(
+                    "Cannot resume workflow with status '{status}'. Only 'Paused' workflows can be resumed."
+                ),
+            }),
+        }
     }
 
     /// Writes `final_context_id` as the `context_id` of a workflow execution.

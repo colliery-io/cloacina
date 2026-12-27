@@ -197,7 +197,7 @@ impl StaleClaimSweeper {
             }
 
             // Recovery cap (CLOACINA-T-0914): a task that has already burned
-            // its recovery budget is abandoned — `mark_abandoned` writes the
+            // its recovery budget is abandoned — `abandon` writes the
             // terminal `Failed` status with an `ABANDONED:` error prefix and
             // a TaskAbandoned audit event in one transaction — instead of
             // being re-Readied forever. Failures here warn-and-continue: the
@@ -210,14 +210,21 @@ impl StaleClaimSweeper {
                     claim.claimed_by,
                     age.num_seconds()
                 );
-                if let Err(e) = self
+                match self
                     .dal
                     .task_execution()
-                    .mark_abandoned(claim.task_id, &reason)
+                    .abandon(claim.task_id, &reason)
                     .await
                 {
-                    warn!("Failed to abandon task {}: {}", claim.task_id, e);
-                    continue;
+                    Ok(true) => {}
+                    Ok(false) => {
+                        debug!("Task {} ended before its abandon", claim.task_id);
+                        continue;
+                    }
+                    Err(e) => {
+                        warn!("Failed to abandon task {}: {}", claim.task_id, e);
+                        continue;
+                    }
                 }
                 metrics::counter!("cloacina_scheduler_tasks_abandoned_total").increment(1);
                 warn!("Abandoned task {}: {}", claim.task_id, reason);
@@ -228,17 +235,24 @@ impl StaleClaimSweeper {
             // (not `mark_ready`) so the attempt is counted against the cap:
             // it re-Readies, clears started_at, increments recovery_attempts,
             // and stamps last_recovery_at.
-            if let Err(e) = self
+            match self
                 .dal
                 .task_execution()
                 .reset_task_for_recovery(claim.task_id)
                 .await
             {
-                warn!(
-                    "Failed to reset task {} to Ready after stale claim release: {}",
-                    claim.task_id, e
-                );
-                continue;
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!("Task {} ended before its recovery", claim.task_id);
+                    continue;
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to reset task {} to Ready after stale claim release: {}",
+                        claim.task_id, e
+                    );
+                    continue;
+                }
             }
 
             metrics::counter!("cloacina_scheduler_stale_claims_swept_total").increment(1);
