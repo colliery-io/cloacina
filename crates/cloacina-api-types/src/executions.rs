@@ -108,6 +108,12 @@ pub struct ExecutionSummary {
     /// execution with a "manual" pill.
     #[serde(default)]
     pub trigger_origin: Option<String>,
+    /// The schedule that started the execution, as in the execution detail
+    /// (CLOACINA-T-1612). `null` for a manual execution, for an execution
+    /// that no schedule started, after a delete of the schedule, and from an
+    /// older server.
+    #[serde(default)]
+    pub trigger: Option<ExecutionTrigger>,
     /// The workflow priority of the execution: asked and given.
     /// `null` for an execution from before priorities.
     #[serde(default)]
@@ -194,7 +200,8 @@ pub struct ExecutionTrigger {
     pub workflow_name: String,
     /// The cron expression of a `cron` schedule.
     pub cron_expression: Option<String>,
-    /// The name of a `trigger` schedule.
+    /// The name of the trigger of the schedule. `null` for a `cron` schedule
+    /// that no named trigger declares.
     pub trigger_name: Option<String>,
 }
 

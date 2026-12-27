@@ -60,6 +60,272 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row for each tenant. A key of a local account, and a key that no sign-in
   made, are as before.
 
+### Fixed
+
+- **A compiler with an old default `rustc` says so** (CLOACINA-T-1643). A
+  compiler that runs as a local process (`cloacinactl compiler start`) uses
+  the `cargo` and the `rustc` of its `PATH`. With a default toolchain older
+  than the Cloacina crates need (1.100), each Rust build failed with only
+  the cargo error.
+  - At start the compiler runs `rustc --version` and logs a warning with
+    the version it found and the version it needs. It still starts: Python
+    packages build.
+  - The build error of such a Rust build now starts with `the Rust toolchain
+    of the compiler is too old`, and says how to set the toolchain
+    (`RUSTUP_TOOLCHAIN` in the environment of the compiler).
+  - The compiler how-to has a part "The Rust toolchain of the builds".
+- **A compiler whose tenant schema does not exist waits for it, and no
+  longer builds the packages of `public`** (CLOACINA-T-1626). A compiler
+  started with `--tenant-schema <name>` before the tenant existed, or with a
+  wrong name, logged `schema check passed`, answered `"status": "ok"`, and
+  claimed and built the packages of the tenant `public`.
+  - The compiler now logs `waiting for the tenant schema` at WARN with the
+    name, every 30 seconds, and builds nothing until the schema exists. Then
+    it goes on with no restart. A one-shot compiler exits with code `1`.
+  - **Changed behavior:** `GET /v1/status` of the compiler answers before
+    the compiler builds, with `"status": "starting"` or
+    `"status": "waiting_for_schema"` and no counts. `cloacinactl compiler
+    status` prints the `status` and the `error` of a compiler that is not
+    `ok`.
+  - A compiler with a tenant schema checks at each database checkout that
+    the schema is still there. When its tenant is removed while it runs, its
+    claims fail and its status is `degraded`; it does not build for `public`.
+- **`cloacina-server` refuses a database URL that is not PostgreSQL at
+  once** (CLOACINA-T-1629). A server that got a SQLite URL tried the
+  database for the whole `--database-wait-timeout-s` (60 s by default) and
+  then told the operator to check that Postgres is up. It now exits at start
+  with `cloacina-server needs a PostgreSQL database: the database URL must
+  start with postgres:// or postgresql://`. The comment in `Dockerfile` that
+  said the server build has SQLite and Kafka features is corrected.
+- **`cloacinactl package`: path dependencies, a second upload of a failed
+  version, and the docs of the scaffold** (CLOACINA-T-1611).
+  - `package validate`, `pack` and `publish` refuse a Rust package with a
+    relative path dependency that leaves the package folder, for example
+    `path = "../provider"`. Such a package passed, and its build failed on
+    the server in `cargo fetch`. An absolute path gets a warning. `pack`
+    follows a symbolic link in the package folder, as before; the docs now
+    say so.
+  - A second upload of a version whose build failed is refused with
+    `Package already exists ... Raise the version`, also for the same
+    archive. Before, the same archive gave the id of the failed package with
+    exit 0 and no message. **Changed behavior:** `POST
+    /v1/tenants/{tenant}/workflows` answers 400 `upload_failed` there, where
+    it answered 201. The same archive while its build waits or runs still
+    gives the same id.
+  - The help of `package pack --out` and four docs pages gave the default
+    output as `<dir>/<name>.cloacina`. It is `<name>-<version>.cloacina` in
+    the current directory.
+  - The Python packaging page called `language` and `entry_module` required.
+    Both have defaults, and `package new` writes neither for a workflow.
+  - The `Cargo.toml` of a new Rust package had a work code of this project
+    in a comment.
+  - The tutorials and the first-package page explain the warning
+    `the runs of this package are held to priority 5 or lower` of
+    `package upload`.
+- **`angreal test ui-e2e` does not drop the database `cloacina`**
+  (CLOACINA-T-1637). The lane dropped and created the database `cloacina`
+  of the dev Postgres (host port 15432) on each run, so it destroyed the
+  data of other work on the same machine. Each run now makes a database of
+  its own in the dev Postgres and drops only that one. The flag
+  `--database-url` names a database of the caller; the lane uses it as it is
+  and drops nothing.
+- **No package manifest names an author email** (CLOACINA-T-1649). The
+  workspace manifest and the manifest of the Python client
+  (`cloacina-client`) named a personal address, and the OpenAPI
+  specification gave it as the contact. They now name the author only. The
+  change applies from the next release. A check now fails when a manifest
+  names an author email.
+- **The source distribution of `cloaca` builds with no readme warning**
+  (CLOACINA-T-1649). The crate `cloacina-python` named the readme of the
+  workspace and the Python manifest named the readme of the package folder.
+  The two now name the readme of the package folder.
+- **The release gate runs on a pull request into a `colliery-i-*` branch**
+  (CLOACINA-T-1648). The CI plan knew only `burn-down-*` as an integration
+  branch, so a pull request into the branch of an initiative ran no release
+  gate without the label `full-ci`.
+- **The `cloaca` package states the license Apache-2.0** (CLOACINA-T-1646).
+  Its manifest said `MIT OR Apache-2.0` with an MIT classifier. The
+  workspace and the `LICENSE` file say Apache-2.0, and that is the license
+  of the project. The manifest, its classifier and the description for PyPI
+  now say Apache-2.0. The change applies from the next release: each release
+  of `cloaca` that is already published keeps the license text it was
+  published with. A check now fails when a manifest states a license that is
+  not the license of the workspace.
+- **The Python tutorials give the install line `pip install cloaca`**
+  (CLOACINA-T-1647). Five tutorial files said `pip install cloaca[sqlite]`
+  or `pip install cloaca[postgres]`. The package has no extras: one wheel
+  holds the two backends, and the database URL chooses one. A check now
+  fails when a file names an extra that the manifest of the package does not
+  declare.
+- **The `cloaca` package has a description on PyPI** (CLOACINA-T-1628). The
+  page of the package was empty: the manifest named no readme. The
+  description is now `crates/cloacina-python/README.md`, and the wheel and
+  the source distribution carry it. The release workflow stops when a built
+  file has no description. PyPI shows the text from the next release of the
+  package.
+- **A new version of a Python package keeps its cron schedule**
+  (CLOACINA-T-1631). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a new version of a Python package with a cron
+  trigger removed the schedule and made no new one, with no error. The workflow did
+  not run on its schedule again until the process restarted. The cause: the
+  unload of the old version left the cron trigger in the runtime, so the
+  load of the new version did not see the trigger as new. The unload now
+  removes each trigger of a Python package. A Python version whose load
+  fails after its import also leaves no trigger behind, so the version
+  after it gets its schedules. Rust packages, poll triggers, and a server
+  that runs tasks on agents did not have the fault.
+- **A Python package whose load fails leaves nothing in the runtime**
+  (CLOACINA-T-1642). On a server with `--single-trust`, and on a daemon
+  that runs Python packages, a version whose load failed left its tasks and
+  its workflow in the runtime. A run of the workflow started and ran the code
+  of the version that did not load, and the next good version got each task
+  that only the failed version declared. A failed load now removes each
+  task, workflow, trigger and reactor that the import registered. A trigger
+  of an import that raised, or of a computation graph module, also no longer
+  becomes a trigger of the Python package that loads next.
+- **A poll trigger no longer loses a fire while its package loads**
+  (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
+  about a second before its workflow, and after a restart the schedule of a
+  trigger is there before its package. A trigger that fired in that time
+  failed with `Workflow not found in registry`, and the fire was lost: the
+  next poll came one poll interval later. The scheduler now polls a trigger
+  only when its workflow is loaded, as it does for a cron schedule. A
+  trigger whose workflow is still not loaded after `trigger_poll_timeout`
+  gets the reason in `last_poll_error`.
+- **The label `full-ci` starts the full CI plan, for each base branch**
+  (CLOACINA-T-1627). The label started no run when it was added to an open
+  pull request, and a pull request into a branch that is not `main` ran no
+  Quick Checks and no Rust job, with the label or without it. Now the label
+  runs the CI run of the head commit again, and that run has the plan of a
+  pull request into `main`. The tenants file page showed an agent image at
+  0.13.2; the version check now reads the tags of the agent and compiler
+  images in the docs, as it reads the server tags.
+- **A provider wave no longer takes the "Latest" mark of the repository**
+  (CLOACINA-T-1615). The provider wave workflow made its GitHub release
+  with no `--latest=false`, so `releases/latest` went to a wave, which has no
+  `cloacinactl` archive. A wave release is now not the latest, and the
+  nightly run fails when the latest release is not a `vX.Y.Z` release.
+- **The install command of `cloacinactl` works** (CLOACINA-T-1601). The
+  install page, the README and `scripts/install.sh` gave the address
+  `https://get.cloacina.dev/install.sh`, which does not resolve. The address is
+  now
+  `https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh`.
+  With no `--version`, the script took the release that GitHub marks as the
+  latest, which can be a provider wave with no `cloacinactl` archive. It now
+  takes the highest `vX.Y.Z` release. The install page and embed tutorial 01
+  name the prerequisites (Rust 1.100, libpq), and service tutorial 01 says
+  where `cloacina-server` and `cloacina-compiler` come from.
+- **The links of the Helm charts and of the Python package open a page**
+  (CLOACINA-T-1616). The chart READMEs, `Chart.yaml` (`home`), the chart
+  notes after an install, and the `Documentation` link of the `cloaca`
+  package went to `cloacina.dev`, which does not resolve. They now go to the
+  docs site, `https://colliery-io.github.io/cloacina/`. The package no longer
+  names an author email at that domain. PyPI shows the new link from the
+  next release of the package.
+- **The SQLite compose file is removed** (CLOACINA-T-1624).
+  `deploy/docker-compose/cloacina-sqlite.yml` could not start: the release
+  images of the server and of the compiler run on PostgreSQL only. Use
+  `deploy/docker-compose/cloacina.yml`. The CLI reference no longer says that
+  the server runs on SQLite.
+- **The docs say which Rust crates need `cloacina-build` and a `build.rs`**
+  (CLOACINA-T-1621). The new reference page "`cloacina-build` and `build.rs`"
+  says what `cloacina_build::configure()` does, shows the `build.rs`, and
+  gives the error of a binary without it. Only a binary that links
+  `cloacina-python` needs the build script. The crate documentation of
+  `cloacina-build` said that each binary that links `cloacina` needs it; a
+  crate that depends only on `cloacina`, and a package, do not.
+- **A pending package says that no compiler builds it** (CLOACINA-T-1604).
+  A package of a tenant with no compiler stayed `pending` with no message.
+  The workflow detail (`GET /v1/tenants/{tenant_id}/workflows/{name}`) now
+  has `pending_reason` for a package that is `pending` for more than one
+  minute: how long it has waited, and the compiler to start
+  (`--tenant-schema <tenant>`). `cloacinactl package inspect` prints it on a
+  `Pending` line. A server that starts the builds itself gives no reason.
+  The first service tutorial now starts the compiler for the tenant it
+  creates; before, its package never built.
+- **The web UI says why a package is still pending** (CLOACINA-T-1617). The
+  workflow page did not show `pending_reason`. It now shows it as a "Pending"
+  notice under the header.
+- **The web UI shows a package whose first version has no build**
+  (CLOACINA-T-1636). Such a package was not in the Workflows list, and its
+  page said "Workflow not found". The list now shows it with its build state
+  (`pending`, `building` or `failed`), and the row opens its page. The
+  "Pending" notice shows the reason as a sentence, with the command in the
+  code face. For this, `GET /v1/tenants/{tenant_id}/workflows` takes
+  `include_unbuilt=true`, which adds the packages with no version in service,
+  and each row has `build_status`. Without the parameter the list is as
+  before. `GET /v1/tenants/{tenant_id}/workflows/{name}` and its `/source`
+  route now find such a package by its name; before, they answered 404.
+- **The web UI shows the builds of each tenant** (CLOACINA-T-1634). The
+  Health page showed the build counts of one tenant only. For a platform
+  admin, its Components tab now has "Builds by tenant": each tenant of
+  `tenants` in `GET /v1/compiler/status`, with its packages that wait and
+  that build. A tenant whose packages wait while no build runs shows
+  `backlogged` in the warning colour. The pages also show the name of a
+  packaged cron trigger where they showed `cron` and the expression.
+
+  Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
+  `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
+  `cloacina`, which is not the type that `#[trigger]` returns. The pages now
+  use `context` and `cloacina_workflow::TriggerError`. The `#[task]` macro now
+  takes its first parameter as the context under any name. Tutorial 04 shows
+  the program that prints the retry log lines: a Rust program prints no log
+  until it calls `cloacina::init_logging`. `angreal demos tutorials rust all`,
+  the command of the `Rust Tutorial Tests` job, now also builds the Rust code
+  of each embed tutorial page; `angreal demos tutorials rust pages` runs only
+  that part.
+- **One meaning of `retry_attempts` in the docs** (CLOACINA-T-1603). It is the
+  maximum number of attempts, the first attempt included: `3` gives two
+  retries. The Python Task Decorator reference and the doc comment of
+  `RetryPolicy::max_attempts` said the number of retries after the first
+  attempt. The Task Decorator reference now gives the default of each retry
+  parameter. Tutorial 05 and the Trigger Decorator reference say when to use
+  `register_cron_workflow` and when a cron trigger.
+- **The CLI shows a run and the compiler in full** (CLOACINA-T-1612).
+  - The table of `cloacinactl execution events` has the event type and the
+    task name in full, the attempt number of a retry, and the other data of
+    the event. Each table of `cloacinactl` now sizes a column to its longest
+    value; before, it cut each value to the width of its header. On a
+    terminal a value over 48 characters is cut; in a pipe nothing is cut.
+  - `cloacinactl execution list` has the column `ORIGIN`: `manual`, or the
+    schedule that started the run. A row of
+    `GET /v1/tenants/{tenant_id}/executions` has the new field `trigger`, the
+    schedule that started the execution, as the execution detail has it.
+  - The schedule of a packaged cron trigger has the name of the trigger
+    (`trigger_name` in the trigger list and in `trigger` of an execution).
+    Before, it was `null`. A schedule from before gets its name at the next
+    load of its package. A name that another schedule has is not written.
+  - A poll trigger that fires writes `last_run_at`; before, only a cron
+    schedule had it.
+  - `cloacinactl compiler status` and `compiler health` take
+    `--addr <ADDR>`. They read `[compiler].local_addr` of `config.toml`, not
+    the profile; a compiler that does not answer now gets a hint that says so.
+  - `GET /v1/compiler/status` counts the packages of all tenants; before, it
+    counted `public` only and said `pending: 0` while a package of another
+    tenant waited. The new field `tenants` names each tenant with a package
+    that waits or builds. The `/v1/status` of a compiler and
+    `cloacinactl compiler status` name the tenant of their counts.
+  - `--cargo-flags-replace` and `--cargo-flag` of `cloacina-compiler` and of
+    `cloacinactl compiler start` take a value that starts with `--` as a
+    separate argument (`--cargo-flags-replace build --cargo-flags-replace
+    --lib`). Before, only the `=` form worked.
+  - Service tutorial 01 shows how to read a retry in the event table, the
+    context that each task wrote (`execution context`) and the origin of a
+    run. The environment variables page has `CLOACINA_HOME`.
+- **The compose file runs a package, and the docs show it**
+  (CLOACINA-T-1605). `deploy/docker-compose/cloacina.yml` started a server
+  with no `--single-trust` and no agent, so a run stayed `Pending`, and a
+  compiler with the flags `--frozen --offline` and no vendor folder, so each
+  Rust build failed. The file now pins the images to the release, starts the
+  server with `--single-trust`, lets a build get crates from crates.io, sets
+  `--build-rlimit-mem 8G`, keeps the bootstrap key on a volume, and publishes
+  only the server and the compiler status port, on `127.0.0.1`
+  (`CLOACINA_PORT`, `CLOACINA_COMPILER_PORT`). It does not publish
+  PostgreSQL. The new file `cloacina-agent.yml` adds an agent. The new page
+  "Run Cloacina with Docker Compose" shows the two files, a workflow with a
+  provider member on the agent, and the compiler of a named tenant. The
+  version lockstep check covers the image tags of the files.
+
 ### Upgrade notes
 
 - **An upgrade from 0.12 or older passes through 0.13.0 to 0.15.x**

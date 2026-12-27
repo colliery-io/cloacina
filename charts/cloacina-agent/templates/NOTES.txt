@@ -30,7 +30,7 @@ Server:   {{ .Values.server.url }}
 The agents hold no database connection and expose no HTTP surface — observe
 them via their logs and the server-side fleet metrics above.
 
-Docs: https://cloacina.dev/platform/how-to-guides/deploy-an-execution-agent-fleet
+Docs: https://colliery-io.github.io/cloacina/how-to/service/deploy-an-execution-agent-fleet/
 {{- if .Values.apiKey }}
 
 NOTE: an API key was supplied inline via `apiKey` and stored in Secret

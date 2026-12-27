@@ -18,7 +18,7 @@ Usage:
     python python_tutorial_04_error_handling.py
 
 Prerequisites:
-    pip install cloaca[sqlite]
+    pip install cloaca
 """
 
 import random

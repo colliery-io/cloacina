@@ -40,6 +40,8 @@ concurrency:
 #          signing e2e, AWS Emulator, images.
 # .github/scripts/ci-plan.sh decides the tier and which jobs run. `CI result`
 # is the one check that a ruleset requires.
+# CLOACINA-T-1627: this workflow has no `labeled` trigger. When the label
+# `full-ci` is added, full-ci-label.yml runs the run of the head commit again.
 # See docs/src/content/docs/contributing/ci.md.
 
 # CLOACINA-T-1374: these three variables are part of the key of the build
@@ -149,6 +151,11 @@ jobs:
               - '.angreal/**'
             examples:
               - 'examples/**'
+              # CLOACINA-T-1603: `Rust Tutorial Tests` builds the Rust code
+              # of these pages.
+              - 'docs/src/content/docs/tutorials/embed/**'
+              # CLOACINA-T-1621: and the `build.rs` of this page.
+              - 'docs/src/content/docs/reference/cloacina-build.md'
             charts:
               - 'charts/**'
               # Dockerfile is the basis for the helm e2e image — touch it,
@@ -322,6 +329,13 @@ jobs:
               - 'crates/cloacina-server/src/routes/**'
               - 'crates/cloacina-server/src/lib.rs'
               - '.angreal/test/e2e/cli.py'
+              # CLOACINA-T-1604: the lane also runs service tutorial 01.
+              - '.angreal/test/e2e/service_tutorial.py'
+              - 'docs/src/content/docs/tutorials/service/01-deploy-a-server.md'
+              # CLOACINA-T-1605: the lane also starts the compose files.
+              - '.angreal/test/e2e/compose.py'
+              - 'deploy/docker-compose/**'
+              - 'docs/src/content/docs/how-to/service/run-with-docker-compose.md'
               - '.angreal/harness/**'
               - '.angreal/docker-compose.yaml'
               - '.github/workflows/cli-e2e.yml'
@@ -610,6 +624,8 @@ jobs:
 
       # CLOACINA-T-1460: no new old Metis code (CLOACI-T-…) in source.
       # The codes that are left are in scripts/old_codes_allowlist.json.
+      # CLOACINA-T-1649: the check also fails when a file has fewer codes
+      # than the allow-list gives.
       - name: Old Metis codes
         run: |
           python3 -I scripts/tests/test_check_old_codes.py
@@ -622,6 +638,65 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_dead_code_allows.py
           python3 scripts/check_dead_code_allows.py
+
+      # CLOACINA-T-1601: scripts/install.sh takes the highest core release,
+      # and the check of the install address finds a dead address. No
+      # network: the check itself runs in the job `Docs`.
+      - name: Install script and install address tests
+        run: |
+          python3 -I scripts/tests/test_install_sh.py
+          python3 -I scripts/tests/test_check_install_address.py
+
+      # CLOACINA-T-1615: the provider wave release does not take the mark
+      # "Latest" of the repository. No network: the nightly run and the wave
+      # workflow read the latest release (`--live`).
+      - name: Latest release check and tests
+        run: |
+          python3 -I scripts/tests/test_check_latest_release.py
+          python3 scripts/check_latest_release.py
+
+      # CLOACINA-T-1622: the STE check fails on a baseline count that is
+      # higher than the findings of the file, and the baselines of the
+      # repository are equal to the findings.
+      - name: STE baseline tests
+        run: python3 -I scripts/tests/test_ste_check.py
+
+      # CLOACINA-T-1616: the check of the chart and Python package links
+      # finds a dead link. No network: the check itself runs in the job `Docs`.
+      - name: Chart and Python package links tests
+        run: python3 -I scripts/tests/test_check_package_links.py
+
+      # CLOACINA-T-1628: the manifest of the `cloaca` package names a readme
+      # that PyPI can show. The check of a built wheel is in the job
+      # `Python Wheel` and in the release workflow.
+      - name: PyPI description check and tests
+        run: |
+          python3 -I scripts/tests/test_check_wheel_description.py
+          python3 scripts/check_wheel_description.py
+
+      # CLOACINA-T-1647: no file names an extra of `cloaca` that the
+      # manifest of the package does not declare.
+      - name: cloaca extras check and tests
+        run: |
+          python3 -I scripts/tests/test_check_cloaca_extras.py
+          python3 scripts/check_cloaca_extras.py
+
+      # CLOACINA-T-1646: each manifest states the license of the workspace.
+      - name: Package license check and tests
+        run: |
+          python3 -I scripts/tests/test_check_package_license.py
+          python3 scripts/check_package_license.py
+
+      # CLOACINA-T-1649: no manifest names an author email.
+      - name: Package authors check and tests
+        run: |
+          python3 -I scripts/tests/test_check_package_authors.py
+          python3 scripts/check_package_authors.py
+
+      # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh) and
+      # the script that runs a CI run again when the label `full-ci` is added.
+      - name: CI plan tests
+        run: python3 -I scripts/tests/test_ci_plan.py
 
       - name: Check formatting
         run: cargo fmt --all -- --check

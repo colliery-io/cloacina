@@ -171,6 +171,9 @@ The page of a graph shows its topology, its accumulators and its recent fires. I
 
 **Health** has two tabs. **Components** shows one row for each component, with its state.
 The rows are the server and its version, the database and the graphs, the compiler, the reconciler and the executor.
+The compiler row counts the packages of the tenant of the connection.
+For a platform admin, **Builds by tenant** below the rows lists each tenant that has a package that waits or builds.
+A tenant whose packages wait while no build runs shows `backlogged`: start a compiler for that tenant.
 
 <img src="../../../images/web-ui/12-health.png" alt="Health on the Components tab: the rows Server, Database and graphs, Compiler, Reconciler and Executor, each with its state and detail." />
 

@@ -91,7 +91,9 @@ The script reads the pages and the doc comments (`///` and `//!`) of the Rust fi
 - List the findings of one page: `angreal docs ste --report <page>`. The path of the page starts under `docs/src/content/docs/`, for example `how-to/service/manage-secrets.md`.
 - List the findings of a Rust file or a folder: `angreal docs ste --report <path>`, for example `crates/cloacina-agent/src/tls.rs`.
 
-CI runs the check on each pull request that changes the docs or `crates/*/src/`. The check fails when a page has more findings than its count in `docs/ste-baseline.json`. It also fails when a Rust file has more findings than its count in `docs/ste-baseline-source.json`. A file that is not in a baseline has a count of zero. When you remove findings, lower the counts with `angreal docs ste --update`, and commit the baselines. Do not raise a count.
+CI runs the check on each pull request that changes the docs or `crates/*/src/`. The check fails when a page has more findings than its count in `docs/ste-baseline.json`. It also fails when a Rust file has more findings than its count in `docs/ste-baseline-source.json`. A file that is not in a baseline has a count of zero.
+
+The check also fails when a file has fewer findings than its count, because a count that is too high lets new findings in. When you remove findings, lower the counts with `angreal docs ste --update`, and commit the baselines. Do not raise a count.
 
 ## Generated documentation
 

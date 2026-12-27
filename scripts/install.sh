@@ -3,9 +3,9 @@
 # install.sh — one-line installer for `cloacinactl`.
 #
 # Usage:
-#   curl -fsSL https://get.cloacina.dev/install.sh | bash
-#   curl -fsSL https://get.cloacina.dev/install.sh | bash -s -- --version v0.6.0
-#   curl -fsSL https://get.cloacina.dev/install.sh | bash -s -- --prefix /usr/local
+#   curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash -s -- --version v0.6.0
+#   curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash -s -- --prefix /usr/local
 #
 # Or run directly from a clone:
 #   bash scripts/install.sh [--version vX.Y.Z] [--prefix DIR]
@@ -146,10 +146,15 @@ log "detected target: ${target}"
 
 if [ -z "${VERSION}" ]; then
   log "resolving latest release from github.com/${REPO}"
-  api_url="https://api.github.com/repos/${REPO}/releases/latest"
-  # Tolerate API rate limits by parsing the redirect from /releases/latest.
+  # The repository also has releases that are not of cloacinactl (the
+  # provider waves, tags `providers-v...`), and GitHub can mark one of them
+  # as the latest release. So read the release list and take the highest
+  # tag of the form vX.Y.Z.
+  api_url="https://api.github.com/repos/${REPO}/releases?per_page=100"
   if json="$(fetch_stdout "${api_url}" 2>/dev/null)" && [ -n "${json}" ]; then
-    VERSION="$(printf '%s' "${json}" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+    VERSION="$(printf '%s' "${json}" \
+      | sed -n 's/.*"tag_name": *"v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
+      | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)"
   fi
   if [ -z "${VERSION}" ]; then
     err "could not resolve latest release. Pass --version vX.Y.Z to pin."

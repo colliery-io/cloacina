@@ -19,7 +19,7 @@
 
 use axum::{
     Extension, Json,
-    extract::{Multipart, Path, State},
+    extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
@@ -30,10 +30,10 @@ use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::{PackageVersionDelete, WorkflowRegistryImpl};
 use cloacina::security::audit;
 use cloacina_api_types::{
-    ListResponse, PackageNeedingNewBuild, TenantListResponse, WorkflowDeletedResponse,
-    WorkflowDetail, WorkflowPauseResponse, WorkflowSourceFile, WorkflowSourceResponse,
-    WorkflowSummary, WorkflowTaskNode, WorkflowUploadedResponse, WorkflowVersionActivatedResponse,
-    WorkflowVersionSummary,
+    ListResponse, ListWorkflowsQuery, PackageNeedingNewBuild, TenantListResponse,
+    WorkflowDeletedResponse, WorkflowDetail, WorkflowPauseResponse, WorkflowSourceFile,
+    WorkflowSourceResponse, WorkflowSummary, WorkflowTaskNode, WorkflowUploadedResponse,
+    WorkflowVersionActivatedResponse, WorkflowVersionSummary,
 };
 
 use crate::AppState;
@@ -376,9 +376,9 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
     get,
     path = "/v1/tenants/{tenant_id}/workflows",
     summary = "List the workflows of a tenant",
-    description = "The registered workflow packages of the tenant.",
+    description = "The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the list also has the packages with no version in service, each with its `build_status`.",
     tag = "workflows",
-    params(("tenant_id" = String, Path, description = "Tenant identifier")),
+    params(("tenant_id" = String, Path, description = "Tenant identifier"), ListWorkflowsQuery),
     responses(
         (status = 200, description = "Registered workflows", body = TenantListResponse<WorkflowSummary>),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
@@ -391,6 +391,7 @@ pub async fn list_workflows(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthenticatedKey>,
     Path(tenant_id): Path<String>,
+    Query(query): Query<ListWorkflowsQuery>,
 ) -> impl IntoResponse {
     let tenant_db: cloacina::database::Database = match state
         .tenant_databases
@@ -408,9 +409,26 @@ pub async fn list_workflows(
         Err(e) => return ApiError::internal_logged("list workflows failed", &e).into_response(),
     };
 
+    // CLOACINA-T-1636: the packages with no version in service, on request.
+    let unbuilt = if query.include_unbuilt {
+        match registry.list_packages_not_in_service().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                return ApiError::internal_logged("list workflows failed", &e).into_response();
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
     match registry.list_workflows().await {
         Ok(workflows) => {
-            let ids = workflows.iter().map(|w| w.id.to_string()).collect();
+            let workflows: Vec<_> = workflows
+                .into_iter()
+                .map(|w| (w, "success".to_string()))
+                .chain(unbuilt.into_iter().map(|p| (p.metadata, p.build_status)))
+                .collect();
+            let ids = workflows.iter().map(|(w, _)| w.id.to_string()).collect();
             let uploaders = audit_record::package_uploaders(&state, &tenant_id, ids).await;
             // CLOACINA-T-1085: the plugin interface of each build.
             let interfaces = match registry.interface_statuses().await {
@@ -422,12 +440,13 @@ pub async fn list_workflows(
             };
             let items: Vec<WorkflowSummary> = workflows
                 .into_iter()
-                .map(|w| {
+                .map(|(w, build_status)| {
                     let (plugin_interface_version, needs_new_build) =
                         interface_fields(interfaces.get(&w.id));
                     WorkflowSummary {
                         plugin_interface_version,
                         needs_new_build,
+                        build_status: Some(build_status),
                         uploaded_by: uploaders.get(&w.id.to_string()).cloned(),
                         id: w.id.to_string(),
                         package_name: w.package_name,
@@ -661,6 +680,40 @@ async fn not_loaded_reason(
     })
 }
 
+/// How long a `pending` package waits before the detail gives a reason
+/// (CLOACINA-T-1604). A compiler that runs claims the row at its next poll, so
+/// a package that still waits after this time has no compiler.
+const PENDING_GRACE_S: i64 = 60;
+
+/// Why a `pending` package has no build yet (CLOACINA-T-1604). The server
+/// keeps no list of compilers: a compiler writes to the database only while it
+/// builds. So the reason is what the row shows: the package has waited longer
+/// than [`PENDING_GRACE_S`], and a compiler builds the packages of one tenant.
+/// `None` in the grace time, and for a package that is not `pending`. Also
+/// `None` for a version that a newer one replaced (`superseded`: no compiler
+/// builds it), and when the server starts the builds itself (`server_builds`).
+fn pending_reason(
+    tenant_id: &str,
+    build_status: &str,
+    superseded: bool,
+    waited_s: i64,
+    server_builds: bool,
+) -> Option<String> {
+    if build_status != "pending" || superseded || server_builds || waited_s < PENDING_GRACE_S {
+        return None;
+    }
+    let waited = if waited_s < 120 {
+        format!("{waited_s} seconds")
+    } else {
+        format!("{} minutes", waited_s / 60)
+    };
+    Some(format!(
+        "no compiler has built this package in {waited}. A compiler builds the packages of one \
+         tenant: make sure that a compiler runs for tenant '{tenant_id}' \
+         (`cloacinactl compiler start --tenant-schema {tenant_id}`)."
+    ))
+}
+
 /// The doc of the workflow, from the metadata document of the package
 /// (CLOACINA-T-1531). `None` when the package has no document, or the
 /// document has no workflow doc.
@@ -700,11 +753,19 @@ async fn workflow_detail_of(
     } else {
         (None, None)
     };
+    let waited_s = (chrono::Utc::now() - ins.metadata.created_at).num_seconds();
     WorkflowDetail {
         plugin_interface_version,
         needs_new_build,
         priority,
         priority_notice,
+        pending_reason: pending_reason(
+            &tenant_id,
+            &ins.build_status,
+            ins.superseded,
+            waited_s,
+            state.build_policy.is_some(),
+        ),
         not_loaded_reason: not_loaded_reason(state, registry, id, &ins.build_status).await,
         uploaded_by: audit_record::package_uploader(state, &tenant_id, id.to_string()).await,
         tenant_id,
@@ -737,12 +798,40 @@ async fn workflow_detail_of(
     }
 }
 
+/// The package row that `name` names in a workflow route: the row of a package
+/// UUID, or of a package name. For a name it is the version in service. A
+/// package with no version in service gives its newest live row
+/// (CLOACINA-T-1636). That row is the first version: it waits for its build,
+/// is in the build, or failed. `None` when no live row has the name.
+async fn package_id_of(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    name: &str,
+) -> Result<Option<uuid::Uuid>, cloacina::registry::error::RegistryError> {
+    if let Ok(id) = uuid::Uuid::parse_str(name) {
+        return Ok(Some(id));
+    }
+    if let Some(w) = registry
+        .list_workflows()
+        .await?
+        .into_iter()
+        .find(|w| w.package_name == name)
+    {
+        return Ok(Some(w.id));
+    }
+    Ok(registry
+        .list_packages_not_in_service()
+        .await?
+        .into_iter()
+        .find(|p| p.metadata.package_name == name)
+        .map(|p| p.metadata.id))
+}
+
 /// GET /tenants/:tenant_id/workflows/:name: the details of a workflow.
 #[utoipa::path(
     get,
     path = "/v1/tenants/{tenant_id}/workflows/{name}",
     summary = "Read a workflow",
-    description = "The active version of the package: its tasks and their dependencies, and its build status.",
+    description = "The active version of the package: its tasks and their dependencies, and its build status. For a package with no version in service, the first version, with its build status.",
     tag = "workflows",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -778,59 +867,25 @@ pub async fn get_workflow(
         Err(e) => return ApiError::internal_logged("get workflow failed", &e).into_response(),
     };
 
-    // Use inspect_package_by_id when `name` parses as a UUID so operators can
-    // drill into pending / building / failed rows. Falls back to the list-scan
-    // by package_name for the human-friendly lookup path.
-    if let Ok(pkg_id) = uuid::Uuid::parse_str(&name) {
-        match registry.inspect_package_by_id(pkg_id).await {
-            Ok(Some(ins)) => {
-                return Json(workflow_detail_of(&state, &registry, tenant_id, ins, true).await)
-                    .into_response();
-            }
-            Ok(None) => {
-                return ApiError::not_found(
-                    "workflow_not_found",
-                    format!("workflow '{}' not found", name),
-                )
-                .into_response();
-            }
-            Err(e) => return ApiError::internal_logged("get workflow failed", &e).into_response(),
+    let not_found = || {
+        ApiError::not_found(
+            "workflow_not_found",
+            format!("workflow '{}' not found", name),
+        )
+        .into_response()
+    };
+    let package_id = match package_id_of(&registry, &name).await {
+        Ok(Some(id)) => id,
+        Ok(None) => return not_found(),
+        Err(e) => return ApiError::internal_logged("get workflow failed", &e).into_response(),
+    };
+    // The inspector gives the real build state of the row: pending, building
+    // and failed as well as success (CLOACINA-T-0557).
+    match registry.inspect_package_by_id(package_id).await {
+        Ok(Some(ins)) => {
+            Json(workflow_detail_of(&state, &registry, tenant_id, ins, true).await).into_response()
         }
-    }
-
-    match registry.list_workflows().await {
-        Ok(workflows) => {
-            let found = workflows.into_iter().find(|w| w.package_name == name);
-            match found {
-                Some(w) => {
-                    // CLOACINA-T-0557 Bug 4: previously hard-coded
-                    // build_status: "success" here. Route the
-                    // name-lookup path through the same inspector the
-                    // UUID-lookup path uses so the response reflects
-                    // real build state (pending/building/failed in
-                    // addition to success).
-                    match registry.inspect_package_by_id(w.id).await {
-                        Ok(Some(ins)) => {
-                            Json(workflow_detail_of(&state, &registry, tenant_id, ins, true).await)
-                                .into_response()
-                        }
-                        Ok(None) => ApiError::not_found(
-                            "workflow_not_found",
-                            format!("workflow '{}' not found", name),
-                        )
-                        .into_response(),
-                        Err(e) => {
-                            ApiError::internal_logged("get workflow failed", &e).into_response()
-                        }
-                    }
-                }
-                None => ApiError::not_found(
-                    "workflow_not_found",
-                    format!("workflow '{}' not found", name),
-                )
-                .into_response(),
-            }
-        }
+        Ok(None) => not_found(),
         Err(e) => ApiError::internal_logged("get workflow failed", &e).into_response(),
     }
 }
@@ -884,25 +939,17 @@ pub async fn get_workflow_source(
         }
     };
 
-    // Resolve `name` to a package UUID. Mirrors get_workflow: a UUID path is
-    // used directly; otherwise scan the workflow list by package name.
-    let package_id = if let Ok(pkg_id) = uuid::Uuid::parse_str(&name) {
-        pkg_id
-    } else {
-        match registry.list_workflows().await {
-            Ok(workflows) => match workflows.into_iter().find(|w| w.package_name == name) {
-                Some(w) => w.id,
-                None => {
-                    return ApiError::not_found(
-                        "workflow_not_found",
-                        format!("workflow '{}' not found", name),
-                    )
-                    .into_response();
-                }
-            },
-            Err(e) => {
-                return ApiError::internal_logged("get workflow source failed", &e).into_response();
-            }
+    let package_id = match package_id_of(&registry, &name).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return ApiError::not_found(
+                "workflow_not_found",
+                format!("workflow '{}' not found", name),
+            )
+            .into_response();
+        }
+        Err(e) => {
+            return ApiError::internal_logged("get workflow source failed", &e).into_response();
         }
     };
 
@@ -1572,6 +1619,55 @@ async fn extract_upload_fields(
         None => Err(UploadFieldError::Invalid(
             "no 'file' field in multipart request".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod pending_reason_tests {
+    use super::{PENDING_GRACE_S, pending_reason};
+
+    /// CLOACINA-T-1604: a package that no compiler builds says so, and names
+    /// the compiler of its tenant.
+    #[test]
+    fn a_package_that_waits_names_the_compiler_of_its_tenant() {
+        let reason = pending_reason("acme", "pending", false, 75, false).expect("a reason");
+        assert!(
+            reason.contains("no compiler has built this package in 75 seconds"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("`cloacinactl compiler start --tenant-schema acme`"),
+            "{reason}"
+        );
+        let reason = pending_reason("public", "pending", false, 600, false).expect("a reason");
+        assert!(reason.contains("in 10 minutes"), "{reason}");
+        assert!(reason.contains("--tenant-schema public"), "{reason}");
+    }
+
+    /// No reason before a compiler had the time to poll.
+    #[test]
+    fn no_reason_in_the_grace_time() {
+        assert_eq!(pending_reason("acme", "pending", false, 0, false), None);
+        assert_eq!(
+            pending_reason("acme", "pending", false, PENDING_GRACE_S - 1, false),
+            None
+        );
+        assert!(pending_reason("acme", "pending", false, PENDING_GRACE_S, false).is_some());
+    }
+
+    /// Only a `pending` package that a compiler can build has the reason,
+    /// and only on a server that does not start the builds itself.
+    #[test]
+    fn no_reason_for_other_states_or_server_builds() {
+        for status in ["building", "success", "failed", "skipped"] {
+            assert_eq!(
+                pending_reason("acme", status, false, 600, false),
+                None,
+                "{status}"
+            );
+        }
+        assert_eq!(pending_reason("acme", "pending", true, 600, false), None);
+        assert_eq!(pending_reason("acme", "pending", false, 600, true), None);
     }
 }
 

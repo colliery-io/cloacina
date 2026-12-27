@@ -78,11 +78,25 @@ _HELM_CHARTS = [
     # (charts/cloacina-ui retired in CLOACINA-T-0940 — UI ships embedded in the server.)
 ]
 
+# The compose files pin the three images to the release (CLOACINA-T-1605).
+# They said `:latest` for many releases, with a comment that the versioned
+# images were not published. Each image line must hold the version: a tag
+# such as `latest` is drift too. The docs page shows the text of the two
+# files, and `angreal test e2e compose` starts them and compares the page
+# with them, so the page moves with the files.
+_COMPOSE_FILES = [
+    "deploy/docker-compose/cloacina.yml",
+    "deploy/docker-compose/cloacina-agent.yml",
+    "docs/src/content/docs/how-to/service/run-with-docker-compose.md",
+]
+_COMPOSE_IMAGE_TAG = re.compile(r'(ghcr\.io/colliery-io/cloacina-(?:server|compiler|agent):)(\w[\w.-]*\w)')
+
 # Docs carry user-facing pins too (CLOACINA-T-0940: every doc pin sat at 0.10 straight
 # through the 0.11 release because nothing swept them). Three shapes tracked
 # across docs/src/content/docs (reference/api is generated and excluded):
-# minor-form crate pins (`cloacina = "0.11"`), server image tags, and the
-# installer's `--version vX.Y.Z` example.
+# minor-form crate pins (`cloacina = "0.11"`), the tags of the three images
+# (server, compiler and agent: CLOACINA-T-1627), and the installer's
+# `--version vX.Y.Z` example.
 def _doc_files():
     import pathlib
     root = pathlib.Path(PROJECT_ROOT, "docs", "src", "content", "docs")
@@ -94,7 +108,24 @@ def _doc_files():
     )
 
 _DOC_CRATE_PIN = re.compile(r'(cloacina(?!-provider)[\w-]*\s*=\s*(?:"|\{[^}\n]*?version\s*=\s*"))(\d+\.\d+)(")')
-_DOC_IMAGE_TAG = re.compile(r'(ghcr\.io/[\w./-]*cloacina-server:)(\d+\.\d+\.\d+)')
+_DOC_IMAGE_TAG = re.compile(r'(ghcr\.io/[\w./-]*cloacina-(?:server|compiler|agent):)(\d+\.\d+\.\d+)')
+# Image tags in the docs that must stay at an old version: (file, image
+# reference) and the reason. The check does not read them and a bump does not
+# move them.
+_DOC_IMAGE_TAGS_THAT_STAY = {
+    (
+        "docs/src/content/docs/how-to/service/deploying-to-kubernetes.md",
+        "ghcr.io/colliery-io/cloacina-agent:0.13.0",
+    ): "the upgrade note from 0.12 to 0.13.0 names the agent image of 0.13.0",
+}
+
+
+def _doc_image_tags(rel: str, text: str):
+    """Each image tag of a docs file that follows the version."""
+    return [
+        mm for mm in _DOC_IMAGE_TAG.finditer(text)
+        if (rel, mm.group(0)) not in _DOC_IMAGE_TAGS_THAT_STAY
+    ]
 _DOC_INSTALLER = re.compile(r'(--version v)(\d+\.\d+\.\d+)')
 
 
@@ -148,11 +179,17 @@ def found_versions(source: str):
     for label, rel in _HELM_CHARTS:
         m = re.search(r'^appVersion:\s*"([^"]+)"', _read(rel), re.MULTILINE)
         out.append((label, m.group(1) if m else "<missing>", source))
+    for rel in _COMPOSE_FILES:
+        tags = _COMPOSE_IMAGE_TAG.findall(_read(rel))
+        if not tags:
+            out.append((f"compose image tag · {rel}", "<missing>", source))
+        for _, tag in tags:
+            out.append((f"compose image tag · {rel}", tag, source))
     for rel in _doc_files():
         text = _read(rel)
         for mm in _DOC_CRATE_PIN.finditer(text):
             out.append((f"docs pin · {rel}", mm.group(2), minor))
-        for mm in _DOC_IMAGE_TAG.finditer(text):
+        for mm in _doc_image_tags(rel, text):
             out.append((f"docs image tag · {rel}", mm.group(2), source))
         for mm in _DOC_INSTALLER.finditer(text):
             out.append((f"docs installer · {rel}", mm.group(2), source))
@@ -206,10 +243,13 @@ def set_version(new: str) -> None:
         t = _read(rel)
         t = re.sub(r'^(appVersion:\s*")[^"]+(")', r"\g<1>" + new + r"\g<2>", t, count=1, flags=re.MULTILINE)
         _write(rel, t)
+    for rel in _COMPOSE_FILES:
+        _write(rel, _COMPOSE_IMAGE_TAG.sub(lambda mm: mm.group(1) + new, _read(rel)))
     for rel in _doc_files():
         t = _read(rel)
         t2 = _DOC_CRATE_PIN.sub(lambda mm: mm.group(1) + source_minor + mm.group(3), t)
-        t2 = _DOC_IMAGE_TAG.sub(lambda mm: mm.group(1) + new, t2)
+        for mm in reversed(_doc_image_tags(rel, t2)):
+            t2 = t2[: mm.start(2)] + new + t2[mm.end(2):]
         t2 = _DOC_INSTALLER.sub(lambda mm: mm.group(1) + new, t2)
         if t2 != t:
             _write(rel, t2)

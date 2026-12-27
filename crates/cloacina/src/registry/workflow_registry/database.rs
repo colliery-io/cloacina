@@ -36,6 +36,9 @@ pub struct InspectedPackage {
     /// Why the build failed, or why the load refused the package. `None` when the
     /// row records no error.
     pub build_error: Option<String>,
+    /// CLOACINA-T-1604: a newer version replaced this row. No compiler builds
+    /// a superseded row.
+    pub superseded: bool,
     /// CLOACINA-T-1074: why the compiler could not write the metadata
     /// document of the package. `None` when it could, or has not tried yet.
     pub describe_error: Option<String>,
@@ -300,6 +303,7 @@ fn inspected(
         },
         build_status: record.build_status,
         build_error: record.build_error,
+        superseded: record.superseded.is_true(),
         describe_error: record.describe_error,
         source: package_metadata.source.clone(),
     })
@@ -1297,6 +1301,46 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
 
         record.map(inspected).transpose()
+    }
+
+    /// The packages with no version in service (CLOACINA-T-1636). For each
+    /// package name that has no built, live row, the result has its newest
+    /// live row: `pending`, `building` or `failed`. `list_all_packages` gives
+    /// the packages in service.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
+    pub async fn list_packages_not_in_service(
+        &self,
+    ) -> Result<Vec<InspectedPackage>, RegistryError> {
+        use crate::dal::unified::models::UnifiedWorkflowPackage;
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::UniversalBool;
+
+        let dal = self.dal();
+        let (in_service, waiting): (Vec<String>, Vec<UnifiedWorkflowPackage>) =
+            crate::interact_on_backend!(dal, |conn| {
+                let in_service = workflow_packages::table
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .select(workflow_packages::package_name)
+                    .load::<String>(conn)?;
+                let waiting = workflow_packages::table
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.ne("success"))
+                    .order(workflow_packages::created_at.desc())
+                    .load::<UnifiedWorkflowPackage>(conn)?;
+                Ok::<_, diesel::result::Error>((in_service, waiting))
+            })
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut seen: std::collections::HashSet<String> = in_service.into_iter().collect();
+        waiting
+            .into_iter()
+            .filter(|record| seen.insert(record.package_name.clone()))
+            .map(inspected)
+            .collect()
     }
 
     /// Deletes a package version by the ID of its row, as

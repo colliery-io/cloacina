@@ -37,7 +37,7 @@ pub mod retry_demo {
         retry_backoff = "exponential",
         retry_delay_ms = 500,
     )]
-    pub async fn flaky(_ctx: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+    pub async fn flaky(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
         let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt < 3 {
             return Err(TaskError::ExecutionFailed {
@@ -78,16 +78,60 @@ with cloaca.WorkflowBuilder("retry_demo") as builder:
 ## Step 2 — Run the workflow and read the log
 
 Run the workflow with a runner, as in [tutorial 01](../01-first-workflow/).
-After each failure, the runner writes a log line for the retry. Then the task completes on the third attempt:
+After each failure, the runner writes a log line for the retry.
+
+<Tabs>
+<TabItem label="Rust">
+A Rust program shows no log line until it starts the logging. `init_logging(None)`
+prints the lines of level `info` and above. The `RUST_LOG` environment variable sets
+a different level.
+
+```rust
+use cloacina::executor::WorkflowExecutor;
+use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    cloacina::init_logging(None); // without this line, the program prints no log
+
+    let runner = DefaultRunner::with_config(
+        "sqlite://retry.db",
+        DefaultRunnerConfig::default(),
+    ).await?;
+
+    let result = runner.execute("retry_demo", Context::new()).await?;
+    println!("status: {:?}", result.status);
+
+    runner.shutdown().await?;
+    Ok(())
+}
+```
+</TabItem>
+<TabItem label="Python">
+The Python runner starts the logging itself, at level `info`.
+
+```python
+runner = cloaca.DefaultRunner("sqlite://retry.db")
+result = runner.execute("retry_demo", cloaca.Context())
+print("status:", result.status)
+runner.shutdown()
+```
+</TabItem>
+</Tabs>
+
+The program prints many log lines. One line for each retry is among them, then the
+line of the task and the status:
 
 ```
-INFO  Scheduled retry for task flaky in 512.3ms (attempt 2)
-INFO  Scheduled retry for task flaky in 1.04s (attempt 3)
+INFO cloacina::executor::result_handler: Scheduled retry for task public::my_app::retry_demo::flaky in 457ms (attempt 2)
+INFO cloacina::executor::result_handler: Scheduled retry for task public::my_app::retry_demo::flaky in 754ms (attempt 3)
 flaky succeeded on attempt 3
+status: Completed
 ```
 
-The backoff is `exponential`, so the delay doubles after each attempt.
-Jitter adds a small random time to each delay, so the values change on each run.
+Each log line starts with its time. The backoff is `exponential`, so the delay doubles
+after each attempt. Jitter changes each delay by a random factor from 0.75 to 1.25, so
+the values change on each run.
 
 ## Retry settings
 

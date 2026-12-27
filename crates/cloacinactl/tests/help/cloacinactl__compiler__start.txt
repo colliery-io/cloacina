@@ -119,10 +119,10 @@ Options:
           [env: CLOACINA_BUILD_TARGET_PACKAGE=]
 
       --cargo-flag <FLAG>
-          A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`
+          A cargo flag added to the default list. Repeat it for each flag, for example `--cargo-flag --features --cargo-flag fast`. Overrides `[compiler].cargo_flags`
 
       --cargo-flags-replace <FLAG>
-          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`
+          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it for each flag, for example `--cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked`. Overrides `[compiler].cargo_flags_replace`
 
       --cargo-target-dir <DIR>
           A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`
@@ -229,9 +229,9 @@ Options:
       --build-target-package <NAME>
           With `--build-target`: build only this package. Overrides `[compiler].build_target_package` [env: CLOACINA_BUILD_TARGET_PACKAGE=]
       --cargo-flag <FLAG>
-          A cargo flag added to the default list. Repeat it; write a value that starts with `-` as `--cargo-flag=<value>`. Overrides `[compiler].cargo_flags`
+          A cargo flag added to the default list. Repeat it for each flag, for example `--cargo-flag --features --cargo-flag fast`. Overrides `[compiler].cargo_flags`
       --cargo-flags-replace <FLAG>
-          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it. Overrides `[compiler].cargo_flags_replace`
+          The whole cargo flag list, defaults replaced (it starts with the cargo subcommand, usually `build`). Repeat it for each flag, for example `--cargo-flags-replace build --cargo-flags-replace --lib --cargo-flags-replace --locked`. Overrides `[compiler].cargo_flags_replace`
       --cargo-target-dir <DIR>
           A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`
       --vendor-dir <DIR>

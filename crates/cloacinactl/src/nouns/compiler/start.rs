@@ -112,20 +112,27 @@ pub(crate) struct CompilerSettingArgs {
     #[arg(long, env = "CLOACINA_BUILD_TARGET_PACKAGE", value_name = "NAME")]
     pub(crate) build_target_package: Option<String>,
 
-    /// A cargo flag added to the default list. Repeat it; write a value that
-    /// starts with `-` as `--cargo-flag=<value>`. Overrides
+    /// A cargo flag added to the default list. Repeat it for each flag, for
+    /// example `--cargo-flag --features --cargo-flag fast`. Overrides
     /// `[compiler].cargo_flags`.
     #[arg(
         long = "cargo-flag",
         value_name = "FLAG",
-        conflicts_with = "cargo_flags_replace"
+        conflicts_with = "cargo_flags_replace",
+        allow_hyphen_values = true
     )]
     pub(crate) cargo_flag: Vec<String>,
 
     /// The whole cargo flag list, defaults replaced (it starts with the
-    /// cargo subcommand, usually `build`). Repeat it. Overrides
+    /// cargo subcommand, usually `build`). Repeat it for each flag, for
+    /// example `--cargo-flags-replace build --cargo-flags-replace --lib
+    /// --cargo-flags-replace --locked`. Overrides
     /// `[compiler].cargo_flags_replace`.
-    #[arg(long = "cargo-flags-replace", value_name = "FLAG")]
+    #[arg(
+        long = "cargo-flags-replace",
+        value_name = "FLAG",
+        allow_hyphen_values = true
+    )]
     pub(crate) cargo_flags_replace: Vec<String>,
 
     /// A shared cargo target folder for package builds. Overrides
@@ -305,8 +312,7 @@ pub(crate) fn forwarded_compiler_settings(
         "--extra-ca-bundle",
         text(&cli.extra_ca_bundle, &config.extra_ca_bundle),
     );
-    // `--flag=value`: a cargo flag starts with `-`, and as a separate
-    // argument the compiler would read it as a flag of its own.
+    // `--flag=value`: one argument for each cargo flag.
     for flag in &cargo_flags {
         out.args.push(format!("--cargo-flag={flag}"));
     }
@@ -501,6 +507,53 @@ uv = "/usr/local/bin/uv"
         assert_eq!(value_of("--python-version"), "3.11");
         assert_eq!(value_of("--max-unpacked-bytes"), "1");
         assert_eq!(value_of("--uv"), "/usr/local/bin/uv");
+    }
+
+    /// CLOACINA-T-1612: a cargo flag that starts with `--` is a value of
+    /// `--cargo-flags-replace` and of `--cargo-flag`, as a separate argument.
+    #[test]
+    fn a_cargo_flag_value_can_start_with_a_hyphen() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            settings: CompilerSettingArgs,
+        }
+
+        let cli = TestCli::try_parse_from([
+            "start",
+            "--cargo-flags-replace",
+            "build",
+            "--cargo-flags-replace",
+            "--lib",
+            "--cargo-flags-replace=--locked",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.settings.cargo_flags_replace,
+            ["build", "--lib", "--locked"]
+        );
+        let forwarded =
+            forwarded_compiler_settings(&cli.settings, &CompilerSection::default()).unwrap();
+        assert_eq!(
+            forwarded.args,
+            [
+                "--cargo-flags-replace=build",
+                "--cargo-flags-replace=--lib",
+                "--cargo-flags-replace=--locked"
+            ]
+        );
+
+        let cli = TestCli::try_parse_from([
+            "start",
+            "--cargo-flag",
+            "--features",
+            "--cargo-flag",
+            "fast",
+        ])
+        .unwrap();
+        assert_eq!(cli.settings.cargo_flag, ["--features", "fast"]);
     }
 
     #[test]

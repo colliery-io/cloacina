@@ -300,7 +300,8 @@ package.toml). Raise the version to upload a new one.`
 
 **Cause:** each `(package_name, version)` pair is unique. The registry
 refuses the same version again, so that it does not replace a running
-package. The version is `[package].version` of `package.toml`, not the
+package. A version whose build failed keeps its number: the registry refuses
+a second upload of it, for the same archive and for a new one. The version is `[package].version` of `package.toml`, not the
 version in `Cargo.toml`.
 
 **Fix:** increase the version in `package.toml`. In a Rust package, change
@@ -410,15 +411,49 @@ and the package row stays at `build_status = 'pending'`.
 
 **Cause:** a compiler (`cloacina-compiler`) must build a new package: it
 compiles a Rust package and vendors the dependencies of a Python package. It
-polls the database for `pending` rows. With no compiler, the row does not
-change, and the server gives no warning. An upload with the content of a
-package that the compiler built before starts as `success`.
+polls the database for `pending` rows. A compiler builds the packages of one
+tenant: the tenant of `--tenant-schema`, or `public` without the flag. With
+no compiler for the tenant of the package, the row does not change. The logs
+of the server and of the other compilers say nothing. An upload with the
+content of a package that the compiler built before starts as `success`.
 
-**Fix:** run a compiler on the same database
-(`cloacinactl compiler start --database-url "$DATABASE_URL"`). In the Helm
-chart, `compiler.enabled` is `false` by default: set it to `true`.
-`cloacinactl compiler status` (it reads `[compiler].local_addr`) or
-`GET /v1/compiler/status` (admin) shows its health and queue.
+After one minute, `cloacinactl package inspect <package_id>` shows a
+`Pending` line (`pending_reason` in the JSON output) that names the tenant.
+The workflow page of the web UI shows the same text in a "Pending" notice.
+The Workflows list of the web UI shows the package with the mark `pending`.
+
+**Fix:** run a compiler for the tenant of the package on the same database
+(`cloacinactl compiler start --database-url "$DATABASE_URL" --tenant-schema <tenant>`).
+Each tenant needs its own compiler, `public` too: see
+[How many compilers a deployment runs](../../how-to/service/running-the-compiler/#how-many-compilers-a-deployment-runs).
+In the Helm chart, `compiler.enabled` is `false` by default: set it to `true`.
+`cloacinactl compiler status` (it reads `--addr`, else
+`[compiler].local_addr`) shows the health and the queue of one compiler: the
+packages of the tenant on its `tenant` line. `GET /v1/compiler/status` (admin)
+counts the packages of all tenants, and its `tenants` list names each tenant
+that has a package that waits or builds. The Health page of the web UI shows
+that list to a platform admin, under "Builds by tenant".
+
+A compiler whose `--tenant-schema` names a tenant that does not exist builds
+nothing: its log says `waiting for the tenant schema`, and
+`cloacinactl compiler status` shows `status: waiting_for_schema`. Create the
+tenant, or start the compiler with the correct name.
+
+### A Rust build fails: the Rust toolchain of the compiler is too old
+
+**Symptom:** each Rust package fails to build, and Python packages build.
+The build error of `cloacinactl package inspect <package_id>` starts with
+`the Rust toolchain of the compiler is too old`. The log of the compiler has
+a warning with the same cause from its start.
+
+**Cause:** the compiler runs the `cargo` and the `rustc` of its `PATH`, and
+that `rustc` is older than the Cloacina crates need. This occurs with a
+compiler that runs as a local process (`cloacinactl compiler start`). The
+release image has its own toolchain.
+
+**Fix:** start the compiler with a newer toolchain: see
+[The Rust toolchain of the builds](../../how-to/service/running-the-compiler/#the-rust-toolchain-of-the-builds).
+Then raise the version of the package and upload it again.
 
 ### The fleet executor runs nothing
 

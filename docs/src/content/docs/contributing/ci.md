@@ -28,13 +28,13 @@ When `MERGE_QUEUE` is `on`, a push to `main` runs the fast tier only. The merge 
 
 The job `Detect Changes` reads the files that the change touches. Then the script `.github/scripts/ci-plan.sh` decides the tier and the jobs. Its log shows one line for each job. A job runs only when the change touches its paths. For example, a change to the docs only runs Quick Checks, the docs build and the release gate. This is the same in the merge queue.
 
-Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`, `scripts/` or `.angreal/`. Its two source checks read these folders. `scripts/check_old_codes.py` refuses a new old Metis code. `scripts/check_dead_code_allows.py` refuses a module-wide `allow(dead_code)`, and an item `allow(dead_code)` with no `//` reason. Each script has an allow-list of the current occurrences; `--update` writes it again.
+Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`, `scripts/` or `.angreal/`. Its two source checks read these folders. `scripts/check_old_codes.py` refuses a new old Metis code. `scripts/check_dead_code_allows.py` refuses a module-wide `allow(dead_code)`, and an item `allow(dead_code)` with no `//` reason. Each script has an allow-list of the current occurrences; `--update` writes it again. The check of the old codes also fails when a file has fewer codes than its allow-list gives: remove a code, then run `--update`.
 
 Quick Checks also runs the unit tests of the developer harness, and `.angreal/harness/structure.py`. That script checks the structure of the harness: no lane imports a second lane, and no test removes the volume of the development database. The rules are in `.angreal/README.md`.
 
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 
-The base branch of a pull request also decides some jobs. The jobs that build the Rust crates run for a pull request to `main` or to `develop`. The release gate runs for a pull request to `main` or to an integration branch (`burn-down-*`). The jobs that `ci.yml` calls run for each base branch.
+The base branch of a pull request also decides some jobs. Some jobs run only for a pull request to `main` or to `develop`. These are Quick Checks, Helm chart lint, OpenAPI Spec Drift, UI Checks and the jobs that build the Rust crates. The release gate runs for a pull request to `main` or to an integration branch: a branch whose name starts with `burn-down-` or with `colliery-i-`. The jobs that `ci.yml` calls run for each base branch. The label `full-ci` takes these limits away: see [A pull request into an integration branch](#a-pull-request-into-an-integration-branch).
 
 ## The check `CI result`
 
@@ -48,7 +48,23 @@ GitHub does not start a job after a skipped job, unless the `if` of the job has 
 
 Add the label `full-ci` to a pull request to run the heavy tier before the merge queue. Use it for a change that you think can break a heavy job, for example a change to a Helm chart or to a provider.
 
-The job `Detect Changes` reads the labels when it starts. If you add the label after a push, start the workflow again: on the page of the run, select **Re-run all jobs**. The next push also uses the label. To stop the heavy tier, remove the label.
+The job `Detect Changes` reads the labels when it starts. You can add the label to an open pull request. Then the workflow `.github/workflows/full-ci-label.yml` starts the CI run of the head commit again. The new attempt has the full plan. If the run is in progress and made its plan before the label, the workflow cancels it first. A label that is not `full-ci` starts no CI run.
+
+The workflow cannot start a run again for a pull request from a fork. There, a maintainer selects **Re-run all jobs** on the page of the run.
+
+The next push also uses the label. To stop the heavy tier, remove the label: the next run has the fast tier only.
+
+### A pull request into an integration branch
+
+An integration branch collects the pull requests of one piece of work before it goes to `main`. Its name starts with `burn-down-` or with `colliery-i-`. Without the label, a pull request into an integration branch runs only the release gate, the docs build and the jobs that `ci.yml` calls. Thus a change to Rust code, to a script, to a chart or to a workflow gets no check there.
+
+With the label `full-ci`, the base branch does not change the plan. The pull request has the plan of a pull request into `main` with the label. The fast tier and the heavy tier run, for the paths that the change touches. To get the full plan:
+
+1. Open the pull request into the integration branch.
+2. Add the label `full-ci`, when you open the pull request or later.
+3. Wait for `CI result`.
+
+A change to the docs only does not need the label.
 
 ## Merge a pull request
 

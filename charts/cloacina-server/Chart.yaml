@@ -15,7 +15,7 @@ version: 0.1.0
 # Override via --set image.tag=X.Y.Z when pinning to a specific server release.
 appVersion: "0.15.0"
 
-home: https://cloacina.dev
+home: https://colliery-io.github.io/cloacina/
 sources:
   - https://github.com/colliery-io/cloacina
 

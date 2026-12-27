@@ -1312,11 +1312,13 @@ mod trigger_cursor {
         assert_eq!(cursor_change(a, None), Some(serde_json::Value::Null));
     }
 
-    /// A fire saves the new cursor and creates the run.
+    /// A fire saves the new cursor and creates the run. It also writes the
+    /// time of the last run on the schedule (CLOACINA-T-1612).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fire_saves_the_cursor_with_its_run() {
         let h = Harness::new().await;
         assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+        assert_eq!(h.row().await.last_run_at, None);
 
         h.apply(fire(), Some(serde_json::json!({"n": 2})))
             .await
@@ -1324,6 +1326,7 @@ mod trigger_cursor {
 
         assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 2})));
         assert_eq!(h.runs().await, 1);
+        assert!(h.row().await.last_run_at.is_some());
         h.stop().await;
     }
 
@@ -1346,6 +1349,7 @@ mod trigger_cursor {
             .expect("skip");
         assert_eq!(h.cursor().await, None);
         assert_eq!(h.runs().await, 0);
+        assert_eq!(h.row().await.last_run_at, None);
         h.stop().await;
     }
 

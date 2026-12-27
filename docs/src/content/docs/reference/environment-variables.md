@@ -14,6 +14,20 @@ The flag wins over the variable.
 
 ---
 
+## Home folder
+
+`CLOACINA_HOME` sets the home folder of `cloacinactl`, `cloacina-server` and
+`cloacina-compiler`. It is the variable of the flag `--home`, and the flag
+wins. With none of them, the home folder is `~/.cloacina`.
+
+For `cloacinactl`, the home folder holds `config.toml` with the
+[profiles](../../how-to/service/use-cli-profiles/), the logs, and the PID
+files of `server start`, `compiler start` and the daemon. `server start` and
+`compiler start` give the same home to the program that they start. The
+server writes its bootstrap key to `bootstrap-key` in its home folder.
+
+---
+
 ## Database
 
 `DATABASE_URL` is the database connection URL of the server, the compiler and

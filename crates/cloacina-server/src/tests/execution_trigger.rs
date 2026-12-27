@@ -150,6 +150,55 @@ async fn the_execution_detail_names_the_schedule_that_started_it() {
     assert!(body["trigger"].is_null(), "body: {body:?}");
     assert!(body["trigger_origin"].is_null(), "body: {body:?}");
 
+    // CLOACINA-T-1612: each row of the executions list names the schedule
+    // too, with the name that the trigger of a cron schedule gave it.
+    assert!(
+        dal.schedule()
+            .name_cron_schedule(cron.id, &format!("nightly_{unique}"))
+            .await
+            .expect("name")
+    );
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!("/v1/tenants/public/executions?workflow={workflow}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, list) = send_request(build_router(state.clone()), request).await;
+    assert_eq!(status, StatusCode::OK, "body: {list:?}");
+    let row = |id: UniversalUuid| {
+        list["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|row| row["id"] == id.0.to_string())
+            .unwrap_or_else(|| panic!("no row of {}: {list:?}", id.0))
+            .clone()
+    };
+    assert_eq!(
+        row(by_trigger)["trigger"],
+        serde_json::json!({
+            "id": trigger.id.0.to_string(),
+            "schedule_type": "trigger",
+            "workflow_name": workflow,
+            "cron_expression": null,
+            "trigger_name": trigger_name,
+        })
+    );
+    assert_eq!(
+        row(by_cron)["trigger"],
+        serde_json::json!({
+            "id": cron.id.0.to_string(),
+            "schedule_type": "cron",
+            "workflow_name": workflow,
+            "cron_expression": "0 2 * * *",
+            "trigger_name": format!("nightly_{unique}"),
+        })
+    );
+    assert!(row(manual)["trigger"].is_null());
+    assert_eq!(row(manual)["trigger_origin"], "manual");
+    assert!(row(from_code)["trigger"].is_null());
+
     dal.schedule().delete(cron.id).await.expect("delete cron");
     dal.schedule()
         .delete(trigger.id)

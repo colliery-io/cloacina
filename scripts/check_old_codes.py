@@ -6,7 +6,9 @@ resolve in Kairos. CLOACINA-T-1429 rewrote them. The codes that are left are
 text that code, tests or packages use. scripts/old_codes_allowlist.json gives
 the number of codes of each such file.
 
-The check fails when a file has more codes than the allow-list gives.
+The check fails when a file has more codes than the allow-list gives. It
+also fails when a file has fewer (CLOACINA-T-1649): a count that is too
+high lets a new code in. `--update` writes the allow-list again.
 
     python3 scripts/check_old_codes.py           # check against the allow-list
     python3 scripts/check_old_codes.py --update  # write the allow-list again
@@ -78,12 +80,13 @@ def check(root: Path) -> int:
                 for code in OLD_CODE.findall(line):
                     print(f"  {path}:{number}: {code.decode()}")
         return 1
-    under = sorted(p for p, n in allowed.items() if counts.get(p, 0) < n)
+    under = {p: n for p, n in allowed.items() if counts.get(p, 0) < n}
     if under:
-        print("Fewer old codes than the allow-list gives in:")
-        for path in under:
-            print(f"  {path}")
+        print("Fewer old codes than the allow-list gives:")
+        for path, n in sorted(under.items()):
+            print(f"  {path}: {counts.get(path, 0)} (allowed {n})")
         print("Lower it with: python3 scripts/check_old_codes.py --update")
+        return 1
     print(f"Old Metis codes: {sum(counts.values())} in {len(counts)} files, "
           "none new.")
     return 0

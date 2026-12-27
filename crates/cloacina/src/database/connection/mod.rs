@@ -247,6 +247,14 @@ struct CurrentSchemaRow {
     u: String,
 }
 
+/// The row of [`Database::tenant_schema_exists`].
+#[cfg(feature = "postgres")]
+#[derive(diesel::QueryableByName, Debug)]
+struct SchemaPresentRow {
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    present: bool,
+}
+
 /// A PostgreSQL connection of the pool.
 #[cfg(feature = "postgres")]
 type PgConnectionObject = deadpool::managed::Object<PgManager>;
@@ -1381,6 +1389,49 @@ impl Database {
             check_tenant_search_path(conn, validated_schema, self.role.clone()).await?;
         }
         Ok(())
+    }
+
+    /// Whether the tenant schema of this pool exists in the database
+    /// (CLOACINA-T-1626). `None`: the pool has no tenant schema, or the
+    /// database is SQLite.
+    ///
+    /// `SET search_path TO <schema>, public` succeeds for a schema that does
+    /// not exist, and each table name then resolves in `public`. A process
+    /// that must not read `public` in place of its tenant calls this method
+    /// first. The connection of this method does not run the `SET` or the
+    /// strict check. So the method also answers when the schema is absent
+    /// and the strict flag is on.
+    ///
+    /// # Errors
+    /// A message when the pool gives no connection or the query fails.
+    #[cfg(feature = "postgres")]
+    pub async fn tenant_schema_exists(&self) -> Result<Option<bool>, String> {
+        use diesel::prelude::*;
+
+        let Some(schema) = self.schema.clone() else {
+            return Ok(None);
+        };
+        #[cfg(feature = "sqlite")]
+        let pool = match &self.pool {
+            AnyPool::Postgres(pool) => pool,
+            AnyPool::Sqlite(_) => return Ok(None),
+        };
+        #[cfg(not(feature = "sqlite"))]
+        let pool = &self.pool;
+
+        let conn = pool.get().await.map_err(|e| e.to_string())?;
+        conn.interact(move |conn| {
+            diesel::sql_query(
+                "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1) \
+                 AS present",
+            )
+            .bind::<diesel::sql_types::Text, _>(schema)
+            .get_result::<SchemaPresentRow>(conn)
+            .map(|row| Some(row.present))
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Gets a PostgreSQL connection.

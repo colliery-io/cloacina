@@ -617,7 +617,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # CLOACINA-T-1615: --latest=false. The mark "Latest" of the
+          # repository stays on a core release (vX.Y.Z): `releases/latest`
+          # is where a user finds the cloacinactl archives.
           gh release create "${GITHUB_REF#refs/tags/}" \
             --title "Provider wave ${WAVE}" \
             --notes-file /tmp/wave-notes.md \
+            --latest=false \
             || echo "release may already exist"
+
+      - name: The latest release is still a core release
+        if: needs.plan.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/providers-v')
+        run: python3 scripts/check_latest_release.py --live

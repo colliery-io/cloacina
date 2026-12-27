@@ -47,8 +47,8 @@ pub struct TriggerScheduleSummary {
     /// The cron expression of a `cron` schedule. `None` for a `trigger`
     /// schedule.
     pub cron_expression: Option<String>,
-    /// The name of the trigger of a `trigger` schedule. `None` for a `cron`
-    /// schedule.
+    /// The name of the trigger of the schedule. `None` for a `cron` schedule
+    /// that no named trigger declares.
     pub trigger_name: Option<String>,
     /// The poll interval in milliseconds of a `trigger` schedule. `None` for a
     /// `cron` schedule.
@@ -96,8 +96,8 @@ pub struct TriggerScheduleInfo {
     /// The cron expression of a `cron` schedule. `None` for a `trigger`
     /// schedule.
     pub cron_expression: Option<String>,
-    /// The name of the trigger of a `trigger` schedule. `None` for a `cron`
-    /// schedule.
+    /// The name of the trigger of the schedule. `None` for a `cron` schedule
+    /// that no named trigger declares.
     pub trigger_name: Option<String>,
     /// Poll interval in milliseconds for `trigger`-type schedules (the
     /// custom-poll cadence). `None` for cron schedules. The Triggers detail

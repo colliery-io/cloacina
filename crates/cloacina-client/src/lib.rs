@@ -1219,6 +1219,25 @@ impl Client {
         self.get_json(&format!("/v1/tenants/{t}/workflows")).await
     }
 
+    /// Lists the workflows of a tenant, with the packages that have no
+    /// version in service (`include_unbuilt`). Each row has its `build_status`.
+    /// With `tenant` as `None`, the call uses the default tenant of the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::Transport` when the request fails, or when the
+    /// success body does not decode.
+    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
+    /// `Server`, as `ClientError::from_status` maps it.
+    pub async fn list_workflows_with_unbuilt(
+        &self,
+        tenant: Option<&str>,
+    ) -> Result<TenantListResponse<WorkflowSummary>, ClientError> {
+        let t = self.tenant_of(tenant);
+        self.get_json(&format!("/v1/tenants/{t}/workflows?include_unbuilt=true"))
+            .await
+    }
+
     /// Gets one workflow of a tenant by name.
     /// With `tenant` as `None`, the call uses the default tenant of the client.
     ///

@@ -106,6 +106,19 @@ class RunDatabase:
         _admin_sql(f'CREATE DATABASE "{self.name}" OWNER {USER}')
 
 
+def named_database(url: str) -> RunDatabase:
+    """A database that the caller names (CLOACINA-T-1637). A lane uses it as
+    it is: it starts no Postgres, and it does not make, empty or drop the
+    database. The caller gives an empty database."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql") or not parts.hostname or not parts.path.strip("/"):
+        raise ValueError(
+            f"`{url}` is not the address of a PostgreSQL database: "
+            "give postgres://USER:PASSWORD@HOST:PORT/DATABASE"
+        )
+    return RunDatabase(url)
+
+
 def wait_until_stable(consecutive: int = 3, attempts: int = 60, interval: float = 1.0) -> None:
     """Wait until the dev Postgres answers `consecutive` times in a row.
 

@@ -18,6 +18,9 @@
 //! the Agent fleet page. Tab "Components": one row per component, from the
 //! warm ops snapshot (`crate::ops`). Tab "Agents": the agent roster from the
 //! same snapshot, the tenant's agent limit, and provision / deprovision.
+//! For a platform admin, "Components" also has the build queue of each tenant
+//! with a package that waits or builds, from `GET /v1/compiler/status`
+//! (CLOACINA-T-1634).
 //!
 //! The page is at `/platform/health`, not `/health`: the server keeps
 //! `/health` for its liveness route, so a reload of `/health` would get JSON.
@@ -35,7 +38,10 @@ use leptos::prelude::*;
 use leptos_router::components::Redirect;
 use serde_json::Value;
 
+use cloacina_api_types::CompilerStatus;
+
 use crate::auth::{client_for, use_auth};
+use crate::components::CountCell;
 use crate::data::{once_resource, poll_resource};
 use crate::nav::{UrlTabs, url_tab_href, url_tabs, use_url_tab};
 use crate::ops::use_ops_metrics;
@@ -332,6 +338,113 @@ fn component_rows(m: &Value, server_version: Option<&str>) -> Vec<ComponentRow> 
     ]
 }
 
+/// The build queue of one tenant: a row of "Builds by tenant".
+#[derive(Clone, Debug, PartialEq)]
+struct TenantBuilds {
+    tenant: String,
+    /// `building` while a build of the tenant runs, else `backlogged`: the
+    /// words of the compiler row.
+    state: &'static str,
+    tone: Tone,
+    pending: u64,
+    building: u64,
+}
+
+/// The rows of "Builds by tenant": each tenant of the compiler status. The
+/// status has a tenant only while one of its packages waits or builds. A
+/// tenant with packages that wait and no build has the warning tone: no
+/// compiler builds them now.
+fn tenant_builds(status: &CompilerStatus) -> Vec<TenantBuilds> {
+    status
+        .tenants
+        .iter()
+        .map(|t| {
+            let (state, tone) = if t.building > 0 {
+                ("building", Tone::Busy)
+            } else {
+                ("backlogged", Tone::Warn)
+            };
+            TenantBuilds {
+                tenant: t.tenant.clone(),
+                state,
+                tone,
+                pending: t.pending,
+                building: t.building,
+            }
+        })
+        .collect()
+}
+
+/// "Builds by tenant" (CLOACINA-T-1634): the build queue of each tenant with
+/// a package that waits or builds. The compiler row above has the counts of
+/// the tenant of this connection only. `GET /v1/compiler/status` is for a
+/// platform admin, so only a platform admin asks for it. The section shows
+/// only while a tenant has a row.
+#[component]
+fn TenantBuildQueues() -> impl IntoView {
+    let auth = use_auth();
+    let status = poll_resource(move |c| {
+        let platform_admin = auth.connection().and_then(|c| c.is_admin) == Some(true);
+        async move {
+            if !platform_admin {
+                return Ok(None);
+            }
+            c.compiler_status().await.map(Some)
+        }
+    });
+    let rows = Memo::new(move |_| {
+        status
+            .get()
+            .and_then(|r| r.ok())
+            .flatten()
+            .map(|s| tenant_builds(&s))
+            .unwrap_or_default()
+    });
+
+    view! {
+        <Show when=move || !rows.get().is_empty()>
+            <div class="app-col" data-testid="health-tenant-builds">
+                <SectionLabel
+                    label="Builds by tenant"
+                    divider=true
+                    count=Signal::derive(move || Some(rows.get().len()))
+                />
+                <div class="app-panel app-panel--flush">
+                    <Table label="Builds by tenant">
+                        <thead>
+                            <tr>
+                                <th>"Tenant"</th>
+                                <th>"State"</th>
+                                <th>"Pending"</th>
+                                <th>"Building"</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {move || {
+                                rows.get()
+                                    .into_iter()
+                                    .map(|row| view! {
+                                        <tr data-testid=format!("tenant-builds-{}", row.tenant) data-tone=row.tone.name()>
+                                            <td><span class="app-name">{row.tenant.clone()}</span></td>
+                                            <td><Pill color=row.tone.color()>{row.state}</Pill></td>
+                                            <td><CountCell n=row.pending color=token::GOLD /></td>
+                                            <td><CountCell n=row.building color=token::ICE /></td>
+                                        </tr>
+                                    })
+                                    .collect_view()
+                            }}
+                        </tbody>
+                    </Table>
+                </div>
+                <div class="app-small app-muted">
+                    "A compiler builds the packages of one tenant. \
+                     A tenant whose packages stay pending has no compiler."
+                </div>
+            </div>
+        </Show>
+    }
+}
+
 /// `/operations`: the old path of the component health.
 #[component]
 pub fn OperationsRedirect() -> impl IntoView {
@@ -380,12 +493,13 @@ pub(crate) fn use_component_rows() -> Signal<Option<Vec<ComponentRow>>> {
     })
 }
 
-/// Tab "Components": one row per component.
+/// Tab "Components": one row per component, then the builds by tenant.
 #[component]
 fn ComponentsTab() -> impl IntoView {
     let rows = use_component_rows();
 
     view! {
+        <div class="app-col app-col--loose">
         <Show
             when=move || rows.get().is_some()
             fallback=|| view! { <span class="app-hint">"Subscribing to operational metrics…"</span> }
@@ -417,6 +531,8 @@ fn ComponentsTab() -> impl IntoView {
                 </Table>
             </div>
         </Show>
+        <TenantBuildQueues />
+        </div>
     }
 }
 
@@ -683,6 +799,54 @@ pub fn Health() -> impl IntoView {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// CLOACINA-T-1634: a tenant whose packages wait with no build has the
+    /// warning tone; a tenant with a build that runs has the busy tone.
+    #[test]
+    fn a_tenant_with_packages_that_wait_and_no_build_is_backlogged() {
+        let status: CompilerStatus = serde_json::from_value(json!({
+            "status": "building", "pending": 3, "building": 1,
+            "seconds_since_heartbeat": 2,
+            "last_success_at": null, "last_failure_at": null,
+            "tenants": [
+                { "tenant": "public", "pending": 1, "building": 1 },
+                { "tenant": "acme", "pending": 2, "building": 0 }
+            ]
+        }))
+        .unwrap();
+        let rows = tenant_builds(&status);
+        assert_eq!(
+            rows,
+            vec![
+                TenantBuilds {
+                    tenant: "public".into(),
+                    state: "building",
+                    tone: Tone::Busy,
+                    pending: 1,
+                    building: 1,
+                },
+                TenantBuilds {
+                    tenant: "acme".into(),
+                    state: "backlogged",
+                    tone: Tone::Warn,
+                    pending: 2,
+                    building: 0,
+                },
+            ]
+        );
+    }
+
+    /// An older server gives no `tenants`: the section has no row.
+    #[test]
+    fn a_status_with_no_tenants_has_no_row() {
+        let status: CompilerStatus = serde_json::from_value(json!({
+            "status": "idle", "pending": 0, "building": 0,
+            "seconds_since_heartbeat": null,
+            "last_success_at": null, "last_failure_at": null
+        }))
+        .unwrap();
+        assert!(tenant_builds(&status).is_empty());
+    }
 
     fn snapshot(fleet: Value) -> Value {
         json!({

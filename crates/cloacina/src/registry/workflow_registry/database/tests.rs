@@ -861,6 +861,50 @@ async fn test_insert_candidate_fresh_name() {
     assert!(registry.list_all_packages().await.unwrap().is_empty());
 }
 
+/// CLOACINA-T-1636: a package with no version in service is in the list of
+/// its own, with its build state. A package in service is not, also while a
+/// newer version of it waits.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_package_with_no_version_in_service_is_listed_with_its_state() {
+    let registry = create_test_registry().await;
+    upload_and_build(&registry, "pkg-live", "1", "hash-live-1").await;
+    let first = registry
+        .insert_candidate(
+            &Uuid::new_v4().to_string(),
+            &sample_metadata("pkg-first", "1"),
+            "hash-first",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    registry
+        .insert_candidate(
+            &Uuid::new_v4().to_string(),
+            &sample_metadata("pkg-live", "2"),
+            "hash-live-2",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let waiting = registry.list_packages_not_in_service().await.unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].metadata.id, first);
+    assert_eq!(waiting[0].metadata.package_name, "pkg-first");
+    assert_eq!(waiting[0].build_status, "pending");
+
+    // A failed first build stays in the list, with its state.
+    let claimed = registry.claim_next_build().await.unwrap().expect("claim");
+    assert_eq!(claimed.id, first);
+    registry.mark_build_failed(first, "no").await.unwrap();
+    let waiting = registry.list_packages_not_in_service().await.unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].build_status, "failed");
+}
+
 /// CLOACINA-T-1085: the in-process path asks for one rebuild for each
 /// package and interface version, and the row records it. A rebuild that
 /// still has the old interface puts the row back in service, with the

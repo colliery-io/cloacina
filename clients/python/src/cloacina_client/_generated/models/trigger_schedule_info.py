@@ -32,8 +32,8 @@ class TriggerScheduleInfo:
         poll_interval_ms (int | None | Unset): Poll interval in milliseconds for `trigger`-type schedules (the
             custom-poll cadence). `None` for cron schedules. The Triggers detail
             view uses it to show "polls every Ns".
-        trigger_name (None | str | Unset): The name of the trigger of a `trigger` schedule. `None` for a `cron`
-            schedule.
+        trigger_name (None | str | Unset): The name of the trigger of the schedule. `None` for a `cron` schedule
+            that no named trigger declares.
     """
 
     enabled: bool

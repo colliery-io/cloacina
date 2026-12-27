@@ -109,6 +109,18 @@ If no scheduler runs at a fire time, the catch-up policy of the schedule (`skip`
 `run_all`) and cron recovery decide what happens. See
 [Cron Scheduling](../../../explanation/engine/cron-scheduling/).
 
+## A cron trigger: the other way to schedule
+
+This tutorial registers the schedule on the runner, with `register_cron_workflow`.
+Use it when the program decides the schedule while it runs, for example from its
+configuration. The call gives the ID of the schedule.
+
+A cron trigger declares the schedule with the workflow: `#[trigger(on = ..., cron = ...)]`
+in Rust, `@cloaca.trigger(on=..., cron=...)` in Python. Use it when the schedule is part
+of the workflow. It is the only way in a package. The runner registers the schedule when
+it starts. See the [macro reference](../../../reference/macros/#trigger) and the
+[Trigger Decorator](../../../reference/python-api/trigger/) reference.
+
 Scheduled executions are at-least-once. Thus make scheduled tasks idempotent.
 
 Next: **[06 — Multi-tenancy](../06-multi-tenancy/)**

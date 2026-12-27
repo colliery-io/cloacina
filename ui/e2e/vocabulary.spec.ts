@@ -87,7 +87,8 @@ test("Triggers with no triggers says triggers and links the docs", async ({ page
 
 test("Workflows with no workflows links the upload page", async ({ page }) => {
   await seedConnection(page);
-  await feedEmpty(page, /\/v1\/tenants\/[^/]+\/workflows$/, true);
+  // The page asks for the packages with no build too (`?include_unbuilt=true`).
+  await feedEmpty(page, /\/v1\/tenants\/[^/]+\/workflows(\?.*)?$/, true);
 
   await page.goto("/workflows");
   const empty = page.locator(".cl-empty");

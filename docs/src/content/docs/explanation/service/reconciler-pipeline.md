@@ -60,6 +60,13 @@ Unload goes the other way: the workflow, graphs with no trigger, the graph
 (unbound from its reactor), the package's own reactors, triggers and cron
 schedule rows, then the tasks (which drops the loaded library).
 
+A new version of a package is an unload and a load in one pass: the
+reconciler unloads the old version, then loads the new one. The schedule rows
+of the old version are removed, and each trigger of the new version gets a
+new row. So a trigger that the new version does not have loses its schedule,
+and a cron trigger with a new expression gets a schedule with that
+expression. No restart is necessary.
+
 A reactor that another package's graph still binds to is not torn down:
 `unload_reactor` refuses with
 `reactor 'X' has N bound subscriber(s): [...]; unbind them first`. The rest
@@ -98,6 +105,17 @@ A load that fails at any step is not recorded as loaded. The schedule rows
 it made are removed, so a failed load leaves no schedule firing. A row that
 existed before the load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
+
+The import of a Python package registers its tasks, its workflow, its
+triggers and its reactors. When the load fails, in the import or after it,
+each of them is removed. So no run starts on the code of a version that did
+not load, and the next version has only its own tasks.
+
+When the load of a new version fails, no version of the package is loaded.
+The registry retired the earlier version when the new one was built, and the
+pass unloaded it before the load. The reconciler tries the load again on
+each pass. To put the earlier version back in service, run
+`cloacinactl package activate <NAME> <VERSION>`.
 
 A computation graph that does not load fails the package load, and the
 version is refused: its build status becomes `failed` with the reason in

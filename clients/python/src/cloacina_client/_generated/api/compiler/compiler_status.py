@@ -66,8 +66,8 @@ def sync_detailed(
 ) -> Response[CompilerStatus | ErrorBody]:
     """Build pipeline status
 
-     The number of packages waiting and building, the time since the compiler last claimed a build, and
-    the times of the last successful and failed builds.
+     The number of packages of all tenants that wait and build, the tenants that have them, the time
+    since a compiler last claimed a build, and the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -92,8 +92,8 @@ def sync(
 ) -> CompilerStatus | ErrorBody | None:
     """Build pipeline status
 
-     The number of packages waiting and building, the time since the compiler last claimed a build, and
-    the times of the last successful and failed builds.
+     The number of packages of all tenants that wait and build, the tenants that have them, the time
+    since a compiler last claimed a build, and the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -114,8 +114,8 @@ async def asyncio_detailed(
 ) -> Response[CompilerStatus | ErrorBody]:
     """Build pipeline status
 
-     The number of packages waiting and building, the time since the compiler last claimed a build, and
-    the times of the last successful and failed builds.
+     The number of packages of all tenants that wait and build, the tenants that have them, the time
+    since a compiler last claimed a build, and the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -138,8 +138,8 @@ async def asyncio(
 ) -> CompilerStatus | ErrorBody | None:
     """Build pipeline status
 
-     The number of packages waiting and building, the time since the compiler last claimed a build, and
-    the times of the last successful and failed builds.
+     The number of packages of all tenants that wait and build, the tenants that have them, the time
+    since a compiler last claimed a build, and the times of the last successful and failed builds.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -364,6 +364,18 @@ has not loaded yet. Then that replica loads it at once from the stored metadata
 document. A run that a client asks for right after the build starts on any
 replica.
 
+### A package with no version in service
+
+`GET /v1/tenants/{tenant_id}/workflows` lists the packages in service: each
+row is a workflow that the server can run. With `?include_unbuilt=true`, the
+list also has each package with no version in service: its first version is
+`pending`, `building` or `failed`. Each row has `build_status`, which is
+`success` for a package in service.
+
+`GET /v1/tenants/{tenant_id}/workflows/{name}` gives the version in service of
+the package `name`. For a package with no version in service, it gives the
+first version, with its `build_status`. The `/source` route does the same.
+
 ### Package versions
 
 A package keeps each version that a client uploaded. Each row has a build

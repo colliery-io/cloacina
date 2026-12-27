@@ -537,7 +537,7 @@ export interface paths {
         };
         /**
          * Build pipeline status
-         * @description The number of packages waiting and building, the time since the compiler last claimed a build, and the times of the last successful and failed builds.
+         * @description The number of packages of all tenants that wait and build, the tenants that have them, the time since a compiler last claimed a build, and the times of the last successful and failed builds.
          */
         get: operations["compiler_status"];
         put?: never;
@@ -1533,7 +1533,7 @@ export interface paths {
         };
         /**
          * List the workflows of a tenant
-         * @description The registered workflow packages of the tenant.
+         * @description The packages of the tenant that are in service: built and loaded. With `include_unbuilt=true` the list also has the packages with no version in service, each with its `build_status`.
          */
         get: operations["list_workflows"];
         put?: never;
@@ -1557,7 +1557,7 @@ export interface paths {
         };
         /**
          * Read a workflow
-         * @description The active version of the package: its tasks and their dependencies, and its build status.
+         * @description The active version of the package: its tasks and their dependencies, and its build status. For a package with no version in service, the first version, with its build status.
          */
         get: operations["get_workflow"];
         put?: never;
@@ -2579,7 +2579,7 @@ export interface components {
         CompilerStatus: {
             /**
              * Format: int64
-             * @description Packages currently building.
+             * @description Packages currently building, of all tenants.
              */
             building: number;
             /** @description RFC 3339 timestamp of the most recent failed build, if any. */
@@ -2588,7 +2588,7 @@ export interface components {
             last_success_at?: string | null;
             /**
              * Format: int64
-             * @description Packages that wait for the compiler.
+             * @description Packages that wait for a compiler, of all tenants.
              */
             pending: number;
             /**
@@ -2604,6 +2604,29 @@ export interface components {
              *     compiler is alive.
              */
             status: string;
+            /**
+             * @description The tenants with a package that waits or builds, with the counts of
+             *     each (CLOACINA-T-1612). `public` is the tenant of the default schema.
+             *     A compiler builds the packages of one tenant, so a tenant that stays
+             *     here with `pending` has no compiler. Empty when nothing waits or
+             *     builds, and from an older server.
+             */
+            tenants?: components["schemas"]["CompilerTenantQueue"][];
+        };
+        /** @description The build queue of one tenant, in [`CompilerStatus`]. */
+        CompilerTenantQueue: {
+            /**
+             * Format: int64
+             * @description Packages of the tenant that build now.
+             */
+            building: number;
+            /**
+             * Format: int64
+             * @description Packages of the tenant that wait for a compiler.
+             */
+            pending: number;
+            /** @description The tenant. `public` is the tenant of the default schema. */
+            tenant: string;
         };
         /** @description Makes a local account in a tenant. */
         CreateAccountRequest: {
@@ -2961,6 +2984,7 @@ export interface components {
              *     `Completed`, `Failed` or `Cancelled`.
              */
             status: string;
+            trigger?: components["schemas"]["ExecutionTrigger"] | null;
             /**
              * @description What started the execution. `"manual"`: an operator started it with
              *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
@@ -2995,7 +3019,10 @@ export interface components {
             id: string;
             /** @description `cron`, `trigger` or `backfill`. */
             schedule_type: string;
-            /** @description The name of a `trigger` schedule. */
+            /**
+             * @description The name of the trigger of the schedule. `null` for a `cron` schedule
+             *     that no named trigger declares.
+             */
             trigger_name?: string | null;
             /** @description The workflow that the schedule starts. */
             workflow_name: string;
@@ -4689,6 +4716,7 @@ export interface components {
                  *     `Completed`, `Failed` or `Cancelled`.
                  */
                 status: string;
+                trigger?: components["schemas"]["ExecutionTrigger"] | null;
                 /**
                  * @description What started the execution. `"manual"`: an operator started it with
                  *     the REST execute endpoint, or fired a trigger by hand. `null`: a cron
@@ -4767,8 +4795,8 @@ export interface components {
                 /** @description `cron` or `trigger`. */
                 schedule_type: string;
                 /**
-                 * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-                 *     schedule.
+                 * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+                 *     that no named trigger declares.
                  */
                 trigger_name?: string | null;
                 /** @description The name of the workflow that the schedule starts. */
@@ -4852,6 +4880,13 @@ export interface components {
         TenantListResponse_WorkflowSummary: {
             /** @description The rows of this page. */
             items: {
+                /**
+                 * @description The build state of the row: `success` for a package in service. A row
+                 *     that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+                 *     the server has not loaded its workflow. Absent in an answer from an
+                 *     older server, where each row is in service.
+                 */
+                build_status?: string | null;
                 /** @description RFC 3339 timestamp. */
                 created_at: string;
                 /**
@@ -5117,8 +5152,8 @@ export interface components {
             /** @description `cron` or `trigger`. */
             schedule_type: string;
             /**
-             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-             *     schedule.
+             * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+             *     that no named trigger declares.
              */
             trigger_name?: string | null;
             /** @description The name of the workflow that the schedule starts. */
@@ -5177,8 +5212,8 @@ export interface components {
             /** @description `cron` or `trigger`. */
             schedule_type: string;
             /**
-             * @description The name of the trigger of a `trigger` schedule. `None` for a `cron`
-             *     schedule.
+             * @description The name of the trigger of the schedule. `None` for a `cron` schedule
+             *     that no named trigger declares.
              */
             trigger_name?: string | null;
             /** @description The name of the workflow that the schedule starts. */
@@ -5316,6 +5351,14 @@ export interface components {
              *     new executions until an operator resumes it.
              */
             paused?: boolean;
+            /**
+             * @description Why a `pending` package has no build yet: how long it has waited for a
+             *     compiler, and which compiler builds it. A compiler builds the packages
+             *     of one tenant. Absent in the first minute after the upload, and for a
+             *     package that is not `pending`. Also absent for a version that a newer
+             *     one replaced, and on a server that starts the builds itself.
+             */
+            pending_reason?: string | null;
             /**
              * Format: int32
              * @description As in [`WorkflowSummary::plugin_interface_version`].
@@ -5466,6 +5509,13 @@ export interface components {
         };
         /** @description One row in the workflow list (`GET /tenants/{tenant_id}/workflows`). */
         WorkflowSummary: {
+            /**
+             * @description The build state of the row: `success` for a package in service. A row
+             *     that `include_unbuilt` adds has `pending`, `building` or `failed`, and
+             *     the server has not loaded its workflow. Absent in an answer from an
+             *     older server, where each row is in service.
+             */
+            build_status?: string | null;
             /** @description RFC 3339 timestamp. */
             created_at: string;
             /**
@@ -11143,7 +11193,15 @@ export interface operations {
     };
     list_workflows: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `true` adds the packages that have no version in service: the first
+                 *     version waits for its build, is in the build, or failed. Each such row
+                 *     has its state in `build_status`. Default `false`: the list has only
+                 *     the packages in service.
+                 */
+                include_unbuilt?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Tenant identifier */
