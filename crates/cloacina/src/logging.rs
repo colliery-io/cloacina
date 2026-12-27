@@ -82,6 +82,13 @@
 //! - `RUST_LOG=myapp=trace,other_crate=warn` - one level for each module
 //! - `RUST_LOG=info,myapp::module=debug` - a global level and levels for some modules
 //!
+//! The lines of [`dal`](crate::dal), [`database`](crate::database),
+//! [`models`](crate::models), [`error`](crate::error) and
+//! [`context`](crate::context) have a target that starts with
+//! `cloacina_storage::`, the crate of their code. A program that makes its own
+//! subscriber gets its filter from [`env_filter`] or [`env_filter_from_env`].
+//! Then `cloacina::dal=debug` sets the level of those lines too.
+//!
 //! ## Performance Considerations
 //!
 //! - The filter drops log calls below the configured level at run time.
@@ -104,7 +111,49 @@
 //! - `init_test_logging` ignores a second call, so tests can call it many times.
 
 use tracing::Level;
+use tracing_subscriber::filter::ParseError;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+
+/// Makes a log filter from a text in the syntax of `RUST_LOG`.
+///
+/// The code of some modules of this crate is in the crate `cloacina-storage`,
+/// so their log lines have the target `cloacina_storage::…`. For each directive
+/// of a module `cloacina::…`, the filter also has the same directive for
+/// `cloacina_storage::…`. A directive that the text itself has for
+/// `cloacina_storage::…` wins.
+///
+/// # Errors
+///
+/// Returns an error when a directive of `text` does not parse.
+///
+/// # Examples
+///
+/// ```
+/// let filter = cloacina::logging::env_filter("info,cloacina::dal=debug").unwrap();
+/// assert!(filter.to_string().contains("cloacina_storage::dal=debug"));
+/// ```
+pub fn env_filter(text: &str) -> Result<EnvFilter, ParseError> {
+    // A later directive for the same target replaces an earlier one.
+    let directives: Vec<String> = text
+        .split(',')
+        .filter_map(|directive| directive.strip_prefix("cloacina::"))
+        .map(|rest| format!("cloacina_storage::{rest}"))
+        .chain([text.to_string()])
+        .collect();
+    EnvFilter::try_new(directives.join(","))
+}
+
+/// Makes the log filter from the `RUST_LOG` environment variable, as
+/// [`env_filter`] does.
+///
+/// If the environment has no such variable, or its value does not parse, the
+/// filter is "info".
+pub fn env_filter_from_env() -> EnvFilter {
+    std::env::var(EnvFilter::DEFAULT_ENV)
+        .ok()
+        .and_then(|text| env_filter(&text).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"))
+}
 
 /// Initializes the logging system with the given log level.
 ///
@@ -136,7 +185,7 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 pub fn init_logging(level: Option<Level>) {
     let filter = match level {
         Some(level) => EnvFilter::new(level.as_str()),
-        None => EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        None => env_filter_from_env(),
     };
 
     tracing_subscriber::registry()
@@ -219,5 +268,106 @@ mod tests {
         warn!("This is a warning message");
         info!("This is an info message");
         debug!("This is a debug message");
+    }
+
+    #[test]
+    fn a_directive_of_a_module_is_also_for_the_storage_crate() {
+        let has = |text: &str, directive: &str| {
+            let filter = env_filter(text).unwrap().to_string();
+            filter.split(',').any(|d| d == directive)
+        };
+        assert!(has("info,cloacina::dal=off", "cloacina_storage::dal=off"));
+        assert!(has("info,cloacina::dal=off", "cloacina::dal=off"));
+        assert!(has("cloacina::models", "cloacina_storage::models=trace"));
+        // The text's own directive for the storage crate wins.
+        let text = "cloacina_storage::dal=warn,cloacina::dal=debug";
+        assert!(has(text, "cloacina_storage::dal=warn"));
+        assert!(!has(text, "cloacina_storage::dal=debug"));
+        // A directive for no module of this crate stays alone.
+        for text in [
+            "info",
+            "cloacina=debug",
+            "cloacina_server::routes=debug",
+            "",
+        ] {
+            assert_eq!(
+                env_filter(text).unwrap().to_string(),
+                EnvFilter::try_new(text).unwrap().to_string()
+            );
+        }
+        assert!(env_filter("cloacina::dal=loud").is_err());
+        assert!(env_filter("info,=x=").is_err());
+    }
+
+    /// The log lines of real calls of the modules `database`, `context` and
+    /// `dal::unified::context`, under `filter`.
+    #[cfg(feature = "sqlite")]
+    fn storage_lines(filter: &str) -> String {
+        use crate::context::ContextDbExt;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(env_filter(filter).unwrap())
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(async {
+                let folder = tempfile::tempdir().unwrap();
+                let url = format!("sqlite://{}/t.db", folder.path().display());
+                let database = crate::Database::new(&url, "", 1);
+                database.run_migrations().await.unwrap();
+                let empty = crate::Context::<serde_json::Value>::new();
+                empty.to_new_db_record().unwrap();
+                let dal = crate::dal::DAL::new(database);
+                assert_eq!(dal.context().create(&empty).await.unwrap(), None);
+            });
+        });
+        let bytes = lines.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn a_filter_for_a_moved_module_keeps_its_effect() {
+        const DATABASE: &str = " cloacina_storage::database::";
+        const CONTEXT: &str = " cloacina_storage::context:";
+        const DAL: &str = " cloacina_storage::dal::unified::context:";
+        // The filter, then whether it shows the lines of the three modules.
+        for (filter, database, context, dal) in [
+            ("off", false, false, false),
+            ("info", true, false, true),
+            ("off,cloacina=debug", true, true, true),
+            ("off,cloacina::database=info", true, false, false),
+            ("off,cloacina::context=debug", false, true, false),
+            ("off,cloacina::dal=warn", false, false, true),
+            ("off,cloacina::dal::unified=warn", false, false, true),
+            ("off,cloacina::dal=error", false, false, false),
+            ("info,cloacina::database=off", false, false, true),
+            ("info,cloacina::dal=off", true, false, false),
+        ] {
+            let lines = storage_lines(filter);
+            assert_eq!(lines.contains(DATABASE), database, "{filter}: {lines}");
+            assert_eq!(lines.contains(CONTEXT), context, "{filter}: {lines}");
+            assert_eq!(lines.contains(DAL), dal, "{filter}: {lines}");
+        }
     }
 }

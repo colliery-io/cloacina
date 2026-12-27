@@ -120,8 +120,7 @@ async fn async_main(config: Config) -> Result<()> {
     // rustls has both ring and aws-lc-rs compiled in; without a process
     // default, a wss:// connect panics choosing one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let filter = cloacina::logging::env_filter_from_env();
     match config.log_format {
         cloacina::task_logs::LogFormat::Text => tracing_subscriber::fmt()
             .with_ansi(text_log_ansi())
