@@ -237,6 +237,85 @@ fn concurrent_loads_from_two_threads_namespace_their_own_tasks() {
     );
 }
 
+/// A module with one task and one poll trigger. `at_end` is module code
+/// after the decorators.
+fn module_with_trigger(workflow: &str, trigger: &str, at_end: &str) -> String {
+    format!(
+        r#"
+import cloaca
+
+@cloaca.task(id="ok_task", dependencies=[])
+def ok_task(context):
+    return context
+
+@cloaca.trigger(name="{trigger}", on="{workflow}", poll_interval="30s")
+def {trigger}():
+    return cloaca.TriggerResult.skip()
+
+{at_end}
+"#
+    )
+}
+
+/// CLOACINA-T-1633: two packages that load at the same time each get their
+/// own triggers. The decorator writes to a list of the whole process, and
+/// each import clears the list at its start and takes it at its end. Package
+/// A declares its trigger and then sleeps, which lets the import of package
+/// B run. Before the fix the import of B cleared the trigger of A, and the
+/// runtime of A had no trigger. Now one import runs at a time.
+#[test]
+#[serial_test::serial(python_import)]
+fn concurrent_loads_from_two_threads_keep_their_own_triggers() {
+    pyo3::Python::initialize();
+
+    let dir_a = TempDir::new().unwrap();
+    let dir_b = TempDir::new().unwrap();
+    let module_a =
+        module_with_trigger("t1633_wf_a", "t1633_poll_a", "import time\ntime.sleep(1.0)");
+    let module_b = module_with_trigger("t1633_wf_b", "t1633_poll_b", "");
+    let (src_a, vendor_a) = stage_package(&dir_a, "t1633_pkg_a", &module_a);
+    let (src_b, vendor_b) = stage_package(&dir_b, "t1633_pkg_b", &module_b);
+
+    let rt_a = Arc::new(cloacina::Runtime::empty());
+    let rt_b = Arc::new(cloacina::Runtime::empty());
+
+    let a = {
+        let rt_a = rt_a.clone();
+        std::thread::spawn(move || {
+            import_and_register_python_workflow_named(
+                &src_a,
+                &vendor_a,
+                "t1633_pkg_a",
+                "t1633-pkg-a",
+                "t1633_wf_a",
+                "tenant_a",
+                rt_a,
+            )
+        })
+    };
+    // The import of A is in its sleep when the import of B starts.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let b = {
+        let rt_b = rt_b.clone();
+        std::thread::spawn(move || {
+            import_and_register_python_workflow_named(
+                &src_b,
+                &vendor_b,
+                "t1633_pkg_b",
+                "t1633-pkg-b",
+                "t1633_wf_b",
+                "tenant_b",
+                rt_b,
+            )
+        })
+    };
+    a.join().unwrap().expect("package A must load");
+    b.join().unwrap().expect("package B must load");
+
+    assert_eq!(rt_a.trigger_names(), ["t1633_poll_a"]);
+    assert_eq!(rt_b.trigger_names(), ["t1633_poll_b"]);
+}
+
 /// The other half of the acceptance of item 2. A decorator on a thread with no
 /// workflow scope ALWAYS raises an error that names the cross-thread cause. It
 /// never registers the task, with no error, in the namespace of a different

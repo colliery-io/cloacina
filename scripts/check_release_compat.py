@@ -21,8 +21,8 @@ compatibility promise names:
   emit-flags`, written by `angreal docs flags`), and the generated reference
   pages of the four binaries.
 
-An intended break is marked by naming it in backticks in `## [Unreleased]` of
-`CHANGELOG.md`, under `### Changed (breaking)`; a migration under
+An intended break is marked by naming it in backticks in an entry file of
+`changelog.d/` (or in `## [Unreleased]` of `CHANGELOG.md`), under `### Changed (breaking)`; a migration under
 `### Upgrade notes`. When the
 workspace version differs from the release tag (a bump pull request, or the
 release itself), the section of the new version is read instead, the
@@ -55,6 +55,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import changelog_entries  # noqa: E402
 import flag_reference  # noqa: E402
 
 OPENAPI = "docs/public/openapi.json"
@@ -1000,14 +1001,23 @@ def run_gate(base, head, root=None, render=True):
     if release:
         target = head_version if head_version in keys else "Unreleased"
     section_body = dict(sections).get(target)
+    entries = []
+    for name in changelog_entries.entry_names(head.list_dir(changelog_entries.FOLDER)):
+        path = f"{changelog_entries.FOLDER}/{name}"
+        text = head.read(path) or ""
+        entries.append((name, text))
+        findings += [Finding(ERROR, path, problem, []) for problem in changelog_entries.problems(text)]
     header = [f"release gate: {head.label} against {base.label} "
               f"({base_version} -> {head_version}"
               + (", patch release" if patch else
                  ", release" if release else "") + ")",
-              f"entries are read from `## [{target}]` of {CHANGELOG}"]
+              f"entries are read from `## [{target}]` of {CHANGELOG}"
+              + (f" and from `{changelog_entries.FOLDER}/`" if target == "Unreleased" else "")]
     if section_body is None:
         findings.append(Finding(ERROR, CHANGELOG, f"no `## [{target}]` section", []))
         section_body = ""
+    if target == "Unreleased":
+        section_body = changelog_entries.join(section_body, entries)
     if release:
         if head_version not in keys:
             findings.append(Finding(ERROR, CHANGELOG, f"no `## [{head_version}]` section: run "
@@ -1020,6 +1030,10 @@ def run_gate(base, head, root=None, render=True):
             elif has_entries(dict(sections)["Unreleased"]):
                 findings.append(Finding(ERROR, CHANGELOG, "`## [Unreleased]` has entries that are "
                                         f"not under `## [{head_version}]`", []))
+            if entries:
+                findings.append(Finding(ERROR, changelog_entries.FOLDER, "has entry files that are "
+                                        f"not under `## [{head_version}]`: run "
+                                        f"`angreal release bump {head_version}`", []))
 
     marks = marked_names(section_body)
     failures, passed, notes = [], [], []
