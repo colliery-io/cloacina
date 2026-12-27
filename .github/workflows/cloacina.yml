@@ -562,9 +562,9 @@ jobs:
       - name: Install promtool
         run: |
           PROM_VERSION=2.54.1
-          curl -sSL \
-            "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz" \
-            | tar -xz
+          curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o "$RUNNER_TEMP/prometheus.tar.gz" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/prometheus.tar.gz"
           sudo install -m 0755 "prometheus-${PROM_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
           promtool --version
 
