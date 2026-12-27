@@ -482,7 +482,7 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// (`run_alerts`), the same transaction also writes the notice row.
     ///
     /// An execution that has ended stays as it is. A `Paused` one completes:
-    /// the pause came while the last task ended, and nothing is left to pause.
+    /// the pause came while the last task ended, and the run has no more work.
     ///
     /// # Errors
     ///
