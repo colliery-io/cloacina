@@ -9,11 +9,14 @@ from unittest import mock
 
 from harness.cargo import (
     DEFAULT_TIMEOUT_MINUTES,
+    EMBEDDED_RUNNER_TESTS,
     TIMEOUT_PREFIX,
+    core_test_commands,
     is_timeout,
     run_cargo_command,
     sweep_target,
 )
+from harness.paths import REPO_ROOT
 
 
 class RunCargoCommand(unittest.TestCase):
@@ -41,6 +44,39 @@ class RunCargoCommand(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertFalse(is_timeout([err]))
+
+
+class CoreTestCommands(unittest.TestCase):
+    FEATURES = ["--no-default-features", "--features", "sqlite,macros"]
+
+    def test_sqlite_runs_the_embedded_runner_tests(self):
+        # CLOACINA-T-1658: only a CI step ran these two test programs.
+        integration, embedded = core_test_commands("sqlite", self.FEATURES)
+        self.assertEqual(
+            integration,
+            ["cargo", "test", "-p", "cloacina", "--test", "integration"] + self.FEATURES
+            + ["--", "--test-threads=1", "--nocapture", "sqlite"],
+        )
+        self.assertEqual(
+            embedded,
+            ["cargo", "test", "-p", "cloacina"] + self.FEATURES
+            + ["--test", "sqlite_runner_restart", "--test", "trigger_cursor_embedded"],
+        )
+
+    def test_postgres_runs_the_integration_tests_only(self):
+        commands = core_test_commands("postgres", ["--features", "postgres,sqlite,macros"])
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-4:], ["--test-threads=1", "--nocapture", "--skip", "sqlite"])
+
+    def test_the_filter_goes_to_each_command(self):
+        integration, embedded = core_test_commands("sqlite", self.FEATURES, "cursor")
+        self.assertEqual(integration[-1], "cursor")
+        self.assertEqual(embedded[-2:], ["--", "cursor"])
+
+    def test_each_embedded_runner_test_is_a_file_of_the_crate(self):
+        tests = REPO_ROOT / "crates" / "cloacina" / "tests"
+        for name in EMBEDDED_RUNNER_TESTS:
+            self.assertTrue((tests / f"{name}.rs").is_file(), name)
 
 
 class SweepTarget(unittest.TestCase):
