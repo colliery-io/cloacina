@@ -303,7 +303,9 @@ The Python Integration Tests do not use this wheel. Each one builds a wheel with
 
 ### The examples shards
 
-Each `cargo run` example has, by default, its own `target` folder. Git ignores the lock files below `examples/`: with a committed lock file, an example has other versions of its dependencies and cannot share a build with the others. The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time. All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The example `fs-grant-demo` compiles it with the WASM runtime and is in the other shard. The file `.angreal/harness/shards.py` has the rule.
+Each `cargo run` example has, by default, its own `target` folder. Git ignores the lock files below `examples/`. An example with a committed lock file has other dependency versions, and cannot share a build with the others. The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time.
+
+All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The example `fs-grant-demo` compiles it with the WASM runtime and is in the other shard. The file `.angreal/harness/shards.py` has the rule.
 
 ### Add a test lane
 
