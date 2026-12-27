@@ -20,7 +20,9 @@ module, and the tasks run on the tenant's agents (see
 [Tenant code and the server process](../security-model/#tenant-code-and-the-server-process)).
 The daemon, and a server with `--single-trust`, open the library through the
 [plugin interface](../../../reference/ffi-vtable/) or import the Python
-package. With `--require-signatures`, the signature is checked first.
+package. With `--require-signatures`, the signature is checked first. A
+process imports one Python package at a time: the import of a second tenant
+waits until the first import ends.
 
 ## The load order
 
