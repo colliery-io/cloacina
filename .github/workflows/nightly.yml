@@ -220,7 +220,11 @@ jobs:
       # panics when these aren't on disk; the integration angreal task does
       # this pre-build but cargo-llvm-cov invokes cargo directly and bypasses it.
       # Mirrors `.angreal/test/integration.py::build_test_packages`.
+      # CLOACINA-T-1676: the fixtures share the intermediate files, so their
+      # dependencies compile one time, as in that task.
       - name: Pre-build test fixtures
+        env:
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target/fixture-build
         run: |
           for fixture in reactor-only-rust reactor-subscriber-rust trigger-only-rust mixed-rust; do
             echo "Building $fixture..."
@@ -489,6 +493,8 @@ jobs:
       - name: Pre-build the last release's test fixtures
         if: steps.tag.outputs.run == 'true'
         working-directory: previous
+        env:
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/previous/target/fixture-build
         run: |
           for fixture in reactor-only-rust reactor-subscriber-rust trigger-only-rust mixed-rust; do
             (cd "examples/fixtures/$fixture" && cargo build -p "$fixture")
