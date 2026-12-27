@@ -29,17 +29,24 @@ Some checks read the head only. They fail, and you cannot mark them:
 - A change to a released migration folder: you remove it, rename it, or change its `up.sql`.
 - A flag page ([server](../../reference/server-flags/), [cloacinactl](../../reference/cloacinactl-flags/), [agent](../../reference/agent-flags/), [compiler](../../reference/compiler-flags/)) that is different from its file in `docs/flags/`. To write the pages again from those files, run `python3 scripts/check_release_compat.py flags --write`. To check them only, use `flags --check`. After a change to a command, run `angreal docs flags`: it builds the four binaries, writes `docs/flags/` again, then the pages. CI runs `angreal docs flags --check`, which compares the files with the code.
 - A changelog with no `## [Unreleased]` section.
+- An entry file of `changelog.d/` with no `### <section>` heading. A heading that is not a section of the changelog, or that has no entry, fails too.
 
 A migration that is on the base branch does not change either, released or not. Diesel does not run a changed migration again on a database that ran it, so that database keeps the old shape. A CI step (`scripts/check_migrations_frozen.py`) fails when a pull request or a merge group changes or removes such a file. Write a new migration.
 
 ## Mark an intended break
 
-Write the name of the thing in backticks in `## [Unreleased]` of `CHANGELOG.md`:
+Write the name of the thing in backticks in a changelog entry. An entry is a new file in `changelog.d/`, for example `changelog.d/drop-log-format.md`:
+
+```markdown
+### Changed (breaking)
+
+- The chart value `server.logFormat` is gone. Set `server.log.format`.
+```
 
 - Put a break under `### Changed (breaking)`, with the step that the user does.
 - Put a migration under `### Upgrade notes`.
 
-The gate ignores a name in a different section. One entry can name more than one thing. Each failure tells you the name to write and the section. The names that the gate looks for:
+Each pull request adds a file of its own, so two pull requests do not conflict in `CHANGELOG.md`. The gate reads the files together with `## [Unreleased]` of `CHANGELOG.md`, and an entry written there marks a break too. The gate ignores a name in a different section. One entry can name more than one thing. Each failure tells you the name to write and the section. The names that the gate looks for:
 
 | Change | Name |
 |---|---|
@@ -80,8 +87,8 @@ With `upgrade_mode=full-stop`, a manual run of the nightly workflow does the ful
 
 ## A release bump
 
-`angreal release bump X.Y.Z` changes `## [Unreleased]` to `## [X.Y.Z] - <date>`, and adds a new empty `## [Unreleased]` above it. Until the tag, the gate reads `## [X.Y.Z]` in place of `## [Unreleased]`. It also fails when:
+`angreal release bump X.Y.Z` changes `## [Unreleased]` to `## [X.Y.Z] - <date>`, and adds a new empty `## [Unreleased]` above it. It moves the entry of each file of `changelog.d/` to the end of its section of `## [X.Y.Z]`. The entries go in the order of the file names. It removes the files, and `changelog.d/README.md` stays. Until the tag, the gate reads `## [X.Y.Z]` in place of `## [Unreleased]`. It also fails when:
 
 - `CHANGELOG.md` has no `## [X.Y.Z]`, or no `## [Unreleased]` above it.
-- `## [Unreleased]` has entries.
+- `## [Unreleased]` has entries, or `changelog.d/` has entry files.
 - At release (`--release vX.Y.Z`), `vX.Y.Z` is not the version in `Cargo.toml`.
