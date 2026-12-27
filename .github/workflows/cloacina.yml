@@ -128,11 +128,14 @@ jobs:
 
   # Unit tests - fast, fail-fast enabled, cross-platform
   unit-tests:
-    name: Unit Tests (${{ matrix.os }})
+    name: Unit Tests (${{ matrix.part }}, ${{ matrix.os }})
     if: ${{ !cancelled() && inputs.fast }}
     strategy:
       fail-fast: true
       matrix:
+        # CLOACINA-T-1703: the tests of cloacinactl compile cloacina again,
+        # with the features of the CLI, so they have a runner of their own.
+        part: [cloacina, cloacinactl]
         os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
 
@@ -177,7 +180,7 @@ jobs:
       # two backends and ignores `--backend`; the two steps that were here
       # ran the same tests two times.
       - name: Run unit tests
-        run: angreal test unit
+        run: angreal test unit --only ${{ matrix.part }}
 
   # Integration tests — one job per (backend, layer). `rust` is the cargo
   # `--test integration` target (+ the cloacina-server lib tests and the
