@@ -107,7 +107,7 @@ pub(crate) async fn serve(
     .await;
 }
 
-/// The health listener on a socket that is bound already.
+/// The health listener on a socket that the caller bound.
 async fn serve_on(
     listener: tokio::net::TcpListener,
     source: StatusSource,
