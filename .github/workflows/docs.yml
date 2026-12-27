@@ -53,7 +53,8 @@ jobs:
         working-directory: .
         run: |
           tarball="plissken-${PLISSKEN_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSLO "https://github.com/colliery-io/plissken/releases/download/v${PLISSKEN_VERSION}/${tarball}"
+          curl -fsSLO --retry 5 --retry-all-errors --retry-connrefused \
+            "https://github.com/colliery-io/plissken/releases/download/v${PLISSKEN_VERSION}/${tarball}"
           echo "${PLISSKEN_SHA256}  ${tarball}" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/plissken"
           tar -xzf "${tarball}" -C "$RUNNER_TEMP/plissken"
