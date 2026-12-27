@@ -232,6 +232,25 @@ pub fn import_and_register_python_workflow(
     )
 }
 
+/// One import of a package at a time (CLOACINA-T-1633).
+///
+/// The decorators `@cloaca.trigger` and `cloaca.workflow(triggers=[...])`
+/// write to lists of the whole process, and the loader clears and takes those
+/// lists around the import. Each tenant of a server has a reconciler, and
+/// two reconcilers can import at the same time. Python changes threads in
+/// the middle of an import. Without this lock one import cleared or took
+/// what the other declared. The caller of an import holds the lock from before the
+/// import thread starts until the thread ends, so the wait is not part of the
+/// time limit of the import. The embedded runner holds it while it takes the
+/// triggers of the application.
+static IMPORT_SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Takes the lock that lets one package import run at a time. See
+/// [`IMPORT_SERIAL`].
+pub(crate) fn one_import_at_a_time() -> parking_lot::MutexGuard<'static, ()> {
+    IMPORT_SERIAL.lock()
+}
+
 /// Does the same as [`import_and_register_python_workflow`], with a given
 /// `workflow_name`.
 ///
@@ -283,6 +302,7 @@ pub fn import_and_register_python_workflow_named(
     // providers (a thread-local does not follow a thread hop).
     let provider_scope = provider_scope_of_caller();
 
+    let _one_import = one_import_at_a_time();
     let handle = std::thread::spawn(move || import.run(runtime, provider_scope, thread_ident));
 
     // Wait with timeout — and, on timeout, escalate through the interrupt →
@@ -664,6 +684,9 @@ pub fn import_python_computation_graph(
     // CLOACINA-T-0925: carry the caller's provider scope onto the import thread.
     let provider_scope = provider_scope_of_caller();
 
+    // A graph module can hold `@cloaca.trigger`, which writes to the list
+    // that a workflow import clears and takes.
+    let _one_import = one_import_at_a_time();
     let handle = std::thread::spawn(move || -> Result<String, PythonLoaderError> {
         let _scope =
             ScopedRuntime::new(runtime.clone()).map_err(PythonLoaderError::RuntimeError)?;
