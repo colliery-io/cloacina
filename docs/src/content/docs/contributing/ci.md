@@ -44,6 +44,8 @@ A step that downloads a tool with `curl` writes to a file and tries again: `curl
 
 `scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action, each CI script and each Dockerfile. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none, and a package named `curl` in an install list is not a download. A download from Python in an angreal task uses `fetch_retry.fetch`.
 
+Unit Tests and Crate Tests each use two runners. The unit tests of `cloacinactl` have one, because they compile the crate `cloacina` with other features. The tests of `cloacina-python` have one, because they take about as long as the tests of the other crates together.
+
 The jobs Fleet E2E, CLI E2E, Signing E2E, AWS Emulator and Images are workflows that `ci.yml` calls. The list of paths of each one is a filter of the job `Detect Changes`.
 
 The base branch of a pull request also decides some jobs. Some jobs run only for a pull request to `main` or to `develop`. These are Quick Checks, Helm chart lint, OpenAPI Spec Drift, UI Checks and the jobs that build the Rust crates. The release gate runs for a pull request to `main` or to an integration branch: a branch whose name starts with `burn-down-` or with `colliery-i-`. The jobs that `ci.yml` calls run for each base branch. The label `full-ci` takes these limits away: see [A pull request into an integration branch](#a-pull-request-into-an-integration-branch).

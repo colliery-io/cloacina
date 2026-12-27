@@ -25,14 +25,32 @@ test = angreal.command_group(name="test", about="Cloacina test suites (unit, int
     required=False,
     help="(ignored) backend parameter for CI compatibility - tests run with both backends"
 )
-def unit(filter=None, backend=None):
+@angreal.argument(
+    name="only",
+    long="only",
+    required=False,
+    help="run one part: 'cloacina' (with cloacina-workflow) or 'cloacinactl'. Default: both"
+)
+def unit(filter=None, backend=None, only=None):
     """Run unit tests (tests embedded in src/ modules only).
 
     Tests are compiled once with both PostgreSQL and SQLite backends enabled.
     The --backend parameter is accepted for CI compatibility but ignored.
     """
 
+    if only not in (None, "cloacina", "cloacinactl"):
+        raise RuntimeError(f"--only is cloacina or cloacinactl, not {only}")
     print_section_header("Running unit tests")
+    if only != "cloacinactl":
+        _cloacina_tests(filter)
+    if only != "cloacina":
+        _cloacinactl_tests(filter)
+    print_final_success("All unit tests passed!")
+
+
+def _cloacina_tests(filter):
+    """The unit tests and the doc tests of cloacina-workflow, then the unit
+    tests of cloacina."""
 
     # Run cloacina-workflow unit tests first (minimal crate, no features needed)
     print("Running cloacina-workflow unit tests...")
@@ -68,6 +86,9 @@ def unit(filter=None, backend=None):
         print(f"Unit tests failed with error: {e}", file=sys.stderr)
         raise RuntimeError(f"Unit tests failed with return code {e.returncode}")
 
+
+def _cloacinactl_tests(filter):
+    """The tests of cloacinactl."""
     # Run cloacinactl unit tests. Previously in NO lane at all — two scaffold
     # tests sat failing for three minors with CI green (found during 0.10.0
     # release prep). Feature set mirrors the distributed CLI build.
@@ -81,7 +102,6 @@ def unit(filter=None, backend=None):
 
     try:
         subprocess.run(ctl_cmd, check=True)
-        print_final_success("All unit tests passed!")
     except subprocess.CalledProcessError as e:
         print(f"cloacinactl unit tests failed with error: {e}", file=sys.stderr)
         raise RuntimeError(f"Unit tests failed with return code {e.returncode}")

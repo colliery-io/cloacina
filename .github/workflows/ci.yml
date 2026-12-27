@@ -98,7 +98,7 @@ jobs:
       images_compiled: ${{ steps.plan.outputs.images_compiled }}
       images_release: ${{ steps.plan.outputs.images_release }}
       image_aws_emulator: ${{ steps.plan.outputs.image_aws_emulator }}
-      crates: ${{ steps.crates.outputs.crates }}
+      crate_shards: ${{ steps.crates.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
 
@@ -516,6 +516,15 @@ jobs:
           fi
           echo "crates=$crates" >> "$GITHUB_OUTPUT"
           echo "crates: $crates"
+          # CLOACINA-T-1703: the runners of Crate Tests, each with the names
+          # of its crates. cloacina-python takes about as long as the others
+          # together. With no crate there is one empty entry: a matrix must
+          # not be empty, and the job is skipped then.
+          shards=$(jq -c '[map(select(. == "cloacina-python")), map(select(. != "cloacina-python"))]
+            | map(select(length > 0) | join(" "))
+            | if length == 0 then [""] else . end' <<<"$crates")
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "shards: $shards"
 
       # CLOACINA-T-1374: the tag of each prebuilt CI image is the hash of
       # its inputs (ci/images/tags.sh). This step asks the registry which
@@ -972,9 +981,13 @@ jobs:
   # crate, and seven of the nine ran for less than 2 minutes). A crate that
   # fails does not stop the next one; the end of the log names each failure.
   crate-tests:
-    name: Crate Tests
+    name: Crate Tests (${{ matrix.crates == 'cloacina-python' && 'cloacina-python' || 'other crates' }})
     needs: [changes, ci-images]
     if: ${{ !cancelled() && needs.changes.outputs.crate_tests == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        crates: ${{ fromJSON(needs.changes.outputs.crate_shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
@@ -1025,12 +1038,12 @@ jobs:
       # or without the variable.
       - name: cargo test of each crate
         env:
-          CRATES: ${{ needs.changes.outputs.crates }}
+          CRATES: ${{ matrix.crates }}
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
         run: |
           set -uo pipefail
           failed=()
-          mapfile -t crates < <(jq -r '.[]' <<<"$CRATES")
+          read -ra crates <<<"$CRATES"
           for crate in "${crates[@]}"; do
             case "$crate" in
               cloacina-client) targets=(--lib) ;;
