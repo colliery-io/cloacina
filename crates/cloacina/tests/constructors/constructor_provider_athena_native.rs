@@ -22,7 +22,6 @@
 //! Needs `angreal aws-emulator up` and `eval "$(angreal aws-emulator env)"`.
 //! With no emulator, the test passes with a SKIP line; with
 //! `CLOACINA_AWS_EMULATOR_REQUIRED` set, it fails.
-#![cfg(feature = "constructors-wasm")]
 
 use cloacina::Context;
 use cloacina::packaging::constructor_provider::{

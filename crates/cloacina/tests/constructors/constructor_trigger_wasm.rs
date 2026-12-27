@@ -26,7 +26,6 @@
 //! via the real `package_constructor_provider` path and resolved by provider name.
 //!
 //! Feature-gated: only built/run with `--features constructors-wasm`.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

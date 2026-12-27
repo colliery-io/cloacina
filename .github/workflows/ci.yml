@@ -250,9 +250,9 @@ jobs:
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina-testing/**'
-              - 'crates/cloacina/tests/constructor_provider_http.rs'
-              - 'crates/cloacina/tests/constructor_provider_slack.rs'
-              - 'crates/cloacina/tests/constructor_provider_pagerduty.rs'
+              - 'crates/cloacina/tests/constructors/constructor_provider_http.rs'
+              - 'crates/cloacina/tests/constructors/constructor_provider_slack.rs'
+              - 'crates/cloacina/tests/constructors/constructor_provider_pagerduty.rs'
             # CLOACINA-T-1131: the compiler, the packaging code and the
             # plugin interface; the compiler's tests run when one changes.
             # COLLIERY-I-0696: the database providers and the crates they
@@ -264,10 +264,10 @@ jobs:
               - 'crates/cloacina-tabular/**'
               - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-macros/**'
-              - 'crates/cloacina/tests/constructor_provider_postgres_native.rs'
+              - 'crates/cloacina/tests/constructors/constructor_provider_postgres_native.rs'
               # CLOACINA-T-1399: the postgres leg also runs the native
               # loader tests, so a change to them or their fixture runs it.
-              - 'crates/cloacina/tests/constructor_provider_native.rs'
+              - 'crates/cloacina/tests/constructors/constructor_provider_native.rs'
               - 'examples/constructor-contract/native-task-provider-fixture/**'
             compiler:
               - 'crates/cloacina-compiler/**'
@@ -1193,7 +1193,7 @@ jobs:
 
       - name: Loader test
         if: matrix.provider == 'cloacina-provider-postgres'
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_postgres_native
+        run: "cargo test -p cloacina --features constructors-wasm --test constructors constructor_provider_postgres_native::"
 
       # COLLIERY-I-0689: the loader tests of a native provider, with the
       # async members and the back pressure test of a stream source. They
@@ -1202,7 +1202,7 @@ jobs:
       # and needs no service.
       - name: Native provider loader tests (constructor_provider_native)
         if: matrix.provider == 'cloacina-provider-postgres'
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_native
+        run: "cargo test -p cloacina --features constructors-wasm --test constructors constructor_provider_native::"
 
       # The certify harness is also the consumer fixture: it packages the
       # provider and runs each member on an embedded runner.
@@ -1261,7 +1261,7 @@ jobs:
 
       - name: "cloacina-provider-http: loader test"
         if: ${{ !cancelled() }}
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_http
+        run: "cargo test -p cloacina --features constructors-wasm --test constructors constructor_provider_http::"
 
       - name: "cloacina-provider-http: certify harness"
         if: ${{ !cancelled() }}
@@ -1282,7 +1282,7 @@ jobs:
 
       - name: "cloacina-provider-slack: loader test"
         if: ${{ !cancelled() }}
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_slack
+        run: "cargo test -p cloacina --features constructors-wasm --test constructors constructor_provider_slack::"
 
       - name: "cloacina-provider-slack: certify harness"
         if: ${{ !cancelled() }}
@@ -1303,7 +1303,7 @@ jobs:
 
       - name: "cloacina-provider-pagerduty: loader test"
         if: ${{ !cancelled() }}
-        run: cargo test -p cloacina --features constructors-wasm --test constructor_provider_pagerduty
+        run: "cargo test -p cloacina --features constructors-wasm --test constructors constructor_provider_pagerduty::"
 
       - name: "cloacina-provider-pagerduty: certify harness"
         if: ${{ !cancelled() }}

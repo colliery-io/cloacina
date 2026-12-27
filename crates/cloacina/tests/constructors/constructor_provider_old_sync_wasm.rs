@@ -29,7 +29,6 @@
 //!
 //! Feature-gated (`constructors-wasm`). The fixture build needs the
 //! `wasm32-wasip2` target and the 0.12.0 crates from crates.io.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

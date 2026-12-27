@@ -42,7 +42,6 @@
 //!
 //! Feature-gated (`constructors-wasm`, which compiles the constructor loader +
 //! fidius-host). Excluded from the default build.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

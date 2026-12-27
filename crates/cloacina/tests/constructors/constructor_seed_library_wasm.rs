@@ -25,7 +25,6 @@
 //! - reactor: `cloacina-provider-quorum` / `quorum` (N-of-M firing criteria)
 //!
 //! Feature-gated: only built/run with `--features constructors-wasm`.
-#![cfg(feature = "constructors-wasm")]
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
