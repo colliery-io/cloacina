@@ -39,6 +39,18 @@ def _local_crate_patch_block() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _build_fixture(pkg: str, folder) -> None:
+    """`cargo build -p pkg` in the folder of a fixture.
+
+    Each fixture is a workspace of its own with the same dependencies. They
+    share one folder for the intermediate files, so the dependencies compile
+    one time. The library still goes to the `target/debug` of the fixture,
+    where the tests read it (CLOACINA-T-1676).
+    """
+    env = {**os.environ, "CARGO_BUILD_BUILD_DIR": str(REPO_ROOT / "target" / "fixture-build")}
+    subprocess.run(["cargo", "build", "-p", pkg], check=True, cwd=folder, env=env)
+
+
 def _build_shipform_fixture(example_rel: str, pkg: str):
     """Build a ship-form (version-dep) example package as a test fixture with
     file-based dependency resolution. Ship-form examples carry crates.io VERSION
@@ -59,11 +71,11 @@ def _build_shipform_fixture(example_rel: str, pkg: str):
         line.strip() == "[patch.crates-io]" for line in original_toml.splitlines()
     )
     if already_patched:
-        subprocess.run(["cargo", "build", "-p", pkg], check=True, cwd=str(example_dir))
+        _build_fixture(pkg, example_dir)
         return
     try:
         cargo_toml.write_text(original_toml + _local_crate_patch_block())
-        subprocess.run(["cargo", "build", "-p", pkg], check=True, cwd=str(example_dir))
+        _build_fixture(pkg, example_dir)
     finally:
         cargo_toml.write_text(original_toml)
         if original_lock is not None:
@@ -107,11 +119,7 @@ def build_test_packages(backend=None):
         "mixed-rust",
     ):
         print(f"Building {fixture}...")
-        subprocess.run(
-            ["cargo", "build", "-p", fixture],
-            check=True,
-            cwd=f"examples/fixtures/{fixture}",
-        )
+        _build_fixture(fixture, FIXTURES / fixture)
 
     # CLOACINA-T-1378: a fixture whose Cargo.toml has `__WORKSPACE__` paths
     # (the form the e2e lanes publish) is built from a copy with the paths
@@ -120,7 +128,7 @@ def build_test_packages(backend=None):
         print(f"Building {fixture}...")
         # The copy keeps its `target` folder between runs.
         staged = copy_package(FIXTURES / fixture, REPO_ROOT / "target" / "test-packages" / "staged" / fixture)
-        subprocess.run(["cargo", "build", "-p", fixture], check=True, cwd=staged)
+        _build_fixture(fixture, staged)
 
     print("Test packages built successfully.")
 
