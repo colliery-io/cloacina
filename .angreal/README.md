@@ -59,6 +59,7 @@ A lane takes shared code from `harness/`, and never from a second lane.
 | `k3s`                          | a k3s cluster in Docker, its images and the chart         |
 | `scenarios`                    | run one Python scenario, with its known interpreter exits |
 | `build_times`                  | tables from `cargo --timings` and from a CI run           |
+| `shards`                       | divides the examples over the CI runners                  |
 | `steps`                        | a long lane as a list of named steps                      |
 | `output`                       | headings                                                  |
 | `structure`                    | the checks of the rules on this page                      |
