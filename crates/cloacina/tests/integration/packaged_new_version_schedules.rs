@@ -22,6 +22,9 @@
 //! registered and marked built in the registry, and one pass of the
 //! reconciler unloads the old version and loads the new one, as after an
 //! upload.
+//!
+//! CLOACINA-T-1664: when the load of a new version fails, the same pass goes
+//! back to the version before it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,7 +33,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cloacina::dal::UnifiedRegistryStorage;
 use cloacina::registry::CronWorkflowRegistrar;
 use cloacina::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
-use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::{Database, Runtime};
 
@@ -97,6 +99,8 @@ description = "Primitive-only fixture: triggers only"
 #[derive(Default)]
 struct Schedules {
     live: Mutex<BTreeMap<String, String>>,
+    /// The schedules whose fires since an unload are kept.
+    kept_since_unload: Mutex<Vec<String>>,
 }
 
 impl Schedules {
@@ -147,56 +151,152 @@ impl CronWorkflowRegistrar for Schedules {
     ) -> Result<String, String> {
         Ok(self.add(format!("poll {workflow_name} {trigger_name}")))
     }
+
+    async fn keep_fires_since(
+        &self,
+        schedule_id: &str,
+        _since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), String> {
+        let what = self.live.lock().unwrap().get(schedule_id).cloned();
+        self.kept_since_unload.lock().unwrap().extend(what);
+        Ok(())
+    }
 }
 
-#[tokio::test]
-async fn sqlite_a_new_version_of_a_rust_package_keeps_its_schedules() {
-    let dylib = std::fs::read(fixture_library()).expect("read the library");
-    let db_dir = tempfile::TempDir::new().expect("tempdir");
-    let url = format!("sqlite://{}", db_dir.path().join("versions.db").display());
-    let db = Database::new(&url, "", 5);
-    db.run_migrations().await.expect("migrations");
+/// A registry on SQLite, and a reconciler that loads in the process.
+struct Server {
+    db: Database,
+    runtime: Arc<Runtime>,
+    schedules: Arc<Schedules>,
+    reconciler: RegistryReconciler,
+    _db_dir: tempfile::TempDir,
+    _stop: tokio::sync::watch::Sender<bool>,
+}
 
-    let runtime = Arc::new(Runtime::empty());
-    let reader: Arc<dyn WorkflowRegistry> = Arc::new(
-        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-            .expect("registry"),
-    );
-    let schedules = Arc::new(Schedules::default());
-    let (_stop, stopped) = tokio::sync::watch::channel(false);
-    let reconciler = RegistryReconciler::new(
-        reader,
-        ReconcilerConfig {
-            default_tenant_id: "public".to_string(),
-            ..ReconcilerConfig::default()
-        },
-        stopped,
-    )
-    .expect("reconciler")
-    .with_runtime(runtime.clone())
-    .with_cron_registrar(schedules.clone());
+impl Server {
+    async fn start() -> Self {
+        let db_dir = tempfile::TempDir::new().expect("tempdir");
+        let url = format!("sqlite://{}", db_dir.path().join("versions.db").display());
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
 
-    let expected = vec![
-        "cron trigger_only_cron_workflow */10 * * * * *".to_string(),
-        "poll trigger_only_custom_workflow trigger_only_count".to_string(),
-        "poll trigger_only_custom_workflow trigger_only_custom".to_string(),
-    ];
-    let mut ids_of_last_version = Vec::new();
-    for version in ["0.1.0", "0.2.0", "0.3.0"] {
-        let mut writer =
-            WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
-                .expect("registry");
+        let runtime = Arc::new(Runtime::empty());
+        let schedules = Arc::new(Schedules::default());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let reconciler = RegistryReconciler::new(
+            Arc::new(self::registry(&db)),
+            ReconcilerConfig {
+                default_tenant_id: "public".to_string(),
+                ..ReconcilerConfig::default()
+            },
+            stopped,
+        )
+        .expect("reconciler")
+        .with_runtime(runtime.clone())
+        .with_cron_registrar(schedules.clone());
+        Self {
+            db,
+            runtime,
+            schedules,
+            reconciler,
+            _db_dir: db_dir,
+            _stop: stop,
+        }
+    }
+
+    /// Stores `version` of the fixture as built, with `library`, as after an
+    /// upload and its build. Returns the id of its row.
+    async fn publish(&self, version: &str, library: Vec<u8>) -> uuid::Uuid {
+        let mut writer = registry(&self.db);
         let package_id = writer
             .register_workflow_package(fixture_archive(version))
             .await
             .expect("register the package");
         writer.claim_next_build().await.expect("claim the build");
         writer
-            .mark_build_success(package_id, dylib.clone())
+            .mark_build_success(package_id, library)
             .await
             .expect("mark the package built");
+        package_id
+    }
 
-        let pass = reconciler.reconcile().await.expect("reconcile");
+    /// Each stored version of the fixture, oldest first: its version, its
+    /// state and the reason on its row.
+    async fn versions(&self) -> Vec<(String, &'static str, Option<String>)> {
+        let mut versions = registry(&self.db)
+            .list_package_versions("trigger-only-rust")
+            .await
+            .expect("list the versions");
+        versions.reverse();
+        versions
+            .into_iter()
+            .map(|v| {
+                let state = if v.active {
+                    "active"
+                } else if v.superseded {
+                    "superseded"
+                } else {
+                    "live"
+                };
+                (v.version, state, v.build_error)
+            })
+            .collect()
+    }
+
+    /// Asserts that `version` of the fixture is the one loaded version, with
+    /// its schedules and its poll triggers.
+    async fn assert_in_service(&self, version: &str, when: &str) {
+        assert_eq!(
+            self.loaded().await,
+            vec![format!("trigger-only-rust {version}")],
+            "{when}"
+        );
+        assert_eq!(self.schedules.now(), fixture_schedules(), "{when}");
+        for name in ["trigger_only_count", "trigger_only_custom"] {
+            assert!(
+                self.runtime.get_trigger(name).is_some(),
+                "the poll trigger {name} in the runtime, {when}"
+            );
+        }
+    }
+
+    /// The packages that the reconciler holds loaded, as `name version`.
+    async fn loaded(&self) -> Vec<String> {
+        let status = self.reconciler.get_status().await;
+        status
+            .package_details
+            .iter()
+            .map(|d| format!("{} {}", d.package_name, d.version))
+            .collect()
+    }
+}
+
+fn registry(db: &Database) -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
+    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone())
+        .expect("registry")
+}
+
+/// The schedules of the fixture.
+fn fixture_schedules() -> Vec<String> {
+    vec![
+        "cron trigger_only_cron_workflow */10 * * * * *".to_string(),
+        "poll trigger_only_custom_workflow trigger_only_count".to_string(),
+        "poll trigger_only_custom_workflow trigger_only_custom".to_string(),
+    ]
+}
+
+#[tokio::test]
+async fn sqlite_a_new_version_of_a_rust_package_keeps_its_schedules() {
+    let dylib = std::fs::read(fixture_library()).expect("read the library");
+    let server = Server::start().await;
+    let (runtime, schedules) = (&server.runtime, &server.schedules);
+
+    let expected = fixture_schedules();
+    let mut ids_of_last_version = Vec::new();
+    for version in ["0.1.0", "0.2.0", "0.3.0"] {
+        let package_id = server.publish(version, dylib.clone()).await;
+
+        let pass = server.reconciler.reconcile().await.expect("reconcile");
         assert!(
             pass.packages_failed.is_empty(),
             "version {version}: {:?}",
@@ -225,4 +325,128 @@ async fn sqlite_a_new_version_of_a_rust_package_keeps_its_schedules() {
             );
         }
     }
+}
+
+/// CLOACINA-T-1664: a failed load between two good versions. The pass that
+/// fails the load of the new version goes back to the version before it: the
+/// registry has it active again, and its triggers and its schedules are back.
+/// The version that failed is retired, with the reason.
+#[tokio::test]
+async fn sqlite_a_rust_version_that_fails_to_load_goes_back_to_the_earlier_one() {
+    let dylib = std::fs::read(fixture_library()).expect("read the library");
+    let server = Server::start().await;
+
+    let first = server.publish("0.1.0", dylib.clone()).await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(pass.packages_loaded, vec![first]);
+
+    // The library of 0.2.0 is not a library: the load fails at its first step.
+    let broken = server.publish("0.2.0", b"not a library".to_vec()).await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(
+        pass.packages_failed
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![broken],
+        "the load of 0.2.0 fails"
+    );
+    assert_eq!(pass.packages_unloaded, vec![first]);
+    assert_eq!(pass.packages_loaded, vec![first], "0.1.0 is loaded again");
+    server
+        .assert_in_service("0.1.0", "after the failed load of 0.2.0")
+        .await;
+    let versions = server.versions().await;
+    assert_eq!(
+        versions
+            .iter()
+            .map(|(v, state, _)| (v.as_str(), *state))
+            .collect::<Vec<_>>(),
+        vec![("0.1.0", "active"), ("0.2.0", "superseded")]
+    );
+    let reason = versions[1].2.clone().expect("the reason on 0.2.0");
+    assert!(
+        reason.starts_with("version 0.2.0 did not load: ")
+            && reason.ends_with("; the server went back to version 0.1.0"),
+        "{reason}"
+    );
+    assert_eq!(versions[0].2, None);
+    // The registrar is asked for each schedule; it moves the cron ones.
+    let mut kept = server.schedules.kept_since_unload.lock().unwrap().clone();
+    kept.sort();
+    assert_eq!(
+        kept,
+        fixture_schedules(),
+        "each schedule of 0.1.0 keeps its fires since the unload"
+    );
+
+    // A pass with no new version changes nothing: 0.2.0 is not tried again.
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert!(!pass.has_changes() && !pass.has_failures(), "{pass:?}");
+
+    // A second version that fails: the return is to 0.1.0, the version that
+    // was loaded, and not to 0.2.0.
+    let late = server.publish("0.3.0", b"not a library".to_vec()).await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(
+        pass.packages_failed
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![late],
+        "the load of 0.3.0 fails"
+    );
+    server
+        .assert_in_service("0.1.0", "after the failed load of 0.3.0")
+        .await;
+    assert_eq!(
+        server
+            .versions()
+            .await
+            .iter()
+            .map(|(v, state, _)| (v.as_str(), *state))
+            .collect::<Vec<_>>(),
+        vec![
+            ("0.1.0", "active"),
+            ("0.2.0", "superseded"),
+            ("0.3.0", "superseded")
+        ]
+    );
+
+    // The next good version loads.
+    let good = server.publish("0.4.0", dylib).await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert!(
+        pass.packages_failed.is_empty(),
+        "{:?}",
+        pass.packages_failed
+    );
+    assert_eq!(pass.packages_loaded, vec![good]);
+    server
+        .assert_in_service("0.4.0", "after the load of 0.4.0")
+        .await;
+}
+
+/// CLOACINA-T-1664: a first version whose load fails has no version to go
+/// back to. It stays the active version of the registry, and no version is
+/// loaded.
+#[tokio::test]
+async fn sqlite_a_first_rust_version_that_fails_to_load_has_nothing_to_go_back_to() {
+    let server = Server::start().await;
+    let broken = server.publish("0.1.0", b"not a library".to_vec()).await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(
+        pass.packages_failed
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![broken]
+    );
+    assert!(pass.packages_loaded.is_empty());
+    assert_eq!(server.loaded().await, Vec::<String>::new());
+    assert_eq!(server.schedules.now(), Vec::<String>::new());
+    assert_eq!(
+        server.versions().await,
+        vec![("0.1.0".to_string(), "active", None)]
+    );
 }

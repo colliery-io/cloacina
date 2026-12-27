@@ -1124,6 +1124,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// it replaces, so a paused workflow stays paused. The reconciler loads
     /// the target on its next pass.
     ///
+    /// The target loses the reason of an earlier load that failed
+    /// (CLOACINA-T-1664): this activation tries its load again.
+    ///
     /// Errors: `PackageNotFound` when the version does not exist.
     /// `ValidationError` when the version has no successful build.
     ///
@@ -1205,6 +1208,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     Some((paused, paused_at)) => diesel::update(target_row)
                         .set((
                             workflow_packages::superseded.eq(UniversalBool(false)),
+                            workflow_packages::build_error.eq(None::<String>),
                             workflow_packages::paused.eq(paused),
                             workflow_packages::paused_at.eq(paused_at),
                             workflow_packages::updated_at.eq(now),
@@ -1213,6 +1217,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     None => diesel::update(target_row)
                         .set((
                             workflow_packages::superseded.eq(UniversalBool(false)),
+                            workflow_packages::build_error.eq(None::<String>),
                             workflow_packages::updated_at.eq(now),
                         ))
                         .execute(tx)?,
@@ -1235,6 +1240,93 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 ),
             }),
         }
+    }
+
+    /// Goes back to the version `earlier_id` after the load of the active
+    /// version `failed_id` of the same package failed (CLOACINA-T-1664).
+    /// Returns `true` when the rows changed.
+    ///
+    /// The method uses one transaction. It changes the rows only when three
+    /// conditions hold. The failed row is live (not superseded). The earlier
+    /// row has a successful build and the superseded flag. No other version
+    /// of the name is active.
+    ///
+    /// The failed row then gets the superseded flag and `reason` in
+    /// `build_error`, and keeps its build status. The earlier row is active
+    /// again, and keeps its paused flag. A candidate of the name that waits
+    /// for its build does not change: its build makes it active.
+    ///
+    /// In each other state the method changes nothing and returns `false`.
+    /// An example is a second replica whose load of the same version failed:
+    /// the first replica changed the rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the transaction fails.
+    pub async fn return_to_package_version(
+        &self,
+        failed_id: Uuid,
+        earlier_id: Uuid,
+        reason: &str,
+    ) -> Result<bool, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+
+        let failed = UniversalUuid(failed_id);
+        let earlier = UniversalUuid(earlier_id);
+        let reason = truncate_reason(reason);
+        let now = UniversalTimestamp::now();
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                let live: Option<String> = workflow_packages::table
+                    .filter(workflow_packages::id.eq(failed))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .select(workflow_packages::package_name)
+                    .first(tx)
+                    .optional()?;
+                let Some(name) = live else {
+                    return Ok(false);
+                };
+                let earlier_is_built: i64 = workflow_packages::table
+                    .filter(workflow_packages::id.eq(earlier))
+                    .filter(workflow_packages::package_name.eq(&name))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(true)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .count()
+                    .get_result(tx)?;
+                // The failed row may be a refused one (`failed`), and a newer
+                // version may have become active since: that one stays.
+                let other_active: i64 = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&name))
+                    .filter(workflow_packages::id.ne(failed))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .count()
+                    .get_result(tx)?;
+                if earlier_is_built == 0 || other_active > 0 {
+                    return Ok(false);
+                }
+
+                // The failed row first: the unique index allows one active
+                // row per name.
+                diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(failed)))
+                    .set((
+                        workflow_packages::superseded.eq(UniversalBool(true)),
+                        workflow_packages::build_error.eq(Some(reason)),
+                        workflow_packages::updated_at.eq(now),
+                    ))
+                    .execute(tx)?;
+                diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(earlier)))
+                    .set((
+                        workflow_packages::superseded.eq(UniversalBool(false)),
+                        workflow_packages::updated_at.eq(now),
+                    ))
+                    .execute(tx)?;
+                Ok(true)
+            })
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
     /// Inspects a package by ID. Returns the metadata, `build_status` and
