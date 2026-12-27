@@ -391,6 +391,28 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
+    /// CLOACINA-T-1664: goes back to the version `earlier` of a package after
+    /// the load of its active version `failed` failed. The registry retires
+    /// `failed` with `reason`, and makes `earlier` active again, in one step.
+    ///
+    /// The reconciler uses it in the pass that unloaded `earlier` for
+    /// `failed`. It then loads `earlier` again.
+    ///
+    /// Returns `true` when the registry went back. It returns `false` and
+    /// changes nothing when `failed` is no longer the live version of its
+    /// package, when `earlier` cannot be active, or when a third version is
+    /// active. The default implementation returns `false`. It is for
+    /// registries that keep no retired version.
+    async fn return_to_earlier_version(
+        &self,
+        failed: WorkflowPackageId,
+        earlier: WorkflowPackageId,
+        reason: &str,
+    ) -> Result<bool, RegistryError> {
+        let _ = (failed, earlier, reason);
+        Ok(false)
+    }
+
     /// CLOACINA-T-1230: tells if each package that this registry lists has a
     /// row in the `workflow_packages` table of the runner. Only then does the
     /// reconciler record the package version of a loaded task. An execution

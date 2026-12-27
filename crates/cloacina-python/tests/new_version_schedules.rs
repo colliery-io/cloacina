@@ -20,6 +20,9 @@
 //! one `reconcile()`, as an upload does. SQLite, in memory.
 //!
 //! CLOACINA-T-1642: a version whose load fails leaves nothing in the runtime.
+//!
+//! CLOACINA-T-1664: when the load of a new version fails, the same pass goes
+//! back to the version before it.
 
 #![cfg(feature = "sqlite")]
 
@@ -296,6 +299,61 @@ impl Server {
             .collect()
     }
 
+    /// Each stored version of the package `t1631-py`, oldest first: its
+    /// version, its state and the reason on its row.
+    async fn versions(&self) -> Vec<(String, &'static str, Option<String>)> {
+        let registry: Registry = WorkflowRegistryImpl::new(
+            UnifiedRegistryStorage::new(self.db.clone()),
+            self.db.clone(),
+        )
+        .expect("registry");
+        let mut versions = registry
+            .list_package_versions("t1631-py")
+            .await
+            .expect("list the versions");
+        versions.reverse();
+        versions
+            .into_iter()
+            .map(|v| {
+                let state = if v.active {
+                    "active"
+                } else if v.superseded {
+                    "superseded"
+                } else {
+                    "live"
+                };
+                (v.version, state, v.build_error)
+            })
+            .collect()
+    }
+
+    /// Asserts that `version` is the one loaded version: its code runs, its
+    /// workflow has its task only, and its triggers and schedules are there.
+    async fn assert_in_service(&self, version: &str, schedules: &[String], when: &str) {
+        assert_eq!(
+            self.loaded().await,
+            vec![format!("t1631-py {version}")],
+            "packages {when}"
+        );
+        assert_eq!(
+            self.count_version().await,
+            Some(version.into()),
+            "the code that runs {when}"
+        );
+        assert_eq!(self.task_ids(), vec!["count".to_string()], "tasks {when}");
+        assert_eq!(
+            self.workflow_tasks(WORKFLOW),
+            Some(vec!["count".to_string()]),
+            "the workflow {when}"
+        );
+        assert_eq!(
+            self.trigger_names(),
+            vec!["t1631_cron".to_string(), "t1631_poll".to_string()],
+            "triggers {when}"
+        );
+        assert_eq!(self.schedules.now(), schedules, "schedules {when}");
+    }
+
     /// Asserts that the runtime holds no task, no workflow, no trigger and no
     /// schedule, and that no package is loaded.
     async fn assert_empty(&self, when: &str) {
@@ -394,6 +452,13 @@ async fn a_version_that_fails_to_load_does_not_take_the_schedules_of_the_next() 
     );
     assert_eq!(server.schedules.now(), Vec::<String>::new());
     assert_eq!(server.trigger_names(), Vec::<String>::new());
+    // CLOACINA-T-1664: a first version has no version to go back to. It
+    // stays the active version of the registry, and no version is loaded.
+    assert_eq!(server.loaded().await, Vec::<String>::new());
+    assert_eq!(
+        server.versions().await,
+        vec![("1.0.0".to_string(), "active", None)]
+    );
 
     let good = format!("{TASK}{triggers}");
     assert_eq!(server.upload(pack(tmp.path(), "1.1.0", &good)).await, None);
@@ -420,12 +485,15 @@ fn more_task(id: &str) -> String {
     )
 }
 
-/// CLOACINA-T-1642: a failed load between two good versions. The failed
-/// version leaves no task, workflow or trigger, so no run starts on its code
-/// and the next good version does not take in its tasks.
+/// CLOACINA-T-1642, CLOACINA-T-1664: a failed load between two good
+/// versions. The failed version leaves no task, workflow or trigger, so no
+/// run starts on its code and the next good version does not take in its
+/// tasks. The pass that fails the load goes back to the version before it:
+/// its code, its workflow, its triggers and its schedules are in service
+/// again, and the registry has it active.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial(python_import)]
-async fn a_failed_load_between_two_good_versions_leaves_nothing() {
+async fn a_failed_load_between_two_good_versions_goes_back_to_the_earlier_one() {
     let tmp = tempfile::TempDir::new().unwrap();
     let server = Server::start().await;
     let triggers = format!("{}{POLL_TRIGGER}", cron_trigger("0 * * * *"));
@@ -446,7 +514,7 @@ async fn a_failed_load_between_two_good_versions_leaves_nothing() {
 
     // The load fails after the import: the write of the subscription fails.
     // The registry retired 1.0.0 when 1.1.0 was built, so the pass unloaded
-    // 1.0.0 first. Nothing of the package stays.
+    // 1.0.0 first. Nothing of 1.1.0 stays, and 1.0.0 is in service again.
     let after_import = format!(
         "{}{triggers}{}\ncloaca.workflow(triggers=[cloaca.reactor(\"pricing\", when=\"payload.price >\")])\n",
         count_task("1.1.0"),
@@ -461,7 +529,25 @@ async fn a_failed_load_between_two_good_versions_leaves_nothing() {
             .is_some_and(|r| r.contains("the reactor subscriptions")),
         "the load of version 1.1.0 fails: {reason:?}"
     );
-    server.assert_empty("after the failed load of 1.1.0").await;
+    server
+        .assert_in_service("1.0.0", &schedules, "after the failed load of 1.1.0")
+        .await;
+    let versions = server.versions().await;
+    assert_eq!(
+        versions
+            .iter()
+            .map(|(v, state, _)| (v.as_str(), *state))
+            .collect::<Vec<_>>(),
+        vec![("1.0.0", "active"), ("1.1.0", "superseded")]
+    );
+    let reason = versions[1].2.clone().expect("the reason on 1.1.0");
+    assert!(
+        reason.starts_with("version 1.1.0 did not load: ")
+            && reason.contains("the reactor subscriptions")
+            && reason.ends_with("; the server went back to version 1.0.0"),
+        "{reason}"
+    );
+    assert_eq!(versions[0].2, None);
 
     // The import raises after its decorators ran.
     let raises = format!(
@@ -477,8 +563,21 @@ async fn a_failed_load_between_two_good_versions_leaves_nothing() {
         "the import of version 1.2.0 fails: {reason:?}"
     );
     server
-        .assert_empty("after the failed import of 1.2.0")
+        .assert_in_service("1.0.0", &schedules, "after the failed import of 1.2.0")
         .await;
+    assert_eq!(
+        server
+            .versions()
+            .await
+            .iter()
+            .map(|(v, state, _)| (v.as_str(), *state))
+            .collect::<Vec<_>>(),
+        vec![
+            ("1.0.0", "active"),
+            ("1.1.0", "superseded"),
+            ("1.2.0", "superseded")
+        ]
+    );
 
     // The next good version loads, with its own task only, and runs its code.
     assert_eq!(

@@ -725,6 +725,42 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(schedules.into_iter().map(|s| s.id.to_string()).collect())
     }
 
+    async fn keep_fires_since(
+        &self,
+        schedule_id: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), String> {
+        use crate::CronEvaluator;
+
+        let parsed: UniversalUuid = schedule_id
+            .parse::<uuid::Uuid>()
+            .map_err(|e| format!("invalid schedule id '{}': {}", schedule_id, e))?
+            .into();
+        let dal = DAL::new(self.database.clone());
+        let schedule = dal
+            .schedule()
+            .get_by_id(parsed)
+            .await
+            .map_err(|e| format!("Failed to read schedule '{}': {}", schedule_id, e))?;
+        let Some(cron_expression) = schedule.cron_expression.as_deref() else {
+            return Ok(());
+        };
+        let timezone = schedule.timezone.as_deref().unwrap_or("UTC");
+        let first_fire = CronEvaluator::new(cron_expression, timezone)
+            .map_err(|e| format!("Failed to create cron evaluator: {}", e))?
+            .next_execution(since)
+            .map_err(|e| format!("Failed to calculate the fire after {}: {}", since, e))?;
+        let moved = dal
+            .schedule()
+            .move_next_run_back(parsed, first_fire)
+            .await
+            .map_err(|e| format!("Failed to move schedule '{}': {}", schedule_id, e))?;
+        if moved {
+            self.cron_change.notify_one();
+        }
+        Ok(())
+    }
+
     async fn register_poll_trigger(
         &self,
         trigger_name: &str,
@@ -752,5 +788,63 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
             .await
             .map_err(|e| format!("Failed to create poll-trigger schedule: {}", e))?;
         Ok(schedule.id.to_string())
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::registry::reconciler::CronWorkflowRegistrar;
+
+    /// CLOACINA-T-1664: a cron schedule keeps the fires since a time before
+    /// its registration. Its next fire moves back to the first one after that
+    /// time, and never forward. A poll trigger schedule does not change.
+    #[tokio::test]
+    async fn keep_fires_since_moves_the_next_fire_back_to_the_first_one_missed() {
+        let url = format!(
+            "file:keep_fires_since_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = crate::database::Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        let registrar = DalCronRegistrar::new(db.clone(), Arc::new(tokio::sync::Notify::new()));
+        let dal = DAL::new(db);
+        let next_run = async |id: &str| {
+            let parsed: UniversalUuid = id.parse::<uuid::Uuid>().expect("an id").into();
+            let schedule = dal.schedule().get_by_id(parsed).await.expect("the row");
+            schedule.next_run_at.map(|t| t.0)
+        };
+
+        let id = registrar
+            .register_cron_workflow("hourly_wf", "0 * * * *", "UTC")
+            .await
+            .expect("register");
+        let registered = next_run(&id).await.expect("a next fire");
+
+        // No fire between the time and the next fire: the row stays.
+        registrar
+            .keep_fires_since(&id, registered)
+            .await
+            .expect("keep");
+        assert_eq!(next_run(&id).await, Some(registered));
+
+        // Two fires since the time: the next fire is the first of them.
+        let hour = chrono::Duration::hours(1);
+        registrar
+            .keep_fires_since(&id, registered - hour - hour)
+            .await
+            .expect("keep");
+        assert_eq!(next_run(&id).await, Some(registered - hour));
+
+        let poll = registrar
+            .register_poll_trigger("hourly_poll", "hourly_wf", 1000, false)
+            .await
+            .expect("register the poll trigger");
+        let before = next_run(&poll).await;
+        registrar
+            .keep_fires_since(&poll, registered - hour - hour)
+            .await
+            .expect("keep");
+        assert_eq!(next_run(&poll).await, before);
     }
 }

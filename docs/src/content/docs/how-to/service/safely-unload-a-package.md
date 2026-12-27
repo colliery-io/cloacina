@@ -116,6 +116,22 @@ in one pass. This is not an atomic swap: for a short time, no version takes
 new requests on that server. To prevent downtime, run two servers behind a
 load balancer.
 
+If the new version builds and then fails to load, the server goes back to
+the old version in the same pass, and the workflow runs on it again with
+its triggers and schedules. `cloacinactl package versions my-package` shows
+the old version as `active`, and the new one as `superseded` with the
+reason:
+
+```text
+VERSION      STATE        BUILD       ID        UPLOADED                   SOURCE
+1.0.1        superseded   success     5f0c9a1e  2026-01-12T09:30:00Z       -
+  reason: version 1.0.1 did not load: <error>; the server went back to version 1.0.0
+1.0.0        active       success     b7d2e4c3  2026-01-10T14:00:00Z       -
+```
+
+Fix the package and upload it with a new version number. For the full
+rule, see [Failures](../../../explanation/service/reconciler-pipeline/#failures).
+
 To go back to an earlier version without a rebuild:
 
 ```bash

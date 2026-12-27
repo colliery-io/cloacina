@@ -1424,6 +1424,149 @@ async fn test_list_versions_and_activate_earlier_version() {
     assert_eq!(list[0].id, id_v2, "a refused activation changes nothing");
 }
 
+/// CLOACINA-T-1664: after the load of the active version failed, the registry
+/// goes back to the version before it, in one step, with the reason on the
+/// version that failed.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason() {
+    let registry = create_test_registry().await;
+    let id_v1 = upload_and_build(&registry, "pkg-b", "1", "hash-v1").await;
+    assert!(registry.set_package_paused(id_v1, true).await.unwrap());
+    let id_v2 = upload_and_build(&registry, "pkg-b", "2", "hash-v2").await;
+    // A newer upload that waits for its build.
+    let id_v3 = registry
+        .insert_candidate(
+            &Uuid::new_v4().to_string(),
+            &sample_metadata("pkg-b", "3"),
+            "hash-v3",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let reason = "version 2 did not load: no; the server went back to version 1";
+    assert!(
+        registry
+            .return_to_package_version(id_v2, id_v1, reason)
+            .await
+            .unwrap()
+    );
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, id_v1, "version 1 is active again");
+    assert!(list[0].paused, "version 1 is paused, as it was before");
+    assert_eq!(
+        row_state(&registry, "pkg-b", id_v2).await,
+        (true, "success".into()),
+        "the failed version is retired and keeps its build"
+    );
+    assert_eq!(
+        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        Some(reason)
+    );
+    assert_eq!(
+        row_state(&registry, "pkg-b", id_v3).await,
+        (false, "pending".into()),
+        "the candidate still waits for its build"
+    );
+
+    // A second replica whose load of version 2 failed: nothing to change.
+    assert!(
+        !registry
+            .return_to_package_version(id_v2, id_v1, "again")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        Some(reason)
+    );
+
+    // An activation of the version that failed tries its load again, and
+    // drops the old reason.
+    registry
+        .activate_package_version("pkg-b", "2")
+        .await
+        .unwrap();
+    assert_eq!(build_error_of(&registry, "pkg-b", id_v2).await, None);
+}
+
+/// CLOACINA-T-1664: the registry does not go back when the earlier version
+/// cannot be active, or when a third version is active.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_return_to_the_earlier_version_changes_nothing_when_it_cannot_hold() {
+    let registry = create_test_registry().await;
+    let id_v1 = upload_and_build(&registry, "pkg-c", "1", "hash-v1").await;
+    let id_v2 = upload_and_build(&registry, "pkg-c", "2", "hash-v2").await;
+
+    // The earlier version is of another package.
+    let other = upload_and_build(&registry, "pkg-d", "1", "hash-d1").await;
+    upload_and_build(&registry, "pkg-d", "2", "hash-d2").await;
+    assert!(
+        !registry
+            .return_to_package_version(id_v2, other, "no")
+            .await
+            .unwrap()
+    );
+    // No such earlier version.
+    assert!(
+        !registry
+            .return_to_package_version(id_v2, Uuid::new_v4(), "no")
+            .await
+            .unwrap()
+    );
+
+    // The load refused version 2, and version 3 is active since: it stays.
+    assert!(registry.refuse_package(id_v2, "refused").await.unwrap());
+    let id_v3 = upload_and_build(&registry, "pkg-c", "3", "hash-v3").await;
+    assert!(
+        !registry
+            .return_to_package_version(id_v2, id_v1, "no")
+            .await
+            .unwrap()
+    );
+    let list = registry.list_all_packages().await.unwrap();
+    let active: Vec<Uuid> = list
+        .iter()
+        .filter(|p| p.package_name == "pkg-c")
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(active, vec![id_v3]);
+    assert_eq!(
+        build_error_of(&registry, "pkg-c", id_v2).await.as_deref(),
+        Some("refused")
+    );
+}
+
+/// CLOACINA-T-1664: a version that the load refused (build status `failed`)
+/// is retired too, and the earlier version is active again.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_return_to_the_earlier_version_after_a_refused_load() {
+    let registry = create_test_registry().await;
+    let id_v1 = upload_and_build(&registry, "pkg-e", "1", "hash-v1").await;
+    let id_v2 = upload_and_build(&registry, "pkg-e", "2", "hash-v2").await;
+    assert!(registry.refuse_package(id_v2, "refused").await.unwrap());
+    assert!(registry.list_all_packages().await.unwrap().is_empty());
+
+    assert!(
+        registry
+            .return_to_package_version(id_v2, id_v1, "version 2 did not load")
+            .await
+            .unwrap()
+    );
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, id_v1);
+    assert_eq!(
+        row_state(&registry, "pkg-e", id_v2).await,
+        (true, "failed".into())
+    );
+}
+
 // ========================================================================
 // Build queue tests (COLLIERY-I-0096)
 // ========================================================================
