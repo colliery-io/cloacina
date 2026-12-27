@@ -526,6 +526,57 @@ impl<'a> ScheduleDAL<'a> {
         Ok(outcome)
     }
 
+    /// Gives back fires that a claim took and whose runs did not start
+    /// (CLOACINA-T-1697). It moves the schedule back, so that the first of them
+    /// is due again, and deletes their schedule execution rows.
+    ///
+    /// `claimed_next_run` is the `next_run_at` that the claim wrote. When the
+    /// schedule has another value, or does not exist, the function changes
+    /// nothing and returns `false`. `last_run` and `next_run` are the times
+    /// from before the first of the fires.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
+    pub async fn return_cron_fires(
+        &self,
+        id: UniversalUuid,
+        schedule_execution_ids: Vec<UniversalUuid>,
+        claimed_next_run: DateTime<Utc>,
+        last_run: Option<DateTime<Utc>>,
+        next_run: DateTime<Utc>,
+    ) -> Result<bool, ValidationError> {
+        use crate::database::schema::unified::schedule_executions;
+
+        let claimed_ts = UniversalTimestamp::from(claimed_next_run);
+        let last_run_ts = last_run.map(UniversalTimestamp::from);
+        let next_run_ts = UniversalTimestamp::from(next_run);
+        let now = UniversalTimestamp::now();
+
+        let returned = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                let moved = diesel::update(schedules::table.find(id))
+                    .filter(schedules::next_run_at.eq(Some(claimed_ts)))
+                    .set((
+                        schedules::last_run_at.eq(last_run_ts),
+                        schedules::next_run_at.eq(Some(next_run_ts)),
+                        schedules::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                if moved != 1 {
+                    return Ok(false);
+                }
+                diesel::delete(
+                    schedule_executions::table
+                        .filter(schedule_executions::id.eq_any(&schedule_execution_ids)),
+                )
+                .execute(conn)?;
+                Ok(true)
+            })
+        })?;
+        Ok(returned)
+    }
+
     /// The earliest `next_run_at` of the enabled, not paused cron schedules,
     /// without the schedules in `excluded` (CLOACINA-T-1020). The scheduler
     /// excludes the schedules that it holds at their limit on active runs.

@@ -1609,3 +1609,59 @@ async fn test_update_cron_expression_and_timezone() {
     assert_eq!(updated.cron_expression.as_deref(), Some("30 2 * * *"));
     assert_eq!(updated.timezone.as_deref(), Some("US/Eastern"));
 }
+
+/// CLOACINA-T-1697: a claim gives back its fires from the second one on. The
+/// schedule is due for the second fire, and the first keeps its row. A second
+/// call finds other times on the schedule and changes nothing.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn return_cron_fires_makes_the_first_of_them_due_again() {
+    let dal = unique_dal().await;
+    let now = Utc::now();
+    let t0 = now - chrono::Duration::hours(10);
+    let schedule = schedule_with_backlog(&dal, t0).await;
+    let first = t0 + chrono::Duration::hours(1);
+    let candidates = hourly_candidates(first, 3);
+    let outcome = dal
+        .schedule()
+        .claim_cron_fires(schedule.id, now, first, candidates.clone(), None)
+        .await
+        .unwrap();
+    let CronClaimOutcome::Claimed(claimed) = outcome else {
+        panic!("expected a claim, got {outcome:?}");
+    };
+
+    let give_back = async || {
+        dal.schedule()
+            .return_cron_fires(
+                schedule.id,
+                claimed[1..]
+                    .iter()
+                    .map(|c| c.schedule_execution_id)
+                    .collect(),
+                candidates[2].next_run_at,
+                Some(candidates[0].last_run_at),
+                claimed[1].scheduled_time,
+            )
+            .await
+            .unwrap()
+    };
+    assert!(give_back().await);
+    assert!(!give_back().await, "the schedule has moved");
+
+    let row = dal.schedule().get_by_id(schedule.id).await.unwrap();
+    assert_eq!(row.last_run_at.unwrap().0, first);
+    assert_eq!(
+        row.next_run_at.unwrap().0,
+        first + chrono::Duration::hours(1)
+    );
+    let rows = dal
+        .schedule_execution()
+        .list_by_schedule(schedule.id, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![claimed[0].schedule_execution_id]
+    );
+}
