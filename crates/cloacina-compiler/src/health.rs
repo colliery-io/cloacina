@@ -80,11 +80,36 @@ struct HttpState {
     metrics_handle: PrometheusHandle,
 }
 
-// Cognitive complexity 27 (limit 25), 6 with no tracing macro calls. Clippy
-// counts the branches in each macro expansion; a split only hides the count.
-#[allow(clippy::cognitive_complexity)]
 pub(crate) async fn serve(
     bind: SocketAddr,
+    source: StatusSource,
+    tenant: String,
+    metrics_handle: PrometheusHandle,
+    serve_metrics: bool,
+    shutdown: CancellationToken,
+) {
+    let listener = match tokio::net::TcpListener::bind(bind).await {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(%e, %bind, "failed to bind compiler health endpoint");
+            return;
+        }
+    };
+    info!(%bind, "compiler health endpoint listening");
+    serve_on(
+        listener,
+        source,
+        tenant,
+        metrics_handle,
+        serve_metrics,
+        shutdown,
+    )
+    .await;
+}
+
+/// The health listener on a socket that the caller bound.
+async fn serve_on(
+    listener: tokio::net::TcpListener,
     source: StatusSource,
     tenant: String,
     metrics_handle: PrometheusHandle,
@@ -103,15 +128,6 @@ pub(crate) async fn serve(
         app = app.route("/metrics", get(metrics));
     }
     let app = app.with_state(state);
-
-    let listener = match tokio::net::TcpListener::bind(bind).await {
-        Ok(l) => l,
-        Err(e) => {
-            warn!(%e, %bind, "failed to bind compiler health endpoint");
-            return;
-        }
-    };
-    info!(%bind, "compiler health endpoint listening");
 
     let shutdown_fut = async move {
         shutdown.cancelled().await;
@@ -297,27 +313,25 @@ mod tests {
         let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
             .build_recorder()
             .handle();
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        // The test binds the listener and gives it to the server
+        // (CLOACINA-T-1688). A port that is found, released and bound again
+        // can stay open in a child process that a different test starts in
+        // between: the second bind then fails, and the request goes to a
+        // socket that nobody accepts.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
-        let addr = probe.local_addr().expect("local addr");
-        drop(probe);
+        let addr = listener.local_addr().expect("local addr");
         let source = StatusSource::default();
         let shutdown = CancellationToken::new();
-        let server = tokio::spawn(serve(
-            addr,
+        let server = tokio::spawn(serve_on(
+            listener,
             source.clone(),
             "acme".to_string(),
             handle,
             false,
             shutdown.clone(),
         ));
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
 
         let body = get_json(addr, "/v1/status").await;
         assert_eq!(body["status"], "starting");

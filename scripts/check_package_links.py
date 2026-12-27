@@ -20,17 +20,19 @@ opened: `localhost`, a host with no dot (a service name), a host under
 
     python3 scripts/check_package_links.py
 
-Standard library only. The check uses the network.
+Standard library only. The check uses the network: a request that fails
+gets more tries (scripts/fetch_retry.py).
 """
 
 from __future__ import annotations
 
 import re
 import sys
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import fetch_retry
 
 ROOT = Path(__file__).resolve().parent.parent
 CHART_FILES = ("Chart.yaml", "README.md", "README.md.gotmpl", "values.yaml",
@@ -50,10 +52,9 @@ def is_example(url: str) -> bool:
 
 
 def fetch(url: str) -> None:
-    """Open url. Raises OSError when the address does not answer."""
-    request = urllib.request.Request(url, headers={"User-Agent": "cloacina-link-check"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        response.read(1)
+    """Open url. Raises OSError when the address does not answer;
+    `fetch_retry` gives the rule of the tries."""
+    fetch_retry.fetch(url, headers={"User-Agent": "cloacina-link-check"}, limit=1)
 
 
 def links(root: Path) -> list[tuple[str, int, str]]:

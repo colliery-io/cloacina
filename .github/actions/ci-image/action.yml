@@ -79,20 +79,26 @@ runs:
             tag=${reference##*:}
             api="https://ghcr.io/v2/${repository}"
             scope="https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull"
-            bearer=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" | curl -fsS -K - "$scope" | jq -r .token) \
-              || bearer=$(curl -fsS "$scope" | jq -r .token) \
+            bearer=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" | curl -fsS --retry 5 --retry-connrefused -K - "$scope" | jq -r .token) \
+              || bearer=$(curl -fsS --retry 5 --retry-connrefused "$scope" | jq -r .token) \
               || none "no token for ${repository}"
             manifest=$(printf 'oauth2-bearer = "%s"\n' "$bearer" \
-              | curl -fsS -K - -H 'Accept: application/vnd.oci.image.manifest.v1+json' "${api}/manifests/${tag}") \
+              | curl -fsS --retry 5 --retry-connrefused -K - -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+                  "${api}/manifests/${tag}") \
               || none "${reference} is not in the registry, or this job cannot read it"
             mapfile -t layers < <(jq -r '.layers[].digest' <<<"$manifest")
             jq -r '.layers[] | "layer \(.digest[7:19]) \(.size / 1048576 | floor) MB \(.mediaType)"' <<<"$manifest"
             [ "${#layers[@]}" -eq 2 ] || none "the image does not have two layers"
             mkdir -p "$HOME/.cargo"
             places=("$GITHUB_WORKSPACE" "$HOME/.cargo")
+            # The output of these requests goes to a pipe, so they have no
+            # `--retry-all-errors`: a new try after the first bytes would
+            # write those bytes a second time. `--retry` alone tries again
+            # only when no byte of the body came (a refused connection, a
+            # 5xx answer).
             for index in 0 1; do
               if ! printf 'oauth2-bearer = "%s"\n' "$bearer" \
-                | curl -fsSL -K - "${api}/blobs/${layers[$index]}" \
+                | curl -fsSL --retry 5 --retry-connrefused -K - "${api}/blobs/${layers[$index]}" \
                 | zstd -dc | tar -x --strip-components=1 -C "${places[$index]}"; then
                 # A part of a build is worse than no build.
                 find "$GITHUB_WORKSPACE" -maxdepth 4 -type d -name target -not -path '*/.git/*' \

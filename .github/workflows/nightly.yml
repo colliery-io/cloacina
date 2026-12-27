@@ -813,8 +813,9 @@ jobs:
       # in the server build.
       - name: Install trunk
         run: |
-          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz -C /usr/local/bin trunk
+          curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o "$RUNNER_TEMP/trunk.tar.gz" \
+            "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C /usr/local/bin trunk
 
       - name: Compiled dependencies (CI image)
         uses: ./.github/actions/ci-image
@@ -870,6 +871,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/check_latest_release.py --live
+
+  # -----------------------------------------------------------------------
+  # CLOACINA-T-1687: the checks that open an outside address: the install
+  # address (CLOACINA-T-1601) and the chart and Python package links
+  # (CLOACINA-T-1616). They run each night, on a manual run and in the run
+  # that a release calls. On a pull request that changes a file they read,
+  # the job `Repository Checks` of ci.yml runs them. The merge queue does
+  # not. A request that fails gets more tries (scripts/fetch_retry.py).
+  # -----------------------------------------------------------------------
+
+  outside-addresses:
+    name: Outside addresses answer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The install address
+        run: python3 scripts/check_install_address.py
+      - name: The chart and Python package links
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_package_links.py
 
   # -----------------------------------------------------------------------
   # Nightly Docker image (CLOACI-I-0111 / T-0604)
@@ -998,7 +1020,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -1062,7 +1084,7 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
     if: success()
     runs-on: ubuntu-latest
     permissions:
@@ -1110,7 +1132,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:

@@ -21,7 +21,8 @@ To put the mark back on a core release:
 
     gh release edit vX.Y.Z -R colliery-io/cloacina --latest
 
-Standard library only. `--live` uses the network.
+Standard library only. `--live` uses the network: a request that fails
+gets more tries (scripts/fetch_retry.py).
 """
 
 from __future__ import annotations
@@ -29,9 +30,10 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Callable
+
+import fetch_retry
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = Path(".github") / "workflows" / "provider_release.yml"
@@ -43,9 +45,9 @@ NOT_LATEST = "--latest=false"
 
 def latest_tag(url: str = LATEST_URL) -> str:
     """The tag of the latest release: GitHub redirects url to
-    `.../releases/tag/<tag>`. Raises OSError when GitHub does not answer."""
-    with urllib.request.urlopen(url, timeout=30) as response:
-        final = response.geturl()
+    `.../releases/tag/<tag>`. Raises OSError when GitHub does not answer;
+    `fetch_retry` gives the rule of the tries."""
+    final = fetch_retry.fetch(url, limit=1).url
     if "/releases/tag/" not in final:
         raise OSError(f"{url} went to {final}, which is not a release")
     return final.rsplit("/releases/tag/", 1)[1]

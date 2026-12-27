@@ -74,8 +74,9 @@ import re
 import subprocess
 import sys
 import urllib.error
-import urllib.request
 from pathlib import Path
+
+import fetch_retry
 
 REPO = Path(__file__).resolve().parent.parent
 PROVIDERS_DIR = REPO / "providers"
@@ -127,15 +128,13 @@ def manifest_field(cargo_toml: Path, field: str):
 def crates_io_version(name: str):
     """Newest published version on crates.io, or None if never published."""
     url = f"https://crates.io/api/v1/crates/{name}"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.load(r)
-        return data["crate"]["newest_version"]
+        data = json.loads(fetch_retry.fetch(url, headers={"User-Agent": UA}).body)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         raise
+    return data["crate"]["newest_version"]
 
 
 CORE_CONTRACT = "cloacina-constructor-contract"
@@ -208,10 +207,8 @@ def newest_patch(versions: list, minor: str):
 def crate_versions(name: str) -> list:
     """The versions of `name` on crates.io that are not yanked ([] if none)."""
     url = f"https://crates.io/api/v1/crates/{name}/versions"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.load(r)
+        data = json.loads(fetch_retry.fetch(url, headers={"User-Agent": UA}).body)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return []
@@ -553,11 +550,10 @@ def index_path(name: str) -> str:
 def index_has(name: str, version: str) -> bool:
     """True when the crates.io sparse index, which cargo reads, has `version`
     of `name` (not yanked). The API can show a version before the index does."""
-    req = urllib.request.Request(f"{INDEX}/{index_path(name)}",
-                                 headers={"User-Agent": UA, "Cache-Control": "no-cache"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = r.read().decode()
+        body = fetch_retry.fetch(
+            f"{INDEX}/{index_path(name)}",
+            headers={"User-Agent": UA, "Cache-Control": "no-cache"}).body.decode()
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return False

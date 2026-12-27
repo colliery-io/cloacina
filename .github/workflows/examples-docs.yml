@@ -484,17 +484,6 @@ jobs:
       - name: Docs coverage check
         run: python3 scripts/check_docs_coverage.py
 
-      # CLOACINA-T-1601: the address of the install command (install page,
-      # README, scripts/install.sh) answers with the install script. This
-      # job also runs each night and before a release (nightly.yml).
-      - name: Install address check
-        run: python3 scripts/check_install_address.py
-
-      # CLOACINA-T-1616: each link in the Helm chart files, the manifest of
-      # the Python package and the PyPI description answers.
-      - name: Chart and Python package links check
-        run: python3 scripts/check_package_links.py
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -539,7 +528,8 @@ jobs:
       - name: Install plissken
         run: |
           tarball="plissken-0.2.1-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSLO "https://github.com/colliery-io/plissken/releases/download/v0.2.1/${tarball}"
+          curl -fsSLO --retry 5 --retry-all-errors --retry-connrefused \
+            "https://github.com/colliery-io/plissken/releases/download/v0.2.1/${tarball}"
           echo "bf41f2fbc6f375552e29cf56a78b675cf857a1fa689c9905a5caba109ad292bf  ${tarball}" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/plissken"
           tar -xzf "${tarball}" -C "$RUNNER_TEMP/plissken"

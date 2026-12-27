@@ -2135,6 +2135,62 @@ pub async fn t1077_marking_poll() -> Result<cloacina_workflow::TriggerResult, cl
         assert_eq!(marks(&mark), vec![std::process::id()]);
     }
 
+    /// CLOACINA-T-1633: a build is of the source of its own archive. The
+    /// builds share one cargo target folder. A package of the same name and
+    /// version as an earlier build, with other source whose files are older
+    /// than that build, gets its own library: the document has the trigger
+    /// that only the second source declares. Before the fix cargo read the
+    /// second source as built already and the compiler stored the library of
+    /// the first.
+    #[tokio::test]
+    #[serial]
+    async fn a_package_of_the_same_name_and_version_gets_its_own_build() {
+        fn make_older(dir: &Path, time: std::time::SystemTime) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    make_older(&path, time);
+                } else {
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(time)
+                        .unwrap();
+                }
+            }
+        }
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+
+        let (_first_stage, first) = stage_rust_fixture("compiler-happy-rust", "");
+        let mut first_registry = sqlite_registry().await;
+        let first_id = build_and_record(&mut first_registry, pack_dir(&first), &config).await;
+        let first_document = stored_document(&first_registry, first_id).await;
+        assert!(first_document.triggers.is_empty());
+
+        let later_trigger = r#"
+#[cloacina_macros::trigger(on = "compiler_happy_workflow", poll_interval = "11s")]
+pub async fn t1633_only_in_the_second_source() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {
+    Ok(cloacina_workflow::TriggerResult::Skip)
+}
+"#;
+        let (_second_stage, second) = stage_rust_fixture("compiler-happy-rust", later_trigger);
+        make_older(
+            &second,
+            std::time::SystemTime::now() - Duration::from_secs(3600),
+        );
+        let mut second_registry = sqlite_registry().await;
+        let second_id = build_and_record(&mut second_registry, pack_dir(&second), &config).await;
+        let second_document = stored_document(&second_registry, second_id).await;
+        let names: Vec<&str> = second_document
+            .triggers
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["t1633_only_in_the_second_source"]);
+    }
+
     /// The same for a Python package. The poll trigger loads from the document.
     /// The poll of the server goes to the fleet, and this process never imports
     /// the module. The agent path imports the package into a runtime and polls

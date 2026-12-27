@@ -13,16 +13,18 @@ The check fails when:
 
     python3 scripts/check_install_address.py
 
-Standard library only. The check uses the network.
+Standard library only. The check uses the network: a request that fails
+gets more tries (scripts/fetch_retry.py).
 """
 
 from __future__ import annotations
 
 import re
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Callable
+
+import fetch_retry
 
 ROOT = Path(__file__).resolve().parent.parent
 ADDRESS = "https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh"
@@ -35,9 +37,9 @@ MARKS = ("#!/usr/bin/env bash", 'BINARY="cloacinactl"')
 
 
 def fetch(url: str) -> str:
-    """The body of url. Raises OSError when the address does not answer."""
-    with urllib.request.urlopen(url, timeout=30) as response:
-        return response.read().decode("utf-8", "replace")
+    """The body of url. Raises OSError when the address does not answer;
+    `fetch_retry` gives the rule of the tries."""
+    return fetch_retry.fetch(url).body.decode("utf-8", "replace")
 
 
 def addresses(root: Path) -> list[tuple[str, int, str]]:
