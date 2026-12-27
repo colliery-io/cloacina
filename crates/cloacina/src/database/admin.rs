@@ -413,7 +413,7 @@ mod postgres_impl {
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             let schema_name = schema_name.to_string();
             let username = username.to_string();
-            let org_id = crate::security::tenant_org_id(&schema_name).0;
+            let org_id = crate::tenant_org::tenant_org_id(&schema_name).0;
 
             let txn_result = conn
                 .interact(move |conn| {

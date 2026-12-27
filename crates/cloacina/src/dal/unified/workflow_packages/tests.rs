@@ -20,7 +20,7 @@ use super::*;
 #[cfg(feature = "sqlite")]
 use crate::database::Database;
 #[cfg(feature = "sqlite")]
-use crate::registry::loader::package_loader::{PackageMetadata, TaskMetadata};
+use crate::registry::package_metadata::{PackageMetadata, TaskMetadata};
 
 #[cfg(feature = "sqlite")]
 async fn unique_dal() -> DAL {
@@ -754,7 +754,7 @@ async fn test_execution_stays_on_the_version_it_started_with() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn test_task_dependencies_in_version() {
-    use crate::task::TaskNamespace;
+    use cloacina_workflow::TaskNamespace;
     let dal = unique_dal().await;
     let wp = dal.workflow_packages();
     let v1 = store_built(&dal, "deps", "1.0.0", "digest-v1", vec![1]).await;

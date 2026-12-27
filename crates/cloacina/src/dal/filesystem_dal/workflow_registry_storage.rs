@@ -25,8 +25,8 @@ use tokio::fs;
 use uuid::Uuid;
 
 use crate::models::workflow_packages::StorageType;
+use crate::registry::backend::RegistryStorage;
 use crate::registry::error::StorageError;
-use crate::registry::traits::RegistryStorage;
 
 /// Filesystem-based DAL for workflow registry storage operations.
 ///

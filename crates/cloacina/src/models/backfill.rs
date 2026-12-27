@@ -41,8 +41,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::cron_evaluator::CronEvaluator;
 use crate::database::universal_types::UniversalUuid;
+use cloacina_workflow::cron_evaluator::CronEvaluator;
 
 /// The value of `schedules.schedule_type` on a backfill row.
 pub(crate) const BACKFILL_SCHEDULE_TYPE: &str = "backfill";

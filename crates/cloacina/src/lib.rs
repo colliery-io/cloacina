@@ -306,6 +306,7 @@ pub mod database;
 pub mod delivery;
 pub mod dispatcher;
 pub mod error;
+mod error_details;
 /// Evaluates task readiness, processes workflows and sweeps stale claims.
 /// For cron and trigger scheduling, see [`cron_trigger_scheduler`].
 pub mod execution_planner;
@@ -345,6 +346,7 @@ pub use tracing;
 pub mod security;
 pub mod task;
 pub mod task_logs;
+mod tenant_org;
 pub mod tenant_scope;
 pub mod trigger;
 pub mod var;

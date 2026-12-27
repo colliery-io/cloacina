@@ -64,9 +64,12 @@
 //! # }
 //! ```
 
+pub(crate) mod backend;
+mod dal_ext;
 pub mod error;
 pub mod loader;
 pub mod package_description;
+pub(crate) mod package_metadata;
 pub mod placement_check;
 pub mod plugin_interface;
 pub mod reconciler;
@@ -76,6 +79,7 @@ pub mod types;
 pub mod workflow_registry;
 
 // Re-export commonly used types
+pub use dal_ext::{PackageTaskSettings, RegistryDal, VersionTaskSettings};
 pub use error::{LoaderError, RegistryError, StorageError};
 pub use loader::{PackageLoader, TaskRegistrar};
 pub use package_description::{PACKAGE_DESCRIPTION_VERSION, PackageDescription, TaskDescription};

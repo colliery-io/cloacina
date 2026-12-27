@@ -146,9 +146,9 @@ impl<'a> TaskExecutionDAL<'a> {
         // CLOACINA-T-1024: a failure text can carry details (a Python
         // traceback) after a marker. The message goes to `last_error` and the
         // event; the details go to `error_details`.
-        let (message, details) = crate::task_logs::split_error_details(error_message);
+        let (message, details) = crate::error_details::split_error_details(error_message);
         let error_message = message.to_string();
-        let error_details = details.map(crate::task_logs::bound_error_details);
+        let error_details = details.map(crate::error_details::bound_error_details);
         let applied = crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();

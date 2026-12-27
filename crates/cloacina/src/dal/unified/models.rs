@@ -253,7 +253,7 @@ pub struct TaskAttemptError {
     /// The message: what `last_error` holds for the last attempt.
     pub message: String,
     /// The details (a Python traceback), cut to
-    /// [`MAX_ERROR_DETAILS_BYTES`](crate::task_logs::MAX_ERROR_DETAILS_BYTES).
+    /// [`MAX_ERROR_DETAILS_BYTES`](crate::error_details::MAX_ERROR_DETAILS_BYTES).
     pub details: Option<String>,
     pub failed_at: UniversalTimestamp,
 }
@@ -268,14 +268,14 @@ impl TaskAttemptError {
         error_text: &str,
         failed_at: UniversalTimestamp,
     ) -> Self {
-        let (message, details) = crate::task_logs::split_error_details(error_text);
+        let (message, details) = crate::error_details::split_error_details(error_text);
         Self {
             id: UniversalUuid::new_v4(),
             task_execution_id,
             workflow_execution_id,
             attempt,
             message: message.to_string(),
-            details: details.map(crate::task_logs::bound_error_details),
+            details: details.map(crate::error_details::bound_error_details),
             failed_at,
         }
     }

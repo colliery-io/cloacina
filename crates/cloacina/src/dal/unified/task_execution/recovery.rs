@@ -251,7 +251,7 @@ mod tests {
         let workflow_id = create_workflow(&dal).await;
         let task_id = create_task(&dal, workflow_id, "py_fail", "NotStarted", 1, 1).await;
 
-        let text = crate::task_logs::with_error_details(
+        let text = crate::error_details::with_error_details(
             "Task execution failed: ValueError: boom",
             "Traceback (most recent call last):\n  File \"t.py\", line 3, in load\nValueError: boom",
         );

@@ -28,8 +28,8 @@ use crate::database::Database;
 use crate::database::schema::unified::workflow_registry;
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use crate::models::workflow_packages::StorageType;
+use crate::registry::backend::RegistryStorage;
 use crate::registry::error::StorageError;
-use crate::registry::traits::RegistryStorage;
 
 /// Unified registry storage that works with both PostgreSQL and SQLite.
 #[derive(Debug, Clone)]

@@ -255,46 +255,4 @@ impl DAL {
     pub fn reactor_subscriptions(&self) -> ReactorSubscriptionsDAL<'_> {
         ReactorSubscriptionsDAL::new(self)
     }
-
-    /// Creates a workflow registry implementation with the given storage backend.
-    ///
-    /// # Arguments
-    ///
-    /// * `storage` - A storage backend implementing `RegistryStorage`
-    ///
-    /// # Panics
-    ///
-    /// Panics if the function cannot create the workflow registry.
-    /// Use [`try_workflow_registry`](Self::try_workflow_registry) for fallible construction.
-    pub fn workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> crate::registry::workflow_registry::WorkflowRegistryImpl<S> {
-        self.try_workflow_registry(storage)
-            .expect("Failed to create workflow registry")
-    }
-
-    /// Creates a workflow registry implementation with the given storage backend.
-    ///
-    /// This is the fallible version of [`workflow_registry`](Self::workflow_registry).
-    ///
-    /// # Arguments
-    ///
-    /// * `storage` - A storage backend implementing `RegistryStorage`
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the function cannot initialize the workflow registry.
-    pub fn try_workflow_registry<S: crate::registry::traits::RegistryStorage + 'static>(
-        &self,
-        storage: S,
-    ) -> Result<
-        crate::registry::workflow_registry::WorkflowRegistryImpl<S>,
-        crate::registry::error::RegistryError,
-    > {
-        crate::registry::workflow_registry::WorkflowRegistryImpl::new(
-            storage,
-            self.database.clone(),
-        )
-    }
 }

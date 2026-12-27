@@ -25,7 +25,7 @@ use crate::database::schema::unified::{contexts, task_execution_metadata};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use crate::models::task_execution_metadata::{NewTaskExecutionMetadata, TaskExecutionMetadata};
-use crate::task::TaskNamespace;
+use cloacina_workflow::TaskNamespace;
 use diesel::prelude::*;
 
 /// Data access layer for task execution metadata operations with runtime backend selection.
