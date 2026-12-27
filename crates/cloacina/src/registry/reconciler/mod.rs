@@ -31,6 +31,7 @@
 //! - `ReconcileResult`: the result of one reconcile pass.
 //! - `PackageState`: the state of one loaded package.
 
+mod earlier_version;
 mod from_document;
 mod loading;
 
@@ -317,6 +318,27 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// `DalCronRegistrar` reads the rows.
     async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
         Ok(std::collections::HashSet::new())
+    }
+
+    /// Keeps the fires of a cron schedule since `since` (CLOACINA-T-1664).
+    /// When the first fire after `since` is before the next fire of the
+    /// schedule, the schedule gets that time as its next fire. The scheduler
+    /// then takes it as a missed fire, by the catch-up policy of the
+    /// schedule.
+    ///
+    /// The reconciler calls it for a version that it loaded again after the
+    /// load of a new version failed. `since` is the time of the unload. The
+    /// schedule of the reloaded version is a new row, and its next fire
+    /// counts from the load. The default does nothing, so an older
+    /// registrar still compiles. `DalCronRegistrar` moves the row. It leaves
+    /// a schedule that is not a cron schedule.
+    async fn keep_fires_since(
+        &self,
+        schedule_id: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), String> {
+        let _ = (schedule_id, since);
+        Ok(())
     }
 
     /// Makes a `trigger`-type schedule row for a custom-poll (non-cron)
@@ -866,6 +888,16 @@ impl RegistryReconciler {
             });
         }
 
+        // CLOACINA-T-1664: the package names that get another version in
+        // this pass. The version that is unloaded for one of them is the
+        // version to go back to when the load of the new one fails.
+        let names_to_load: HashSet<&str> = packages_to_load
+            .iter()
+            .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
+            .map(|p| p.package_name.as_str())
+            .collect();
+        let mut replaced: HashMap<String, earlier_version::ReplacedVersion> = HashMap::new();
+
         debug!(
             "Reconciliation: {} packages to load, {} to unload",
             packages_to_load.len(),
@@ -882,10 +914,23 @@ impl RegistryReconciler {
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {
+            let earlier = self
+                .loaded_packages
+                .read()
+                .await
+                .get(&package_id)
+                .filter(|state| names_to_load.contains(state.metadata.package_name.as_str()))
+                .map(|state| earlier_version::ReplacedVersion {
+                    metadata: state.metadata.clone(),
+                    unloaded_at: chrono::Utc::now(),
+                });
             match self.unload_package(package_id).await {
                 Ok(()) => {
                     result.packages_unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
+                    if let Some(earlier) = earlier {
+                        replaced.insert(earlier.metadata.package_name.clone(), earlier);
+                    }
                 }
                 Err(e) => {
                     let error_msg = format!("Failed to unload package {}: {}", package_id, e);
@@ -933,6 +978,22 @@ impl RegistryReconciler {
                         );
                         error!("{}", error_msg);
 
+                        // CLOACINA-T-1664: the pass unloaded another version
+                        // of this package for this one. That version goes
+                        // back into service.
+                        let went_back = match replaced.remove(&package_metadata.package_name) {
+                            Some(earlier) => {
+                                self.return_to_earlier_version(
+                                    package_metadata,
+                                    earlier,
+                                    &e,
+                                    &mut result,
+                                )
+                                .await
+                            }
+                            None => false,
+                        };
+
                         // CLOACINA-T-0835, CLOACINA-T-1085: a library built for
                         // another plugin interface or fidius ABI may be fixed
                         // by a rebuild from kept source. One rebuild per
@@ -940,7 +1001,7 @@ impl RegistryReconciler {
                         // after it, the row is marked as needing a new
                         // publish and no rebuild is asked for again, in this
                         // process or another.
-                        if is_stale_artifact_error(&error_msg) {
+                        if !went_back && is_stale_artifact_error(&error_msg) {
                             let built_for =
                                 crate::registry::plugin_interface::built_for_of_error(&error_msg);
                             let reason = crate::registry::plugin_interface::needs_new_build_reason(

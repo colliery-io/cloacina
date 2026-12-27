@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+A change that is not in a release yet is under `## [Unreleased]` or in an
+entry file of [`changelog.d/`](changelog.d/README.md).
+
 ## [Unreleased]
 
 ### Added
@@ -183,6 +186,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task, workflow, trigger and reactor that the import registered. A trigger
   of an import that raised, or of a computation graph module, also no longer
   becomes a trigger of the Python package that loads next.
+- **A new version of a package that fails to load no longer takes the
+  workflow out of service** (CLOACINA-T-1664). The registry retires the
+  version in service when the build of a new one succeeds. When the load of
+  the new one then failed, no version of the package was loaded, and the
+  workflow did not run until a person ran `cloacinactl package activate`.
+  - **Changed behavior:** the server now goes back by itself. The pass that
+    fails the load makes the earlier version active again in the registry
+    and loads it: its tasks, its workflow, its triggers and its schedules. A
+    cron fire between the unload and the return runs after the return, by
+    the catch-up policy of the schedule.
+  - The version that failed is `superseded`, keeps its build status, and has
+    the reason in `build_error` (`version <NEW> did not load: <error>; the
+    server went back to version <EARLIER>`). `cloacinactl package versions`
+    shows it. The reconciler does not try that version again;
+    `package activate` tries it again, and clears the reason.
+  - A first version whose load fails has nothing to go back to: it stays
+    active and not loaded, as before. The same holds when a single server
+    restarts between the build of a new version and its first load.
+  - For registry and registrar implementations: `WorkflowRegistry` has a new
+    method `return_to_earlier_version`, and `CronWorkflowRegistrar` has a
+    new method `keep_fires_since`. Each has a default, so an implementation
+    from before still compiles.
 - **A poll trigger no longer loses a fire while its package loads**
   (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
   about a second before its workflow, and after a restart the schedule of a
@@ -192,6 +217,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when its workflow is loaded, as it does for a cron schedule. A
   trigger whose workflow is still not loaded after `trigger_poll_timeout`
   gets the reason in `last_poll_error`.
+- **A build is of the source of its own archive** (CLOACINA-T-1633). A
+  compiler with a shared cargo target folder (`--cargo-target-dir`, the
+  compiler image) could store the library of an earlier build for a package
+  of the same name and version with other source, when the files of the new
+  source were older than that build. Cargo read the new source as built
+  already. The compiler now gives the unpacked source the time of the
+  unpack.
+- **Two Python packages that load at the same time keep their own
+  triggers** (CLOACINA-T-1633). On a server with more than one tenant and
+  `--single-trust`, two imports at the same time could give a
+  `@cloaca.trigger` or a reactor subscription of one package to the other,
+  or drop it. One import now runs at a time.
 - **The label `full-ci` starts the full CI plan, for each base branch**
   (CLOACINA-T-1627). The label started no run when it was added to an open
   pull request, and a pull request into a branch that is not `main` ran no

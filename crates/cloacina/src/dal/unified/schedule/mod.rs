@@ -590,6 +590,38 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
+    /// Moves the next run of a schedule back to `next_run`, when its next
+    /// run is later (CLOACINA-T-1664). A schedule whose next run is at
+    /// `next_run` or before it does not change. Returns `true` when the row
+    /// changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
+    pub async fn move_next_run_back(
+        &self,
+        id: UniversalUuid,
+        next_run: DateTime<Utc>,
+    ) -> Result<bool, ValidationError> {
+        let next_run_ts = UniversalTimestamp::from(next_run);
+        let now = UniversalTimestamp::now();
+
+        let changed: usize = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                schedules::table
+                    .find(id)
+                    .filter(schedules::next_run_at.gt(next_run_ts)),
+            )
+            .set((
+                schedules::next_run_at.eq(Some(next_run_ts)),
+                schedules::updated_at.eq(now),
+            ))
+            .execute(conn)
+        })?;
+
+        Ok(changed > 0)
+    }
+
     /// Gives a cron schedule the name of its trigger (CLOACINA-T-1612), so
     /// that the trigger list and an execution show it. `trigger_name` is
     /// unique in a schema. When another schedule holds the name, the row

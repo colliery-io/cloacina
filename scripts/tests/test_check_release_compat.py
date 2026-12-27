@@ -24,6 +24,7 @@ ROOT = os.path.dirname(SCRIPTS)
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(ROOT, ".angreal", "release"))
 
+import changelog_entries
 import check_release_compat as gate
 import flag_reference
 import version_lockstep
@@ -242,6 +243,91 @@ class GateTests(FixtureCase):
         result = gate.run_gate(self.base, self.head, render=False)
         self.assertIn("`## [Unreleased]` has entries that are not under `## [0.14.0]`",
                       "\n".join(changes(result.failures)))
+
+
+class EntryFileTests(FixtureCase):
+    """The entry files of `changelog.d/` (CLOACINA-T-1689)."""
+
+    def write_entry(self, name: str, text: str):
+        os.makedirs(os.path.join(self.head_root, changelog_entries.FOLDER), exist_ok=True)
+        self.write_head(f"{changelog_entries.FOLDER}/{name}", text)
+
+    def test_an_entry_file_marks_a_break(self):
+        self.write_entry("drain.md", "### Changed (breaking)\n\n"
+                         "- The drain time is gone (`server.drainSeconds`).\n")
+        self.write_entry("README.md", "# How to add an entry\n")
+        result = gate.run_gate(self.base, self.head, render=False)
+        self.assertIn("`changelog.d/`", result.header[1])
+        passed = "\n".join(changes(result.passed))
+        self.assertIn("value `server.drainSeconds` removed or renamed", passed)
+        # The entries of CHANGELOG.md still mark.
+        self.assertIn("operation `DELETE /v1/things/{id}` removed", passed)
+        self.assertFalse(any(f.file.startswith(changelog_entries.FOLDER) for f in result.failures))
+
+    def test_an_entry_file_in_the_wrong_section_does_not_mark(self):
+        self.write_entry("drain.md", "### Fixed\n\n- The drain time (`server.drainSeconds`).\n")
+        result = gate.run_gate(self.base, self.head, render=False)
+        self.assertIn("value `server.drainSeconds` removed or renamed",
+                      "\n".join(changes(result.failures)))
+
+    def test_a_bad_entry_file_fails(self):
+        self.write_entry("a.md", "- An entry with no heading.\n")
+        self.write_entry("b.md", "### Fixes\n\n- A heading that is not a section.\n")
+        self.write_entry("c.md", "### Fixed\n")
+        result = gate.run_gate(self.base, self.head, render=False)
+        failed = {f.file: f.change for f in result.failures if f.kind == gate.ERROR}
+        self.assertEqual(failed["changelog.d/a.md"], "no `### <section>` heading")
+        self.assertIn("`### Fixes` is not a section", failed["changelog.d/b.md"])
+        self.assertEqual(failed["changelog.d/c.md"], "`### Fixed` has no entry")
+
+    def test_a_bump_with_entry_files_left_fails(self):
+        self.write_head("Cargo.toml", '[workspace.package]\nversion = "0.14.0"\n')
+        changelog = self.read_head(gate.CHANGELOG).replace(
+            "## [Unreleased]", "## [Unreleased]\n\n## [0.14.0] - 2026-12-02", 1)
+        self.write_head(gate.CHANGELOG, changelog)
+        self.write_entry("late.md", "### Fixed\n\n- A late fix.\n")
+        result = gate.run_gate(self.base, self.head, render=False)
+        self.assertIn("has entry files that are not under `## [0.14.0]`",
+                      "\n".join(changes(result.failures)))
+
+    def test_the_bump_joins_the_entry_files(self):
+        text = ("# Changelog\n\n## [Unreleased]\n\n### Added\n\n- An old feature.\n\n"
+                "### Changed (breaking)\n\n### Upgrade notes\n\n- An old note.\n\n"
+                "## [0.13.0] - 2026-12-01\n\n- Old.\n")
+        entries = [
+            ("a-fix.md", "### Fixed\n\n- A fix\n  on two lines.\n"),
+            ("b-feature.md", "### Added\n\n- A new feature.\n\n### Fixed\n\n- A second fix.\n"),
+        ]
+        out = version_lockstep.release_changelog(text, "0.14.0", "2026-12-09", entries)
+        self.assertEqual(out, (
+            "# Changelog\n\n## [Unreleased]\n\n### Changed (breaking)\n\n### Upgrade notes\n\n"
+            "## [0.14.0] - 2026-12-09\n\n"
+            "### Added\n\n- An old feature.\n- A new feature.\n\n"
+            "### Fixed\n\n- A fix\n  on two lines.\n- A second fix.\n\n"
+            "### Upgrade notes\n\n- An old note.\n\n"
+            "## [0.13.0] - 2026-12-01\n\n- Old.\n"))
+
+    def test_the_bump_command_moves_the_files_into_the_changelog(self):
+        root = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(root, changelog_entries.FOLDER))
+        files = {
+            "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [0.13.0] - 2026-12-01\n\n- Old.\n",
+            "changelog.d/README.md": "# How to add an entry\n",
+            "changelog.d/a.md": "### Fixed\n\n- A fix.\n",
+        }
+        for rel, body in files.items():
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        saved = version_lockstep.PROJECT_ROOT
+        version_lockstep.PROJECT_ROOT = type(saved)(root)
+        try:
+            version_lockstep.changelog_stub("0.14.0")
+        finally:
+            version_lockstep.PROJECT_ROOT = saved
+        with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as fh:
+            released = dict(gate.changelog_sections(fh.read()))["0.14.0"]
+        self.assertIn("### Fixed\n\n- A fix.", released)
+        self.assertEqual(os.listdir(os.path.join(root, changelog_entries.FOLDER)), ["README.md"])
 
 
 class FlagsTests(unittest.TestCase):

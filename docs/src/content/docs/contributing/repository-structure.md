@@ -57,6 +57,7 @@ cloacina/
 
   Cargo.toml                       # Workspace manifest (excludes examples/* and providers/*)
   CHANGELOG.md                     # Release notes
+  changelog.d/                     # One file for each changelog entry that is not in a release yet
   Dockerfile                       # cloacina-server production image
   plissken.toml                    # API reference generation config
   rust-toolchain.toml              # Rust toolchain pin

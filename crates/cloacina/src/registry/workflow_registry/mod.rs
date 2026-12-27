@@ -1159,6 +1159,16 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         self.refuse_package(package_id, reason).await
     }
 
+    async fn return_to_earlier_version(
+        &self,
+        failed: crate::registry::types::WorkflowPackageId,
+        earlier: crate::registry::types::WorkflowPackageId,
+        reason: &str,
+    ) -> Result<bool, RegistryError> {
+        self.return_to_package_version(failed, earlier, reason)
+            .await
+    }
+
     async fn get_package_description(
         &self,
         package_id: crate::registry::types::WorkflowPackageId,
