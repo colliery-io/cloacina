@@ -54,25 +54,16 @@ FROM rust:${RUST_VERSION}-slim-bookworm AS toolchain
 # Build deps:
 #   libpq-dev    — diesel/postgres
 #   pkg-config   — libpq discovery
-#   git          — vendored deps that resolve git refs at build time
 #   python3 + python3-dev — pyo3-build-config needs an interpreter +
 #                  headers (cloacina pulls pyo3 via its default 'python'
 #                  feature; Python support is a core capability).
-#   cmake, c++ (build-essential), libsasl2-dev, libssl-dev — rdkafka-sys
-#                  clones + compiles librdkafka from source. cloacina's
-#                  `kafka` default feature pulls it, since the kafka
-#                  stream accumulator (`#[stream_accumulator(type =
-#                  "kafka", ...)]`) is a first-class accumulator type,
-#                  not an opt-in extra.
+# The base image has the C compiler for the crates that build C code. No
+# crate of the workspace builds librdkafka: it is in the Kafka provider,
+# which the compiler image builds.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
         libpq-dev \
-        libsasl2-dev \
-        libssl-dev \
         pkg-config \
-        git \
         ca-certificates \
         python3 \
         python3-dev \
@@ -138,17 +129,13 @@ FROM debian:bookworm-slim AS runtime
 #   libpq5          — diesel/postgres
 #   ca-certificates — HTTPS calls (compiler callbacks, signature checks)
 #   libpython3.11   — pyo3 dynamically links libpython.
-#   libsasl2-2, libssl3 — librdkafka (bundled by rdkafka-sys) dyn-links
-#                   SSL + SASL for kafka producer/consumer auth. Without
-#                   these, the binary loads but kafka connection setup
-#                   fails at runtime with a libsasl2.so.* not-found.
+# libpq5 brings libssl3 and libsasl2-2. The server does not link them, but a
+# package that it loads in its own process (`--single-trust`) can.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         libpq5 \
         ca-certificates \
         libpython3.11 \
-        libsasl2-2 \
-        libssl3 \
  && rm -rf /var/lib/apt/lists/*
 
 # Non-root user (uid 10001 stays clear of host /etc/passwd).
