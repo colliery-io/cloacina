@@ -421,4 +421,67 @@ mod tests {
             .collect();
         assert_eq!(open, vec![pending_notice.id, claimed_notice.id]);
     }
+
+    /// CLOACINA-T-1640: a run gives the schedule in its own row. A run that has
+    /// only the link, as a server of the release before writes it, gives the
+    /// schedule of the link.
+    #[cfg(all(feature = "sqlite", feature = "server-internal"))]
+    #[tokio::test]
+    async fn the_schedule_of_a_run_comes_from_the_run_or_its_link() {
+        use crate::models::schedule::{NewSchedule, NewScheduleExecution};
+        use crate::models::workflow_execution::NewWorkflowExecution;
+
+        let url = format!(
+            "file:run_schedule_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = crate::database::Database::new(&url, "", 5);
+        db.run_migrations().await.unwrap();
+        let dal = DAL::new(db);
+        let fire = UniversalTimestamp::now();
+        let schedule = dal
+            .schedule()
+            .create(NewSchedule::cron("wf", "0 * * * *", fire))
+            .await
+            .unwrap();
+        let run = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "wf".to_string(),
+                workflow_version: "1.0".to_string(),
+                status: "Completed".to_string(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        dal.schedule_execution()
+            .create(NewScheduleExecution {
+                schedule_id: schedule.id,
+                workflow_execution_id: Some(run),
+                scheduled_time: Some(fire),
+                claimed_at: None,
+                context_hash: None,
+            })
+            .await
+            .unwrap();
+        let from_run = schedule_of_run(&dal, run).await.unwrap().expect("stored");
+        assert_eq!(from_run.schedule_id, schedule.id);
+        assert_eq!(from_run.cron_expression.as_deref(), Some("0 * * * *"));
+
+        crate::interact_on_backend!(&dal, |conn| {
+            diesel::update(workflow_execution_schedules::table.find(run))
+                .set((
+                    workflow_execution_schedules::schedule_id.eq(None::<UniversalUuid>),
+                    workflow_execution_schedules::schedule_type.eq(None::<String>),
+                ))
+                .execute(conn)
+        })
+        .unwrap();
+        let from_link = schedule_of_run(&dal, run).await.unwrap();
+        assert_eq!(from_link, Some(from_run));
+
+        dal.schedule().delete(schedule.id).await.unwrap();
+        assert_eq!(schedule_of_run(&dal, run).await.unwrap(), None);
+    }
 }
