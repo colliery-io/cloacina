@@ -977,9 +977,15 @@ jobs:
         with:
           image: deps
 
+      # CLOACINA-T-1693: tests of cloacina-agent and cloacina-python build
+      # provider packages with cargo, each with its own target folder. With
+      # this variable they share the intermediate files in `target`, so their
+      # dependencies compile one time. The outer build uses that folder with
+      # or without the variable.
       - name: cargo test of each crate
         env:
           CRATES: ${{ needs.changes.outputs.crates }}
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
         run: |
           set -uo pipefail
           failed=()
