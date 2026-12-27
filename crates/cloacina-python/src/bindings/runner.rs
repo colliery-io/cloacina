@@ -869,12 +869,18 @@ async fn register_embedded_python_triggers(
     use cloacina::models::schedule::NewSchedule;
 
     let runtime = runner.runtime();
-    Python::attach(|_py| {
-        for def in crate::trigger::drain_python_triggers() {
-            let wrapper = def.to_trigger();
-            runtime.register_trigger(def.name.clone(), move || wrapper.clone());
-        }
-    });
+    {
+        // CLOACINA-T-1633: not in the middle of a package import, whose
+        // triggers are in the same list. The lock comes before the
+        // interpreter lock: an import thread needs the interpreter.
+        let _one_import = crate::loader::one_import_at_a_time();
+        Python::attach(|_py| {
+            for def in crate::trigger::drain_python_triggers() {
+                let wrapper = def.to_trigger();
+                runtime.register_trigger(def.name.clone(), move || wrapper.clone());
+            }
+        });
+    }
 
     let dal = runner.dal();
     for name in runtime.trigger_names() {

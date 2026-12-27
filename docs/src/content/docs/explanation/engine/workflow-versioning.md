@@ -58,3 +58,14 @@ execution of the same workflow, the scheduler logs the change
 - **No policy.** Cloacina does not block, migrate or keep apart executions of
   two versions. For packages, which version runs is set by the package version,
   not by this hash (see [Package](../../primitives/packaging/package/)).
+
+## Package versions
+
+A package has one version in service. A new version takes its place when its
+build succeeds and the server loads it. When that load fails, the server
+goes back to the version that was in service, with no step by a person, and
+the workflow keeps running on it. The version that failed is retired with
+the reason, which `cloacinactl package versions` shows. A first version
+whose load fails has nothing to go back to: no version is in service. The
+[reconciler pipeline](../../service/reconciler-pipeline/#failures) has the
+full rule.

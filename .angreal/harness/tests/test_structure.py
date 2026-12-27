@@ -83,6 +83,26 @@ class Structure(unittest.TestCase):
             [],
         )
 
+    def test_a_command_that_removes_the_dev_volume_says_so_to_agents(self):
+        # CLOACINA-T-1657: `services down --volumes` had no description for agents.
+        command = '@angreal.command(name="down"{})\ndef down(volumes=False):\n    return {}() if volumes else 0\n'
+        tool = ', tool=angreal.ToolDescription("Removes the volumes.", risk_level="{}")'
+        helper = "def _down():\n    return remove_dev_services()\n\n\n"
+        self.refused("can remove the dev volume", services__dev=command.format("", "remove_dev_services"))
+        self.refused("can remove the dev volume", purge__disk=helper + command.format("", "_down"))
+        self.refused(
+            "can remove the dev volume",
+            services__dev=command.format(tool.format("safe"), "remove_dev_services"),
+        )
+        self.assertEqual(
+            self.problems(
+                services__dev=command.format(tool.format("destructive"), "remove_dev_services"),
+                purge__disk=helper + command.format(tool.format("destructive"), "_down"),
+                services__up='@angreal.command(name="up")\ndef up():\n    start_dev_services()\n',
+            ),
+            [],
+        )
+
     def test_one_name_in_two_root_task_files_is_refused(self):
         self.refused("`docs` is a name of task_a.py too", task_a="import docs\n", task_b="from site import docs\n")
 

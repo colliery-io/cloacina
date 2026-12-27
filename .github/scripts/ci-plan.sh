@@ -151,8 +151,16 @@ quick_checks=$(yes_if all $main_base "$quick_checks")
 helm_lint=$(yes_if all $main_base "$helm_lint")
 release_gate=$gate_base
 provider_guard=$(yes_if all $pr_or_queue "$provider_guard")
+# CLOACINA-T-1687: the checks that open an outside address (the install
+# address, the chart and Python package links). On a pull request that
+# changes a file they read, for each base branch. Not in the merge queue and
+# not on a push: there a fault of the other side fails a run that the change
+# did not cause. The nightly run and a release run them too (nightly.yml).
+outside_addresses=$(yes_if all $is_pr "$(yes_if any address-pages workflows)")
 repo_checks=false
-if $helm_lint || $release_gate || $provider_guard; then repo_checks=true; fi
+if $helm_lint || $release_gate || $provider_guard || $outside_addresses; then
+  repo_checks=true
+fi
 tests=$(yes_if all $main_base "$rust_lanes")
 docs_build=false
 if { $main_base && $docs_from_code; } || { $pr_or_queue && $docs_from_docs; }; then
@@ -164,6 +172,7 @@ emit repo_checks "$repo_checks"
 emit helm_lint "$helm_lint"
 emit release_gate "$release_gate"
 emit provider_guard "$provider_guard"
+emit outside_addresses "$outside_addresses"
 spec_check=$(yes_if all $main_base "$spec_check")
 compiler_tests=$(yes_if all $main_base "$compiler_tests")
 crate_tests=$(yes_if all $main_base $crate_tests)

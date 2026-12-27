@@ -10,6 +10,8 @@
 3. Only `harness/docker.py` can remove the volume of the dev Postgres, and only
    `services/` and `purge/` may ask for it.
 4. A root `task_*.py` has imports only, and no two of them define one name.
+5. A command that can remove the volume of the dev Postgres has a description
+   for agents (`tool=`) with the risk level `destructive`.
 
 It reads the source only: no angreal, no Docker.
 """
@@ -168,6 +170,43 @@ def root_task_files(found: list[Module]) -> list[str]:
     return errors
 
 
+def _command(function: ast.AST) -> ast.Call | None:
+    """The `angreal.command(...)` decorator of a function, when it has one."""
+    for decorator in getattr(function, "decorator_list", []):
+        if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) in ("angreal.command", "command"):
+            return decorator
+    return None
+
+
+def commands_that_remove_the_dev_volume(found: list[Module]) -> list[str]:
+    """Rule 5. A command removes the volume when its function names
+    `remove_dev_services`, or a function of its file that does."""
+    errors = []
+    for module in found:
+        functions = {node.name: node for node in module.tree.body if isinstance(node, ast.FunctionDef)}
+        removers = {"remove_dev_services"}
+        while True:
+            more = {name for name, node in functions.items() if _names_in_body(node) & removers} - removers
+            if not more:
+                break
+            removers |= more
+        for name in sorted(removers & functions.keys()):
+            command = _command(functions[name])
+            if command is None:
+                continue
+            tool = next((keyword.value for keyword in command.keywords if keyword.arg == "tool"), None)
+            if tool is None or "destructive" not in _words(tool):
+                errors.append(
+                    f"{module.path}:{functions[name].lineno}: the command `{name}` can remove the dev volume; "
+                    'give it `tool=angreal.ToolDescription(..., risk_level="destructive")`'
+                )
+    return errors
+
+
+def _names_in_body(function: ast.FunctionDef) -> set[str]:
+    return set().union(*(_names(statement) for statement in function.body))
+
+
 def problems(root: Path) -> list[str]:
     """Each break of a rule, as `file:line: text`."""
     found = modules(root)
@@ -176,6 +215,7 @@ def problems(root: Path) -> list[str]:
         *imports_of_step_files(found),
         *removals_of_the_dev_volume(found),
         *root_task_files(found),
+        *commands_that_remove_the_dev_volume(found),
     ]
 
 

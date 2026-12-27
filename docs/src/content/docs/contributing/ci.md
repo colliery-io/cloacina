@@ -11,7 +11,7 @@ The CI checks of a pull request are in the workflow `.github/workflows/ci.yml`. 
 
 | Tier | Jobs |
 |---|---|
-| Fast | Detect Changes, Quick Checks (format, lint and the source checks), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
+| Fast | Detect Changes, Quick Checks (format, lint and the source checks), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard, the checks of outside addresses), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
 | Heavy | Debug Binaries, Release Images, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
 
 The heavy tier runs in three cases:
@@ -31,6 +31,18 @@ The job `Detect Changes` reads the files that the change touches. Then the scrip
 Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`, `scripts/` or `.angreal/`. Its two source checks read these folders. `scripts/check_old_codes.py` refuses a new old Metis code. `scripts/check_dead_code_allows.py` refuses a module-wide `allow(dead_code)`, and an item `allow(dead_code)` with no `//` reason. Each script has an allow-list of the current occurrences; `--update` writes it again. The check of the old codes also fails when a file has fewer codes than its allow-list gives: remove a code, then run `--update`.
 
 Quick Checks also runs the unit tests of the developer harness, and `.angreal/harness/structure.py`. That script checks the structure of the harness: no lane imports a second lane, and no test removes the volume of the development database. The rules are in `.angreal/README.md`.
+
+Quick Checks also runs the unit tests of the scripts and of the angreal task code: each `test_*.py` under `scripts/tests/` and `.angreal/`. A new test file needs a step that names it, or a place in the folder of a runner (`.angreal/harness/tests/run.py`, `.angreal/test/bdd/suite/tests/run.py`). `scripts/check_test_files_run.py` fails when no step runs one of these files.
+
+Repository Checks also runs the two checks that open an outside address. `scripts/check_install_address.py` opens the address of the install command. `scripts/check_package_links.py` opens each link in the Helm chart files and the Python package files. They run on a pull request that changes a file that they read, for each base branch.
+
+These two checks do not run in the merge queue, and they do not run on a push. There, a fault of the other server fails a change that did not cause it. The job `Outside addresses answer` of the nightly workflow also runs them, each night and before a release. The nightly workflow and the provider wave workflow also read the latest release of the repository (`scripts/check_latest_release.py --live`).
+
+A request of these checks that fails gets more tries: `scripts/fetch_retry.py` has the rule. A server error (HTTP 5xx), a timeout and a connection reset get four tries, with waits of 2, 5 and 10 seconds. HTTP 408, 425 and 429 get four tries too. A host name that does not resolve gets two tries. A different HTTP status, such as 404, fails at once. The provider guard reads crates.io with the same rule, and it stays in the merge queue: it needs the answer to judge the change.
+
+A step that downloads a tool with `curl` writes to a file and tries again: `curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o <file> <address>`. A `curl` that writes to a pipe has `--retry 5 --retry-connrefused` only. With `--retry-all-errors`, a new try after the first bytes writes those bytes to the pipe a second time.
+
+`scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action and each CI script. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none. A download from Python in an angreal task uses `fetch_retry.fetch`.
 
 Unit Tests and Crate Tests each use two runners. The unit tests of `cloacinactl` have one, because they compile the crate `cloacina` with other features. The tests of `cloacina-python` have one, because they take about as long as the tests of the other crates together.
 

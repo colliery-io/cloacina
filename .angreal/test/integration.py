@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import angreal  # type: ignore
+from harness.cargo import core_test_commands
 from harness.fixtures import copy_package
 from harness.output import print_final_success, print_section_header
 from harness.paths import FIXTURES, REPO_ROOT
@@ -199,6 +200,8 @@ def integration(
 
     Two layers run per backend:
       1. Rust integration tests (cargo test -p cloacina --test integration ...).
+         The SQLite backend also runs the test programs sqlite_runner_restart
+         and trigger_cursor_embedded.
       2. Python pytest scenarios under tests/python/ against a freshly built
          cloaca wheel — these exercise the Python binding surface end-to-end.
     Use --skip-python to run only the Rust layer, --skip-rust to run only the
@@ -313,14 +316,8 @@ def _run_backends(
                 )
             else:
                 print_section_header(f"Running {backend_name.title()} Rust integration tests")
-                cargo_cmd = ["cargo", "test", "-p", "cloacina", "--test", "integration"] + feature_args
-                if backend_name == "postgres":
-                    cargo_cmd += ["--", "--test-threads=1", "--nocapture", "--skip", "sqlite"]
-                else:
-                    cargo_cmd += ["--", "--test-threads=1", "--nocapture", "sqlite"]
-                if filter:
-                    cargo_cmd.append(filter)
-                subprocess.run(cargo_cmd, check=True, env=test_env)
+                for cargo_cmd in core_test_commands(backend_name, feature_args, filter):
+                    subprocess.run(cargo_cmd, check=True, env=test_env)
 
             # cloacina-server lib tests (CLOACINA-T-0636). These are DB-backed
             # router/handler/metrics tests living in cloacina-server's lib

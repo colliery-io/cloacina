@@ -424,6 +424,8 @@ pub(crate) async fn unpack_claimed(
     .await
     .map_err(|e| format!("unpack task panicked: {e}"))?
     .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
+    mark_source_as_new(&source_dir)
+        .map_err(|e| format!("failed to set the file times of the unpacked source: {e}"))?;
 
     let manifest = load_manifest(&source_dir)?;
     let language = manifest_language(&manifest);
@@ -435,6 +437,36 @@ pub(crate) async fn unpack_claimed(
         manifest,
         language,
     })
+}
+
+/// Sets the modification time of each file under `dir` to now
+/// (CLOACINA-T-1633).
+///
+/// The unpack gives each file the time it has in the archive. The builds
+/// can share one cargo target folder. There, cargo knows a package by its
+/// name and its version, not by its folder or its content. Cargo reads a
+/// package as built when no source file is newer than the last build. So a
+/// source with older file times got the library of the earlier source. With
+/// the time of the unpack, each source is newer than each build that ended
+/// before it.
+fn mark_source_as_new(dir: &Path) -> std::io::Result<()> {
+    let now = std::time::SystemTime::now();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                // The owner of a file can set its times through a handle
+                // that is open for reading; a file that the archive marks
+                // read-only keeps its mode.
+                std::fs::File::open(entry.path())?.set_modified(now)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 // Cognitive complexity 34 (limit 25), 13 with no tracing macro calls. Clippy

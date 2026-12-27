@@ -18,6 +18,9 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+import changelog_entries  # noqa: E402
+
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
 _JSON_FILES = [
@@ -263,26 +266,32 @@ def _drop_empty_subsections(block: str) -> str:
     return re.sub(r"^###[^\n]*\n\s*(?=^###|\Z)", "", block, flags=re.MULTILINE)
 
 
-def release_changelog(text: str, new: str, date: str) -> str:
+def release_changelog(text: str, new: str, date: str, entries=()) -> str:
     """The changelog of a bump to `new` (CLOACINA-T-1089).
 
-    `## [Unreleased]` becomes `## [new] - date`, with its empty subsections
-    dropped, and a new empty `## [Unreleased]` goes above it. With no
-    Unreleased section, both go above the first version. A changelog that
-    already has `## [new]` is returned as it is.
+    `## [Unreleased]` becomes `## [new] - date`, with the entry files
+    (`entries`: [(file name, text)], CLOACINA-T-1689) joined into its
+    sections and its empty subsections dropped, and a new empty
+    `## [Unreleased]` goes above it. With no Unreleased section, both go
+    above the first version. A changelog that already has `## [new]` is
+    returned as it is.
     """
     if re.search(rf"^##\s*\[{re.escape(new)}\]", text, re.MULTILINE):
         return text
     m = re.search(r"^##\s*\[Unreleased\][^\n]*\n", text, re.MULTILINE | re.IGNORECASE)
     if m:
         nxt = re.search(r"^##\s*\[", text[m.end():], re.MULTILINE)
-        end = m.end() + nxt.start() if nxt else len(text)
-        body = _drop_empty_subsections(text[m.end():end].lstrip("\n"))
-        released = f"## [{new}] - {date}\n\n" + (body.rstrip() + "\n\n" if body.strip() else "")
-        return text[: m.start()] + UNRELEASED_STUB + released + text[end:]
-    stub = UNRELEASED_STUB + f"## [{new}] - {date}\n\n"
-    m = re.search(r"^##\s*\[", text, re.MULTILINE)
-    return (text[: m.start()] + stub + text[m.start():]) if m else (text.rstrip() + "\n\n" + stub)
+        start, end = m.start(), (m.end() + nxt.start() if nxt else len(text))
+        body = text[m.end():end].lstrip("\n")
+    else:
+        m = re.search(r"^##\s*\[", text, re.MULTILINE)
+        if not m:
+            text = text.rstrip() + "\n\n"
+        start = end = m.start() if m else len(text)
+        body = ""
+    body = _drop_empty_subsections(changelog_entries.join(body, entries))
+    released = f"## [{new}] - {date}\n\n" + (body.rstrip() + "\n\n" if body.strip() else "")
+    return text[:start] + UNRELEASED_STUB + released + text[end:]
 
 
 def changelog_stub(new: str) -> None:
@@ -292,7 +301,19 @@ def changelog_stub(new: str) -> None:
     if not cl.exists():
         return
     text = cl.read_text()
-    cl.write_text(release_changelog(text, new, datetime.date.today().isoformat()))
+    folder = PROJECT_ROOT / changelog_entries.FOLDER
+    names = changelog_entries.entry_names(p.name for p in folder.glob("*.md"))
+    entries = [(name, (folder / name).read_text()) for name in names]
+    bad = [f"{changelog_entries.FOLDER}/{name}: {problem}"
+           for name, entry in entries for problem in changelog_entries.problems(entry)]
+    if bad:
+        raise SystemExit("release bump: fix the changelog entry files first:\n  " + "\n  ".join(bad))
+    released = release_changelog(text, new, datetime.date.today().isoformat(), entries)
+    if released == text:
+        return
+    cl.write_text(released)
+    for name in names:
+        (folder / name).unlink()
 
 
 def run_check() -> int:
@@ -312,16 +333,17 @@ def run_bump(new: str) -> int:
         print(f"release bump: {new!r} is not MAJOR.MINOR.PATCH semver", file=sys.stderr)
         return 1
     old = source_version()
-    set_version(new)
     changelog_stub(new)
+    set_version(new)
     _, bad = mismatches()
     if bad:
         print("WARNING: touchpoints still drifted after bump:", file=sys.stderr)
         for lbl, got, exp in bad:
             print(f"  ✗ {lbl}: {got!r} != {exp!r}", file=sys.stderr)
         return 1
-    print(f"bumped {old} -> {new} across all core touchpoints; CHANGELOG [Unreleased] is now "
-          f"[{new}] under a new empty [Unreleased]; version-lockstep verified.")
+    print(f"bumped {old} -> {new} across all core touchpoints; CHANGELOG [Unreleased] and the "
+          f"entry files of {changelog_entries.FOLDER}/ are now [{new}] under a new empty "
+          "[Unreleased]; version-lockstep verified.")
     print(f"Next: review, commit, then `git tag v{new}` when ready.")
     return 0
 
