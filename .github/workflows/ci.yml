@@ -502,16 +502,6 @@ jobs:
               - 'crates/cloacina-constructor-contract/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
-            crate-cloacina-storage:
-              - 'crates/cloacina-storage/**'
-              - 'crates/cloacina-fleet-protocol/**'
-              - 'crates/cloacina-api-types/**'
-              - 'crates/cloacina-workflow/**'
-              - 'crates/cloacina-workflow-plugin/**'
-              - 'crates/cloacina-computation-graph/**'
-              - 'crates/cloacina-macros/**'
-              - 'Cargo.*'
-              - 'rust-toolchain.toml'
 
       # The crates of the `crate-tests` job: every one on a push, or when a
       # workflow changes; else the ones whose filter matched.
@@ -527,7 +517,7 @@ jobs:
               cloacina-agent cloacina-macros cloacina-workflow-plugin \
               cloacina-api-types cloacina-testing cloacina-constructor-contract \
               cloacina-python cloacina-client cloacina-tabular \
-              cloacina-fleet-protocol cloacina-service-dal cloacina-storage)
+              cloacina-fleet-protocol cloacina-service-dal)
           else
             crates=$(jq -c '[.[] | select(startswith("crate-")) | ltrimstr("crate-")]' <<<"$CHANGED")
           fi
