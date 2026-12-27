@@ -1122,8 +1122,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// candidates of the name as superseded. Then it sets the target to
     /// `superseded = false`. The target takes the paused flag of the row that
     /// it replaces, so a paused workflow stays paused. The reconciler loads
-    /// the target on its next pass. The target loses the reason of an earlier
-    /// load that failed (CLOACINA-T-1664): this activation tries its load again.
+    /// the target on its next pass.
+    ///
+    /// The target loses the reason of an earlier load that failed
+    /// (CLOACINA-T-1664): this activation tries its load again.
     ///
     /// Errors: `PackageNotFound` when the version does not exist.
     /// `ValidationError` when the version has no successful build.
@@ -1244,13 +1246,15 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// version `failed_id` of the same package failed (CLOACINA-T-1664).
     /// Returns `true` when the rows changed.
     ///
-    /// One transaction. It changes the rows only in this state: the failed
-    /// row is live (not superseded), the earlier row is built and superseded,
-    /// and no other version of the name is active. Then the failed row is
-    /// superseded and gets `reason` in `build_error`, with its build status
-    /// unchanged. The earlier row is active again, with the paused flag that
-    /// it had when it was retired. A candidate of the name that waits for
-    /// its build does not change: it becomes active when it is built.
+    /// The method uses one transaction. It changes the rows only when three
+    /// conditions hold. The failed row is live (not superseded). The earlier
+    /// row has a successful build and the superseded flag. No other version
+    /// of the name is active.
+    ///
+    /// The failed row then gets the superseded flag and `reason` in
+    /// `build_error`, and keeps its build status. The earlier row is active
+    /// again, and keeps its paused flag. A candidate of the name that waits
+    /// for its build does not change: its build makes it active.
     ///
     /// In each other state the method changes nothing and returns `false`.
     /// An example is a second replica whose load of the same version failed:

@@ -326,10 +326,10 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// then takes it as a missed fire, by the catch-up policy of the
     /// schedule.
     ///
-    /// The reconciler calls it after it loads again a version that it
-    /// unloaded for a version that failed to load, with the time of that
-    /// unload. The schedule of the reloaded version is a new row, and its
-    /// next fire counts from the load. The default does nothing, so an older
+    /// The reconciler calls it for a version that it loaded again after the
+    /// load of a new version failed. `since` is the time of the unload. The
+    /// schedule of the reloaded version is a new row, and its next fire
+    /// counts from the load. The default does nothing, so an older
     /// registrar still compiles. `DalCronRegistrar` moves the row. It leaves
     /// a schedule that is not a cron schedule.
     async fn keep_fires_since(

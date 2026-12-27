@@ -109,8 +109,8 @@ impl RegistryReconciler {
         true
     }
 
-    /// Keeps the cron fires of a reloaded version since its unload. A failure
-    /// is logged: the schedule then fires at its next time.
+    /// Keeps the cron fires of a reloaded version since its unload. On a
+    /// failure it logs a warning, and the schedule fires at its next time.
     async fn keep_cron_fires_since(&self, earlier: &ReplacedVersion) {
         let Some(registrar) = self.cron_registrar.as_ref() else {
             return;

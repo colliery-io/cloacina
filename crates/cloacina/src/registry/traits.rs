@@ -398,11 +398,13 @@ pub trait WorkflowRegistry: Send + Sync {
     /// The reconciler uses it in the pass that unloaded `earlier` for
     /// `failed`. It then loads `earlier` again.
     ///
-    /// Returns `true` when the registry went back. It returns `false` and
-    /// changes nothing when `failed` is no longer the live version of its
-    /// package, when `earlier` cannot be active, or when a third version is
-    /// active. The default implementation returns `false`. It is for
-    /// registries that keep no retired version.
+    /// Returns `true` when the registry went back. In three cases it
+    /// returns `false` and changes nothing. `failed` is no longer the live
+    /// version of its package. `earlier` cannot be active. A third version
+    /// is active.
+    ///
+    /// The default implementation returns `false`. It is for registries
+    /// that keep no retired version.
     async fn return_to_earlier_version(
         &self,
         failed: WorkflowPackageId,

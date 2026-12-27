@@ -116,10 +116,10 @@ in one pass. This is not an atomic swap: for a short time, no version takes
 new requests on that server. To prevent downtime, run two servers behind a
 load balancer.
 
-If the new version builds and then fails to load, the server goes back to
-the old version in the same pass, and the workflow runs on it again with
-its triggers and schedules. `cloacinactl package versions my-package` shows
-the old version as `active`, and the new one as `superseded` with the
+A new version can build and then fail to load. The server then goes back
+to the old version in the same pass. The old version is in service again,
+with its triggers and schedules. `cloacinactl package versions my-package`
+shows the old version as `active`, and the new one as `superseded` with the
 reason:
 
 ```text

@@ -1424,9 +1424,9 @@ async fn test_list_versions_and_activate_earlier_version() {
     assert_eq!(list[0].id, id_v2, "a refused activation changes nothing");
 }
 
-/// CLOACINA-T-1664: after the load of the active version failed, the registry
-/// goes back to the version before it, in one step, with the reason on the
-/// version that failed.
+/// CLOACINA-T-1664: the load of the active version failed. The registry goes
+/// back to the version before it, and writes the reason on the version that
+/// failed.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason() {
@@ -1541,8 +1541,8 @@ async fn a_return_to_the_earlier_version_changes_nothing_when_it_cannot_hold() {
     );
 }
 
-/// CLOACINA-T-1664: a version that the load refused (build status `failed`)
-/// is retired too, and the earlier version is active again.
+/// CLOACINA-T-1664: the registry also goes back from a version that the load
+/// refused (build status `failed`).
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_return_to_the_earlier_version_after_a_refused_load() {
