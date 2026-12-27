@@ -160,6 +160,8 @@ both suites of unit tests (`harness/tests/run.py`,
   each `all.py` may);
 - a BDD step file imports a second step file;
 - code outside `services/` and `purge/` removes the volume of the dev Postgres;
+- a command that can remove that volume has no description for agents with the
+  risk level `destructive`;
 - a root task file has more than imports, or two root task files have one name
   in common.
 
