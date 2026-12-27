@@ -621,6 +621,102 @@ mod sqlite_tests {
     }
 
     // -----------------------------------------------------------------------
+    // CLOACINA-T-1633: the start of a task does not undo a pause
+    // -----------------------------------------------------------------------
+
+    /// A task that passes.
+    struct DoneTask;
+
+    #[async_trait]
+    impl Task for DoneTask {
+        async fn execute(
+            &self,
+            context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, crate::error::TaskError> {
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            "done_task"
+        }
+        fn dependencies(&self) -> &[crate::task::TaskNamespace] {
+            &[]
+        }
+    }
+
+    /// The scheduler chooses a task of an active execution. A pause that
+    /// comes before the executor starts the task stays: the execution is
+    /// `Paused` after the task ran. Before the fix the executor wrote
+    /// `Running` over each status, and a resume failed with "Cannot resume
+    /// workflow with status 'Running'". An execution that is `Pending`
+    /// becomes `Running`, as before.
+    #[tokio::test]
+    async fn the_start_of_a_task_does_not_undo_a_pause() {
+        use crate::models::task_execution::NewTaskExecution;
+        use crate::models::workflow_execution::NewWorkflowExecution;
+
+        let url = format!(
+            "file:executor_pause_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let db = Database::new(&url, "", 5);
+        db.run_migrations().await.expect("migrations");
+        let dal = DAL::new(db.clone());
+
+        let task_name = "public::embedded::pause_wf::done_task";
+        let runtime = Arc::new(Runtime::empty());
+        runtime.register_task(parse_namespace(task_name).unwrap(), || Arc::new(DoneTask));
+        let exec = ThreadTaskExecutor::with_runtime_and_registry(
+            db,
+            Arc::new(TaskRegistry::new()),
+            runtime,
+            ExecutorConfig {
+                enable_claiming: false,
+                ..ExecutorConfig::default()
+            },
+        );
+
+        let mut status_after = Vec::new();
+        for pause in [true, false] {
+            let run = dal
+                .workflow_execution()
+                .create(NewWorkflowExecution {
+                    workflow_name: "pause_wf".into(),
+                    workflow_version: "1.0".into(),
+                    status: "Pending".into(),
+                    context_id: None,
+                })
+                .await
+                .unwrap();
+            let task = dal
+                .task_execution()
+                .create(NewTaskExecution {
+                    workflow_execution_id: run.id,
+                    task_name: task_name.into(),
+                    status: "Ready".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    trigger_rules: r#"{"type":"Always"}"#.into(),
+                    task_configuration: "{}".into(),
+                })
+                .await
+                .unwrap();
+            // The scheduler has chosen the task. The pause comes now.
+            if pause {
+                dal.workflow_execution().pause(run.id, None).await.unwrap();
+            }
+            TaskExecutor::execute(
+                &exec,
+                TaskReadyEvent::new(task.id, run.id, task_name.to_string(), 1),
+            )
+            .await
+            .unwrap();
+            let row = dal.workflow_execution().get_by_id(run.id).await.unwrap();
+            status_after.push(row.status);
+        }
+        assert_eq!(status_after, ["Paused", "Running"]);
+    }
+
+    // -----------------------------------------------------------------------
     // CLOACINA-T-1474: the mean duration of the finished tasks
     // -----------------------------------------------------------------------
 

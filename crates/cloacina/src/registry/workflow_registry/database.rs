@@ -3421,7 +3421,12 @@ pub async fn claim_next_build(
                 .map_err(|e| RegistryError::Database(e.to_string()))?;
             let claimed: Option<UnifiedWorkflowPackage> = conn
                 .interact(move |conn| {
-                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                    // CLOACINA-T-1633: the write lock from the start. A
+                    // plain transaction reads first; when another
+                    // connection commits before its update, SQLite fails
+                    // the update at once with "database is locked" and
+                    // does not wait.
+                    conn.immediate_transaction::<_, diesel::result::Error, _>(|tx| {
                         use diesel::prelude::*;
                         let candidate: Option<UnifiedWorkflowPackage> = workflow_packages::table
                             .filter(workflow_packages::build_status.eq("pending"))

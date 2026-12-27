@@ -411,6 +411,35 @@ impl<'a> WorkflowExecutionDAL<'a> {
         Ok(())
     }
 
+    /// Moves a workflow execution from `Pending` to `Running`, and writes now
+    /// as its `updated_at` (CLOACINA-T-1633).
+    ///
+    /// An execution in each other status stays as it is. An executor calls
+    /// this when it starts a task. The scheduler chose that task while the
+    /// execution was active. A pause, a cancel or the end of the execution
+    /// can come before this write. This write must not undo it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
+    pub async fn mark_running(&self, id: UniversalUuid) -> Result<(), ValidationError> {
+        let now = UniversalTimestamp::now();
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                workflow_executions::table
+                    .find(id)
+                    .filter(workflow_executions::status.eq("Pending")),
+            )
+            .set((
+                workflow_executions::status.eq("Running"),
+                workflow_executions::updated_at.eq(now),
+            ))
+            .execute(conn)
+        })?;
+
+        Ok(())
+    }
+
     /// Set the trigger origin of a workflow execution (CLOACINA-T-0776). The REST
     /// routes that start a run call it right after the create, to mark an
     /// operator run as `"manual"`. It is best-effort metadata: a failure does
