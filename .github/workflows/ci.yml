@@ -90,6 +90,7 @@ jobs:
       signing_e2e: ${{ steps.plan.outputs.signing_e2e }}
       aws_emulator: ${{ steps.plan.outputs.aws_emulator }}
       images: ${{ steps.plan.outputs.images }}
+      release_images: ${{ steps.plan.outputs.release_images }}
       build_caches: ${{ steps.plan.outputs.build_caches }}
       debug_binaries: ${{ steps.plan.outputs.debug_binaries }}
       ci_images: ${{ steps.plan.outputs.ci_images }}
@@ -1457,9 +1458,9 @@ jobs:
           python3 scripts/provider_wave.py pr-check --base "$base"
 
   # End-to-end Helm chart install on a kind cluster (CLOACI-I-0111 / T-0605).
-  # Builds the cloacina-server image, loads it into kind, helm-installs the
+  # Loads the cloacina-server image into kind, helm-installs the
   # chart with bundled Postgres, and verifies /health returns 200.
-  # CLOACINA-T-1250: it also builds the release compiler and agent images,
+  # CLOACINA-T-1250: it also loads the release compiler and agent images,
   # runs the chart's own compiler, publishes a Python package with a lock
   # file and a Rust package that fetches its crates, and runs the Python
   # workflow on an agent the Kubernetes actuator starts.
@@ -1467,8 +1468,8 @@ jobs:
   # `!cancelled()` lets it run when a different check of that job failed.
   helm-chart-e2e:
     name: Helm chart e2e (kind)
-    needs: [repo-checks, changes, ci-images]
-    if: ${{ !cancelled() && needs.changes.outputs.helm_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
+    needs: [repo-checks, changes, release-images, debug-binaries]
+    if: ${{ !cancelled() && needs.changes.outputs.helm_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' && needs.release-images.result == 'success' && needs.debug-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -1479,64 +1480,9 @@ jobs:
         with:
           version: v3.15.0
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # CLOACINA-T-1374: each Dockerfile has a stage `deps` with the
-      # compiled third-party crates. The stage is a prebuilt image
-      # (`server-deps`, `agent-deps`, `compiler-deps` of ci/images/tags.sh):
-      # the build takes it with `DEPS_IMAGE` and compiles only the crates of
-      # this repository. With no image (`DEPS_IMAGE=deps`) the build makes
-      # the stage itself. No layer goes into the Actions cache.
-      - name: Dependency layer of cloacina-server (CI image)
-        id: server-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: server-deps
-
-      - name: Build cloacina-server image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          load: true
-          tags: cloacina-server:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
-
-      # The images the release publishes: the compiler with uv
-      # (CLOACINA-T-1188), and the agent the actuator starts.
-      - name: Dependency layer of cloacina-compiler (CI image)
-        id: compiler-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: compiler-deps
-
-      - name: Build cloacina-compiler image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/compiler.Dockerfile
-          load: true
-          tags: cloacina-compiler:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
-
-      - name: Dependency layer of cloacina-agent (CI image)
-        id: agent-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: agent-deps
-
-      - name: Build cloacina-agent image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.agent
-          load: true
-          tags: cloacina-agent:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.agent-deps.outputs.reference || 'deps' }}
+      # CLOACINA-T-1673: the images of the release, from the job `Release
+      # Images`.
+      - uses: ./.github/actions/release-images
 
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
@@ -1544,19 +1490,16 @@ jobs:
         with:
           packages: libpq-dev
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      # CLOACINA-T-1374: no build cache. The three images and the kind
-      # cluster need the runner's disk, and the shared cache of the root
-      # workspace is several GB there. The job builds cloacinactl itself
-      # (4 minutes): to take it from `Debug Binaries`, the job would wait
-      # for that job before its first image build, and this is the longest
-      # job of a run.
-      - name: Build cloacinactl and pack the fixtures
+      - uses: ./.github/actions/prebuilt-binaries
+
+      - name: Pack the fixtures
         run: |
           set -euo pipefail
-          cargo build --bin cloacinactl
           mkdir -p /tmp/helm-e2e/home /tmp/helm-e2e/packages
           for fixture in helm-e2e-deps-py helm-e2e-fetch-rust; do
             target/debug/cloacinactl package pack \
@@ -2159,8 +2102,8 @@ jobs:
   # command runs these four too.
   build-jobs-e2e:
     name: Build Jobs e2e (kind)
-    needs: [repo-checks, changes, ci-images]
-    if: ${{ !cancelled() && needs.changes.outputs.build_jobs_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' }}
+    needs: [repo-checks, changes, release-images, debug-binaries]
+    if: ${{ !cancelled() && needs.changes.outputs.build_jobs_e2e == 'true' && needs.repo-checks.outputs.helm_ok == 'true' && needs.release-images.result == 'success' && needs.debug-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -2174,57 +2117,9 @@ jobs:
         with:
           version: v3.15.0
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Dependency layer of cloacina-server (CI image)
-        id: server-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: server-deps
-
-      - name: Build cloacina-server image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          load: true
-          tags: cloacina-server:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.server-deps.outputs.reference || 'deps' }}
-
-      - name: Dependency layer of cloacina-compiler (CI image)
-        id: compiler-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: compiler-deps
-
-      - name: Build cloacina-compiler image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/compiler.Dockerfile
-          load: true
-          tags: cloacina-compiler:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.compiler-deps.outputs.reference || 'deps' }}
-
-      # CLOACINA-T-1520: the agents of the tenants file checks.
-      - name: Dependency layer of cloacina-agent (CI image)
-        id: agent-deps
-        uses: ./.github/actions/ci-image
-        with:
-          image: agent-deps
-
-      - name: Build cloacina-agent image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.agent
-          load: true
-          tags: cloacina-agent:e2e
-          build-args: |
-            DEPS_IMAGE=${{ steps.agent-deps.outputs.reference || 'deps' }}
+      # CLOACINA-T-1673: the images of the release, from the job `Release
+      # Images`.
+      - uses: ./.github/actions/release-images
 
       # cloacinactl packs the fixtures on the runner.
       - name: Install PostgreSQL dev libraries
@@ -2232,11 +2127,12 @@ jobs:
         with:
           packages: libpq-dev
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: Build cloacinactl
-        run: cargo build --bin cloacinactl
+      - uses: ./.github/actions/prebuilt-binaries
 
       # The node image of the Helm chart e2e lane.
       - name: Create kind cluster
@@ -2375,23 +2271,93 @@ jobs:
   # `publish` is false: there is no registry login and no push.
   images:
     name: Images
-    needs: [changes, ci-images]
-    if: ${{ !cancelled() && needs.changes.outputs.images == 'true' }}
+    needs: [changes, release-images]
+    if: ${{ !cancelled() && needs.changes.outputs.images == 'true' && needs.release-images.result == 'success' }}
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/images.yml
     with:
       publish: false
+      prebuilt_amd64: true
+
+  # CLOACINA-T-1673: one build of the three release images for a run (amd64),
+  # one job for each. Helm chart e2e, Build Jobs e2e and the amd64 builds of
+  # Images load them. They are artifacts and not packages, so a pull request
+  # from a fork has them too, and GitHub deletes them after one day.
+  release-images:
+    name: Release Images (${{ matrix.image.name }})
+    needs: [changes, ci-images]
+    if: ${{ !cancelled() && needs.changes.outputs.release_images == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - name: cloacina-server
+            file: Dockerfile
+            deps: server-deps
+          # With uv (CLOACINA-T-1188).
+          - name: cloacina-compiler
+            file: deploy/docker/compiler.Dockerfile
+            deps: compiler-deps
+          - name: cloacina-agent
+            file: docker/Dockerfile.agent
+            deps: agent-deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # CLOACINA-T-1374: each Dockerfile has a stage `deps` with the
+      # compiled third-party crates. The stage is a prebuilt image
+      # (`server-deps`, `agent-deps`, `compiler-deps` of ci/images/tags.sh):
+      # the build takes it with `DEPS_IMAGE` and compiles only the crates of
+      # this repository. With no image (`DEPS_IMAGE=deps`) the build makes
+      # the stage itself. No layer goes into the Actions cache.
+      - name: Dependency layer (CI image)
+        id: deps
+        uses: ./.github/actions/ci-image
+        with:
+          image: ${{ matrix.image.deps }}
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image.file }}
+          tags: ${{ matrix.image.name }}:e2e
+          outputs: type=docker,dest=${{ runner.temp }}/${{ matrix.image.name }}.tar
+          provenance: false
+          build-args: |
+            DEPS_IMAGE=${{ steps.deps.outputs.reference || 'deps' }}
+
+      - name: Pack the image
+        env:
+          IMAGE: ${{ matrix.image.name }}
+        run: |
+          set -euo pipefail
+          zstd -T0 -3 --rm "$RUNNER_TEMP/${IMAGE}.tar"
+          ls -l "$RUNNER_TEMP/${IMAGE}.tar.zst"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-image-${{ matrix.image.name }}
+          path: ${{ runner.temp }}/${{ matrix.image.name }}.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   # CLOACINA-T-1374: one build of the four debug binaries for a run:
   # cloacina-server, cloacina-compiler, cloacinactl and cloacina-agent. The
   # jobs that start them (Fleet, CLI and Signing E2E, Metrics Format, the
   # auth tests of Integration Tests (rust, postgres) and the example shards)
   # download the artifact `debug-binaries` and build none of
-  # them. Each binary has its own `cargo build -p`, as in the angreal tasks:
-  # one command for the four packages gives cargo one feature set for the
-  # four. The job runs when one of those jobs runs (`debug_binaries` of
+  # them. Helm chart e2e and Build Jobs e2e take `cloacinactl` from it. The
+  # job runs when one of those jobs runs (`debug_binaries` of
   # ci-plan.sh). A job outside this workflow run (the nightly run, a manual
   # run of an e2e workflow) builds its own binaries.
   debug-binaries:
@@ -2425,7 +2391,7 @@ jobs:
         with:
           image: deps
 
-      # CLOACINA-T-1671: `--bin` and no `-p`, as in the Dockerfiles. cargo then
+      # CLOACINA-T-1671: `--bin` and no `-p`, as in `Dockerfile`. cargo then
       # takes the features of the whole workspace, so the four binaries share
       # one compile of cloacina, and one binary alone is the same as here.
       - name: Build the four debug binaries
@@ -2510,6 +2476,7 @@ jobs:
       - signing-e2e
       - aws-emulator
       - images
+      - release-images
       - build-caches
       - debug-binaries
       - ci-images

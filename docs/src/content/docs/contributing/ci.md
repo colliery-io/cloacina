@@ -12,7 +12,7 @@ The CI checks of a pull request are in the workflow `.github/workflows/ci.yml`. 
 | Tier | Jobs |
 |---|---|
 | Fast | Detect Changes, Quick Checks (format, lint and the source checks), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
-| Heavy | Debug Binaries, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
+| Heavy | Debug Binaries, Release Images, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
 
 The heavy tier runs in three cases:
 
@@ -173,15 +173,13 @@ If a dependency compiles against a new system library (a `-dev` package), do the
 2. Install the package in the job `compiled` of `ci-images.yml`.
 3. Change the number of the line `epoch` in `ci/images/deps/build.sh` (and in `ci/images/duckdb/build.sh`, if the DuckDB provider uses the library).
 
-### The image builds of Helm chart e2e
+### The builds of the release images
 
 Each Dockerfile of a release image (`Dockerfile`, `docker/Dockerfile.agent`, `deploy/docker/compiler.Dockerfile`) has a stage `deps`. The stage compiles the third-party crates from the skeleton of the root crates. The last build stage starts from it, copies the real source files and compiles the crates of this repository. A change to a source file does not change the stage `deps`.
 
-In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). Helm chart e2e, Build Jobs e2e and the amd64 builds of the job Images give it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
+In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compiler-deps`). The job Release Images gives it to the build with the build argument `DEPS_IMAGE`. Thus the layer with the dependencies is in the registry, and not in the Actions cache. The nightly Upgrade job does the same for the server image. The nightly build of the server image exports no layers to the Actions cache.
 
 A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
-
-Helm chart e2e builds `cloacinactl` itself. It does not wait for the job Debug Binaries, because it is the longest job of a run.
 
 ### Build Jobs e2e
 
@@ -193,7 +191,7 @@ The script also checks the package sources of a tenant. A pod in the cluster ser
 
 The fixture `build-jobs-sources-rust` fetches from both sources. Its `build.rs` fails the build when the build step can read a token. A second tenant has a wrong token in the API settings. Its operator Secret `cloacina-package-sources-operator` has the right one, and the build uses the right one.
 
-The script also checks the tenants file, the Secrets of a pool, workflow secrets and the members of a tenant (`scripts/build_jobs_e2e_tenants.py`). For these checks the lane also builds the agent image. Each check makes its own tenants, and deletes them at the end:
+The script also checks the tenants file, the Secrets of a pool, workflow secrets and the members of a tenant (`scripts/build_jobs_e2e_tenants.py`). These checks use the agent image too. Each check makes its own tenants, and deletes them at the end:
 
 - `tenantsfile`: the file declares the two tenants in `tenants.items`, and `cloacinactl tenant pool set` on a declared pool gets 409 `declared_in_tenants_file`. A new `memory_limit` in the values reaches the agent Deployment, and the server pods do not restart. The same holds for a ConfigMap in `tenants.existingConfigMap`, changed with `kubectl apply`. A tenant taken out of the file stays, with `undeclared`, and its agents run.
 - `poolsecrets`: a pool gets the variables of its `secret_env` Secrets, and of `cloacina-tenant-env` unless `tenant_env` is false. Its `secret_files` Secret is a read-only file with mode 0440 that the agent can read. A missing Secret is in the `problems` of the pool and in the gauge `cloacina_pool_secret_missing`, with no crash loop; the Secret clears it. The script prints the kubelet messages and checks that the server's parser reads them.
@@ -265,12 +263,13 @@ Some jobs of one run need the same build. One job makes the build and uploads it
 
 ### The job `Debug Binaries`
 
-The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. One command builds the four: `cargo build --bin <name>` for each name, with no `-p`. Cargo then uses the features of all the crates, so the four binaries share one compile of the crate `cloacina`. A binary that you build alone with `--bin` is the same as the binary of this job. The Dockerfiles and the angreal tasks use the same command. These jobs download the artifact `debug-binaries` and build none of the four:
+The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. One command builds the four: `cargo build --bin <name>` for each name, with no `-p`. Cargo then uses the features of all the crates, so the four binaries share one compile of the crate `cloacina`. A binary that you build alone with `--bin` is the same as the binary of this job. The Dockerfile of the server and the angreal tasks use the same command. These jobs download the artifact `debug-binaries` and build none of the four:
 
 - Fleet E2E, CLI E2E and Signing E2E
 - Metrics Format
 - Integration Tests (rust, postgres), for its auth tests
 - the examples shards (Rust Example Tests)
+- Helm chart e2e and Build Jobs e2e, for `cloacinactl`
 
 The job runs when one of these jobs runs. A run that has no such job (the nightly run, a manual run of one workflow) builds the binaries in each job, as before.
 
@@ -280,6 +279,21 @@ To use the binaries in a new job:
 2. Install libpq and Python 3.12 in the job. The binaries link the two libraries.
 3. Add the step `uses: ./.github/actions/prebuilt-binaries` after the checkout. The step puts the binaries in `target/debug` and sets `CLOACINA_PREBUILT_BINARIES=1`.
 4. In the angreal task, call `prebuilt_binaries("<name>", ...)` from `.angreal/harness/binaries.py` before the `cargo build` command, and do not build when it returns `True`. With no variable the function returns `False`, and the task builds as on your machine.
+
+### The job `Release Images`
+
+The job builds the amd64 images `cloacina-server`, `cloacina-compiler` and `cloacina-agent` one time for a run, each on its own runner. Each image is an artifact with the name `release-image-<name>`. These jobs load the images and build none:
+
+- Helm chart e2e
+- Build Jobs e2e
+- the amd64 builds of the job Images
+
+The artifact is not in the registry. Thus a pull request from a fork has the images too, and no job must delete a tag.
+
+To use the images in a new job:
+
+1. In `ci.yml`, add `release-images` to the `needs` list of the job. In the script `ci-plan.sh`, add the output of the job to the condition of `release_images`.
+2. Add the step `uses: ./.github/actions/release-images`. The step loads the images into Docker with the names `<name>:e2e`. The input `images` gives a shorter list.
 
 ### The job `Python Wheel`
 

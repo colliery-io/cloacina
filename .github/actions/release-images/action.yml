@@ -1,0 +1,30 @@
+---
+# CLOACINA-T-1673: loads release images of the job `Release Images` (ci.yml)
+# into the Docker of the runner, as `<name>:e2e`.
+name: Release images of this run
+description: Download the release images of this run and load them into Docker
+inputs:
+  images:
+    description: "The images, with a space between them"
+    default: cloacina-server cloacina-compiler cloacina-agent
+runs:
+  using: composite
+  steps:
+    - name: Download the release images
+      uses: actions/download-artifact@v4
+      with:
+        pattern: release-image-*
+        path: ${{ runner.temp }}/release-images
+        merge-multiple: true
+
+    - name: Load the release images
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+      run: |
+        set -euo pipefail
+        for image in $IMAGES; do
+          zstd -dc "$RUNNER_TEMP/release-images/${image}.tar.zst" | docker load
+          docker image inspect "${image}:e2e" --format '{{.Id}} {{.Size}} bytes'
+        done
+        rm -rf "$RUNNER_TEMP/release-images"
