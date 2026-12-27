@@ -113,11 +113,49 @@ triggers and its reactors. When the load fails, in the import or after it,
 each of them is removed. So no run starts on the code of a version that did
 not load, and the next version has only its own tasks.
 
-When the load of a new version fails, no version of the package is loaded.
-The registry retired the earlier version when the new one was built, and the
-pass unloaded it before the load. The reconciler tries the load again on
-each pass. To put the earlier version back in service, run
-`cloacinactl package activate <NAME> <VERSION>`.
+When the load of a new version fails, the server goes back to the version
+that was in service. The registry retired that version when the new one was
+built, and the pass unloaded it before the load. The same pass then does
+three steps:
+
+1. The registry makes the earlier version active again and retires the
+   version that failed, in one transaction. The failed version keeps its
+   build status and gets the reason in `build_error`:
+   `version <NEW> did not load: <error>; the server went back to version
+   <EARLIER>`. `cloacinactl package versions` shows the reason under the
+   row.
+2. The reconciler loads the earlier version again: its tasks, its workflow,
+   its triggers and its schedules.
+3. Each cron schedule of the earlier version keeps the fires since its
+   unload. A fire in that time runs after the load, by the catch-up policy
+   of the schedule. A poll trigger is not polled while its workflow is not
+   loaded.
+
+The reconciler does not try the failed version again. To try it again, run
+`cloacinactl package activate <NAME> <VERSION>`; if its load fails again,
+the server goes back again. A newer upload that waits for its build still
+becomes active when it is built.
+
+The earlier version is the one that this server had loaded when the other
+version became active. It is not the newest older version: after 1.0.0 in
+service and two failed uploads, 1.1.0 and 1.2.0, the server runs 1.0.0. The
+rule is the same when `package activate` names a version that then fails to
+load.
+
+A version with nothing to go back to stays the active version, and no
+version of the package is loaded. The reconciler tries its load again on
+each pass, and a run start fails with an error that says the server could
+not load the workflow. This is so for the first version of a package. It is
+also so when a server with no other replica restarts between the build of a
+new version and its first load: the reconciler starts with no loaded
+version. Then put the earlier version back with `package activate`.
+
+With more than one server replica, the first replica whose load fails moves
+the registry back. Each other replica loads the version that the registry
+lists at its next pass. A server that runs tasks on agents registers a
+package from its metadata document, and that load follows the same rule.
+An agent reads the active version for each new run, so after the return it
+fetches the earlier version.
 
 A computation graph that does not load fails the package load, and the
 version is refused: its build status becomes `failed` with the reason in

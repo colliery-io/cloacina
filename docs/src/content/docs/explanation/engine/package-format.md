@@ -56,8 +56,12 @@ happen at import or macro-expansion time: not behind
 
 An upload of a new version does not retire the one in service. The swap
 happens when the new build succeeds; a failed build leaves the old version
-running. `cloacinactl package activate <name> <version>` goes back to an
-earlier one.
+running. A new version that builds and then fails to load does not stay in
+service: the server goes back to the version that it had loaded, and writes
+the reason on the version that failed (see
+[Failures](../../service/reconciler-pipeline/#failures)).
+`cloacinactl package activate <name> <version>` goes back to an earlier one
+by hand.
 
 An execution is pinned when it starts, to the loaded version whose workflow
 made its task rows, and the scheduler reads the edges of that version for the
