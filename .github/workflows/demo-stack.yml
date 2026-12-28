@@ -80,16 +80,15 @@ jobs:
           }
           expected=$(docker compose -f docker/docker-compose.demo.yml run --rm --no-deps -T \
             --entrypoint sh fixtures -c 'ls /out/*.cloacina | wc -l')
-          packages="SELECT p.package_name, p.build_status FROM public.workflow_packages p
-            UNION ALL SELECT a.package_name, a.build_status FROM acme.workflow_packages a"
+          packages="SELECT package_name, build_status, build_error FROM public.workflow_packages
+            UNION ALL SELECT package_name, build_status, build_error FROM acme.workflow_packages"
           while true; do
-            rows=$(query "$packages" || true)
-            if grep -q '|failed$' <<< "$rows"; then break; fi
-            if [ "$(grep -c '|success$' <<< "$rows")" -ge "$expected" ]; then break; fi
+            ended=$(query "SELECT count(*) FROM ($packages) p WHERE build_status IN ('success', 'failed')" || echo 0)
+            if [ "$ended" -ge "$expected" ]; then break; fi
             sleep 15
           done
-          echo "$rows"
-          ! grep -q '|failed$' <<< "$rows"
+          query "$packages"
+          test "$(query "SELECT count(*) FROM ($packages) p WHERE build_status = 'failed'")" = 0
 
       - name: Logs of the stack
         if: ${{ !success() }}
