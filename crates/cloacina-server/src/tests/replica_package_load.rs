@@ -356,6 +356,34 @@ async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it(
     assert_eq!(body["executions"][0]["workflow_name"], WORKFLOW, "{body}");
 }
 
+/// Publishes a second package on the tenant: the workflow `subscriber`, which
+/// subscribes to the trigger `trigger`. The trigger starts `primary` too.
+/// Replica B loads the package with the next run request.
+async fn publish_subscriber(published: &Published, subscriber: &str, trigger: &str, primary: &str) {
+    let tenant = &published.tenant;
+    let (package, package_name) = super::secret_binding_routes::fixture_of_this_run();
+    let package_id = upload(&published.replica_a, &published.token, tenant, &package).await;
+    let mut document = workflow_document();
+    // The row of a Rust package takes the name of the workflow and the
+    // triggers it subscribes to from the document.
+    document.language = "rust".to_string();
+    document.package_name = package_name;
+    document.workflow_name = subscriber.to_string();
+    document.tasks[0].namespaced_id_template =
+        format!("{{tenant}}::{}::{subscriber}::only", document.package_name);
+    document.workflow_triggers = vec![trigger.to_string()];
+    // Each new year: only a fire by hand starts a run in these tests.
+    document.triggers = serde_json::from_value(serde_json::json!([{
+        "name": trigger,
+        "workflow_name": primary,
+        "package_name": document.package_name,
+        "poll_interval": "1h",
+        "cron_expression": "0 0 1 1 *",
+    }]))
+    .expect("trigger");
+    build(tenant, package_id, Some(document)).await;
+}
+
 /// A person fires a trigger that starts two workflows (CLOACINA-T-1711). The
 /// fire skips the paused one, starts the other and names the skipped one.
 /// When both have a pause, the server refuses the fire and starts nothing.
@@ -367,28 +395,7 @@ async fn a_trigger_fired_by_hand_starts_no_paused_workflow() {
     let cleanup = Cleanup::new();
     let published = Published::new(&cleanup, Some(workflow_document())).await;
     let tenant = &published.tenant;
-
-    let (package, package_name) = super::secret_binding_routes::fixture_of_this_run();
-    let package_id = upload(&published.replica_a, &published.token, tenant, &package).await;
-    let mut document = workflow_document();
-    // The row of a Rust package takes the name of the workflow and the
-    // triggers it subscribes to from the document.
-    document.language = "rust".to_string();
-    document.package_name = package_name;
-    document.workflow_name = SUBSCRIBER.to_string();
-    document.tasks[0].namespaced_id_template =
-        format!("{{tenant}}::{}::{SUBSCRIBER}::only", document.package_name);
-    document.workflow_triggers = vec![trigger.to_string()];
-    // Each new year: only a fire by hand starts a run in this test.
-    document.triggers = serde_json::from_value(serde_json::json!([{
-        "name": trigger,
-        "workflow_name": WORKFLOW,
-        "package_name": document.package_name,
-        "poll_interval": "1h",
-        "cron_expression": "0 0 1 1 *",
-    }]))
-    .expect("trigger");
-    build(tenant, package_id, Some(document)).await;
+    publish_subscriber(&published, SUBSCRIBER, trigger, WORKFLOW).await;
     // Replica B loads both packages at this request, and the trigger.
     let (executed, body) = published.execute(&published.replica_b).await;
     assert_eq!(executed, StatusCode::ACCEPTED, "{body}");
@@ -433,6 +440,62 @@ async fn a_trigger_fired_by_hand_starts_no_paused_workflow() {
     let message = body["error"].as_str().expect("error");
     assert!(message.contains(WORKFLOW), "{message}");
     assert!(message.contains(SUBSCRIBER), "{message}");
+    // One of the execute above, one of the first fire.
+    assert_eq!(runs.len(), 2, "the refused fire started a run");
+}
+
+/// A person fires a trigger that starts two workflows, and this server cannot
+/// load one of them (CLOACINA-T-1721). The fire starts the other, and the
+/// answer names the one that did not start and why. When the other has a
+/// pause, no workflow starts: the answer is an error that names both.
+#[tokio::test]
+#[serial]
+async fn a_trigger_fired_by_hand_names_the_workflow_that_did_not_start() {
+    const SUBSCRIBER: &str = "t1721_subscriber";
+    const MISSING: &str = "t1721_missing";
+    let trigger = "t1721_hook";
+    let cleanup = Cleanup::new();
+    let published = Published::new(&cleanup, Some(workflow_document())).await;
+    publish_subscriber(&published, SUBSCRIBER, trigger, MISSING).await;
+    // Replica B loads the package at this request, and the trigger.
+    let (executed, body) = published.execute(&published.replica_b).await;
+    assert_eq!(executed, StatusCode::ACCEPTED, "{body}");
+
+    let fire = format!("triggers/{trigger}/fire");
+    let one_started = published.post_to_b(&fire).await;
+    let (paused, _) = published
+        .post_to_b(&format!("workflows/{SUBSCRIBER}/pause"))
+        .await;
+    let none_started = published.post_to_b(&fire).await;
+    let runs = DAL::new(tenant_database(&published.tenant))
+        .workflow_execution()
+        .list_recent(10)
+        .await
+        .expect("the runs");
+    published.stop().await;
+
+    let (status, body) = one_started;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["fired"], 1, "{body}");
+    assert_eq!(body["executions"][0]["workflow_name"], SUBSCRIBER, "{body}");
+    assert_eq!(body["skipped_paused"], serde_json::json!([]), "{body}");
+    assert_eq!(
+        body["not_started"],
+        serde_json::json!([{
+            "workflow_name": MISSING,
+            "code": "workflow_not_loaded",
+            "error": format!("workflow '{MISSING}' is not loaded on this server"),
+        }]),
+        "{body}"
+    );
+
+    assert_eq!(paused, StatusCode::OK);
+    let (status, body) = none_started;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "workflow_not_loaded", "{body}");
+    let message = body["error"].as_str().expect("error");
+    assert!(message.contains(SUBSCRIBER), "{message}");
+    assert!(message.contains(MISSING), "{message}");
     // One of the execute above, one of the first fire.
     assert_eq!(runs.len(), 2, "the refused fire started a run");
 }

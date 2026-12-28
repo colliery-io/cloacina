@@ -1411,7 +1411,7 @@ export interface paths {
         put?: never;
         /**
          * Fire a trigger
-         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.
+         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. `not_started` names each other workflow that did not start, with the reason. A fire that starts no workflow is an error.
          */
         post: operations["fire_trigger"];
         delete?: never;
@@ -3113,6 +3113,11 @@ export interface components {
              */
             fired: number;
             /**
+             * @description The other workflows of the trigger that did not start, each with the
+             *     reason. An older server does not send the field.
+             */
+            not_started?: components["schemas"]["NotStartedWorkflow"][];
+            /**
              * @description The paused workflows of the trigger, which the server did not start. An
              *     older server does not send the field.
              */
@@ -4059,6 +4064,18 @@ export interface components {
             current: number;
             /** @description The reason and the action to take. */
             reason: string;
+        };
+        /** @description One workflow that a manual trigger fire could not start. */
+        NotStartedWorkflow: {
+            /**
+             * @description The error code, as the execute route gives it: `workflow_not_loaded`
+             *     or `execution_failed`.
+             */
+            code: string;
+            /** @description Why the workflow did not start. */
+            error: string;
+            /** @description The name of the workflow that did not start. */
+            workflow_name: string;
         };
         /**
          * @description One tenant membership of an OIDC login: a key for one tenant that the
@@ -10819,7 +10836,7 @@ export interface operations {
                     "application/json": components["schemas"]["FireTriggerResponse"];
                 };
             };
-            /** @description Event does not match the trigger's declared pass-through schema. Codes: `trigger_event_invalid`. */
+            /** @description Event does not match the trigger's declared pass-through schema, or no workflow started and the start of one of them failed. Codes: `trigger_event_invalid`, `execution_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10846,7 +10863,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
+            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Or no workflow started, because this server could not load them. Codes: `trigger_not_found`, `workflow_not_loaded`. */
             404: {
                 headers: {
                     [name: string]: unknown;
