@@ -120,7 +120,7 @@ jobs:
         run: cargo build -p cloacina ${{ matrix.features.flags }}
 
       - name: Run unit tests (${{ matrix.features.name }})
-        run: cargo test -p cloacina --lib ${{ matrix.features.flags }}
+        run: cargo test -p cloacina -p cloacina-storage --lib ${{ matrix.features.flags }}
 
       - name: Build cloaca extension without libpq (sqlite-only)
         if: matrix.features.backend == 'sqlite'
@@ -458,8 +458,8 @@ jobs:
       - name: Roles before the tests
         run: scripts/check_test_roles.sh save "$RUNNER_TEMP/roles-before.txt"
 
-      - name: cargo test -p cloacina-server --features sqlite --lib
-        run: cargo test -p cloacina-server --features sqlite --lib -- --test-threads=1
+      - name: cargo test -p cloacina-server -p cloacina-server-fleet --features sqlite --lib
+        run: cargo test -p cloacina-server -p cloacina-server-fleet --features sqlite --lib -- --test-threads=1
 
       # CLOACINA-T-1300: each server test drops the tenants and roles it
       # made. A role the run left fails the job and is named.

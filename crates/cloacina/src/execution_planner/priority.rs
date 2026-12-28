@@ -81,7 +81,7 @@ pub struct PriorityChange {
     /// The workflow of the execution.
     pub workflow_name: String,
     /// Who set the priority.
-    pub setter: crate::dal::unified::PrioritySetter,
+    pub setter: crate::dal::unified::priority_grants::PrioritySetter,
     /// What the execution asked for and what it got.
     pub grant: PriorityGrant,
 }
@@ -105,7 +105,10 @@ pub trait PriorityAuthority: Send + Sync {
     /// The highest priority that `setter` can set now (CLOACINA-T-1123). It is
     /// the limit of the principal that published a package or created a
     /// schedule, at the start of each of its executions. `None` is no limit.
-    async fn limit_of(&self, _setter: &crate::dal::unified::PrioritySetter) -> Option<u8> {
+    async fn limit_of(
+        &self,
+        _setter: &crate::dal::unified::priority_grants::PrioritySetter,
+    ) -> Option<u8> {
         None
     }
 

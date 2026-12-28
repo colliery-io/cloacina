@@ -61,7 +61,7 @@ cluster.
   `fleet.actuator=none` and applies, for each tenant, what the actuator would
   make: the namespace, the agent key Secret (a tenant key with the role
   `agent`), the hardened agent Deployment and the NetworkPolicy. The manifests
-  are a copy of `crates/cloacina-server/src/actuator/kubernetes.rs`; keep them
+  are a copy of `crates/cloacina-server-fleet/src/actuator/kubernetes.rs`; keep them
   in step. `--chart-actuator` goes back to the server's own actuator, for when
   the server starts with it.
 

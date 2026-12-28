@@ -319,14 +319,15 @@ def _run_backends(
                 for cargo_cmd in core_test_commands(backend_name, feature_args, filter):
                     subprocess.run(cargo_cmd, check=True, env=test_env)
 
-            # cloacina-server lib tests (CLOACINA-T-0636). These are DB-backed
+            # cloacina-server lib tests (CLOACINA-T-0636), with those of its
+            # agent fleet, cloacina-server-fleet. These are DB-backed
             # router/handler/metrics tests living in cloacina-server's lib
             # target; they need Postgres (the server is Postgres-only) so they
             # run only in the postgres lane. Previously orphaned — no suite ran
             # them, so they drifted.
             if backend_name == "postgres" and not skip_rust:
-                print_section_header("Running cloacina-server lib tests (Postgres)")
-                server_cmd = ["cargo", "test", "-p", "cloacina-server", "--lib"]
+                print_section_header("Running cloacina-server and cloacina-server-fleet lib tests (Postgres)")
+                server_cmd = ["cargo", "test", "-p", "cloacina-server", "-p", "cloacina-server-fleet", "--lib"]
                 if filter:
                     server_cmd.append(filter)
                 server_cmd += ["--", "--test-threads=1"]

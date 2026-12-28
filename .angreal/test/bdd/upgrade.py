@@ -91,7 +91,7 @@ FEATURES = {
     "full-stop": REPO_ROOT / "features" / "upgrade" / "full_stop_upgrade.feature",
 }
 REPORT_FILE = REPO_ROOT / "bdd-upgrade-report.txt"
-MIGRATIONS = REPO_ROOT / "crates" / "cloacina" / "src" / "database" / "migrations" / "postgres"
+MIGRATIONS = REPO_ROOT / "crates" / "cloacina-storage" / "src" / "database" / "migrations" / "postgres"
 PLUGIN_SOURCE = REPO_ROOT / "crates" / "cloacina-workflow-plugin" / "src" / "lib.rs"
 
 RELEASE = "bdd-upgrade"

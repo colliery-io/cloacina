@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use cloacina::dal::DAL;
-use cloacina::database::universal_types::UniversalUuid;
+use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina_api_types::{DEFAULT_AGENT_POOL, TaskWaitReason};
@@ -57,13 +57,27 @@ fn no_wait() -> ScaleConfig {
 
 /// A live agent of `pool` of the tenant, with `in_flight` tasks.
 fn live_agent(id: &str, pool: &str, slots: u32, in_flight: u32) -> FleetAgent {
-    let mut a = crate::agent_registry::test_fleet_agent(id, slots, Some(TENANT));
-    if pool != DEFAULT_AGENT_POOL {
-        a.capabilities = vec![format!("pool:{pool}")];
+    FleetAgent {
+        agent_id: id.to_string(),
+        tenant_id: Some(TENANT.to_string()),
+        target_triple: "aarch64-apple-darwin".to_string(),
+        capabilities: if pool == DEFAULT_AGENT_POOL {
+            vec![]
+        } else {
+            vec![format!("pool:{pool}")]
+        },
+        max_concurrency: slots,
+        in_flight,
+        available_capacity: slots.saturating_sub(in_flight),
+        registered_at: UniversalTimestamp::now(),
+        last_heartbeat_at: UniversalTimestamp::now(),
+        owner_key_id: None,
+        cpu_millis: None,
+        memory_bytes: None,
+        agent_version: None,
+        protocol_version: None,
+        plugin_interface_version: None,
     }
-    a.in_flight = in_flight;
-    a.available_capacity = slots.saturating_sub(in_flight);
-    a
 }
 
 /// Runs one autoscale step with `live` as the roster.

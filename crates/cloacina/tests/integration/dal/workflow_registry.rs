@@ -15,6 +15,7 @@
  */
 
 use crate::fixtures::get_or_init_fixture;
+use cloacina::registry::RegistryDal;
 use cloacina::registry::traits::RegistryStorage;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use serial_test::serial;

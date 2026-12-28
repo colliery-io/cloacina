@@ -5,7 +5,7 @@ sidebar:
   order: 64
 ---
 
-The Cloacina repository has seventeen Rust crates. One of them builds the Python
+The Cloacina repository has twenty Rust crates. One of them builds the Python
 wheel. This page tells what is where, and which crate to read for a given
 subject. To list the examples, benchmarks and tests, read the folders; to
 list the development tasks, run `angreal tree`.
@@ -14,8 +14,8 @@ list the development tasks, run `angreal tree`.
 
 ```
 cloacina/
-  crates/                          # Rust workspace members (18)
-    cloacina/                      # Engine: tasks, workflows, runner, DAL, executor, registry, computation graph runtime
+  crates/                          # Rust workspace members (20)
+    cloacina/                      # Engine: tasks, workflows, runner, executor, registry, computation graph runtime
     cloacina-agent/                # Agent binary (cloacina-agent), with no database
     cloacina-api-types/            # Shared HTTP/WS wire types (list envelopes, health, delivery, reactor)
     cloacina-build/                # Build-script helper for binaries that link cloacina with PyO3 (rpath)
@@ -27,7 +27,9 @@ cloacina/
     cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator and constructor macros
     cloacina-python/               # PyO3 crate of the `cloaca` Python module
     cloacina-server/               # Server binary (cloacina-server)
+    cloacina-server-fleet/         # Agent fleet of the server: agents, pools, build Jobs (internal to the server)
     cloacina-service-dal/          # Data access of the server tables (internal to the server)
+    cloacina-storage/              # Storage layer of the engine: connections, migrations, DAL, models, errors
     cloacina-tabular/              # Parquet and CSV writer of the database providers
     cloacina-testing/              # Test utilities: TestRunner, BoundaryEmitter
     cloacina-workflow/             # Small crate for workflow authors (Trigger trait, RetryPolicy, types)
@@ -78,14 +80,23 @@ file at the repository root. Each crate has its integration tests in
 - **`cloacina`**: the workflow orchestration library. It holds tasks,
   workflows, context, the runner, multi-tenancy, cron scheduling, the
   registry and reconciler, and the computation graph runtime
-  (`src/computation_graph/`, `src/reactor/` and `src/accumulator/`). It stores data in PostgreSQL or SQLite through
-  Diesel, and the database URL selects the backend.
-  It re-exports the types of `cloacina-computation-graph` and
+  (`src/computation_graph/`, `src/reactor/` and `src/accumulator/`). Its crate
+  `cloacina-storage` stores data in PostgreSQL or SQLite through Diesel, and
+  the database URL selects the backend.
+  `cloacina` re-exports the types of `cloacina-computation-graph` and
   `cloacina-workflow-plugin`, so a user needs only one dependency. Its Cargo
   features are `postgres`, `sqlite` and `macros` (the defaults), `auth`,
   `constructor-packaging` and `constructors-wasm` (off by default, because
   it adds wasmtime). There is no `kafka` feature: event sources are provider
   crates.
+- **`cloacina-storage`**: the storage layer of the engine. It has the database
+  connections, the migrations, the data access layer (`DAL`), the database
+  models and the error types. `cloacina` depends on it and re-exports the
+  modules as `cloacina::dal`, `cloacina::database`, `cloacina::models`,
+  `cloacina::error` and `cloacina::context`. Use them there: the crate has no
+  API promise of its own. A method of the `DAL` that needs the package
+  registry is an extension trait in `cloacina::registry` (`RegistryDal`,
+  `PackageTaskSettings`).
 - **`cloacina-workflow`**: the small crate for workflow authors: the
   `Trigger` trait, `TriggerResult`, `RetryPolicy` and the error types,
   without the full engine.
@@ -128,11 +139,16 @@ file at the repository root. Each crate has its integration tests in
 
 - **`cloacina-server`**: the multi-tenant server binary, on PostgreSQL. See
   the [HTTP API Reference](../../reference/http-api/).
+- **`cloacina-server-fleet`**: the agent fleet of the server. It keeps
+  the roster of agents and sends work to them. It sets the size of the agent
+  pools, and it runs the build Jobs. It also has the package sources and the
+  connections of the tenant schemas. `cloacina-server` uses the modules at its
+  own paths. The crate has no API promise.
 - **`cloacina-service-dal`**: the data access of the tables that only the
   server uses. It has API keys, local accounts, sign-in sessions, the agent
   fleet, pools and limits, tenant settings and declarations, and retention. The
   extension trait `ServiceDal` gives the `DAL` of `cloacina` a method for each
-  one. The schema and the models stay in `cloacina`.
+  one. The schema and the models stay in `cloacina-storage`.
 - **`cloacina-agent`**: the agent binary, with no database connection.
 - **`cloacinactl`**: the CLI binary. See the [CLI Reference](../../reference/cli/).
 

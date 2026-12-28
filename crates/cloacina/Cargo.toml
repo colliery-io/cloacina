@@ -12,9 +12,8 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-# libsqlite3-sys is only here to turn on its `bundled` feature.
 [package.metadata.cargo-machete]
-ignored = ["libsqlite3-sys", "wasmtime", "wasmtime-wasi", "wasmtime-wasi-http"]
+ignored = ["wasmtime", "wasmtime-wasi", "wasmtime-wasi-http"]
 
 [lib]
 name = "cloacina"
@@ -24,9 +23,9 @@ crate-type = ["lib"]
 # CLOACINA-T-0898: no `kafka` feature — event-source backends live in constructor
 # PROVIDERS (e.g. cloacina-provider-kafka ships rdkafka), not in core.
 default = ["macros", "postgres", "sqlite"]
-postgres = ["diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres", "tokio-postgres", "dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "dep:percent-encoding"]
-sqlite = ["diesel/sqlite", "diesel/returning_clauses_for_sqlite_3_35", "deadpool-diesel/sqlite", "libsqlite3-sys/bundled"]
-auth = ["postgres"]
+postgres = ["cloacina-storage/postgres", "diesel/postgres", "diesel/uuid", "deadpool-diesel/postgres", "tokio-postgres", "dep:rustls", "dep:tokio-rustls", "dep:rustls-native-certs", "dep:percent-encoding"]
+sqlite = ["cloacina-storage/sqlite", "diesel/sqlite", "diesel/returning_clauses_for_sqlite_3_35", "deadpool-diesel/sqlite"]
+auth = ["postgres", "cloacina-storage/auth"]
 macros = ["cloacina-macros"]
 # COLLIERY-I-0131 / CLOACINA-T-0827 — constructor provider PACKAGING (assemble + sign + pack a
 # built constructor crate into a distributable `.cloacina` provider archive). This
@@ -71,7 +70,7 @@ flag-reference = ["dep:clap"]
 # the tests of this crate, and cloacina-compiler and cloacina-python turn it
 # on in their dev-dependencies. It makes public the items that only tests
 # call (CLOACINA-T-1435).
-test-support = ["dep:visibility", "server-internal"]
+test-support = ["dep:visibility", "server-internal", "cloacina-storage/test-support"]
 # Not part of the public API, and not covered by semver. It is for the
 # binaries of this workspace only: cloacina-server, cloacina-agent and
 # cloacina-compiler turn it on, and cloacina-service-dal (CLOACINA-T-1587). It
@@ -79,7 +78,7 @@ test-support = ["dep:visibility", "server-internal"]
 # fleet packets, the server parts of delivery, security and
 # the run alerts) and makes it public (CLOACINA-T-1449, ADR CLOACINA-A-0026). `test-support` turns it on,
 # because the tests of the workspace test that code too.
-server-internal = ["dep:visibility"]
+server-internal = ["dep:visibility", "cloacina-storage/server-internal"]
 
 [dependencies]
 # Workspace dependencies
@@ -92,6 +91,9 @@ serde_json.workspace = true
 cloacina-api-types = { workspace = true }
 cloacina-macros = { workspace = true, optional = true }
 cloacina-workflow = { workspace = true }
+# The storage layer: `dal`, `database`, `models`, `error` and `context` of this
+# crate are its modules (CLOACINA-T-1680, ADR CLOACINA-A-0028).
+cloacina-storage = { workspace = true }
 cloacina-computation-graph = { workspace = true }
 # The wire types of the fleet protocol (CLOACINA-T-1448).
 cloacina-fleet-protocol = { workspace = true }
@@ -106,8 +108,6 @@ deadpool = { version = "0.13" }
 deadpool-diesel = { version = "0.7" }
 # `64-column-tables`: task_executions has more than 32 columns (CLOACINA-T-1148).
 diesel = { version = "2.1.0", features = ["chrono", "serde_json", "64-column-tables"] }
-diesel_migrations = { version = "2.1.0" }
-libsqlite3-sys = { version = ">= 0.35", optional = true }
 fidius-host = { workspace = true }
 fidius-core = { workspace = true }
 # Only compiled in when `constructors-wasm` is on (host-side interface descriptor +
@@ -164,11 +164,6 @@ toml = { version = "1" }
 anyhow = { version = "1.0" }
 bincode = { workspace = true }
 cel-interpreter = "0.10"
-# CLOACINA-T-0922: the reactor-predicate subscribe-time lint needs the CEL AST to
-# tell a genuinely-unbound identifier from a comprehension iteration variable
-# (`payload.xs.exists(i, ...)`); `Program::references()` conflates the two and
-# would false-reject valid macros. Same parser cel-interpreter already uses.
-cel-parser = "0.10"
 # CLOACINA-T-1370: read the plugin interface version from the descriptor of
 # a library that fidius refuses for its ABI. Already in the lock graph.
 libloading = "0.9"

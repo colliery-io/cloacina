@@ -31,7 +31,7 @@
 //! holds the index URLs of the cargo registries and the Python index URL,
 //! without a login. The build then fetches nothing from the network.
 //!
-//! The Secret has one file per key (see `crates/cloacina-server/src/package_sources.rs`):
+//! The Secret has one file per key (see `crates/cloacina-server-fleet/src/package_sources.rs`):
 //! `git-credentials`, `known_hosts`, `cargo-config.toml`,
 //! `cargo-credentials.toml`, `python-index-url`, and one `ssh-key-<host>` per
 //! SSH host. A key that is missing or empty means none. No file names a

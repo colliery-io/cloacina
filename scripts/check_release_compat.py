@@ -68,10 +68,16 @@ RENDER_SETS = {
 }
 CATALOG = "docs/src/content/docs/reference/metrics-catalog.md"
 CODE_ROOT = "crates"
-MIGRATIONS = "crates/cloacina/src/database/migrations"
+MIGRATIONS = "crates/cloacina-storage/src/database/migrations"
+# The folder in a release before CLOACINA-T-1680. The base tag of the gate can
+# have it.
+OLD_MIGRATIONS = "crates/cloacina/src/database/migrations"
 BACKENDS = ("postgres", "sqlite")
 SERVER_MAIN = "crates/cloacina-server/src/main.rs"
 SERVER_SRC = "crates/cloacina-server/src"
+# The code of the server: a release before CLOACINA-T-1706 has the first folder
+# only.
+SERVER_FOLDERS = (SERVER_SRC, "crates/cloacina-server-fleet/src")
 FLAGS_PAGE = flag_reference.page_path(flag_reference.SERVER)
 SERVER_FLAGS_JSON = flag_reference.data_path(flag_reference.SERVER)
 CHANGELOG = "CHANGELOG.md"
@@ -710,19 +716,26 @@ def compare_constants(base, head):
     return findings
 
 
+def migrations_folder(src, backend):
+    """The migration folder of a backend at a revision."""
+    folder = f"{MIGRATIONS}/{backend}"
+    return folder if src.list_dir(folder) else f"{OLD_MIGRATIONS}/{backend}"
+
+
 def compare_migrations(base, head):
     findings = []
     added: dict = {}
     for backend in BACKENDS:
-        folder = f"{MIGRATIONS}/{backend}"
-        old = set(base.list_dir(folder))
+        old_folder = migrations_folder(base, backend)
+        folder = migrations_folder(head, backend)
+        old = set(base.list_dir(old_folder))
         new = set(head.list_dir(folder))
         for name in sorted(old - new):
             findings.append(Finding(ERROR, f"{folder}/{name}", f"released migration `{name}` "
                                     "removed or renamed: a migration never changes after its release", []))
         for name in sorted(old & new):
             up = f"{folder}/{name}/up.sql"
-            if base.read(up) != head.read(up):
+            if base.read(f"{old_folder}/{name}/up.sql") != head.read(up):
                 findings.append(Finding(ERROR, up, f"released migration `{name}` changed: add a new "
                                         "migration instead", []))
         for name in sorted(new - old):
@@ -818,7 +831,7 @@ def parse_server_flags(text):
 
 def server_env_only(src, flags):
     names = set()
-    for path in src.files(SERVER_SRC, ".rs"):
+    for path in [path for folder in SERVER_FOLDERS for path in src.files(folder, ".rs")]:
         parts = path.split("/")
         if "tests" in parts or parts[-1] in ("tests.rs", "test.rs"):
             continue

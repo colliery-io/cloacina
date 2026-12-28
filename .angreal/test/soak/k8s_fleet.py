@@ -122,7 +122,7 @@ METRICS_FWD_PORT = 18095
 TAG = "k8s-soak"
 
 # Advisory-lock key the fleet control loop leader-elects on
-# (crates/cloacina-server/src/autoscaler/leader.rs::FLEET_CONTROL_LOCK_KEY).
+# (crates/cloacina-server-fleet/src/autoscaler/leader.rs::FLEET_CONTROL_LOCK_KEY).
 FLEET_LOCK_KEY = 8110127
 
 # Tenants (namespaces become cloacina-tenant-<name>). 2 steady + 1 churn = 3.

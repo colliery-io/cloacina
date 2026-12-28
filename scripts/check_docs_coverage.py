@@ -278,11 +278,11 @@ ERROR_CODE_PATTERNS = [
 
 
 def check_errors(sources, consts):
-    server = CRATES / "cloacina-server" / "src"
+    server = [CRATES / crate / "src" for crate in ("cloacina-server", "cloacina-server-fleet")]
     found = {}
     unresolved = []
     for path, text in sources:
-        if server not in path.parents:
+        if not any(folder in path.parents for folder in server):
             continue
         for pat in ERROR_CODE_PATTERNS:
             for m in pat.finditer(text):

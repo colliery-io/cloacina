@@ -59,9 +59,12 @@ database.run_migrations().await.map_err(|e| format!("Migration error: {}", e))?;
 ## Step 3: Register the package through the DAL
 
 Create a `DAL` and select a storage backend. Then get a registry DAL, and call
-`register_workflow_package` with the package bytes:
+`register_workflow_package` with the package bytes. The trait `RegistryDal`
+gives the `DAL` its method `workflow_registry`:
 
 ```rust
+use cloacina::registry::RegistryDal;
+
 let dal = cloacina::dal::DAL::new(database.clone());
 
 // Database storage: the package bytes go in the workflow_registry table.

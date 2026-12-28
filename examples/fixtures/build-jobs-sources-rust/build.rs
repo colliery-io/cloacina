@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 const TOKEN_MARKER: &str = "cloacina-e2e-secret-";
-/// The folders of the fetch step (crates/cloacina-server/src/actuator/compiler.rs).
+/// The folders of the fetch step (crates/cloacina-server-fleet/src/actuator/compiler.rs).
 const FETCH_ONLY_DIRS: [&str; 2] = [
     "/var/cloacina/package-sources",
     "/var/cloacina/fetch-private",

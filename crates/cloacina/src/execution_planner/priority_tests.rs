@@ -379,7 +379,10 @@ impl PriorityAuthority for ByPrincipal {
     async fn declared_limit(&self, _workflow_name: &str) -> Option<u8> {
         Some(5)
     }
-    async fn limit_of(&self, setter: &crate::dal::unified::PrioritySetter) -> Option<u8> {
+    async fn limit_of(
+        &self,
+        setter: &crate::dal::unified::priority_grants::PrioritySetter,
+    ) -> Option<u8> {
         self.limits.lock().unwrap().get(&setter.by).copied()
     }
     async fn given_changed(&self, change: &super::PriorityChange) {
@@ -419,8 +422,8 @@ impl Tenant {
 /// The planner reports the change of the priority once, not at each execution.
 #[tokio::test]
 async fn a_package_run_is_held_to_its_publishers_limit_now_and_a_change_is_told_once() {
-    use crate::dal::unified::PrioritySetter;
     use crate::dal::unified::priority_grants::KIND_PACKAGE;
+    use crate::dal::unified::priority_grants::PrioritySetter;
 
     let tenant = Tenant::new().await;
     let authority = Arc::new(ByPrincipal::default());
@@ -499,8 +502,8 @@ async fn a_package_run_is_held_to_its_publishers_limit_now_and_a_change_is_told_
 /// priority, under the limit that its creator has at the fire.
 #[tokio::test]
 async fn a_schedule_fire_is_held_to_its_creators_limit_now() {
-    use crate::dal::unified::PrioritySetter;
     use crate::dal::unified::priority_grants::KIND_SCHEDULE;
+    use crate::dal::unified::priority_grants::PrioritySetter;
 
     let tenant = Tenant::new().await;
     let authority = Arc::new(ByPrincipal::default());
