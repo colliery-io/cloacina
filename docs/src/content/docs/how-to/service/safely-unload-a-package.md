@@ -108,8 +108,10 @@ mv my-package-1.0.1.cloacina ~/.cloacina/packages/
 
 In server mode, the old version stays active until the build of the new one
 succeeds. If the build fails, `cloacinactl package versions my-package`
-shows the failed version and its error. With the agent fleet, a running
-execution ends on the version that it started with.
+shows the failed version and its error. An open execution ends on the version
+that it started with, also when it is paused at the change. You do not have to
+wait for the executions to end before you upload. For the full rule, see
+[Executions that are open at a change](../../../explanation/engine/workflow-versioning/#executions-that-are-open-at-a-change).
 
 At the change, the reconciler unloads the old version and loads the new one
 in one pass. This is not an atomic swap: for a short time, no version takes
