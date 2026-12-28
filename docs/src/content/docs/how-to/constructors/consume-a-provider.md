@@ -16,6 +16,13 @@ The provider is a normal Cargo dependency of the workflow crate:
 cloacina-provider-fs = "0.1"           # crates.io, or { path = ... } or { git = ... }
 ```
 
+A provider with a `path` must be inside the folder of the package, for example
+`{ path = "cloacina-provider-files" }` for `my-package/cloacina-provider-files/`.
+The compiler gets an archive of the package folder only. `cloacinactl package
+validate` and `pack` refuse a path that leaves the folder. For a provider that
+is not in the folder, see
+[One folder](../../service/creating-your-first-package/#one-folder).
+
 In a `#[workflow]`, each `constructor!(...)` node makes an instance of one
 member:
 
@@ -58,9 +65,13 @@ provider dependencies:
 [metadata.providers]
 cloacina-provider-fs = "0.1.1"
 # Or a detailed spec, in the same forms as a Cargo dependency:
-# cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
 # cloacina-provider-fs = { git = "https://github.com/...", tag = "v0.1.1" }
+# cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
 ```
+
+A `path` here is an absolute path on the machine of the compiler. A Python
+package cannot carry a provider in its own folder: publish the provider, or use
+a git dependency.
 
 In the workflow module, add a member as you add a task. A task can then depend on `"reader"`:
 
@@ -161,6 +172,10 @@ segment prefix.
   of the workflow set what the sandbox can reach. With no grant, the sandbox
   reaches nothing. See
   [Capability Grants](../../../explanation/primitives/constructors/grants/).
+- A path in `config` and in `grants` is a path on the agent that runs the node
+  or polls the trigger. The files must be there: put them in the agent image, or
+  mount the folder in each agent of the pool. A server with `--single-trust`
+  uses its own file system.
 - **The loader checks the trust tier before it loads anything.** The sandbox
   enforces `grants` on a WASM provider. On a native provider, `grants` are
   advisory only. Thus, if you declare `grants` and the provider resolves to

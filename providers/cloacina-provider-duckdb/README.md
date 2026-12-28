@@ -55,11 +55,15 @@ S3-compatible store. See the docs page for the rules.
 
 ## One process per database file
 
-The process keeps one DuckDB database for each `database` value, and each
-call uses its own connection to it. Calls of one agent on one file run at
-the same time. DuckDB lets one process write a file: a member on a second
-agent that opens the same file fails with DuckDB's lock error. Give each
-agent its own file, or put the file where one agent writes it.
+The process keeps one DuckDB database for each `database` value, until the
+process ends, and each call uses its own connection to it. Calls of one process
+on one file run at the same time. A second process that opens the same file
+fails with DuckDB's lock error.
+
+An agent runs each task and each poll in a worker process, and keeps an idle
+worker warm. Thus two tasks that use one file at the same time fail with the
+lock error. Give each task its own file, or start the agent with
+`--warm-workers 0` and run the tasks one after the other.
 
 DuckDB has no async API. Each call runs on a blocking thread, so a long query
 does not stop the other members of the agent.

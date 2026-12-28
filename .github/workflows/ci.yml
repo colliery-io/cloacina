@@ -159,6 +159,8 @@ jobs:
               - 'docs/src/content/docs/reference/cloacina-build.md'
               # CLOACINA-T-1606: this lane runs the tests of this page.
               - 'docs/src/content/docs/how-to/embed/testing-workflows.md'
+              # CLOACINA-T-1610: `provider-guide` tests the crate of this page.
+              - 'docs/src/content/docs/how-to/constructors/author-a-provider.md'
             charts:
               - 'charts/**'
               # Dockerfile is the basis for the helm e2e image — touch it,
