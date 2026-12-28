@@ -210,9 +210,13 @@ mod tests {
                 let done = crate::autoscaler::leader::with_fleet_leadership(&database, || async {});
                 assert_eq!(done.await, None);
                 let tenants = crate::TenantDatabaseCache::new(url.to_string());
-                crate::fleet_poll_dispatcher::tenants_with_polls(&database, &tenants)
-                    .await
-                    .unwrap_err();
+                crate::fleet_poll_dispatcher::tenants_with_polls(
+                    &database,
+                    &tenants,
+                    &crate::autoscaler::limit::StepLimit::default(),
+                )
+                .await
+                .unwrap_err();
             });
             warn!("a line of the server crate");
         });

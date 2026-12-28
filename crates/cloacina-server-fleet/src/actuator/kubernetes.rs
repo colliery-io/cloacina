@@ -1972,6 +1972,11 @@ fn service_account_manifest(
     manifest
 }
 
+/// How long the client waits for an answer of the Kubernetes API
+/// (CLOACINA-T-1701). The API ends each request that it still works on after
+/// 60 s.
+const KUBE_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The real [`KubeOps`], on an in-cluster kube `Client`.
 ///
 /// It reconciles the namespace, Secret and Deployment objects with
@@ -2011,6 +2016,16 @@ impl KubeApiOps {
     ///
     /// Returns `ActuatorError::Substrate` when the construction of the client fails.
     pub fn from_config(config: Config) -> Result<Self, ActuatorError> {
+        Self::with_answer_limit(config, KUBE_ANSWER_LIMIT)
+    }
+
+    /// Builds the client, with `limit` as the wait for an answer. The default
+    /// of kube is no limit (CLOACINA-T-1701).
+    fn with_answer_limit(
+        mut config: Config,
+        limit: std::time::Duration,
+    ) -> Result<Self, ActuatorError> {
+        config.read_timeout = Some(limit);
         let client = Client::try_from(config).map_err(|e| {
             ActuatorError::Substrate(format!("kube client construction failed: {e}"))
         })?;
