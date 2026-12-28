@@ -44,7 +44,9 @@ use cloacina_service_dal::FleetAgent;
 /// container has its own key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentRef {
+    /// The id of the agent.
     pub agent_id: String,
+    /// The id of the key that the agent registered with.
     pub owner_key_id: Option<uuid::Uuid>,
 }
 
@@ -101,7 +103,7 @@ fn plan() -> std::sync::MutexGuard<'static, Plan> {
 }
 
 /// Writes the agents of a pool for this tick, valid for `ttl`.
-pub fn set_pool_agents(tenant: &str, pool: &str, agents: PoolAgents, ttl: Duration) {
+pub(crate) fn set_pool_agents(tenant: &str, pool: &str, agents: PoolAgents, ttl: Duration) {
     plan().insert(
         (tenant.to_string(), pool.to_string()),
         (Instant::now() + ttl, agents),

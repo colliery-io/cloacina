@@ -212,7 +212,12 @@ pub const RESERVED_POOL_SECRETS: [&str; 6] = [
 
 /// Check the name of a Secret that a pool names. `field` is where the name
 /// is, for the error.
-pub(crate) fn validate_secret_name(field: &str, name: &str) -> Result<(), String> {
+///
+/// # Errors
+///
+/// Returns the text of the refusal when the name is not a valid Secret name, or
+/// is a name that the server reserves.
+pub fn validate_secret_name(field: &str, name: &str) -> Result<(), String> {
     if !is_dns_subdomain(name) {
         return Err(format!(
             "{field}: '{name}' is not a valid Kubernetes Secret name (lowercase letters, digits, \

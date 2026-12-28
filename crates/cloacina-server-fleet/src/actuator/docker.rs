@@ -72,7 +72,7 @@ use cloacina_service_dal::ServiceDal;
 /// `agent` has the permission to act as an agent and to get a WebSocket
 /// ticket, and nothing else (see `routes/authz.rs`). No other role can
 /// register an agent.
-pub(crate) const AGENT_KEY_ROLE: &str = "agent";
+pub const AGENT_KEY_ROLE: &str = "agent";
 
 /// The name prefix of a key that the actuator mints for `tenant_id`:
 /// `agent:<tenant>:<uuid>`. [`KeyMinter::revoke_others`] finds the keys of
@@ -1697,14 +1697,8 @@ mod tests {
         assert_eq!(ops.spawns.load(Ordering::SeqCst), 0);
     }
 
-    /// The role that the actuator mints is the one role that can act as an agent.
     #[test]
-    fn minted_keys_have_the_agent_role() {
-        use crate::routes::authz::{Permission, Role};
-        let role = Role::parse(AGENT_KEY_ROLE).expect("a known role");
-        assert_eq!(role, Role::Agent);
-        assert!(role.grants(Permission::AgentAct));
-        assert!(!role.grants(Permission::WorkflowsRead));
+    fn the_name_prefix_of_an_agent_key_has_its_tenant() {
         assert_eq!(agent_key_name_prefix("acme"), "agent:acme:");
     }
 

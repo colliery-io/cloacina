@@ -24,9 +24,9 @@
 //! A source with only a URL has no credential and needs no key.
 //!
 //! Before each build on Kubernetes, the server writes the tenant's sources
-//! into the Secret [`PACKAGE_SOURCES_SECRET_NAME`] of the tenant namespace
+//! into the Secret `PACKAGE_SOURCES_SECRET_NAME` of the tenant namespace
 //! ([`secret_data`]). An operator can put the Secret
-//! [`OPERATOR_PACKAGE_SOURCES_SECRET_NAME`] in the namespace, in the same
+//! `OPERATOR_PACKAGE_SOURCES_SECRET_NAME` in the namespace, in the same
 //! shape. The fetch step of the build then reads it in place of the server's.
 //!
 //! The settings of the server serve the tenant `public` only. The Python
@@ -62,23 +62,26 @@ use serde::{Deserialize, Serialize};
 use cloacina_api_types::{PackageSourceInfo, PackageSourceKind, SetPackageSourceRequest};
 
 /// The tenant that the settings of the server serve.
-pub const PUBLIC_TENANT: &str = "public";
+pub(crate) const PUBLIC_TENANT: &str = "public";
 /// The Secret the server writes in a tenant namespace.
-pub const PACKAGE_SOURCES_SECRET_NAME: &str = "cloacina-package-sources";
+pub(crate) const PACKAGE_SOURCES_SECRET_NAME: &str = "cloacina-package-sources";
 /// The Secret an operator can write in a tenant namespace. When it exists,
 /// the fetch step reads it in place of [`PACKAGE_SOURCES_SECRET_NAME`].
-pub const OPERATOR_PACKAGE_SOURCES_SECRET_NAME: &str = "cloacina-package-sources-operator";
-/// The keys of the Secret. See the module documentation.
+pub(crate) const OPERATOR_PACKAGE_SOURCES_SECRET_NAME: &str = "cloacina-package-sources-operator";
+// The keys of the Secret. See the module documentation.
+/// The key of the Git credentials.
 pub const KEY_GIT_CREDENTIALS: &str = "git-credentials";
-pub const KEY_KNOWN_HOSTS: &str = "known_hosts";
-pub const KEY_CARGO_CONFIG: &str = "cargo-config.toml";
+pub(crate) const KEY_KNOWN_HOSTS: &str = "known_hosts";
+pub(crate) const KEY_CARGO_CONFIG: &str = "cargo-config.toml";
+/// The key of the credentials of the Cargo registries.
 pub const KEY_CARGO_CREDENTIALS: &str = "cargo-credentials.toml";
+/// The key of the URL of the Python index.
 pub const KEY_PYTHON_INDEX_URL: &str = "python-index-url";
 /// The prefix of the key of the private key of a `git_ssh` source; the host
 /// follows.
-pub const KEY_SSH_KEY_PREFIX: &str = "ssh-key-";
+pub(crate) const KEY_SSH_KEY_PREFIX: &str = "ssh-key-";
 /// The user name of a `git_https` source that gives none.
-pub const DEFAULT_GIT_USERNAME: &str = "x-access-token";
+pub(crate) const DEFAULT_GIT_USERNAME: &str = "x-access-token";
 
 /// The longest name of a source.
 const MAX_NAME_LEN: usize = 63;
@@ -110,12 +113,16 @@ pub enum SourceError {
 /// The fields of a source that are not credentials, stored as JSON.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSettings {
+    /// The host that the source serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The URL of the registry or of the index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The user name for the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// The `known_hosts` text of an SSH host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_hosts: Option<String>,
 }
@@ -123,10 +130,13 @@ pub struct SourceSettings {
 /// The credentials of a source, stored encrypted as JSON.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCredential {
+    /// The access token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// The password of the user name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// The SSH private key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_key: Option<String>,
 }
@@ -151,9 +161,13 @@ impl std::fmt::Debug for SourceCredential {
 /// One source, with its credentials in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSource {
+    /// The name of the source.
     pub name: String,
+    /// The kind of the source.
     pub kind: PackageSourceKind,
+    /// The fields that are not credentials.
     pub settings: SourceSettings,
+    /// The credentials.
     pub credential: SourceCredential,
 }
 
@@ -164,7 +178,7 @@ pub struct PackageSource {
 /// Check the name of a source: 1 to 63 ASCII letters, digits, `-` and `_`,
 /// the first a letter or a digit. The name of a `cargo_registry` source is
 /// the registry name that `Cargo.toml` uses.
-pub fn check_name(name: &str) -> Result<(), SourceError> {
+pub(crate) fn check_name(name: &str) -> Result<(), SourceError> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -265,6 +279,10 @@ fn check_file(name: &str, field: &str, raw: &str) -> Result<String, SourceError>
 
 /// Check a request and make the source it sets. Refuse a field that the kind
 /// does not use, and a missing field that the kind needs.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Invalid`] when the name or a field is not valid.
 pub fn source_from_request(
     name: &str,
     request: SetPackageSourceRequest,
@@ -360,6 +378,10 @@ pub fn source_from_request(
 /// Refuse a source that clashes with another source of the tenant: two git
 /// sources of one kind for one host, or two Python indexes. `others` are the
 /// tenant's sources of other names.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Conflict`] when there is a clash.
 pub fn check_clash(
     source: &PackageSource,
     others: &[(String, PackageSourceKind, SourceSettings)],
@@ -400,13 +422,18 @@ pub fn check_clash(
 /// `cloacina:package-source:v1:<tenant>:<name>`. A row copied to another
 /// tenant or name does not decrypt. Frozen: a change makes every stored
 /// credential unreadable.
-pub fn credential_associated_data(tenant_id: &str, name: &str) -> Vec<u8> {
+pub(crate) fn credential_associated_data(tenant_id: &str, name: &str) -> Vec<u8> {
     format!("cloacina:package-source:v1:{tenant_id}:{name}").into_bytes()
 }
 
 /// The row values of a source: the kind, the settings as JSON, and the
 /// credentials encrypted with `kek` (`None` when the source has none). A
 /// credential with no `kek` is [`SourceError::NoKey`].
+///
+/// # Errors
+///
+/// Returns [`SourceError::NoKey`] for a credential with no `kek`, and
+/// [`SourceError::Stored`] when the encryption fails.
 pub fn seal(
     tenant_id: &str,
     source: &PackageSource,
@@ -437,6 +464,10 @@ pub fn seal(
 }
 
 /// The kind and settings of a stored row.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Stored`] when the row does not read.
 pub fn row_settings(
     row: &cloacina_service_dal::TenantPackageSourceRow,
 ) -> Result<(PackageSourceKind, SourceSettings), SourceError> {
@@ -456,6 +487,10 @@ pub fn row_settings(
 }
 
 /// The answer form of a stored row. It never holds a credential.
+///
+/// # Errors
+///
+/// Returns [`SourceError::Stored`] when the row does not read.
 pub fn info(
     row: &cloacina_service_dal::TenantPackageSourceRow,
 ) -> Result<PackageSourceInfo, SourceError> {
@@ -473,6 +508,11 @@ pub fn info(
 }
 
 /// A stored row with its credentials decrypted with `kek`.
+///
+/// # Errors
+///
+/// Returns [`SourceError::NoKey`] for a credential with no `kek`, and
+/// [`SourceError::Stored`] when the row does not read or decrypt.
 pub fn open(
     row: &cloacina_service_dal::TenantPackageSourceRow,
     kek: Option<&[u8]>,
@@ -542,7 +582,7 @@ fn url_with_login(base: &str, username: Option<&str>, password: Option<&str>) ->
     Some(text)
 }
 
-/// The data of the Secret [`PACKAGE_SOURCES_SECRET_NAME`] of `tenant_id`
+/// The data of the Secret `PACKAGE_SOURCES_SECRET_NAME` of `tenant_id`
 /// (see the module documentation for each key). `server_python_index` is the
 /// Python index URL of the server. `public` gets it when `public` sets no
 /// index of its own. No other tenant gets it (REQ-001).
@@ -631,7 +671,10 @@ pub fn secret_data(
 /// The Secret [`PACKAGE_SOURCES_SECRET_NAME`] with `data`, in base64 under
 /// `data`, not `stringData`. The server-side apply then owns each key. A key
 /// that a later apply leaves out (a removed SSH source) goes.
-pub fn secret_manifest(namespace: &str, data: &BTreeMap<String, String>) -> serde_json::Value {
+pub(crate) fn secret_manifest(
+    namespace: &str,
+    data: &BTreeMap<String, String>,
+) -> serde_json::Value {
     use base64::Engine as _;
     let encoded: serde_json::Map<String, serde_json::Value> = data
         .iter()
@@ -657,7 +700,7 @@ pub fn secret_manifest(namespace: &str, data: &BTreeMap<String, String>) -> serd
 
 /// The merge patch that takes every key out of the Secret when the tenant
 /// goes: the server has no right to delete Secrets.
-pub fn empty_secret_patch() -> serde_json::Value {
+pub(crate) fn empty_secret_patch() -> serde_json::Value {
     serde_json::json!({ "data": null })
 }
 

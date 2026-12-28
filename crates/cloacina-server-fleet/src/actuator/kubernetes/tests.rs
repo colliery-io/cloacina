@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// `KubeApiOps::in_cluster`. rustls panics here if it has no provider.
 #[tokio::test]
 async fn kube_client_tls_config_builds_with_no_cluster() {
-    crate::install_default_crypto_provider();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Config::new("https://kubernetes.default.svc".parse().unwrap());
     KubeApiOps::from_config(config).expect("the kube client builds");
 }
