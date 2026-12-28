@@ -185,6 +185,65 @@ fn migration_060_merges_double_cron_schedules() {
     assert!(second_insert.is_err(), "the index refuses a double");
 }
 
+/// Migration 118 (CLOACINA-T-1640) gives each run that has a link to a
+/// schedule the schedule in its own row. The newest link counts. A run with no
+/// link gets none.
+#[test]
+#[serial]
+fn migration_118_fills_in_the_schedule_of_the_runs() {
+    let schema = new_schema_name("mig_118");
+    let mut conn = connect_to(&schema);
+    run_pending_postgres_migrations_locked(&mut conn).expect("migrations");
+    let down = conn.batch_execute(include_str!(
+        "../../../src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/down.sql"
+    ));
+    conn.batch_execute(
+        "INSERT INTO workflow_executions (id, workflow_name, workflow_version, status, started_at) VALUES
+           ('20000000-0000-0000-0000-000000000001', 'wf', '1', 'Completed', '2026-01-01 01:00:00'),
+           ('20000000-0000-0000-0000-000000000002', 'wf', '1', 'Completed', '2026-01-01 02:00:00'),
+           ('20000000-0000-0000-0000-000000000003', 'wf', '1', 'Completed', '2026-01-01 03:00:00');
+         INSERT INTO schedules (id, schedule_type, workflow_name, cron_expression, trigger_name) VALUES
+           ('00000000-0000-0000-0000-00000000000a', 'cron', 'wf', '0 * * * *', 'hourly'),
+           ('00000000-0000-0000-0000-00000000000b', 'trigger', 'wf', NULL, 'watch');
+         INSERT INTO schedule_executions (id, schedule_id, workflow_execution_id, scheduled_time, created_at) VALUES
+           ('10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000a', '20000000-0000-0000-0000-000000000001', '2026-01-01 01:00:00', '2026-01-01 01:00:00'),
+           ('10000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-00000000000a', '20000000-0000-0000-0000-000000000002', '2026-01-01 02:00:00', '2026-01-01 02:00:00'),
+           ('10000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-00000000000b', '20000000-0000-0000-0000-000000000002', NULL, '2026-01-01 02:30:00');",
+    )
+    .expect("runs with links");
+
+    let up = conn.batch_execute(include_str!(
+        "../../../src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/up.sql"
+    ));
+    let by_cron = count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM workflow_executions \
+         WHERE id = '20000000-0000-0000-0000-000000000001' \
+           AND schedule_id = '00000000-0000-0000-0000-00000000000a' \
+           AND schedule_type = 'cron' AND schedule_workflow_name = 'wf' \
+           AND schedule_trigger_name = 'hourly' AND schedule_cron_expression = '0 * * * *' \
+           AND schedule_time = '2026-01-01 01:00:00'",
+    );
+    let by_newest_link = count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM workflow_executions \
+         WHERE id = '20000000-0000-0000-0000-000000000002' \
+           AND schedule_id = '00000000-0000-0000-0000-00000000000b' \
+           AND schedule_trigger_name = 'watch' AND schedule_time IS NULL",
+    );
+    let by_none = count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM workflow_executions \
+         WHERE id = '20000000-0000-0000-0000-000000000003' AND schedule_id IS NULL",
+    );
+    drop(conn);
+    drop_schema(&schema);
+
+    down.expect("the way back");
+    up.expect("migration 118");
+    assert_eq!((by_cron, by_newest_link, by_none), (1, 1, 1));
+}
+
 /// Registrations of one cron schedule at the same moment, as two replicas
 /// that load one package: one row, and each caller gets it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
