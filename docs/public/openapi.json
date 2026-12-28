@@ -11271,7 +11271,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ExecutionTrigger",
-                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution, for an execution that no schedule started, and\nafter a delete of the schedule."
+                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution and for an execution that no schedule started."
               },
               {
                 "type": "null"
@@ -11470,7 +11470,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ExecutionTrigger",
-                "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+                "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, and from an older server."
               },
               {
                 "type": "null"
@@ -11529,7 +11529,7 @@
       },
       "ExecutionTrigger": {
         "type": "object",
-        "description": "The schedule that started an execution (CLOACINA-T-1568). The fields have\nthe names of the trigger list.",
+        "description": "The schedule that started an execution (CLOACINA-T-1568), as it was at\nthat time. It stays after a delete of the schedule (CLOACINA-T-1640). The\nfields have the names of the trigger list.",
         "required": [
           "id",
           "schedule_type",
@@ -11545,7 +11545,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule that exists."
           },
           "schedule_type": {
             "type": "string",
@@ -14432,7 +14432,7 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ExecutionTrigger",
-                      "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+                      "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, and from an older server."
                     },
                     {
                       "type": "null"

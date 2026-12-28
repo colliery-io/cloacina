@@ -110,8 +110,7 @@ pub struct ExecutionSummary {
     pub trigger_origin: Option<String>,
     /// The schedule that started the execution, as in the execution detail
     /// (CLOACINA-T-1612). `null` for a manual execution, for an execution
-    /// that no schedule started, after a delete of the schedule, and from an
-    /// older server.
+    /// that no schedule started, and from an older server.
     #[serde(default)]
     pub trigger: Option<ExecutionTrigger>,
     /// The workflow priority of the execution: asked and given.
@@ -171,8 +170,7 @@ pub struct ExecutionDetail {
     #[serde(default)]
     pub trigger_origin: Option<String>,
     /// The schedule that started the execution (CLOACINA-T-1568). `null` for
-    /// a manual execution, for an execution that no schedule started, and
-    /// after a delete of the schedule.
+    /// a manual execution and for an execution that no schedule started.
     #[serde(default)]
     pub trigger: Option<ExecutionTrigger>,
     /// The workflow priority of the execution: asked and given.
@@ -186,13 +184,14 @@ pub struct ExecutionDetail {
     pub packages: Vec<ExecutionPackage>,
 }
 
-/// The schedule that started an execution (CLOACINA-T-1568). The fields have
-/// the names of the trigger list.
+/// The schedule that started an execution (CLOACINA-T-1568), as it was at
+/// that time. It stays after a delete of the schedule (CLOACINA-T-1640). The
+/// fields have the names of the trigger list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ExecutionTrigger {
     /// Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
-    /// `name` for a `cron` or `trigger` schedule.
+    /// `name` for a `cron` or `trigger` schedule that exists.
     pub id: String,
     /// `cron`, `trigger` or `backfill`.
     pub schedule_type: String,

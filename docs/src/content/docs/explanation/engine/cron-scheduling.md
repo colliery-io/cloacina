@@ -51,6 +51,11 @@ the `schedule_executions` row to the workflow execution it got back. A fire
 whose handoff failed, or whose process stopped between the two steps, is a row
 with no workflow execution. That gap is what recovery looks for.
 
+When the package of the workflow is unloaded between the two steps, the
+scheduler gives the fires back: it moves the schedule back to the first of them
+and deletes their `schedule_executions` rows. The schedule is then due, and the
+fires run when the workflow is loaded again.
+
 The row lock and the compare on `next_run_at` are the only coordination, so
 server replicas share one database with no leader: two cannot take the same
 fire or both start a run past the limit.
