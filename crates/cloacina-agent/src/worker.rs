@@ -2205,8 +2205,15 @@ pub fn worker_main() -> ! {
     // memory; and the agent gets the CPU before its workers do. The score is
     // written before the process turns non-dumpable: the file is root-owned
     // after.
+    // Without the score, the worker runs: the line on stderr is in the agent's
+    // log (CLOACINA-T-1581).
     #[cfg(target_os = "linux")]
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    if let Err(e) = std::fs::write("/proc/self/oom_score_adj", "1000") {
+        eprintln!(
+            "cloacina-agent worker: write oom_score_adj: {e}; out of memory, the kernel can pick \
+             the agent before this worker"
+        );
+    }
     // SAFETY: `setpriority` has no memory-safety preconditions.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, WORKER_NICE);
