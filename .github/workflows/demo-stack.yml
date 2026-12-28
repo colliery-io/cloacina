@@ -1,0 +1,115 @@
+---
+name: Demo Stack
+
+# The images that no other workflow builds (CLOACINA-T-1708):
+#   - docker/Dockerfile.demo, with the stack of docker/docker-compose.demo.yml
+#     (`angreal ui up`) started from it;
+#   - docker/Dockerfile.compiler, the compiler image of the BDD lanes and of
+#     `angreal helm fleet`.
+# Each one compiles the workspace in release mode. So the workflow runs one
+# time each week and by hand, not on a pull request, not in the merge queue
+# and not in the nightly run (a release waits for that one).
+
+on:
+  # Temporary, for the pull request of CLOACINA-T-1708 only.
+  pull_request:
+  schedule:
+    # Sunday, 5am UTC.
+    - cron: '0 5 * * 0'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo-stack:
+    name: Demo stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      # One image after the other: each Rust build takes the memory of the
+      # runner. The other services of the stack use the same two Dockerfile
+      # targets, so `angreal ui up` takes them from the build cache.
+      - name: Build the images
+        run: |
+          set -euo pipefail
+          for service in server compiler agent harness; do
+            docker compose -f docker/docker-compose.demo.yml build "$service"
+          done
+          df -h /
+
+      # The command returns when the service `harness` ended with exit code 0:
+      # one run completed, one failed as it must, and one is in flight.
+      - name: Start the stack
+        timeout-minutes: 45
+        run: angreal ui up
+
+      - name: The runs of the harness ended as they must
+        run: |
+          set -euo pipefail
+          log=$(docker compose -f docker/docker-compose.demo.yml logs --no-color harness)
+          echo "$log"
+          grep -Eq 'completed = .*\(completed\)' <<< "$log"
+          grep -Eq 'failed +=.*\(failed\)' <<< "$log"
+
+      # Each demo package builds in the image `workspace`: the Rust ones, the
+      # Kafka provider (librdkafka, in C and C++) and the WASM providers.
+      - name: Each demo package builds
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          query() {
+            docker compose -f docker/docker-compose.demo.yml exec -T postgres \
+              psql -U cloacina -d cloacina -v ON_ERROR_STOP=1 -At -c "$1"
+          }
+          expected=$(docker compose -f docker/docker-compose.demo.yml run --rm --no-deps -T \
+            --entrypoint sh fixtures -c 'ls /out/*.cloacina | wc -l')
+          packages="SELECT p.package_name, p.build_status FROM public.workflow_packages p
+            UNION ALL SELECT a.package_name, a.build_status FROM acme.workflow_packages a"
+          while true; do
+            rows=$(query "$packages" || true)
+            if grep -q '|failed$' <<< "$rows"; then break; fi
+            if [ "$(grep -c '|success$' <<< "$rows")" -ge "$expected" ]; then break; fi
+            sleep 15
+          done
+          echo "$rows"
+          ! grep -q '|failed$' <<< "$rows"
+
+      - name: Logs of the stack
+        if: ${{ !success() }}
+        run: |
+          docker compose -f docker/docker-compose.demo.yml ps --all
+          docker compose -f docker/docker-compose.demo.yml logs --no-color --tail 300 \
+            fixtures server compiler compiler-acme harness harness-acme agent
+          df -h /
+
+  dev-compiler-image:
+    name: Development compiler image
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Build
+        run: docker build -t cloacina-compiler:dev -f docker/Dockerfile.compiler .
+
+      - name: The binary starts
+        run: docker run --rm cloacina-compiler:dev --version

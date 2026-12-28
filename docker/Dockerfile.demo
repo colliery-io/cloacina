@@ -9,11 +9,12 @@
 #                       binaries; used by BOTH the `compiler` and `fixtures`
 #                       services (same image, different command).
 #
-# Why: the previous demo built three images (root Dockerfile, Dockerfile.compiler,
-# Dockerfile.fixtures) that EACH compiled the workspace — 3× the compile, 3× the
-# build artifacts, which filled disk and OOM-crashed Docker Desktop mid-build.
-# BuildKit builds the `builder` stage once and shares it across both targets, so
-# the workspace is compiled a single time.
+# Why: one image per service would compile the workspace three times. Three
+# compiles filled the disk and OOM-crashed Docker Desktop mid-build. BuildKit
+# builds the `builder` stage once and shares it across both targets, so the
+# workspace is compiled a single time.
+#
+# In CI: .github/workflows/demo-stack.yml builds and starts the stack each week.
 #
 #   docker build -t cloacina-demo-server   --target server    -f docker/Dockerfile.demo .
 #   docker build -t cloacina-demo-workspace --target workspace -f docker/Dockerfile.demo .
@@ -54,8 +55,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM rust:${RUST_VERSION}-slim-bookworm AS builder
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        build-essential cmake libpq-dev libsasl2-dev libssl-dev pkg-config \
-        git ca-certificates python3 python3-dev \
+        libpq-dev pkg-config ca-certificates python3 python3-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 COPY . /workspace
@@ -95,7 +95,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:bookworm-slim AS server
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        libpq5 ca-certificates libpython3.11 libsasl2-2 libssl3 \
+        libpq5 ca-certificates libpython3.11 \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 cloacina \
  && useradd --system --uid 10001 --gid cloacina --create-home --home-dir /home/cloacina cloacina
@@ -115,10 +115,11 @@ ENTRYPOINT ["/usr/local/bin/cloacina-server"]
 # and `fixtures` services.
 # ---------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-slim-bookworm AS workspace
+# make and g++ build librdkafka for the package demo-kafka-stream-rust (the
+# Kafka provider); bzip2 packs the Python packages.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        build-essential cmake libpq-dev libsasl2-dev libssl-dev pkg-config \
-        git ca-certificates bzip2 python3 python3-dev \
+        make g++ libpq-dev pkg-config ca-certificates bzip2 python3 python3-dev \
  && rm -rf /var/lib/apt/lists/*
 # CLOACINA-T-1074: python3-dev above also gives the compiler binary its
 # libpython: the describe child imports Python packages.
