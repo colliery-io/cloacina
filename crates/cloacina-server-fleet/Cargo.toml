@@ -15,7 +15,7 @@ description = "The agent fleet of cloacina-server. Internal to cloacina-server: 
 
 [features]
 default = ["postgres"]
-postgres = ["cloacina/postgres", "cloacina-service-dal/postgres", "diesel/postgres"]
+postgres = ["cloacina/postgres", "cloacina-service-dal/postgres", "diesel/postgres", "deadpool-diesel/postgres"]
 sqlite = ["cloacina/sqlite", "cloacina-service-dal/sqlite"]
 
 [dependencies]
@@ -27,6 +27,9 @@ cloacina = { workspace = true, features = ["constructors-wasm", "server-internal
 # `diesel::sql_query` idiom the DAL uses. The Postgres backend is enabled via the
 # `postgres` feature so it tracks `cloacina/postgres`.
 diesel = { version = "2.1.0" }
+# CLOACINA-T-1701: takes the connection that still holds a lock out of its pool.
+deadpool = { version = "0.13" }
+deadpool-diesel = { version = "0.7" }
 cloacina-api-types = { workspace = true }
 cloacina-fleet-protocol = { workspace = true }
 cloacina-service-dal = { workspace = true }
@@ -62,6 +65,7 @@ metrics-exporter-prometheus = { version = "0.18", default-features = false }
 # The process default of the TLS client, as in main() of the server.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serial_test = "4"
+tokio = { version = "1.0", features = ["full", "test-util"] }
 tempfile = "3"
 
 [lints]

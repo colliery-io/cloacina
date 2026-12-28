@@ -32,6 +32,26 @@ async fn kube_client_tls_config_builds_with_no_cluster() {
     KubeApiOps::from_config(config).expect("the kube client builds");
 }
 
+/// CLOACINA-T-1701: an API that takes the request and never answers gives an
+/// error after the limit. The default of kube waits with no end.
+#[tokio::test]
+async fn an_api_with_no_answer_is_an_error() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let api = KubeApiOps::with_answer_limit(
+        Config::new(url.parse().unwrap()),
+        std::time::Duration::from_millis(200),
+    )
+    .expect("the kube client builds");
+    let call = api.count_ready_replicas("ns", "agents");
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(20), call).await;
+    assert!(
+        matches!(answer, Ok(Err(ActuatorError::Substrate(_)))),
+        "{answer:?}"
+    );
+}
+
 /// The `(namespace, name, annotations)` of one applied ServiceAccount.
 type AppliedServiceAccount = (String, String, BTreeMap<String, String>);
 

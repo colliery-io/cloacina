@@ -13,6 +13,8 @@
   - **Changed behavior:** `trigger` of an execution has the values from the
     time of the fire. A later change of the name of the schedule does not
     show on an older run.
+  - The execution page of the web UI shows the name of a deleted trigger
+    with no link (CLOACINA-T-1720).
 
 ### Upgrade notes
 
