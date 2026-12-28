@@ -73,7 +73,16 @@ The task stops the emulator and removes its container and network. It does not t
 
 The workflow `.github/workflows/aws-emulator.yml` starts the image of the same Dockerfile on Linux. CI builds the image one time for each version of the Dockerfile and keeps it in the registry (see [Prebuilt CI images](../ci/#prebuilt-ci-images)). The step that takes it sets `CLOACINA_AWS_EMULATOR_PREBUILT`, and `angreal aws-emulator up` then builds nothing.
 
-The workflow is a job of the heavy tier of `ci.yml` (see [CI and the Merge Queue](../ci/)). It runs `angreal aws-emulator up` and `angreal aws-emulator smoke`. The workflow sets `CLOACINA_AWS_EMULATOR_REQUIRED`. Then the smoke test fails when the emulator does not answer.
+The workflow is in the heavy tier of `ci.yml` (see [CI and the Merge Queue](../ci/)). It has four jobs that run at the same time. Each job starts its own emulator with `angreal aws-emulator up`:
+
+| Job | What it runs |
+|---|---|
+| `AWS Emulator (s3)` | `angreal aws-emulator smoke`, the check of the build cache sccache, and the tests and the certify harness of the S3 provider |
+| `AWS Emulator (athena-glue)` | The tests and the certify harnesses of the Athena provider and the Glue provider |
+| `AWS Emulator (iceberg)` | The tests and the certify harness of the Iceberg provider |
+| `AWS Emulator (standing)` | The AWS fixture of the standing workload, directly and through the relay |
+
+A step for one job names the job in its `if`. The workflow sets `CLOACINA_AWS_EMULATOR_REQUIRED`. Then the smoke test fails when the emulator does not answer.
 
 ## Change the pinned release
 
