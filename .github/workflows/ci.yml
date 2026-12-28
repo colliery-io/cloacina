@@ -157,6 +157,8 @@ jobs:
               - 'docs/src/content/docs/tutorials/embed/**'
               # CLOACINA-T-1621: and the `build.rs` of this page.
               - 'docs/src/content/docs/reference/cloacina-build.md'
+              # CLOACINA-T-1606: this lane runs the tests of this page.
+              - 'docs/src/content/docs/how-to/embed/testing-workflows.md'
             charts:
               - 'charts/**'
               # Dockerfile is the basis for the helm e2e image — touch it,

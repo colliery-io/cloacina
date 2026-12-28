@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import angreal  # type: ignore
+from harness import tutorial_pages
 from harness.paths import REPO_ROOT
 from harness.postgres import run_database
 from harness.wheel import install_cloaca
@@ -170,6 +171,42 @@ _commands = {
 }
 
 
+# --- `demos tutorials python pages` — the code on the pages -------------------
+#
+# CLOACINA-T-1606: runs the Python projects of the pages in `PROJECT_PAGES`,
+# as `demos tutorials rust pages` runs their Rust projects.
+
+def _run_pages(python_exe):
+    """Run the Python code of the pages. Returns `(label, passed)` of each page."""
+    results = []
+    for name, rel_path in tutorial_pages.PROJECT_PAGES.items():
+        label = f"Python page {name}"
+        print(f"\n=== {label} ===", flush=True)
+        rc = tutorial_pages.check_projects(REPO_ROOT, name, REPO_ROOT / rel_path, python_exe)
+        results.append((label, rc == 0))
+    return results
+
+
+@demos()
+@tutorials()
+@python_group()
+@angreal.command(
+    name="pages",
+    about="run the Python tests of the testing how-to",
+    when_to_use=["after a change of the testing how-to", "after a change of the Python bindings"],
+    when_not_to_use=["running the tutorial files (use `all` or a numbered command)"],
+)
+def run_pages():
+    """Build the cloaca wheel, and run the Python projects of the pages with it."""
+    venv_name = "tutorial-pages-unified"
+    try:
+        _venv, python_exe, _pip_exe = install_cloaca(venv_name)
+        results = _run_pages(python_exe)
+    finally:
+        shutil.rmtree(REPO_ROOT / venv_name, ignore_errors=True)
+    return 0 if all(ok for _label, ok in results) else 1
+
+
 # --- `demos tutorials python all` — every tutorial, one wheel -----------------
 #
 # CI used to run a 21-leg matrix (11 tutorials x 2 backends), and every leg
@@ -187,7 +224,7 @@ _POSTGRES_ONLY = {"05"}
 @python_group()
 @angreal.command(
     name="all",
-    about="run every Python tutorial against one shared cloaca wheel (the CI lane form)",
+    about="run every Python tutorial and the Python code of the pages against one shared cloaca wheel (the CI lane form)",
     when_to_use=["CI tutorial gate", "validating all tutorials after a bindings change"],
     when_not_to_use=["iterating on a single tutorial (use its numbered command)"],
     tool=angreal.ToolDescription(
@@ -258,6 +295,7 @@ def run_all(backend=None, attempts=None):
                 if rc == 0:
                     break
             results.append((label, rc == 0))
+        results.extend(_run_pages(python_exe))
     except Exception as e:
         import traceback as _tb
         print(f"ERROR: shared tutorial setup failed: {type(e).__name__}: {e}", flush=True)
