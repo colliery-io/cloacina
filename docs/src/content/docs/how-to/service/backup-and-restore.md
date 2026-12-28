@@ -68,6 +68,11 @@ the database as the tenant needs that user. To make it, run
 `cloacinactl tenant create acme`: the command keeps the tables of the tenant,
 and gives the user a new password.
 
+Do not restore a copy of a deployment, for example for staging, into a second
+database on the PostgreSQL server of that deployment. The two databases then
+share their roles. See
+[One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 If you drop a database and do not restore it, its roles stay on the PostgreSQL
 server. See
 [Remove the roles of a dropped database](../decommission-a-tenant/#remove-the-roles-of-a-dropped-database).

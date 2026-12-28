@@ -544,6 +544,11 @@ schema check at start. The role has no right on another schema, on any table
 of `public`, or to create a table. `public$build` has these tables of
 `public` and nothing else there.
 
+The role belongs to the PostgreSQL server. It has these rights in each
+Cloacina database of that server that has the tenant. Thus give each
+deployment its own PostgreSQL server: see
+[One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 - **When the server makes it.** At tenant create; for each tenant at each
   server start, after the migrations of the tenant; and `public$build` at each
   server start. Each time it holds the migration lock.

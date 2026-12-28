@@ -34,6 +34,10 @@ helm install cloacina \
   --set fleet.actuator=kubernetes
 ```
 
+Use a PostgreSQL server that no other Cloacina deployment uses. Two installs
+with two databases on one PostgreSQL server share database roles. See
+[One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 ### A Secret with `DATABASE_URL`
 
 1. Create the Secret:
