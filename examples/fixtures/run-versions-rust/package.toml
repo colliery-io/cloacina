@@ -1,0 +1,12 @@
+[package]
+name = "run-versions-rust"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "run_versions_workflow"
+language = "rust"
+description = "Run versions fixture: each task writes the version of its code"
+author = "Cloacina Test Fixtures"

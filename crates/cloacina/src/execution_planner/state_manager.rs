@@ -32,6 +32,7 @@ use crate::database::universal_types::UniversalUuid;
 use crate::error::ValidationError;
 use crate::models::task_execution::TaskExecution;
 use crate::models::workflow_execution::WorkflowExecutionRecord;
+use crate::task::TaskNamespace;
 
 use super::context_manager::ContextManager;
 use super::scheduler_loop::{ReadinessErrors, ReadinessLog};
@@ -42,8 +43,8 @@ use super::trigger_rules::{TriggerCondition, TriggerRule};
 /// planner writes a pin, the pin does not change. The task list of a row does not
 /// change either. Thus the loop reads each execution once.
 ///
-/// `None`: the pinned row stores no task list. An execution without a pin
-/// has no entry.
+/// `None`: the pinned row stores no task list, or the tasks of the execution
+/// are from no package.
 pub(super) type PinnedEdgeCache =
     std::sync::Mutex<HashMap<UniversalUuid, Option<Arc<VersionTaskEdges>>>>;
 
@@ -141,9 +142,12 @@ impl<'a> StateManager<'a> {
 
     /// The edges of the version of the pin of `workflow_execution`
     /// (CLOACINA-T-1146). It is `None` in three cases. Its tasks did not come from a
-    /// package (the runtime records no version for them). It has no pin yet.
-    /// The pinned row stores no task list. Readiness then uses the
-    /// loaded workflow.
+    /// package. It has no pin yet. The pinned row stores no task list. Readiness
+    /// then uses the loaded workflow.
+    ///
+    /// The pin counts for each loaded version (CLOACINA-T-1639). A new version
+    /// can lack a task of the execution. In the middle of a change, the
+    /// runtime has no version.
     ///
     /// A read that fails is an error: the execution waits for the next pass.
     /// It does not use the edges of another version.
@@ -155,13 +159,9 @@ impl<'a> StateManager<'a> {
         let Some(first) = pending_tasks.first() else {
             return Ok(None);
         };
-        let Ok(namespace) = crate::task::TaskNamespace::from_string(&first.task_name) else {
+        let Ok(namespace) = TaskNamespace::from_string(&first.task_name) else {
             return Ok(None);
         };
-        // Only a task loaded from a package version is pinned.
-        if self.runtime.task_version(&namespace).is_none() {
-            return Ok(None);
-        }
         if let Some(cache) = self.edge_cache {
             let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(edges) = cache.get(&workflow_execution.id) {
@@ -176,6 +176,13 @@ impl<'a> StateManager<'a> {
                 message: format!("version pin of execution {}: {e}", workflow_execution.id),
             })?;
         let Some(pin) = pin else {
+            // The planner pins an execution at its start. One with no pin and
+            // no loaded version is from no package: the next passes do not
+            // read again. With a loaded version, the first dispatch can still
+            // write the pin.
+            if self.runtime.task_version(&namespace).is_none() {
+                self.remember_edges(workflow_execution.id, None);
+            }
             return Ok(None);
         };
         let edges = packages
@@ -195,13 +202,18 @@ impl<'a> StateManager<'a> {
                 pin.version, pin.package_name, workflow_execution.id
             );
         }
+        self.remember_edges(workflow_execution.id, edges.clone());
+        Ok(edges)
+    }
+
+    /// Keeps `edges` for the next passes, when the caller gave a cache.
+    fn remember_edges(&self, run: UniversalUuid, edges: Option<Arc<VersionTaskEdges>>) {
         if let Some(cache) = self.edge_cache {
             cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(workflow_execution.id, edges.clone());
+                .insert(run, edges);
         }
-        Ok(edges)
     }
 
     /// Updates the task readiness of one workflow execution, with tasks that the caller loaded.
@@ -225,18 +237,13 @@ impl<'a> StateManager<'a> {
         for task_execution in pending_tasks {
             // CLOACINA-T-0745: dependency gating resolves from the pre-loaded
             // per-execution status map — no per-task DB round-trips.
-            let dependencies_satisfied = self.check_task_dependencies(
-                task_execution,
-                workflow_execution,
-                statuses,
-                pinned.as_deref(),
-                &mut missing,
-            )?;
+            let dependencies =
+                self.task_dependencies(task_execution, workflow_execution, pinned.as_deref())?;
 
-            if dependencies_satisfied {
+            if dependencies_ended(task_execution, &dependencies, statuses, &mut missing) {
                 // All dependencies are in terminal states, now evaluate trigger rules
                 let trigger_rules_satisfied = self
-                    .evaluate_trigger_rules(task_execution, statuses)
+                    .evaluate_trigger_rules(task_execution, &dependencies, statuses)
                     .await?;
 
                 if trigger_rules_satisfied {
@@ -267,80 +274,43 @@ impl<'a> StateManager<'a> {
         Ok(())
     }
 
-    /// Checks if a task has all its dependencies met.
-    /// The dependencies are met when all dependency tasks are in terminal states
-    /// (Completed, Failed, or Skipped).
+    /// The dependencies of a task in its execution.
     ///
-    /// CLOACINA-T-0745: synchronous, and it uses maps. The caller gives the
-    /// `WorkflowExecutionRecord` that it loaded (no `get_by_id` for each task). The caller
-    /// also gives a `task_name -> status` map for the whole execution (no status
-    /// query for each task). Thus this function makes no round trip to the database.
+    /// CLOACINA-T-0745: the caller gives the `WorkflowExecutionRecord` that it
+    /// loaded, so this function makes no round trip to the database.
     ///
     /// CLOACINA-T-1146: `pinned` holds the edges of the version of the pin of the
     /// execution. With it, the dependencies of a task are those of that version.
     /// A task that the version does not list, or no `pinned`, uses the loaded workflow.
-    ///
-    /// CLOACINA-T-1259: a dependency task with no row in the execution is
-    /// not met; its text goes in `missing`, for the caller to log.
-    pub(super) fn check_task_dependencies(
+    fn task_dependencies(
         &self,
         task_execution: &TaskExecution,
         workflow_execution: &WorkflowExecutionRecord,
-        statuses: &HashMap<String, String>,
         pinned: Option<&VersionTaskEdges>,
-        missing: &mut Vec<String>,
-    ) -> Result<bool, ValidationError> {
+    ) -> Result<Vec<TaskNamespace>, ValidationError> {
         // Parse the task name string to TaskNamespace
-        let task_namespace = crate::task::TaskNamespace::from_string(&task_execution.task_name)
+        let task_namespace = TaskNamespace::from_string(&task_execution.task_name)
             .map_err(ValidationError::InvalidTaskName)?;
 
-        let pinned_dependencies = match pinned.map(|edges| edges.dependencies_of(&task_namespace)) {
-            Some(Ok(deps)) => Some(deps),
-            Some(Err(e)) => {
-                // The task fails at dispatch, which reads the same version.
-                warn!(
-                    "{}; task '{}' uses the edges of the loaded workflow",
-                    e, task_execution.task_name
-                );
-                None
-            }
-            None => None,
-        };
-        let dependencies = match pinned_dependencies {
-            Some(deps) => deps,
-            None => {
-                let workflow = self
-                    .runtime
-                    .get_workflow(&workflow_execution.workflow_name)
-                    .ok_or_else(|| {
-                        ValidationError::WorkflowNotFound(workflow_execution.workflow_name.clone())
-                    })?;
-                workflow
-                    .get_dependencies(&task_namespace)
-                    .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?
-                    .to_vec()
-            }
-        };
-
-        if dependencies.is_empty() {
-            return Ok(true);
+        match pinned.map(|edges| edges.dependencies_of(&task_namespace)) {
+            Some(Ok(dependencies)) => return Ok(dependencies),
+            // The task fails at dispatch, which reads the same version.
+            Some(Err(e)) => warn!(
+                "{}; task '{}' uses the edges of the loaded workflow",
+                e, task_execution.task_name
+            ),
+            None => {}
         }
-
-        // Resolve dependency statuses from the pre-loaded per-execution map.
-        let all_satisfied = dependencies.iter().all(|dependency| {
-            statuses
-                .get(&dependency.to_string())
-                .map(|status| matches!(status.as_str(), "Completed" | "Failed" | "Skipped"))
-                .unwrap_or_else(|| {
-                    missing.push(format!(
-                        "Dependency task '{}' not found for task '{}'",
-                        dependency, task_execution.task_name
-                    ));
-                    false
-                })
-        });
-
-        Ok(all_satisfied)
+        let workflow = self
+            .runtime
+            .get_workflow(&workflow_execution.workflow_name)
+            .ok_or_else(|| {
+                ValidationError::WorkflowNotFound(workflow_execution.workflow_name.clone())
+            })?;
+        Ok(workflow
+            .get_dependencies(&task_namespace)
+            .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?
+            .to_vec())
     }
 
     /// Evaluates trigger rules for a task based on its configuration.
@@ -350,6 +320,7 @@ impl<'a> StateManager<'a> {
     pub(super) async fn evaluate_trigger_rules(
         &self,
         task_execution: &TaskExecution,
+        dependencies: &[TaskNamespace],
         statuses: &HashMap<String, String>,
     ) -> Result<bool, ValidationError> {
         let trigger_rule: TriggerRule = serde_json::from_str(&task_execution.trigger_rules)
@@ -371,7 +342,7 @@ impl<'a> StateManager<'a> {
                 );
                 for (i, condition) in conditions.iter().enumerate() {
                     let condition_result = self
-                        .evaluate_condition(condition, task_execution, statuses)
+                        .evaluate_condition(condition, task_execution, dependencies, statuses)
                         .await?;
                     debug!(
                         "  └─ Condition {}: {:?} -> {}",
@@ -398,7 +369,7 @@ impl<'a> StateManager<'a> {
                 );
                 for (i, condition) in conditions.iter().enumerate() {
                     let condition_result = self
-                        .evaluate_condition(condition, task_execution, statuses)
+                        .evaluate_condition(condition, task_execution, dependencies, statuses)
                         .await?;
                     debug!(
                         "  └─ Condition {}: {:?} -> {}",
@@ -425,7 +396,7 @@ impl<'a> StateManager<'a> {
                 );
                 for (i, condition) in conditions.iter().enumerate() {
                     let condition_result = self
-                        .evaluate_condition(condition, task_execution, statuses)
+                        .evaluate_condition(condition, task_execution, dependencies, statuses)
                         .await?;
                     debug!(
                         "  └─ Condition {}: {:?} -> {}",
@@ -458,7 +429,7 @@ impl<'a> StateManager<'a> {
         task_execution: &TaskExecution,
         statuses: &HashMap<String, String>,
     ) -> Result<String, ValidationError> {
-        let resolved = crate::task::TaskNamespace::from_string(&task_execution.task_name)
+        let resolved = TaskNamespace::from_string(&task_execution.task_name)
             .ok()
             .and_then(|gated| TriggerCondition::resolve_task(&gated, task_name))
             .map(|named| named.to_string())
@@ -483,6 +454,7 @@ impl<'a> StateManager<'a> {
         &self,
         condition: &TriggerCondition,
         task_execution: &TaskExecution,
+        dependencies: &[TaskNamespace],
         statuses: &HashMap<String, String>,
     ) -> Result<bool, ValidationError> {
         match condition {
@@ -539,9 +511,8 @@ impl<'a> StateManager<'a> {
                 operator,
                 value,
             } => {
-                let context_manager = ContextManager::new(self.dal, self.runtime.clone());
-                let context = context_manager
-                    .load_context_for_task(task_execution)
+                let context = ContextManager::new(self.dal)
+                    .load_context_for_task(task_execution, dependencies)
                     .await?;
                 let actual_value = context.get(key);
                 let result =
@@ -556,6 +527,34 @@ impl<'a> StateManager<'a> {
     }
 }
 
+/// Tells if each task of `dependencies` is in a terminal state (Completed,
+/// Failed, or Skipped).
+///
+/// CLOACINA-T-0745: `statuses` is the `task_name -> status` map of the whole
+/// execution, which the caller loaded.
+///
+/// CLOACINA-T-1259: a dependency task with no row in the execution has not
+/// ended. Its text goes in `missing`, for the caller to log.
+fn dependencies_ended(
+    task_execution: &TaskExecution,
+    dependencies: &[TaskNamespace],
+    statuses: &HashMap<String, String>,
+    missing: &mut Vec<String>,
+) -> bool {
+    dependencies.iter().all(|dependency| {
+        statuses
+            .get(&dependency.to_string())
+            .map(|status| matches!(status.as_str(), "Completed" | "Failed" | "Skipped"))
+            .unwrap_or_else(|| {
+                missing.push(format!(
+                    "Dependency task '{}' not found for task '{}'",
+                    dependency, task_execution.task_name
+                ));
+                false
+            })
+    })
+}
+
 /// CLOACINA-T-1146: readiness uses the edges of the version of the pin of an
 /// execution, not those of the workflow that the runtime holds now.
 #[cfg(all(test, feature = "sqlite"))]
@@ -565,7 +564,6 @@ mod pinned_edge_tests {
     use crate::database::universal_types::UniversalUuid;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
-    use crate::task::TaskNamespace;
     use crate::{Context, Task, TaskError};
     use async_trait::async_trait;
 
@@ -749,6 +747,28 @@ mod pinned_edge_tests {
             .status
     }
 
+    /// CLOACINA-T-1639: the edges of the pin count while the runtime has no
+    /// version, and when the loaded version lacks the task that waits.
+    #[tokio::test]
+    async fn the_pinned_edges_count_when_the_loaded_version_lacks_the_task() {
+        let dal = dal().await;
+        let v1 = built_row(&dal, "1.0.0", &[("extract", &[]), ("load", &["extract"])]).await;
+        let v2 = built_row(&dal, "2.0.0", &[("other", &[])]).await;
+        for (runtime, when) in [
+            (Arc::new(Runtime::empty()), "no version is loaded"),
+            (loaded(&[("other", &[])], v2), "2.0.0 is loaded"),
+        ] {
+            let (run, rows) =
+                execution(&dal, &[("extract", "Completed"), ("load", "NotStarted")]).await;
+            dal.workflow_packages()
+                .pin_execution_to_version(run.id, PACKAGE, UniversalUuid(v1), "1.0.0")
+                .await
+                .unwrap();
+            let status = readiness_pass(&dal, runtime, &run, &rows, "load").await;
+            assert_eq!(status, "Ready", "{when}");
+        }
+    }
+
     /// Version 1.0.0 has `load` depend on `extract`; version 2.0.0, loaded
     /// now, drops the edge. An execution pinned to 1.0.0 keeps `load`
     /// waiting while `extract` runs.
@@ -873,7 +893,6 @@ mod rule_name_tests {
     use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
-    use crate::task::TaskNamespace;
 
     fn ns(task: &str) -> TaskNamespace {
         TaskNamespace::new("team_a", "driver-pkg", "driver_wf", task)
@@ -928,7 +947,7 @@ mod rule_name_tests {
             }
         }
         StateManager::new(&dal, Arc::new(Runtime::empty()))
-            .evaluate_trigger_rules(&act.unwrap(), &statuses)
+            .evaluate_trigger_rules(&act.unwrap(), &[ns("plan")], &statuses)
             .await
     }
 
