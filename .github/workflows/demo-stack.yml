@@ -11,8 +11,6 @@ name: Demo Stack
 # and not in the nightly run (a release waits for that one).
 
 on:
-  # Temporary, for the pull request of CLOACINA-T-1708 only.
-  pull_request:
   schedule:
     # Sunday, 5am UTC.
     - cron: '0 5 * * 0'
