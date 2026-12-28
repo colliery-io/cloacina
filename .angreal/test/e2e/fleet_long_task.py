@@ -12,6 +12,10 @@ must wait, not fail. It must run on its first attempt when an agent registers.
 `fleet-full-agent` (CLOACINA-T-1043): a packet that reaches an agent with no
 free slot is refused. The task must wait and then run on its first attempt.
 
+`fleet-key-rotation` (CLOACINA-T-1488): the key of an agent becomes due for its
+rotation while a task runs. The agent renews the key and does not restart, the
+old key ends, and the task completes one time.
+
 All use the stack of `harness/fleet_stack.py`. They need Docker.
 """
 
@@ -50,6 +54,20 @@ FULL_AGENT_TASK_SECONDS = 20
 # so the server sends the second packet and the agent refuses it.
 FULL_AGENT_HEARTBEAT_SECONDS = 60
 
+
+
+# The task of the rotation test. The server keeps a key 30 s in its cache, and a
+# heartbeat comes each 15 s: the renewal and the end of the old key both fall
+# inside the task.
+ROTATION_TASK_SECONDS = 120
+
+
+def _wait_for(what: str, check, timeout_s: float) -> None:
+    deadline = time.time() + timeout_s
+    while not check():
+        if time.time() > deadline:
+            raise AssertionError(f"not seen in {timeout_s:.0f} s: {what}")
+        time.sleep(1.0)
 
 
 def _marker_lines(marker: Path) -> list[str]:
@@ -295,3 +313,75 @@ def fleet_full_agent():
         print("  ok: the second task waited as Ready and both ran on attempt 1")
 
     print_final_success("cloacina fleet full-agent e2e")
+
+
+@test()
+@e2e()
+@angreal.command(
+    name="fleet-key-rotation",
+    about="fleet e2e: an agent renews its key while a task runs, and the task runs one time",
+    when_to_use=[
+        "checking that the rotation of an agent key does not stop a long task",
+    ],
+    when_not_to_use=["unit testing", "running without docker"],
+)
+def fleet_key_rotation():
+    print_section_header("cloacina fleet key-rotation e2e")
+    with FleetStack("fleet-key-rotation-e2e", 18097, 19017) as stack:
+        marker = stack.home / "key-rotation-marker.txt"
+        stack.compile_fixture(LONG_FIXTURE)
+        agent_log = stack.start_agent(
+            env={
+                "FLEET_LONG_TASK_MARKER": str(marker),
+                "FLEET_LONG_TASK_SECONDS": str(ROTATION_TASK_SECONDS),
+            },
+        )
+        agent = stack.agent_procs[0]
+        execution_id = run_workflow(stack.home, LONG_WORKFLOW, timeout_s=120.0)
+        _wait_for("the start of the task", lambda: _marker_lines(marker), 60.0)
+        print("  the task runs")
+
+        # Make the key of the agent what the Kubernetes actuator would hold:
+        # its name, and 9 of 30 days left.
+        keys = "cloacina_global.api_keys"
+        old = stack.database.text(
+            f"UPDATE {keys} SET name = 'agent:public:' || gen_random_uuid(), "
+            "expires_at = now() at time zone 'utc' + interval '9 days' "
+            f"WHERE name = '{stack.name}-agent' RETURNING id"
+        ).split()[0]
+        _wait_for(
+            "the renewal in the log of the agent",
+            lambda: "the agent renewed its API key" in stack.log_text(agent_log.name),
+            60.0,
+        )
+        renewed = stack.database.rows(
+            f"SELECT count(*) FROM {keys} WHERE issued_via = 'agent_key:{old}'"
+        )[0][0]
+        if renewed != "1":
+            raise AssertionError(f"expected one renewed key, got {renewed}")
+        print("  ok: the agent renewed its key while the task runs")
+
+        # The old key ends before the task does.
+        stack.database.text(
+            f"UPDATE {keys} SET expires_at = now() at time zone 'utc' - interval '1 minute' "
+            f"WHERE id = '{old}'"
+        )
+        if any(line.startswith("end ") for line in _marker_lines(marker)):
+            raise AssertionError("the task ended before the old key: the test shows nothing")
+        status = wait_execution(stack.home, execution_id, timeout_s=300.0)
+        tasks = stack.tasks(execution_id)
+        lines = _marker_lines(marker)
+        print(f"  execution {status}; tasks: {[(t['status'], t['attempt']) for t in tasks]}; marker: {lines}")
+        if status != "Completed" or [t["attempt"] for t in tasks] != [1]:
+            raise AssertionError(f"expected Completed on attempt 1, got {status!r}, {tasks}")
+        if [line.split()[0] for line in lines] != ["start", "end"]:
+            raise AssertionError(f"the task must run one time: {lines}")
+        if agent.poll() is not None:
+            raise AssertionError(f"the agent ended with {agent.returncode}")
+        log = stack.log_text(agent_log.name)
+        for refusal in ("401", "403"):
+            if f"HTTP {refusal}" in log or f"status={refusal}" in log:
+                raise AssertionError(f"the server refused a call of the agent with {refusal}")
+        print("  ok: one start, one end, attempt 1, the same agent process")
+
+    print_final_success("cloacina fleet key-rotation e2e")

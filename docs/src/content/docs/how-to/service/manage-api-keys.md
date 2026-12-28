@@ -88,8 +88,10 @@ an RFC 3339 time, with `400` `invalid_expires_at`. After the expiry, all
 routes answer `401` with the code `key_expired`.
 
 **Agents.** The Kubernetes actuator gives its agents keys that expire after
-30 days. It replaces a key 10 days before the expiry. You do not have to do
-anything. The server flags `--agent-key-lifetime-days`
+30 days. It replaces a key 10 days before the expiry. The running agents renew
+their key, and their tasks go on. You do not have to do anything.
+
+The server flags `--agent-key-lifetime-days`
 (`CLOACINA_AGENT_KEY_LIFETIME_DAYS`, default 30) and `--agent-key-rotate-days`
 (`CLOACINA_AGENT_KEY_ROTATE_DAYS`, default 10) change these values. The keys
 of the Docker actuator do not expire.

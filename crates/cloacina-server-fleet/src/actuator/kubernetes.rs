@@ -98,6 +98,9 @@ pub const TENANT_ENV_SECRET_NAME: &str = "cloacina-tenant-env";
 /// The pod template annotation that names the id of the API key in the Secret
 /// (CLOACINA-T-1055). It tells the actuator which key the agents of the tenant
 /// hold. A new key changes the template, so the Deployment rolls.
+///
+/// The same annotation on the Deployment itself names the key that the Secret
+/// holds now. It rolls nothing (CLOACINA-T-1488).
 const KEY_ID_ANNOTATION: &str = "cloacina.io/agent-key-id";
 /// The name of the agent `NetworkPolicy` of each tenant (REQ-007,
 /// CLOACINA-T-0819).
@@ -511,9 +514,14 @@ pub struct AgentDeployment {
     pub secret_name: String,
     /// The key in the Secret that holds the agent key.
     pub secret_key: String,
-    /// The id of the API key in the Secret: the pod template annotation
-    /// `KEY_ID_ANNOTATION`. `None` leaves the annotation out.
+    /// The pod template annotation `KEY_ID_ANNOTATION`: the id of the API key that
+    /// the Secret held when the pods last rolled for a key. A new value rolls the
+    /// pods. `None` leaves the annotation out.
     pub key_id: Option<String>,
+    /// The id of the API key in the Secret now: the annotation
+    /// `KEY_ID_ANNOTATION` of the Deployment itself. A new value rolls nothing
+    /// (CLOACINA-T-1488).
+    pub current_key_id: Option<String>,
     /// The resource requests and limits of the agent container.
     pub resources: AgentResources,
     /// The log format of the agent (`CLOACINA_AGENT_LOG_FORMAT`). For `text`, the
@@ -578,6 +586,18 @@ pub struct PoolNetworkPolicySpec {
     pub extra_egress: Vec<AgentEgressRule>,
 }
 
+/// The ids of the API keys that a pool's `Deployment` names
+/// (CLOACINA-T-1488).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeploymentKeys {
+    /// The key of the Secret at the last apply: the annotation of the Deployment
+    /// itself.
+    pub current: Option<String>,
+    /// The key of the Secret when the pods last rolled for a key: the annotation
+    /// of the pod template. The pods can hold this key or a newer one.
+    pub pods: Option<String>,
+}
+
 /// The Kubernetes API operations that the actuator needs. With this trait, a
 /// unit test of `reconcile` uses a mock and needs no cluster. The test checks
 /// the counts of the ensure, scale and mint calls.
@@ -638,14 +658,13 @@ pub trait KubeOps: Send + Sync {
     /// because it has no pod. CLOACINA-T-1083: the actuator revokes the old agent
     /// key only after this.
     async fn rollout_complete(&self, namespace: &str, name: &str) -> Result<bool, ActuatorError>;
-    /// The id of the API key of the pods of a `Deployment`: its pod template
-    /// annotation `KEY_ID_ANNOTATION`. `None` when the Deployment does not exist,
-    /// or when its last apply was before CLOACINA-T-1055.
-    async fn deployment_key_id(
+    /// The API keys that a `Deployment` names. Empty when the Deployment does not
+    /// exist, or when its last apply was before CLOACINA-T-1055.
+    async fn deployment_keys(
         &self,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<String>, ActuatorError>;
+    ) -> Result<DeploymentKeys, ActuatorError>;
     /// Writes an empty value under `key` of a `Secret` that exists, with a merge
     /// patch (CLOACINA-T-1095). It makes no Secret: when the Secret does not
     /// exist, it gives `Ok(false)`. The server has `patch` on Secrets and no
@@ -1088,6 +1107,60 @@ impl KubernetesActuator {
             .unwrap_or_default()
     }
 
+    /// The key id for the pod template of a pool (CLOACINA-T-1488). `key_id` is
+    /// the key of the Secret now. A value other than the one that the template
+    /// has rolls the pods, which stops their long tasks.
+    ///
+    /// At a rotation the running agents renew their key themselves, so the
+    /// template keeps its value. The pods roll onto `key_id` only when:
+    ///
+    /// - a person revoked the key that they started with, or that key is from
+    ///   before the expiry rule;
+    /// - the last key of the Secret was not valid any more when `key_id`
+    ///   replaced it;
+    /// - a live agent of the pool cannot renew its key.
+    async fn pod_key_id(
+        &self,
+        tenant_id: &str,
+        namespace: &str,
+        pool: &str,
+        key_id: &str,
+    ) -> Result<String, ActuatorError> {
+        use super::docker::AgentKeyState as State;
+        let noted = self
+            .ops
+            .deployment_keys(namespace, &pool_deployment_name(pool))
+            .await?;
+        let Some(started_with) = noted.pods.filter(|id| id != key_id) else {
+            return Ok(key_id.to_string());
+        };
+        let started_state = self
+            .minter
+            .agent_key_state(tenant_id, &started_with)
+            .await?;
+        // `Some` at the first apply after a rotation.
+        let replaced = noted.current.filter(|id| id != key_id);
+        let replaced_state = match &replaced {
+            Some(id) => self.minter.agent_key_state(tenant_id, id).await?,
+            None => State::Live,
+        };
+        let rolls = started_state == State::Invalid
+            || matches!(replaced_state, State::Invalid | State::Expired)
+            || self
+                .pools
+                .pools_that_cannot_renew(tenant_id)
+                .await?
+                .contains(pool);
+        if rolls {
+            info!(tenant = %tenant_id, pool = %pool, "fleet actuator rolls the pool onto the new agent key (kubernetes)");
+            return Ok(key_id.to_string());
+        }
+        if replaced.is_some() {
+            info!(tenant = %tenant_id, pool = %pool, "agent key rotated; the running agents renew their key and do not restart (kubernetes)");
+        }
+        Ok(started_with)
+    }
+
     /// Reconciles one pool of a tenant: its ServiceAccount, its NetworkPolicy,
     /// its Deployment and the replica count.
     // Cognitive complexity 44 (limit 25), 16 with no tracing macro calls. Clippy
@@ -1174,7 +1247,8 @@ impl KubernetesActuator {
             server_url: self.config.server_url.clone(),
             secret_name: AGENT_SECRET_NAME.to_string(),
             secret_key: AGENT_SECRET_KEY.to_string(),
-            key_id: Some(key_id.to_string()),
+            key_id: Some(self.pod_key_id(tenant_id, namespace, pool, key_id).await?),
+            current_key_id: Some(key_id.to_string()),
             resources: self.config.resources.with_pool(settings),
             log_format: self.config.agent_log_format,
             drain_seconds: self.config.agent_drain_seconds,
@@ -1295,19 +1369,18 @@ impl FleetActuator for KubernetesActuator {
         }
 
         // The tenant's agent key (CLOACINA-T-1055). One Secret backs every
-        // pool's Deployment, so all the tenant's agents share one key of role
-        // `agent`. The `default` Deployment's pod template names the key in
-        // use. With none named (a cold start, or a Deployment from before the
+        // pool's Deployment, so all the tenant's agents start with one key of
+        // role `agent`. The `default` Deployment names the key of the Secret.
+        // With none named (a cold start, or a Deployment from before the
         // `agent` role), or one that is not a live `agent` key (revoked, a
         // `read` key, expired, or due for rotation: CLOACINA-T-1083), a new
-        // key is minted and written to the Secret; the
-        // annotation then changes on every pool's Deployment, which rolls its
-        // pods onto the new key.
+        // key is minted and written to the Secret. `pod_key_id` decides which
+        // pools roll onto it.
         let noted = self
             .ops
-            .deployment_key_id(&namespace, &pool_deployment_name(DEFAULT_AGENT_POOL))
+            .deployment_keys(&namespace, &pool_deployment_name(DEFAULT_AGENT_POOL))
             .await?;
-        let key_id = match noted {
+        let key_id = match noted.current {
             Some(id) if self.minter.is_live_agent_key(tenant_id, &id).await? => id,
             _ => {
                 let key = self.minter.mint(tenant_id).await?;
@@ -1366,29 +1439,27 @@ impl FleetActuator for KubernetesActuator {
         if let Some(e) = first_error {
             return Err(e);
         }
-        // Every pool's Deployment names `key_id` now, but the old pods hold
-        // the old key until they are replaced (CLOACINA-T-1083). Revoke only
-        // when every pool's rollout is complete; else a later reconcile does
-        // it, or the old key expires.
+        // The old pods of a pool that rolls hold the old key until they are
+        // replaced (CLOACINA-T-1083). Revoke only when every pool's rollout is
+        // complete; else a later reconcile does it, or the old key expires.
+        let mut in_use = vec![key_id];
         for (pool, _) in &pools {
-            if !self
-                .ops
-                .rollout_complete(&namespace, &pool_deployment_name(pool))
-                .await?
-            {
+            let name = pool_deployment_name(pool);
+            if !self.ops.rollout_complete(&namespace, &name).await? {
                 tracing::debug!(tenant = %tenant_id, pool = %pool, "fleet actuator revokes no agent key until the pool's rollout is complete (kubernetes)");
                 return Ok(total);
             }
+            in_use.extend(self.ops.deployment_keys(&namespace, &name).await?.pods);
         }
-        // Every pod runs on `key_id`: revoke every other key the actuator
-        // minted for the tenant (finding 12 of CLOACINA-D-0019). That takes
-        // the key just replaced and the `read` keys from before the `agent`
-        // role. Not done after a failed pool: its pods may still hold the old
-        // key.
-        let revoked = self
-            .minter
-            .revoke_others(tenant_id, std::slice::from_ref(&key_id))
-            .await?;
+        in_use.sort();
+        in_use.dedup();
+        // Each pod started with a key of `in_use` or a newer one: revoke every
+        // key the actuator minted for the tenant before them (finding 12 of
+        // CLOACINA-D-0019). That takes the key that the pools rolled away from
+        // and the `read` keys from before the `agent` role. A key that a pool
+        // did not roll away from ends at its expiry (CLOACINA-T-1488). Not
+        // done after a failed pool: its pods may still hold the old key.
+        let revoked = self.minter.revoke_older(tenant_id, &in_use).await?;
         if revoked > 0 {
             info!(tenant = %tenant_id, revoked, "fleet actuator revoked replaced agent keys (kubernetes)");
         }
@@ -1662,6 +1733,10 @@ fn agent_deployment_manifest(spec: &AgentDeployment) -> serde_json::Value {
     if !spec.pod_annotations.is_empty() {
         template_meta["annotations"] = serde_json::json!(spec.pod_annotations);
     }
+    if let Some(key_id) = &spec.current_key_id {
+        manifest["metadata"]["annotations"][KEY_ID_ANNOTATION] = key_id.clone().into();
+    }
+    let template_meta = &mut manifest["spec"]["template"]["metadata"];
     // After the pool's annotations, so a stored value cannot replace it.
     if let Some(key_id) = &spec.key_id {
         template_meta["annotations"][KEY_ID_ANNOTATION] = key_id.clone().into();
@@ -2224,21 +2299,33 @@ impl KubeOps for KubeApiOps {
         Ok(found.is_none_or(|d| deployment_rollout_complete(&d)))
     }
 
-    async fn deployment_key_id(
+    async fn deployment_keys(
         &self,
         namespace: &str,
         name: &str,
-    ) -> Result<Option<String>, ActuatorError> {
+    ) -> Result<DeploymentKeys, ActuatorError> {
         let api: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
         let found = api
             .get_opt(name)
             .await
             .map_err(|e| ActuatorError::Substrate(format!("get deployment failed: {e}")))?;
-        Ok(found
-            .and_then(|d| d.spec)
-            .and_then(|s| s.template.metadata)
-            .and_then(|m| m.annotations)
-            .and_then(|a| a.get(KEY_ID_ANNOTATION).cloned()))
+        let Some(deployment) = found else {
+            return Ok(DeploymentKeys::default());
+        };
+        let noted = |annotations: Option<BTreeMap<String, String>>| {
+            annotations.and_then(|a| a.get(KEY_ID_ANNOTATION).cloned())
+        };
+        let pods = noted(
+            deployment
+                .spec
+                .and_then(|s| s.template.metadata)
+                .and_then(|m| m.annotations),
+        );
+        Ok(DeploymentKeys {
+            // A Deployment of an older server has the template annotation only.
+            current: noted(deployment.metadata.annotations).or_else(|| pods.clone()),
+            pods,
+        })
     }
 
     async fn may_on_network_policies(&self, verb: &str) -> Result<bool, ActuatorError> {

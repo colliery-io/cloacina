@@ -20,7 +20,8 @@
 //! renews the lease of those outbox rows, so the sweep does not push them
 //! again (CLOACINA-A-0016 rule 2). A stopping agent offers no slot
 //! (CLOACINA-T-1029). A heartbeat answer can ask for more one-time keys
-//! (see [`super::keys`]). A 404 ends the session (CLOACINA-T-1176).
+//! (see [`super::keys`]) and for a renewal of the API key (`super::api_key`).
+//! A 404 ends the session (CLOACINA-T-1176).
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -31,6 +32,7 @@ use cloacina_fleet_protocol::{
 use tracing::{debug, warn};
 
 use super::Session;
+use super::api_key::renew_key;
 use super::keys::maybe_replenish_keys;
 use super::push::push_registry;
 use crate::{drain, worker};
@@ -105,7 +107,7 @@ pub(crate) fn spawn_heartbeat_loop(
             };
             let sent = http
                 .post(&url)
-                .bearer_auth(api_key)
+                .bearer_auth(api_key.current())
                 .json(&body)
                 .send()
                 .await;
@@ -120,13 +122,16 @@ pub(crate) fn spawn_heartbeat_loop(
                     taken_before = true;
                     // CLOACINA-T-0861 / D-5 — honor the server's replenish signal:
                     // it is what the shared pool lacks (CLOACINA-T-1172).
-                    let requested = resp
-                        .json::<AgentHeartbeatResponse>()
-                        .await
-                        .map(|r| r.replenish_keys as usize)
-                        .unwrap_or(0);
-                    if requested > 0 {
-                        maybe_replenish_keys(&session, requested).await;
+                    let Ok(answer) = resp.json::<AgentHeartbeatResponse>().await else {
+                        continue;
+                    };
+                    // CLOACINA-T-1488: before the one-time keys, so that they
+                    // go out under the new key.
+                    if answer.renew_key {
+                        renew_key(&session).await;
+                    }
+                    if answer.replenish_keys > 0 {
+                        maybe_replenish_keys(&session, answer.replenish_keys as usize).await;
                     }
                 }
                 // CLOACINA-T-1176: 404 is the server's answer for an agent it
@@ -146,6 +151,15 @@ pub(crate) fn spawn_heartbeat_loop(
                         "heartbeat 404: the server does not know this agent's session; \
                          closing the session and registering again"
                     );
+                    break HeartbeatEnd::SessionLost { taken_before };
+                }
+                // CLOACINA-T-1488: a person revoked the renewed key. The register
+                // of the next session decides what follows.
+                Ok(resp)
+                    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                        && api_key.is_renewed() =>
+                {
+                    warn!("heartbeat 401: the server refuses the renewed API key");
                     break HeartbeatEnd::SessionLost { taken_before };
                 }
                 Ok(resp) => warn!(status = %resp.status(), "heartbeat non-success"),
