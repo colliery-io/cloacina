@@ -50,83 +50,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use thiserror::Error;
 
-pub mod cursor;
 pub mod dispatched;
 
-pub use cursor::{CursorSave, TRIGGER_CURSOR_MAX_BYTES};
+pub use cloacina_storage::trigger::{CursorSave, TRIGGER_CURSOR_MAX_BYTES, TriggerError, cursor};
 pub use dispatched::{
     DispatchedTrigger, PollDispatcher, PollDispatcherSlot, PollRequest, empty_poll_dispatcher_slot,
 };
-
-/// Errors that can occur during trigger operations.
-#[derive(Debug, Error)]
-pub enum TriggerError {
-    /// An error during a poll of a trigger
-    #[error("Trigger poll error: {message}")]
-    PollError {
-        /// The text of the error.
-        message: String,
-    },
-
-    /// An error when the trigger makes the context of the workflow
-    #[error("Context creation error: {0}")]
-    ContextError(#[from] crate::error::ContextError),
-
-    /// The registry does not have the trigger
-    #[error("Trigger not found: {name}")]
-    TriggerNotFound {
-        /// The name of the trigger.
-        name: String,
-    },
-
-    /// A database error during a trigger operation
-    #[error("Database error: {0}")]
-    Database(#[from] diesel::result::Error),
-
-    /// A connection pool error
-    #[error("Connection pool error: {0}")]
-    ConnectionPool(String),
-
-    /// The schedule of the workflow failed
-    #[error("Failed to schedule workflow '{workflow}': {message}")]
-    WorkflowSchedulingFailed {
-        /// The name of the workflow.
-        workflow: String,
-        /// The text of the error.
-        message: String,
-    },
-
-    /// The cursor a poll returned is larger than the limit (CLOACINA-T-1307).
-    /// The poll fails: nothing fires and the old cursor stays.
-    #[error("Trigger cursor is {size} bytes; the limit is {limit} bytes")]
-    CursorTooLarge {
-        /// The size of the cursor, in bytes.
-        size: usize,
-        /// The cursor limit, in bytes.
-        limit: usize,
-    },
-}
-
-impl From<deadpool::managed::PoolError<deadpool_diesel::Error>> for TriggerError {
-    fn from(err: deadpool::managed::PoolError<deadpool_diesel::Error>) -> Self {
-        TriggerError::ConnectionPool(err.to_string())
-    }
-}
-
-impl From<cloacina_workflow::TriggerError> for TriggerError {
-    fn from(err: cloacina_workflow::TriggerError) -> Self {
-        match err {
-            cloacina_workflow::TriggerError::PollError { message } => {
-                TriggerError::PollError { message }
-            }
-            cloacina_workflow::TriggerError::ContextError(e) => TriggerError::PollError {
-                message: format!("Context error: {}", e),
-            },
-        }
-    }
-}
 
 // CLOACINA-T-0552 / COLLIERY-I-0101 follow-up: TriggerResult relocated to cloacina-workflow
 // so the leaf-crate `Trigger` trait can use it directly. Re-exported here

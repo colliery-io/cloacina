@@ -22,6 +22,7 @@
 
 use super::support::tenant_database;
 use super::*;
+use cloacina::registry::RegistryDal;
 
 use cloacina::dal::DAL;
 use cloacina::registry::{PackageDescription, PackageLoadMode};

@@ -26,7 +26,7 @@ Assertions (priority order):
      `pg_locks`; the holder's `client_addr` is mapped to the owning server pod.
      (Leadership is per-tick: the loop takes `pg_try_advisory_lock` at the start
      of each control tick and releases it at the end — see
-     crates/cloacina-server/src/autoscaler/leader.rs — so the validated
+     crates/cloacina-server-fleet/src/autoscaler/leader.rs — so the validated
      invariant is "never two simultaneous holders", and the leader may legitimately
      differ tick-to-tick.)
   3. SINGLE-WRITER PROVISIONING — create a tenant, set its limit, provision N
@@ -108,7 +108,7 @@ FWD_PORT = 18096
 REPLICAS = 2
 
 # Advisory-lock key the fleet control loop leader-elects on
-# (crates/cloacina-server/src/autoscaler/leader.rs::FLEET_CONTROL_LOCK_KEY).
+# (crates/cloacina-server-fleet/src/autoscaler/leader.rs::FLEET_CONTROL_LOCK_KEY).
 FLEET_LOCK_KEY = 8110127
 
 
@@ -878,7 +878,7 @@ CLAIMING_BLOCKED_REASON = (
     "`angreal test integration --backend postgres -- task_claiming`. The property is "
     "enforced in cloacina-core by the task_outbox claim 'DELETE ... FOR UPDATE SKIP "
     "LOCKED' + the claimed_by CAS "
-    "(crates/cloacina/src/dal/unified/task_execution/claiming.rs) and BOTH replicas "
+    "(crates/cloacina-storage/src/dal/unified/task_execution/claiming.rs) and BOTH replicas "
     "run the per-tenant scheduler unconditionally (services.rs: 'Always: per-runner "
     "task scheduler'; lib.rs:689 global runner per replica) — it is NOT leader-gated. "
     "To ALSO validate behaviourally full-stack: deploy a matching-ABI compiler Deployment "

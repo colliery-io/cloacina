@@ -33,19 +33,29 @@ checkout).
 import subprocess
 import sys
 
-MIGRATIONS = "crates/cloacina/src/database/migrations"
+MIGRATIONS = "crates/cloacina-storage/src/database/migrations"
+# The folder in a commit before CLOACINA-T-1680. A base commit can have it.
+OLD_MIGRATIONS = "crates/cloacina/src/database/migrations"
+
+
+def in_folder(path):
+    """The path of a migration file below its folder, the same for both folders."""
+    for folder in (MIGRATIONS, OLD_MIGRATIONS):
+        if path.startswith(f"{folder}/"):
+            return path[len(folder) + 1:]
+    raise ValueError(f"{path} is not below a migration folder")
 
 
 def tree(ref):
-    """{path: blob id} of the migration files at `ref`."""
+    """{path below the migration folder: blob id} of the migration files at `ref`."""
     out = subprocess.run(
-        ["git", "ls-tree", "-r", ref, "--", MIGRATIONS],
+        ["git", "ls-tree", "-r", "--full-tree", ref, "--", MIGRATIONS, OLD_MIGRATIONS],
         capture_output=True, text=True, check=True,
     ).stdout
     files = {}
     for line in out.splitlines():
         meta, _, path = line.partition("\t")
-        files[path] = meta.split()[2]
+        files[in_folder(path)] = meta.split()[2]
     return files
 
 
@@ -70,6 +80,8 @@ def self_test():
     assert changed(base, {"m/001/up.sql": "a"}) == [
         "m/002/up.sql: removed; a migration on the base branch stays"
     ]
+    assert in_folder(f"{MIGRATIONS}/sqlite/001/up.sql") == "sqlite/001/up.sql"
+    assert in_folder(f"{OLD_MIGRATIONS}/sqlite/001/up.sql") == "sqlite/001/up.sql"
     print("check_migrations_frozen: self-test ok")
 
 

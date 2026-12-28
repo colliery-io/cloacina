@@ -358,7 +358,7 @@ class PublishWorld:
         the namespace, the agent key Secret, the hardened agent Deployment and
         the NetworkPolicy (egress to DNS and to the server pods only).
 
-        The manifests copy `crates/cloacina-server/src/actuator/kubernetes.rs`
+        The manifests copy `crates/cloacina-server-fleet/src/actuator/kubernetes.rs`
         (`agent_deployment_manifest`, `network_policy_manifest`) and the key
         has the actuator's role (`agent`, tenant-scoped). The driver does this
         because the server does not start with `fleet.actuator=kubernetes`

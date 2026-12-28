@@ -25,6 +25,7 @@
 
 use super::support::{make_state_tenant, tenant_database};
 use super::*;
+use cloacina::registry::RegistryDal;
 
 use cloacina::crypto::{GeneratedKeypair, generate_signing_keypair};
 use cloacina::dal::DAL;

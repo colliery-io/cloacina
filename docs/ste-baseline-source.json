@@ -5,7 +5,7 @@
   "crates/cloacina-compiler/src/main.rs": 17,
   "crates/cloacina-macros/src/constructor_attr.rs": 1,
   "crates/cloacina-server/src/main.rs": 49,
-  "crates/cloacina/src/database/schema.rs": 11,
+  "crates/cloacina-storage/src/database/schema.rs": 11,
   "crates/cloacinactl/src/main.rs": 1,
   "crates/cloacinactl/src/nouns/backfill/mod.rs": 3,
   "crates/cloacinactl/src/nouns/compiler/mod.rs": 1,

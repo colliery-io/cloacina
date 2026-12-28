@@ -25,6 +25,31 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 use crate::ServerRunConfig;
 
+/// Makes the log filter from the value of `RUST_LOG`. With no value, or with a
+/// value that does not parse, the filter is "info".
+///
+/// The code of some modules of this crate is in the crate
+/// `cloacina-server-fleet`, so their log lines have the target
+/// `cloacina_server_fleet::…`. For each directive of a module
+/// `cloacina_server::…`, the filter also has the same directive for
+/// `cloacina_server_fleet::…`. A directive that the text itself has for
+/// `cloacina_server_fleet::…` wins. [`cloacina::logging::env_filter`] does the
+/// same for the storage layer.
+fn log_filter(rust_log: Option<&str>) -> EnvFilter {
+    rust_log
+        .and_then(|text| {
+            // A later directive for the same target replaces an earlier one.
+            let directives: Vec<String> = text
+                .split(',')
+                .filter_map(|directive| directive.strip_prefix("cloacina_server::"))
+                .map(|rest| format!("cloacina_server_fleet::{rest}"))
+                .chain([text.to_string()])
+                .collect();
+            cloacina::logging::env_filter(&directives.join(",")).ok()
+        })
+        .unwrap_or_else(|| EnvFilter::new("info"))
+}
+
 /// Makes the home and its `logs` folder, and installs the global tracing
 /// subscriber: stderr, a daily log file, and OpenTelemetry when
 /// `OTEL_EXPORTER_OTLP_ENDPOINT` has a value.
@@ -53,7 +78,7 @@ pub(crate) fn init_logging(
     let filter = if verbose {
         EnvFilter::new("debug")
     } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+        log_filter(std::env::var(EnvFilter::DEFAULT_ENV).ok().as_deref())
     };
 
     // Daily-rotated file appender with optional retention via
@@ -143,4 +168,109 @@ pub(crate) fn log_start(config: &ServerRunConfig) {
     warn!(target: LOG_TARGET,
         "Server running without TLS -- use a TLS-terminating reverse proxy (nginx, Caddy, Envoy) in production"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The log lines, under `filter`, of real calls of two modules of the
+    /// fleet crate, and of one line of this module. No database listens at the
+    /// address, so each call logs a warning.
+    fn lines(filter: &str) -> String {
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(log_filter(Some(filter)))
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            runtime.block_on(async {
+                let url = "postgres://cloacina:cloacina@127.0.0.1:1/cloacina";
+                let database = cloacina::Database::new(url, "", 1);
+                let done = crate::autoscaler::leader::with_fleet_leadership(&database, || async {});
+                assert_eq!(done.await, None);
+                let tenants = crate::TenantDatabaseCache::new(url.to_string());
+                crate::fleet_poll_dispatcher::tenants_with_polls(&database, &tenants)
+                    .await
+                    .unwrap_err();
+            });
+            warn!("a line of the server crate");
+        });
+        let bytes = lines.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_filter_for_a_moved_module_keeps_its_effect() {
+        const LEADER: &str = " cloacina_server_fleet::autoscaler::leader:";
+        const POLLS: &str = " cloacina_server_fleet::fleet_poll_dispatcher:";
+        const SERVER: &str = " cloacina_server::boot::telemetry::tests:";
+        // The filter, then whether it shows the lines of the three modules.
+        for (filter, leader, polls, server) in [
+            ("off", false, false, false),
+            ("info", true, true, true),
+            ("info,cloacina_server=off", false, false, false),
+            ("off,cloacina_server=debug", true, true, true),
+            ("off,cloacina_server::autoscaler=debug", true, false, false),
+            (
+                "off,cloacina_server::autoscaler::leader=warn",
+                true,
+                false,
+                false,
+            ),
+            ("off,cloacina_server::autoscaler=error", false, false, false),
+            ("info,cloacina_server::autoscaler=off", false, true, true),
+            (
+                "info,cloacina_server::fleet_poll_dispatcher=off",
+                true,
+                false,
+                true,
+            ),
+            ("off,cloacina_server::boot=info", false, false, true),
+            // The text's own directive for the fleet crate wins.
+            (
+                "info,cloacina_server_fleet::autoscaler=warn,cloacina_server::autoscaler=off",
+                true,
+                true,
+                true,
+            ),
+        ] {
+            let lines = lines(filter);
+            assert_eq!(lines.contains(LEADER), leader, "{filter}: {lines}");
+            assert_eq!(lines.contains(POLLS), polls, "{filter}: {lines}");
+            assert_eq!(lines.contains(SERVER), server, "{filter}: {lines}");
+        }
+    }
+
+    #[test]
+    fn the_filter_is_info_with_no_valid_text_and_maps_the_storage_layer() {
+        assert_eq!(log_filter(None).to_string(), "info");
+        assert_eq!(log_filter(Some("cloacina::dal=loud")).to_string(), "info");
+        assert_eq!(
+            log_filter(Some("warn,cloacina::dal=debug")).to_string(),
+            cloacina::logging::env_filter("warn,cloacina::dal=debug")
+                .unwrap()
+                .to_string()
+        );
+    }
 }

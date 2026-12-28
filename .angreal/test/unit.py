@@ -29,7 +29,7 @@ test = angreal.command_group(name="test", about="Cloacina test suites (unit, int
     name="only",
     long="only",
     required=False,
-    help="run one part: 'cloacina' (with cloacina-workflow) or 'cloacinactl'. Default: both"
+    help="run one part: 'cloacina' (with cloacina-workflow and cloacina-storage) or 'cloacinactl'. Default: both"
 )
 def unit(filter=None, backend=None, only=None):
     """Run unit tests (tests embedded in src/ modules only).
@@ -50,7 +50,7 @@ def unit(filter=None, backend=None, only=None):
 
 def _cloacina_tests(filter):
     """The unit tests and the doc tests of cloacina-workflow, then the unit
-    tests of cloacina."""
+    tests of cloacina and of its storage layer, cloacina-storage."""
 
     # Run cloacina-workflow unit tests first (minimal crate, no features needed)
     print("Running cloacina-workflow unit tests...")
@@ -74,9 +74,12 @@ def _cloacina_tests(filter):
             print(f"cloacina-workflow doc tests failed with error: {e}", file=sys.stderr)
             raise RuntimeError(f"Doc tests failed with return code {e.returncode}")
 
-    # Run cloacina unit tests
-    print("Running cloacina unit tests...")
-    cmd = ["cargo", "test", "-p", "cloacina", "--lib", "--features", "postgres,sqlite,macros"]
+    # Run the unit tests of cloacina and cloacina-storage
+    print("Running cloacina and cloacina-storage unit tests...")
+    cmd = [
+        "cargo", "test", "-p", "cloacina", "-p", "cloacina-storage", "--lib",
+        "--features", "postgres,sqlite,macros",
+    ]
     if filter:
         cmd.append(filter)
 

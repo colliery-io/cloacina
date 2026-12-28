@@ -2288,8 +2288,7 @@ pub fn worker_main() -> ! {
             let log_format = job.log_format().parse().unwrap_or(LogFormat::Text);
             runtime.block_on(async {
                 let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-                let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+                let filter = cloacina::logging::env_filter_from_env();
                 let _ = match log_format {
                     // CLOACINA-T-1168: colour from this worker's own stdout.
                     LogFormat::Text => tracing_subscriber::fmt()
