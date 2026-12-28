@@ -198,9 +198,9 @@ async fn a_direct_call_refuses_a_taken_name_and_a_taken_namespace() {
     assert_eq!(second_role, 0, "a refused name makes no tenant");
 }
 
-/// CLOACINA-T-1663: a database that was dropped leaves the roles of its
-/// tenants on the PostgreSQL server. The create of such a tenant is refused
-/// with the cause and the fix. The fix works: a delete of the tenant drops
+/// CLOACINA-T-1663: a dropped database leaves the roles of its tenants on
+/// the PostgreSQL server. The server refuses to create such a tenant, and
+/// names the cause and the fix. The fix works: a delete of the tenant drops
 /// the roles, and the next create makes the tenant.
 #[tokio::test]
 #[serial]

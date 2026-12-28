@@ -288,8 +288,7 @@ The code of the API error is `tenant_creation_failed`.
 **Cause:** a PostgreSQL role belongs to the server, not to one database. The
 end of the message tells the case:
 
-- `No database uses it`: the user is left from a database that somebody
-  dropped, or a person or a program outside Cloacina uses it. `DROP DATABASE`
+- `No database uses it`: a database that somebody dropped left the user, or a person or a program outside Cloacina uses it. `DROP DATABASE`
   removes the schema of a tenant and leaves its user, its build role and its
   server role.
 - `A database of the server uses it`: a tenant of a different database has

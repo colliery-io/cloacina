@@ -25,8 +25,8 @@ pub use postgres_impl::*;
 
 mod postgres_impl {
     use crate::database::connection::{
-        Database, SchemaError, UsernameError, escape_password, schema_exists,
-        validate_schema_name, validate_username,
+        Database, SchemaError, UsernameError, escape_password, schema_exists, validate_schema_name,
+        validate_username,
     };
     use diesel::connection::Connection;
     use diesel::prelude::*;
@@ -236,8 +236,8 @@ mod postgres_impl {
         /// Returns `AdminError::InvalidSchema`, `AdminError::InvalidConfig` or `AdminError::InvalidUsername` when a name is not valid.
         /// Returns `AdminError::Pool` when it cannot get a database connection.
         /// Returns `AdminError::TenantExists` when the database user and the schema of the tenant exist.
-        /// Returns `AdminError::InvalidConfig` when the user exists and the schema does not. The user is
-        /// left from a dropped database, or a different database of the server uses it: the text tells which.
+        /// Returns `AdminError::InvalidConfig` when the user exists and the schema does not. A dropped
+        /// database left the user, or a different database of the server uses it: the text tells which.
         /// Returns `AdminError::SqlExecution` when the migration lock, a statement or the transaction fails.
         pub async fn create_tenant(
             &self,

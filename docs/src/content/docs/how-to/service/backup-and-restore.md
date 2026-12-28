@@ -89,8 +89,8 @@ up and restore one tenant alone. The examples use the tenant `acme`.
    psql -h "$PGHOST" -d cloacina -f acme.sql
    ```
 
-If the tenant was deleted, its roles are gone too. `psql` then shows one
-error for each grant and restores the tables. The server makes the build role
+If you deleted the tenant, the delete dropped its roles too. `psql` then
+shows one error for each grant and restores the tables. The server makes the build role
 and the server role again when it opens the tenant. To make the tenant user,
 run `cloacinactl tenant create acme`.
 

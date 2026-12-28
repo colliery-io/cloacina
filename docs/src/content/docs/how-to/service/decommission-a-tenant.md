@@ -179,7 +179,7 @@ earlier steps stay done. Do these steps:
 
 A database that you dropped leaves three roles for each tenant: `acme`,
 `"acme$build"` and `"acme$server"`. A server on a new database then refuses to
-create the tenant `acme`: the message tells that the database user exists and
+create the tenant `acme`. The message tells that the database user exists and
 the tenant does not.
 
 On that server, delete the tenant. The delete drops the three roles, also when
@@ -199,7 +199,7 @@ With no server, run this as the admin user of PostgreSQL:
 DROP ROLE IF EXISTS acme, "acme$build", "acme$server";
 ```
 
-If no Cloacina database is left on the PostgreSQL server, drop
+When the PostgreSQL server holds no Cloacina database, drop
 `"public$build"` and `"public$server"` in the same way.
 
 ## Not in this guide

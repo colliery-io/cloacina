@@ -56,9 +56,10 @@ pub(crate) fn initial_desired_count(initial_agents: u32, default_max_agents: u32
 /// The answer to a failed tenant create or remove (CLOACINA-T-1035).
 ///
 /// - the tenant exists: 409 `tenant_exists`, with a message that names it;
-/// - the name fails validation, or a PostgreSQL user of this name exists and
-///   the tenant does not (CLOACINA-T-1663): 400 with `invalid_code` and the
-///   text of the refusal (it is not database text);
+/// - the name fails validation: 400 with `invalid_code` and the validation
+///   text (it describes the name, it is not database text);
+/// - a PostgreSQL user of this name exists and the tenant does not
+///   (CLOACINA-T-1663): the same 400, with the cause and the fix;
 /// - each other error (SQL, pool, migration): 500 with a fixed text. The
 ///   server logs the cause and never sends it.
 pub(crate) fn admin_error_response(

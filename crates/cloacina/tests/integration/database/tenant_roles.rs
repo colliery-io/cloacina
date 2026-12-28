@@ -82,7 +82,9 @@ async fn create(admin: &DatabaseAdmin, tenant: &str) -> Result<(), AdminError> {
 async fn a_tenant_of_a_dropped_database_is_made_again() {
     let tenant = new_name("t1663_again");
     let old = OwnDatabase::new();
-    create(&old.admin(), &tenant).await.expect("the first create");
+    create(&old.admin(), &tenant)
+        .await
+        .expect("the first create");
     drop(old);
 
     let new = OwnDatabase::new();
