@@ -1029,3 +1029,12 @@ fn the_rendered_tables_name_every_permission_and_route() {
     assert!(text.contains("| `agent.act` |"));
     assert!(text.contains("| POST | `/v1/agent/heartbeat` | caller's key | `agent.act` | none: "));
 }
+
+/// The role that the actuator mints is the one role that can act as an agent.
+#[test]
+fn minted_keys_have_the_agent_role() {
+    let role = Role::parse(crate::actuator::docker::AGENT_KEY_ROLE).expect("a known role");
+    assert_eq!(role, Role::Agent);
+    assert!(role.grants(Permission::AgentAct));
+    assert!(!role.grants(Permission::WorkflowsRead));
+}

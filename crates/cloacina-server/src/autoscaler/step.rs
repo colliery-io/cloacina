@@ -236,7 +236,7 @@ pub fn other_pool_bounds(settings: &AgentPoolSettings, stored: Option<u32>) -> (
 /// What the step needs from the rest of the server.
 pub struct StepInputs<'a> {
     pub admin: &'a Database,
-    pub tenants: &'a crate::TenantDatabaseCache,
+    pub tenants: &'a crate::tenant_databases::TenantDatabaseCache,
     pub live: &'a [FleetAgent],
     pub poll_tenants: &'a HashSet<String>,
     pub default_max_agents: u32,

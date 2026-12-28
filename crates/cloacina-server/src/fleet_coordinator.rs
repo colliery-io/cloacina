@@ -19,7 +19,7 @@
 //!
 //! `FleetExecutor::execute` is an async call. It must block until the agent
 //! reports back. But the agent's result arrives on a different HTTP request,
-//! which [`crate::routes::agent::report_result`] handles. The two meet here.
+//! which `routes::agent::report_result` handles. The two meet here.
 //!
 //! Before the executor adds the work packet to the outbox, it calls
 //! [`FleetCoordinator::register_dispatch`] to get a oneshot receiver. Then it

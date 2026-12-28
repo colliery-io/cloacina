@@ -432,14 +432,14 @@ pub trait BuildRows: Send + Sync {
 /// tenant in its own schema.
 pub struct DalBuildRows {
     admin: cloacina::database::Database,
-    tenants: Arc<crate::TenantDatabaseCache>,
+    tenants: Arc<crate::tenant_databases::TenantDatabaseCache>,
 }
 
 impl DalBuildRows {
     /// Makes the rows from the admin database and the cache of the tenant databases.
     pub fn new(
         admin: cloacina::database::Database,
-        tenants: Arc<crate::TenantDatabaseCache>,
+        tenants: Arc<crate::tenant_databases::TenantDatabaseCache>,
     ) -> Self {
         Self { admin, tenants }
     }
