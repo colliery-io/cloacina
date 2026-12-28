@@ -977,6 +977,42 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         }))
     }
 
+    async fn get_workflow_version(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<LoadedWorkflow>, RegistryError> {
+        let Some((registry_id, metadata, compiled_data)) =
+            self.get_built_version(package_id, true).await?
+        else {
+            return Ok(None);
+        };
+        let package_data = self
+            .storage
+            .retrieve_binary(&registry_id)
+            .await?
+            .ok_or_else(|| {
+                RegistryError::Internal(format!(
+                    "the source archive of {} v{} is missing",
+                    metadata.package_name, metadata.version
+                ))
+            })?;
+        Ok(Some(LoadedWorkflow {
+            metadata,
+            package_data,
+            compiled_data,
+        }))
+    }
+
+    async fn versions_with_open_runs(
+        &self,
+        package_ids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        crate::dal::DAL::new(self.database.clone())
+            .workflow_packages()
+            .versions_with_open_runs(package_ids)
+            .await
+    }
+
     async fn list_workflows(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         self.list_all_packages().await
     }

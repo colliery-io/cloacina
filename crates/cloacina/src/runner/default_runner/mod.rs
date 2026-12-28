@@ -84,6 +84,9 @@ pub struct DefaultRunner {
     /// document send their polls (CLOACINA-T-1077). Empty until the server
     /// sets a dispatcher; shared with the reconciler.
     pub(super) poll_dispatcher: crate::trigger::PollDispatcherSlot,
+    /// The registry reconciler, for the in-process executor (CLOACINA-T-1639).
+    /// It gives the tasks of the package version that an execution started on.
+    pub(super) reconciler_slot: crate::registry::reconciler::ReconcilerSlot,
 }
 
 impl DefaultRunner {
@@ -213,6 +216,7 @@ impl DefaultRunner {
             context_limits: config.context_limits(),
         };
 
+        let reconciler_slot = crate::registry::reconciler::ReconcilerSlot::default();
         let executor = ThreadTaskExecutor::with_runtime_and_registry(
             database.clone(),
             Arc::new(crate::task::TaskRegistry::new()),
@@ -223,7 +227,8 @@ impl DefaultRunner {
         // resolve secrets on the in-process execution path.
         .with_secret_resolver(secret_resolver)
         // CLOACINA-T-1081: the server reads only declared secrets.
-        .with_secret_grants(config.secret_grants());
+        .with_secret_grants(config.secret_grants())
+        .with_reconciler_slot(reconciler_slot.clone());
 
         // Configure dispatcher for push-based task execution. Every task is sent
         // to the one configured executor key (CLOACINA-T-0640).
@@ -242,6 +247,7 @@ impl DefaultRunner {
             service_manager: Arc::new(RwLock::new(ServiceManager::new())),
             cron_change: Arc::new(tokio::sync::Notify::new()),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
+            reconciler_slot,
         };
 
         // Start the background services immediately
@@ -325,6 +331,16 @@ impl DefaultRunner {
             .registry_reconciler
             .clone()?;
         Some(reconciler.reconcile_now(timeout).await)
+    }
+
+    /// The earlier package versions that the reconciler keeps for the runs
+    /// that started on them (CLOACINA-T-1639), as `name version`, in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn earlier_versions(&self) -> Vec<String> {
+        self.reconciler_slot
+            .get()
+            .map(|reconciler| reconciler.earlier_version_names())
+            .unwrap_or_default()
     }
 
     /// Wakes the timer-driven cron scheduler, so it reads the due set again
@@ -439,6 +455,7 @@ impl Clone for DefaultRunner {
             // any runner handle reaches the one scheduler loop (CLOACINA-T-0743).
             cron_change: self.cron_change.clone(),
             poll_dispatcher: self.poll_dispatcher.clone(),
+            reconciler_slot: self.reconciler_slot.clone(),
         }
     }
 }

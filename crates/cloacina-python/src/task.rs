@@ -238,8 +238,10 @@ pub fn current_workflow_context() -> PyResult<PyWorkflowContext> {
 /// It is the Python form of the Rust
 /// `#[task(invokes = computation_graph(...))]` (CLOACINA-T-0540 M3, M5).
 pub struct CGInvocation {
-    /// The name of the trigger-less graph that the task invokes.
-    pub graph_name: String,
+    /// The trigger-less graph that the task invokes: the one that its module
+    /// declared. A later import of the package registers a graph of the same
+    /// name for its own tasks (CLOACINA-T-1639).
+    pub graph: Arc<crate::computation_graph::PythonGraphExecutor>,
     /// The optional callback that runs after the graph.
     pub post_invocation: Option<Py<PyAny>>,
 }
@@ -614,8 +616,8 @@ impl PythonTaskWrapper {
     /// Rust `#[task(invokes = ...)]` does (CLOACINA-T-0540 M3, M5).
     ///
     /// Each terminal output goes into the context under the name of its
-    /// node. Then the optional `post_invocation` callback runs. When the
-    /// runtime has no graph of that name, or the graph fails, the task fails
+    /// node. Then the optional `post_invocation` callback runs. When the graph
+    /// fails, the task fails
     /// after `on_failure`.
     async fn invoke_graph(
         &self,
@@ -623,22 +625,13 @@ impl PythonTaskWrapper {
         mut context: cloacina::Context<serde_json::Value>,
         on_failure: Option<&Py<PyAny>>,
     ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
-        let Some(executor) = crate::computation_graph::get_graph_executor(&invocation.graph_name)
-        else {
-            let message = format!(
-                "task '{}' invokes computation graph '{}' which is not registered",
-                self.id, invocation.graph_name
-            );
-            return Err(self.fail(message, &context, on_failure).await);
-        };
-
         let py_ctx = self.graph_input_context(&context).await?;
-        match executor.execute_trigger_less(py_ctx).await {
+        match invocation.graph.execute_trigger_less(py_ctx).await {
             Ok(terminals) => put_terminal_outputs(&mut context, terminals),
             Err(graph_err) => {
                 let message = format!(
                     "computation graph '{}' invocation failed: {}",
-                    invocation.graph_name, graph_err
+                    invocation.graph.name, graph_err
                 );
                 return Err(self.fail(message, &context, on_failure).await);
             }
@@ -929,8 +922,8 @@ impl TaskDecorator {
                     ));
                 }
                 let graph_name: String = bound.getattr("NAME")?.extract()?;
-                let executor = crate::computation_graph::get_graph_executor(&graph_name)
-                    .ok_or_else(|| {
+                let graph =
+                    crate::computation_graph::get_graph_executor(&graph_name).ok_or_else(|| {
                         PyValueError::new_err(format!(
                             "@cloaca.task(invokes=...): graph '{}' is not registered. \
                              The `with ComputationGraphBuilder(...)` block must run before \
@@ -938,7 +931,7 @@ impl TaskDecorator {
                             graph_name
                         ))
                     })?;
-                if executor.has_reactor {
+                if graph.has_reactor {
                     return Err(PyValueError::new_err(format!(
                         "@cloaca.task(invokes=...): graph '{}' is reactor-triggered. \
                          Tasks may only invoke trigger-less graphs (omit `reactor=...` \
@@ -946,10 +939,9 @@ impl TaskDecorator {
                         graph_name
                     )));
                 }
-                let _ = executor; // existence verified above; runtime lookup happens at exec
                 let post_invocation = self.post_invocation.as_ref().map(|f| f.clone_ref(py));
                 Some(CGInvocation {
-                    graph_name,
+                    graph,
                     post_invocation,
                 })
             }
@@ -987,7 +979,7 @@ impl TaskDecorator {
                         Python::attach(|py| on_failure_arc.as_ref().map(|f| f.clone_ref(py)));
                     let cg_invocation_clone = cg_invocation_arc_inner.as_ref().map(|cg| {
                         Python::attach(|py| CGInvocation {
-                            graph_name: cg.graph_name.clone(),
+                            graph: cg.graph.clone(),
                             post_invocation: cg.post_invocation.as_ref().map(|f| f.clone_ref(py)),
                         })
                     });

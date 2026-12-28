@@ -95,6 +95,28 @@ pub trait PythonRuntime: Send + Sync {
         runtime: &Arc<Runtime>,
     ) -> Result<LoadedPythonWorkflow, String>;
 
+    /// Does the same as [`load_workflow_package`](Self::load_workflow_package)
+    /// for an earlier version of a package, while another version is in
+    /// service (CLOACINA-T-1639). `runtime` is a runtime of its own for the
+    /// earlier version. The import must not change what the version in service
+    /// sees in the interpreter.
+    ///
+    /// The default implementation calls `load_workflow_package`.
+    ///
+    /// # Errors
+    /// Returns an error text when the implementation cannot extract, stage or import the
+    /// package.
+    fn load_earlier_workflow_package(
+        &self,
+        archive_data: &[u8],
+        vendored_set: Option<&[u8]>,
+        staging_dir: &Path,
+        tenant_id: &str,
+        runtime: &Arc<Runtime>,
+    ) -> Result<LoadedPythonWorkflow, String> {
+        self.load_workflow_package(archive_data, vendored_set, staging_dir, tenant_id, runtime)
+    }
+
     /// Extracts a Python computation graph package and imports it. Then it
     /// builds the [`ComputationGraphDeclaration`] that the `ComputationGraphScheduler` loads.
     /// Returns `None` if the imported module registered no executor for

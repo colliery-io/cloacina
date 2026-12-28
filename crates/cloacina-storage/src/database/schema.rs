@@ -855,6 +855,11 @@ mod unified_schema {
     }
 
     diesel::allow_tables_to_appear_in_same_query!(
+        workflow_execution_package_pins,
+        workflow_executions,
+    );
+
+    diesel::allow_tables_to_appear_in_same_query!(
         accumulator_boundaries,
         accumulator_checkpoints,
         contexts,
