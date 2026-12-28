@@ -21,7 +21,7 @@
 //! step is the work for one tenant, or one read for the whole fleet. The tick
 //! has no limit of its own, because its time grows with the number of tenants.
 //!
-//! A step that the limit ends is safe to start again: the next tick reads the
+//! A step that the limit ends is safe to start again. The next tick reads the
 //! state and does what is missing, as after a restart of the server.
 
 use std::collections::HashSet;

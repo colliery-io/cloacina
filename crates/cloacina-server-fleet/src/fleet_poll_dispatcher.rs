@@ -534,9 +534,10 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// # Errors
 ///
 /// Returns the text of the database error when the list of the tenant schemas
-/// fails, or a read for all tenants gets no answer in `limit`. Other read
-/// failures go to the log, and the function skips them. A tenant whose read gets
-/// no answer counts as a tenant with polls, so that it keeps its agent.
+/// fails. Returns an error also when a read for all tenants gets no answer in
+/// `limit`. Other read failures go to the log, and the function skips them. A
+/// tenant whose read gets no answer counts as a tenant with polls, so that it
+/// keeps its agent.
 // Cognitive complexity 39 (limit 25), 11 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
