@@ -1456,7 +1456,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
     let list = registry.list_all_packages().await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, id_v1, "version 1 is active again");
-    assert!(list[0].paused, "version 1 is paused, as it was before");
+    assert!(list[0].paused, "the workflow is still paused");
     assert_eq!(
         row_state(&registry, "pkg-b", id_v2).await,
         (true, "success".into()),
@@ -2404,4 +2404,107 @@ async fn test_undescribed_packages_are_listed_until_described_or_marked() {
         .unwrap()
         .unwrap();
     assert!(rebuilt.document.is_none() && rebuilt.version.is_none());
+}
+
+/// CLOACINA-T-1698: an operator pauses a workflow, not one version of it. A
+/// new version takes the flag that the workflow has when it comes into
+/// service.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_new_version_takes_the_pause_of_the_workflow() {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::UniversalUuid;
+
+    let registry = create_test_registry().await;
+    let candidate = |version: &'static str, prebuilt: Option<Vec<u8>>| {
+        let registry = &registry;
+        async move {
+            registry
+                .insert_candidate(
+                    &Uuid::new_v4().to_string(),
+                    &sample_metadata("pkg-p", version),
+                    &format!("hash-{version}"),
+                    prebuilt,
+                    None,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let set = |paused: bool| {
+        let registry = &registry;
+        async move {
+            registry
+                .set_workflow_paused("pkg-p", paused)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let build = |id: Uuid| {
+        let registry = &registry;
+        async move {
+            assert_eq!(registry.claim_next_build().await.unwrap().unwrap().id, id);
+            registry.mark_build_success(id, Vec::new()).await.unwrap();
+        }
+    };
+
+    upload_and_build(&registry, "pkg-p", "1", "hash-1").await;
+    set(true).await;
+    let id_v2 = upload_and_build(&registry, "pkg-p", "2", "hash-2").await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list.len(), list[0].id), (1, id_v2));
+    assert!(list[0].paused, "the new version of a paused workflow");
+    let versions = registry.list_package_versions("pkg-p").await.unwrap();
+    assert_eq!(versions.len(), 2);
+
+    // The resume works on the new version, and holds for the next one.
+    assert_eq!(set(false).await, id_v2);
+    upload_and_build(&registry, "pkg-p", "3", "hash-3").await;
+    assert!(!registry.is_workflow_paused("pkg-p").await.unwrap());
+
+    // A pause and a resume during the build count.
+    let id_v4 = candidate("4", None).await;
+    set(true).await;
+    build(id_v4).await;
+    assert!(registry.is_workflow_paused("pkg-p").await.unwrap());
+    let id_v5 = candidate("5", None).await;
+    set(false).await;
+    build(id_v5).await;
+    assert!(
+        !registry.is_workflow_paused("pkg-p").await.unwrap(),
+        "resumed while version 5 was built"
+    );
+
+    // A version that needs no build comes into service at the upload.
+    set(true).await;
+    let id_v6 = candidate("6", Some(vec![1])).await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v6, true));
+
+    // Version 6 does not load. The operator resumed the workflow before the
+    // server went back.
+    set(false).await;
+    assert!(
+        registry
+            .return_to_package_version(id_v6, id_v5, "no")
+            .await
+            .unwrap()
+    );
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v5, false));
+
+    // Version 5 is paused and waits for a rebuild when version 7 arrives.
+    set(true).await;
+    let dal = registry.dal();
+    crate::interact_on_backend!(dal, |conn| {
+        diesel::update(workflow_packages::table.find(UniversalUuid(id_v5)))
+            .set(workflow_packages::build_status.eq("pending"))
+            .execute(conn)
+    })
+    .unwrap();
+    let id_v7 = candidate("7", None).await;
+    build(id_v7).await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v7, true));
 }
