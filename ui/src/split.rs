@@ -50,7 +50,7 @@ use crate::nav::{
     execution_href, graph_href, trigger_href, trigger_label, workflow_href, workflow_suffix,
 };
 use crate::routes::graphs::health_state;
-use crate::routes::workflows::{is_listed, unbuilt_status};
+use crate::routes::workflows::{is_listed, load_failed, unbuilt_status};
 use crate::util::{health_color, short_id};
 
 /// The rows the pane of Executions lists: the first page of the list.
@@ -210,6 +210,8 @@ fn pane_rows(
                             meta: workflow_suffix(&w.package_name, &w.workflow_name),
                             color: if unbuilt_status(&w).is_some() {
                                 token::MUTED
+                            } else if load_failed(&w) {
+                                token::BAD
                             } else {
                                 token::ICE
                             },

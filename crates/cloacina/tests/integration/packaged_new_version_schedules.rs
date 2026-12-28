@@ -235,7 +235,7 @@ impl Server {
                 } else {
                     "live"
                 };
-                (v.version, state, v.build_error)
+                (v.version, state, v.load.load_error)
             })
             .collect()
     }
@@ -436,9 +436,13 @@ async fn sqlite_a_first_rust_version_that_fails_to_load_has_nothing_to_go_back_t
     assert!(pass.packages_loaded.is_empty());
     assert_eq!(server.loaded().await, Vec::<String>::new());
     assert_eq!(server.schedules.now(), Vec::<String>::new());
-    assert_eq!(
-        server.versions().await,
-        vec![("0.1.0".to_string(), "active", None)]
+    // CLOACINA-T-1665: the row has the reason.
+    let versions = server.versions().await;
+    assert_eq!((versions[0].0.as_str(), versions[0].1), ("0.1.0", "active"));
+    let reason = versions[0].2.as_deref().expect("the reason on 0.1.0");
+    assert!(
+        reason.contains("loading trigger-only-rust v0.1.0"),
+        "{reason}"
     );
 }
 

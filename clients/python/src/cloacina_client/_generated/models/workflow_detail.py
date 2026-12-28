@@ -52,14 +52,17 @@ class WorkflowDetail:
                 the reason in `build_error`.
             description (None | str | Unset): The description of the package, from its metadata. `null` when the
                 package has none.
+            load_error (None | str | Unset): Why the last load failed. Absent when `load_status` is not `failed`.
+            load_status (None | str | Unset): As in [`WorkflowSummary::load_status`]. For a version that is not in
+                service, it is `failed` or absent.
             needs_new_build (NeedsNewBuild | None | Unset):
-            not_loaded_reason (None | str | Unset): Why the server does not load this built package. A server that loads
-                packages only from their metadata does not load a package with no
+            not_loaded_reason (None | str | Unset): Why the server does not load this built package. It is the reason of the
+                last failed load (`load_error`), or the metadata document. A server that
+                loads packages only from their metadata does not load a package with no
                 metadata document. It waits for the compiler of the tenant to describe
-                it, or the compiler could not (`describe_error`). Absent when the
-                package has a document, has no build, or the server runs with single
-                trust. A package that the server refuses has `build_status` `failed`
-                and the reason in `build_error`.
+                it, or the compiler could not (`describe_error`). Absent when the last
+                load passed, and for a package with no build. A package that the server
+                refuses has `build_status` `failed` and the reason in `build_error`.
             paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
                 new executions until an operator resumes it.
             pending_reason (None | str | Unset): Why a `pending` package has no build yet: how long it has waited for a
@@ -97,6 +100,8 @@ class WorkflowDetail:
     declared_params: list[InputSlot] | Unset = UNSET
     describe_error: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
+    load_error: None | str | Unset = UNSET
+    load_status: None | str | Unset = UNSET
     needs_new_build: NeedsNewBuild | None | Unset = UNSET
     not_loaded_reason: None | str | Unset = UNSET
     paused: bool | Unset = UNSET
@@ -155,6 +160,18 @@ class WorkflowDetail:
             description = UNSET
         else:
             description = self.description
+
+        load_error: None | str | Unset
+        if isinstance(self.load_error, Unset):
+            load_error = UNSET
+        else:
+            load_error = self.load_error
+
+        load_status: None | str | Unset
+        if isinstance(self.load_status, Unset):
+            load_status = UNSET
+        else:
+            load_status = self.load_status
 
         needs_new_build: dict[str, Any] | None | Unset
         if isinstance(self.needs_new_build, Unset):
@@ -247,6 +264,10 @@ class WorkflowDetail:
             field_dict["describe_error"] = describe_error
         if description is not UNSET:
             field_dict["description"] = description
+        if load_error is not UNSET:
+            field_dict["load_error"] = load_error
+        if load_status is not UNSET:
+            field_dict["load_status"] = load_status
         if needs_new_build is not UNSET:
             field_dict["needs_new_build"] = needs_new_build
         if not_loaded_reason is not UNSET:
@@ -332,6 +353,24 @@ class WorkflowDetail:
             return cast(None | str | Unset, data)
 
         description = _parse_description(d.pop("description", UNSET))
+
+        def _parse_load_error(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_error = _parse_load_error(d.pop("load_error", UNSET))
+
+        def _parse_load_status(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_status = _parse_load_status(d.pop("load_status", UNSET))
 
         def _parse_needs_new_build(data: object) -> NeedsNewBuild | None | Unset:
             if data is None:
@@ -464,6 +503,8 @@ class WorkflowDetail:
             declared_params=declared_params,
             describe_error=describe_error,
             description=description,
+            load_error=load_error,
+            load_status=load_status,
             needs_new_build=needs_new_build,
             not_loaded_reason=not_loaded_reason,
             paused=paused,
