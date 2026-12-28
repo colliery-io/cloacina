@@ -66,7 +66,8 @@ build succeeds and the server loads it. When that load fails, the server
 goes back to the version that was in service, with no step by a person, and
 the workflow keeps running on it. The version that failed is retired with
 the reason, which `cloacinactl package versions` shows. A first version
-whose load fails has nothing to go back to: no version is in service. The
+whose load fails has nothing to go back to: `package versions` shows it as
+`not loaded` with the reason, and the server tries its load again. The
 [reconciler pipeline](../../service/reconciler-pipeline/#failures) has the
 full rule.
 

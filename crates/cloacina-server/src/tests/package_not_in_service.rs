@@ -21,6 +21,9 @@
 //!
 //! The test makes its own tenant (a schema) and removes it.
 
+use cloacina::dal::UnifiedRegistryStorage;
+use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
+
 use super::support::make_state_tenant;
 use super::*;
 
@@ -99,4 +102,78 @@ async fn a_first_version_that_waits_is_listed_on_request_and_opens_by_name() {
 
     assert_eq!(unknown.0, StatusCode::NOT_FOUND, "body: {:?}", unknown.1);
     assert_eq!(unknown.1["code"], "workflow_not_found");
+}
+
+/// CLOACINA-T-1665: a version that built and did not load. The list, the
+/// detail, the versions and the answer to a run request say so, with the
+/// reason.
+#[tokio::test]
+#[serial]
+async fn a_version_whose_load_failed_shows_its_state_and_reason() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1665", "routes").await;
+    let db = state
+        .tenant_databases
+        .resolve(&tenant, &state.database)
+        .await
+        .unwrap();
+    let mut registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).unwrap();
+    // No runner of the tenant runs, so only this test writes the load state.
+    let id = registry
+        .register_workflow_package(std::fs::read(fixture_path("python-workflow.cloacina")).unwrap())
+        .await
+        .unwrap();
+    registry.claim_next_build().await.unwrap();
+    registry.mark_build_success(id, Vec::new()).await.unwrap();
+
+    let base = format!("/v1/tenants/{tenant}/workflows");
+    let mut seen = Vec::new();
+    for error in [None, Some("the condition does not parse")] {
+        if error.is_some() {
+            registry.record_package_load(id, error).await.unwrap();
+        }
+        let list = get(&state, &token, &base).await;
+        let detail = get(&state, &token, &format!("{base}/{PACKAGE}")).await;
+        let versions = get(&state, &token, &format!("{base}/{PACKAGE}/versions")).await;
+        seen.push([
+            list.1["items"][0].clone(),
+            detail.1,
+            versions.1["items"][0].clone(),
+        ]);
+    }
+    let answer = crate::routes::executions::not_loaded_or_not_found(&state, &tenant, PACKAGE).await;
+    let answer = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    registry.record_package_load(id, None).await.unwrap();
+    let loaded = get(&state, &token, &base).await;
+    clean_up(&state, &tenant).await;
+
+    for body in &seen[0] {
+        assert_eq!(body["build_status"], "success", "{body}");
+        assert_eq!(body["load_status"], "waiting", "{body}");
+        assert_eq!(body["load_error"], serde_json::Value::Null, "{body}");
+    }
+    for body in &seen[1] {
+        assert_eq!(body["load_status"], "failed", "{body}");
+        assert_eq!(body["load_error"], "the condition does not parse", "{body}");
+    }
+    assert!(
+        seen[1][1]["not_loaded_reason"].is_string(),
+        "{}",
+        seen[1][1]
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["code"], "workflow_not_loaded");
+    assert!(
+        answer["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("its load failed: the condition does not parse"),
+        "{answer}"
+    );
+    assert_eq!(loaded.1["items"][0]["load_status"], "loaded");
 }

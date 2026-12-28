@@ -196,13 +196,12 @@ entry file of [`changelog.d/`](changelog.d/README.md).
     fails the load makes the earlier version active again in the registry
     and loads it: its tasks, its workflow, its triggers and its schedules.
   - The version that failed is `superseded`, keeps its build status, and has
-    the reason in `build_error` (`version <NEW> did not load: <error>; the
+    the reason in `load_error` (`version <NEW> did not load: <error>; the
     server went back to version <EARLIER>`). `cloacinactl package versions`
     shows it. The reconciler does not try that version again;
     `package activate` tries it again, and clears the reason.
   - A first version whose load fails has nothing to go back to: it stays
-    active and not loaded, as before. The same holds when a single server
-    restarts between the build of a new version and its first load.
+    active and not loaded.
   - For registry implementations: `WorkflowRegistry` has a new method
     `return_to_earlier_version`. It has a default, so an implementation from
     before still compiles.

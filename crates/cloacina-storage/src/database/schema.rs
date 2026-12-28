@@ -463,6 +463,10 @@ mod unified_schema {
             // the package, and when the next fetch may try.
             fetch_failures -> Integer,
             fetch_retry_at -> Nullable<DbTimestamp>,
+            // CLOACINA-T-1665: when a server last loaded the version, and why
+            // its last load failed.
+            loaded_at -> Nullable<DbTimestamp>,
+            load_error -> Nullable<Text>,
         }
     }
 

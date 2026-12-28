@@ -696,6 +696,86 @@ async fn build_error_of(
         .build_error
 }
 
+/// Test helper: `load_error` of a row, read with no filter.
+#[cfg(feature = "sqlite")]
+async fn load_error_of(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    name: &str,
+    id: Uuid,
+) -> Option<String> {
+    registry
+        .list_package_versions(name)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.id == id)
+        .expect("row exists")
+        .load
+        .load_error
+}
+
+/// CLOACINA-T-1665: the stored state of the load, and the version that was in
+/// service before a version that no server has loaded.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_load_state_tells_never_loaded_from_failed() {
+    let registry = create_test_registry().await;
+    let id_v1 = upload_and_build(&registry, "pkg-l", "1", "hash-v1").await;
+    let status = async |id: Uuid| {
+        registry
+            .load_states()
+            .await
+            .unwrap()
+            .get(&id)
+            .and_then(|state| state.status(true))
+    };
+    assert_eq!(status(id_v1).await, Some("waiting"));
+
+    registry
+        .record_package_load(id_v1, Some("no such secret"))
+        .await
+        .unwrap();
+    assert_eq!(status(id_v1).await, Some("failed"));
+    assert_eq!(
+        registry.load_error_of_workflow("pkg-l").await.unwrap(),
+        Some("no such secret".to_string())
+    );
+    // An activation of the version in service removes the reason.
+    registry
+        .activate_package_version("pkg-l", "1")
+        .await
+        .unwrap();
+    assert_eq!(status(id_v1).await, Some("waiting"));
+    registry.record_package_load(id_v1, None).await.unwrap();
+    assert_eq!(status(id_v1).await, Some("loaded"));
+
+    // Version 1 was in service before version 2, until a server loads 2.
+    let id_v2 = upload_and_build(&registry, "pkg-l", "2", "hash-v2").await;
+    let before = async |id: Uuid| {
+        registry
+            .version_loaded_before(id)
+            .await
+            .unwrap()
+            .map(|metadata| metadata.id)
+    };
+    assert_eq!(before(id_v2).await, Some(id_v1));
+    registry
+        .record_package_load(id_v2, Some("no"))
+        .await
+        .unwrap();
+    assert_eq!(before(id_v2).await, Some(id_v1));
+    registry.record_package_load(id_v2, None).await.unwrap();
+    assert_eq!(before(id_v2).await, None);
+
+    // Version 1 has no state in the versions list: no server loads it.
+    let versions = registry.list_package_versions("pkg-l").await.unwrap();
+    let states: Vec<_> = versions
+        .iter()
+        .map(|v| (v.version.as_str(), v.load.status(v.active)))
+        .collect();
+    assert_eq!(states, [("2", Some("loaded")), ("1", None)]);
+}
+
 /// CLOACINA-T-1173: a version that a newer publish supersedes before its
 /// build ends `skipped`, with the newer version in its reason. The
 /// compiler never claims it. Before this task, it stayed `pending`.
@@ -1463,7 +1543,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
         "the failed version is retired and keeps its build"
     );
     assert_eq!(
-        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        load_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
         Some(reason)
     );
     assert_eq!(
@@ -1480,7 +1560,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
             .unwrap()
     );
     assert_eq!(
-        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        load_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
         Some(reason)
     );
 
@@ -1490,7 +1570,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
         .activate_package_version("pkg-b", "2")
         .await
         .unwrap();
-    assert_eq!(build_error_of(&registry, "pkg-b", id_v2).await, None);
+    assert_eq!(load_error_of(&registry, "pkg-b", id_v2).await, None);
 }
 
 /// CLOACINA-T-1664: the registry does not go back when the earlier version

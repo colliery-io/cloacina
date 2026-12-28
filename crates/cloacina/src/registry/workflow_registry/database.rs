@@ -42,6 +42,8 @@ pub struct InspectedPackage {
     /// CLOACINA-T-1074: why the compiler could not write the metadata
     /// document of the package. `None` when it could, or has not tried yet.
     pub describe_error: Option<String>,
+    /// CLOACINA-T-1665: what the last load of the package gave.
+    pub load: LoadState,
     /// CLOACINA-T-1372: where the package came from.
     pub source: Option<cloacina_api_types::PackageSource>,
 }
@@ -63,8 +65,38 @@ pub struct PackageVersion {
     pub content_hash: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub compiled_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// CLOACINA-T-1665: what the last load of this version gave.
+    pub load: LoadState,
     /// CLOACINA-T-1372: where this version came from.
     pub source: Option<cloacina_api_types::PackageSource>,
+}
+
+/// What the servers wrote about the load of a package version
+/// (CLOACINA-T-1665). Each server loads the package for itself. The state is
+/// that of the last try of a server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadState {
+    /// When a server last loaded the version. `None` when no server did, or
+    /// only a server from before this record.
+    pub loaded_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Why the last load failed. `None` when it passed.
+    pub load_error: Option<String>,
+}
+
+impl LoadState {
+    /// The state in one word: `failed`, `loaded` or `waiting`. `in_service`
+    /// tells if the version has a good build and no `superseded` flag. `None` for another
+    /// version with no failed load: no server loads it.
+    pub fn status(&self, in_service: bool) -> Option<&'static str> {
+        if self.load_error.is_some() {
+            return Some("failed");
+        }
+        in_service.then_some(if self.loaded_at.is_some() {
+            "loaded"
+        } else {
+            "waiting"
+        })
+    }
 }
 
 /// One package version that an execution runs on (CLOACINA-T-1372). It holds
@@ -330,6 +362,10 @@ fn inspected(
         build_error: record.build_error,
         superseded: record.superseded.is_true(),
         describe_error: record.describe_error,
+        load: LoadState {
+            loaded_at: record.loaded_at.map(|t| t.0),
+            load_error: record.load_error,
+        },
         source: package_metadata.source.clone(),
     })
 }
@@ -1018,6 +1054,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             Option<UniversalTimestamp>,
             Option<String>,
             String,
+            Option<UniversalTimestamp>,
+            Option<String>,
         );
 
         let name = package_name.to_string();
@@ -1037,6 +1075,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     workflow_packages::compiled_at,
                     workflow_packages::describe_error,
                     workflow_packages::metadata,
+                    workflow_packages::loaded_at,
+                    workflow_packages::load_error,
                 ))
                 .load(conn)
         })
@@ -1056,6 +1096,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     built,
                     describe_error,
                     metadata,
+                    loaded_at,
+                    load_error,
                 )| {
                     let superseded = superseded.is_true();
                     PackageVersion {
@@ -1070,6 +1112,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         content_hash,
                         created_at: created.0,
                         compiled_at: built.map(|t| t.0),
+                        load: LoadState {
+                            loaded_at: loaded_at.map(|t| t.0),
+                            load_error,
+                        },
                         source: crate::registry::loader::package_loader::source_of_metadata_json(
                             &metadata,
                         ),
@@ -1232,7 +1278,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     return Ok(Outcome::NotBuilt(status));
                 }
                 if !superseded.is_true() {
-                    // Already the active row. Nothing to do.
+                    // Already the active row. CLOACINA-T-1665: with no reason
+                    // on the row, a server whose load failed tries at once.
+                    diesel::update(workflow_packages::table.find(target_id))
+                        .set(workflow_packages::load_error.eq(None::<String>))
+                        .execute(tx)?;
                     return Ok(Outcome::Active(target_id.0));
                 }
 
@@ -1262,7 +1312,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 diesel::update(workflow_packages::table.find(target_id))
                     .set((
                         workflow_packages::superseded.eq(UniversalBool(false)),
-                        workflow_packages::build_error.eq(None::<String>),
+                        workflow_packages::load_error.eq(None::<String>),
                         workflow_packages::updated_at.eq(now),
                     ))
                     .execute(tx)?;
@@ -1299,7 +1349,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// of the name is active.
     ///
     /// The failed row then gets the superseded flag and `reason` in
-    /// `build_error`, and keeps its build status. The earlier row is active
+    /// `load_error`, and keeps its build status. The earlier row is active
     /// again, and takes the paused flag of the failed row: an operator can
     /// pause or resume the workflow until then. A candidate of the name that waits
     /// for its build does not change: its build makes it active.
@@ -1361,7 +1411,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(failed)))
                     .set((
                         workflow_packages::superseded.eq(UniversalBool(true)),
-                        workflow_packages::build_error.eq(Some(reason)),
+                        workflow_packages::load_error.eq(Some(reason)),
                         workflow_packages::updated_at.eq(now),
                     ))
                     .execute(tx)?;
@@ -1830,6 +1880,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             workflow_packages::compiled_data.eq(Some(bytes)),
                             workflow_packages::compiled_at.eq(Some(now)),
                             workflow_packages::build_error.eq::<Option<String>>(None),
+                            // CLOACINA-T-1665: no server has tried this build.
+                            workflow_packages::load_error.eq::<Option<String>>(None),
                             workflow_packages::metadata.eq(meta),
                             workflow_packages::metadata_document.eq(document_json),
                             workflow_packages::metadata_document_version.eq(document_version),
@@ -1845,6 +1897,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             workflow_packages::compiled_data.eq(Some(bytes)),
                             workflow_packages::compiled_at.eq(Some(now)),
                             workflow_packages::build_error.eq::<Option<String>>(None),
+                            // CLOACINA-T-1665: no server has tried this build.
+                            workflow_packages::load_error.eq::<Option<String>>(None),
                             workflow_packages::metadata_document.eq(document_json),
                             workflow_packages::metadata_document_version.eq(document_version),
                             workflow_packages::describe_error.eq::<Option<String>>(None),
@@ -2838,6 +2892,136 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             plugin_interface_version: piv.and_then(|v| u32::try_from(v).ok()),
             needs_new_build: needs,
         }))
+    }
+
+    /// Writes what a load of the built version `package_id` gave
+    /// (CLOACINA-T-1665): `error`, or a load that passed now. A row whose
+    /// build status is not `success` does not change: a refused version has its
+    /// reason in `build_error`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database update fails.
+    pub async fn record_package_load(
+        &self,
+        package_id: Uuid,
+        error: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+
+        let pid = UniversalUuid(package_id);
+        let error = error.map(truncate_reason);
+        let now = UniversalTimestamp::now();
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            let row = workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::build_status.eq("success"));
+            match error {
+                Some(reason) => diesel::update(row)
+                    .set(workflow_packages::load_error.eq(Some(reason)))
+                    .execute(conn),
+                None => diesel::update(row)
+                    .set((
+                        workflow_packages::loaded_at.eq(Some(now)),
+                        workflow_packages::load_error.eq(None::<String>),
+                    ))
+                    .execute(conn),
+            }
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(())
+    }
+
+    /// The load state of each version in service, by row ID (CLOACINA-T-1665).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
+    pub async fn load_states(
+        &self,
+    ) -> Result<std::collections::HashMap<Uuid, LoadState>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+
+        type Row = (UniversalUuid, Option<UniversalTimestamp>, Option<String>);
+        let dal = self.dal();
+        let rows: Vec<Row> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::loaded_at,
+                    workflow_packages::load_error,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, loaded_at, load_error)| {
+                (
+                    id.0,
+                    LoadState {
+                        loaded_at: loaded_at.map(|t| t.0),
+                        load_error,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    /// The version that was in service before `package_id`, when no server
+    /// has loaded `package_id` (CLOACINA-T-1665). It is the replaced version of
+    /// the same package that a server loaded last. `None` when a server has
+    /// loaded `package_id`, and when no replaced version has such a record.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when a database query fails, and
+    /// `RegistryError::Serialization` when the stored metadata does not parse.
+    pub async fn version_loaded_before(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<WorkflowMetadata>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        let before: Option<UniversalUuid> = crate::interact_on_backend!(dal, |conn| {
+            let name: Option<String> = workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::loaded_at.is_null())
+                .select(workflow_packages::package_name)
+                .first(conn)
+                .optional()?;
+            let Some(name) = name else {
+                return Ok(None);
+            };
+            workflow_packages::table
+                .filter(workflow_packages::package_name.eq(name))
+                .filter(workflow_packages::superseded.eq(UniversalBool(true)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .filter(workflow_packages::loaded_at.is_not_null())
+                .filter(workflow_packages::load_error.is_null())
+                .order(workflow_packages::loaded_at.desc())
+                .select(workflow_packages::id)
+                .first(conn)
+                .optional()
+        })
+        .map_err(|e: diesel::result::Error| {
+            RegistryError::Database(format!("Database error: {}", e))
+        })?;
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        Ok(self
+            .get_built_version(before.0, true)
+            .await?
+            .map(|(_, metadata, _)| metadata))
     }
 
     // ========================================================================

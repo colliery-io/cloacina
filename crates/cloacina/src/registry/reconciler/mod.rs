@@ -33,6 +33,7 @@
 
 mod earlier_version;
 mod from_document;
+mod load_state;
 mod loading;
 mod run_versions;
 
@@ -359,6 +360,19 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         Ok(())
     }
 
+    /// Returns the ids of the schedules of the package triggers `trigger_names`
+    /// (CLOACINA-T-1665), cron and poll. The reconciler calls this function for
+    /// a version that another version replaced before a restart.
+    ///
+    /// The default returns none, so an older registrar still compiles.
+    async fn schedule_ids_of_triggers(
+        &self,
+        trigger_names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let _ = trigger_names;
+        Ok(Vec::new())
+    }
+
     /// Makes a `trigger`-type schedule row for a custom-poll (non-cron)
     /// trigger. The runtime step of the reconciler registers the in-memory
     /// `Trigger` impl on its own. This function stores the row that the trigger
@@ -469,10 +483,10 @@ pub struct RegistryReconciler {
     /// [`Self::reconcile_now`] never run at the same time (CLOACINA-T-1312).
     pass_lock: tokio::sync::Mutex<()>,
 
-    /// The packages whose load failed in the last pass (CLOACINA-T-1312).
-    /// [`Self::reconcile_now`] does not run a pass for them alone. The timer
-    /// pass tries them again.
-    last_failed: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
+    /// The packages whose last load failed (CLOACINA-T-1312), with the time of
+    /// the next try (CLOACINA-T-1665). [`Self::reconcile_now`] does not run a
+    /// pass for them alone. The timer pass tries them again.
+    failed_loads: tokio::sync::RwLock<HashMap<WorkflowPackageId, load_state::FailedLoad>>,
 
     /// The optional graph scheduler for computation graph packages.
     /// It is a shared slot, so the runner can set it after construction.
@@ -579,7 +593,7 @@ impl RegistryReconciler {
             task_registrar,
             shutdown_rx,
             pass_lock: tokio::sync::Mutex::new(()),
-            last_failed: tokio::sync::RwLock::new(HashSet::new()),
+            failed_loads: tokio::sync::RwLock::new(HashMap::new()),
             graph_scheduler: Arc::new(tokio::sync::RwLock::new(None)),
             cron_registrar: None,
             subscription_registrar: None,
@@ -728,11 +742,10 @@ impl RegistryReconciler {
                                 debug!("Reconciliation completed with no changes");
                             }
 
+                            // Each failure has its own line in the log: see
+                            // `record_failed_load`.
                             if result.has_failures() {
-                                warn!("Reconciliation had {} failures", result.packages_failed.len());
-                                for (package_id, error) in &result.packages_failed {
-                                    warn!("Package {} failed: {}", package_id, error);
-                                }
+                                debug!("Reconciliation had {} failures", result.packages_failed.len());
                             }
                         }
                         Err(e) => {
@@ -828,16 +841,18 @@ impl RegistryReconciler {
 
     /// Returns the number of packages in service in the registry that this
     /// reconciler has not loaded. The count does not include the packages that
-    /// this host refused, or whose load failed in the last pass.
+    /// this host refused, or whose last load failed.
     async fn packages_not_loaded(&self) -> Result<usize, RegistryError> {
         let db_packages = self.registry.list_workflows().await?;
         let loaded = self.loaded_packages.read().await;
         let refused = self.host_refused.read().await;
-        let failed = self.last_failed.read().await;
+        let failed = self.failed_loads.read().await;
         Ok(db_packages
             .iter()
             .filter(|p| {
-                !loaded.contains_key(&p.id) && !refused.contains(&p.id) && !failed.contains(&p.id)
+                !loaded.contains_key(&p.id)
+                    && !refused.contains(&p.id)
+                    && !failed.contains_key(&p.id)
             })
             .count())
     }
@@ -849,10 +864,6 @@ impl RegistryReconciler {
         // version that this pass did not load.
         self.delete_replaced_schedules().await;
         self.drop_finished_versions().await;
-        if let Ok(result) = &result {
-            *self.last_failed.write().await =
-                result.packages_failed.iter().map(|(id, _)| *id).collect();
-        }
         result
     }
 
@@ -900,6 +911,8 @@ impl RegistryReconciler {
             .filter(|id| !host_refused.contains(id))
             .cloned()
             .collect();
+        self.keep_due_loads(&mut packages_to_load, &db_package_ids)
+            .await;
         packages_to_load.sort_by_key(|id| {
             db_packages
                 .iter()
@@ -990,8 +1003,14 @@ impl RegistryReconciler {
                     "Reconciler: loading {} v{} (id={})",
                     package_metadata.package_name, package_metadata.version, package_id
                 );
+                if !replaced.contains_key(&package_metadata.package_name)
+                    && let Some(earlier) = self.version_before_restart(package_metadata).await
+                {
+                    replaced.insert(earlier.package_name.clone(), earlier);
+                }
                 match self.load_package(package_metadata.clone()).await {
                     Ok(()) => {
+                        self.record_loaded(package_metadata).await;
                         result.packages_loaded.push(*package_id);
                         info!(
                             "Loaded package: {} v{}",
@@ -1003,11 +1022,10 @@ impl RegistryReconciler {
                             "Failed to load package {} ({}:{}): {}",
                             package_id, package_metadata.package_name, package_metadata.version, e
                         );
-                        error!("{}", error_msg);
 
-                        // CLOACINA-T-1664: the pass unloaded another version
-                        // of this package for this one. That version goes
-                        // back into service.
+                        // CLOACINA-T-1664: another version of this package was
+                        // in service before this one. That version goes back
+                        // into service.
                         let went_back = match replaced.remove(&package_metadata.package_name) {
                             Some(earlier) => {
                                 self.return_to_earlier_version(
@@ -1064,6 +1082,12 @@ impl RegistryReconciler {
                             }
                         }
 
+                        if went_back {
+                            error!("{}", error_msg);
+                        } else {
+                            self.record_failed_load(package_metadata, &e.to_string())
+                                .await;
+                        }
                         result.packages_failed.push((*package_id, error_msg));
 
                         if !self.config.continue_on_package_error {

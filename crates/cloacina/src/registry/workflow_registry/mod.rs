@@ -25,10 +25,10 @@ mod package;
 
 pub use database::{
     BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
-    InterfaceStatus, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
-    StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
-    fail_building_build, maintenance_build_limits, oldest_pending_build_at, reconciler_stats,
-    release_build,
+    InterfaceStatus, LoadState, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage,
+    ReconcilerStats, StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids,
+    claim_next_build, fail_building_build, maintenance_build_limits, oldest_pending_build_at,
+    reconciler_stats, release_build,
 };
 
 use async_trait::async_trait;
@@ -379,6 +379,31 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         Ok(workflows
             .iter()
             .any(|w| w.workflow_name == name || w.package_name == name))
+    }
+
+    /// Why the last load of the workflow with the name `name` (its
+    /// `workflow_name` or its `package_name`) failed (CLOACINA-T-1665). `None`
+    /// when it passed, or when this registry does not hold the workflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when a read of the registry fails.
+    pub async fn load_error_of_workflow(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, RegistryError> {
+        let workflows = self.list_workflows().await?;
+        let Some(workflow) = workflows
+            .iter()
+            .find(|w| w.workflow_name == name || w.package_name == name)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .load_states()
+            .await?
+            .remove(&workflow.id)
+            .and_then(|state| state.load_error))
     }
 
     /// The package of the workflow with the name `name` (its `workflow_name`
@@ -1209,6 +1234,33 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     ) -> Result<bool, RegistryError> {
         self.return_to_package_version(failed, earlier, reason)
             .await
+    }
+
+    async fn record_load(
+        &self,
+        package_id: Uuid,
+        error: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        self.record_package_load(package_id, error).await
+    }
+
+    async fn versions_with_load_error(
+        &self,
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        Ok(self
+            .load_states()
+            .await?
+            .into_iter()
+            .filter(|(_, state)| state.load_error.is_some())
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    async fn version_in_service_before(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<WorkflowMetadata>, RegistryError> {
+        self.version_loaded_before(package_id).await
     }
 
     async fn get_package_description(

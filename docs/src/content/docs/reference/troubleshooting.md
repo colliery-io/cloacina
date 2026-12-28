@@ -537,10 +537,18 @@ agents for each tenant. If each tenant has the same trust as the server, add
 
 ### A workflow is not loaded: not_loaded_reason, or "is refused"
 
-**Cause:** without single trust, the server loads a package from the metadata
-document that its compiler stored.
+**Cause:** the version has a good build, and its load failed or waits. The state is
+`not loaded` in `cloacinactl package versions <NAME>`, with the reason under the
+row, and the workflow page has the alert "Not loaded".
 
-- `not_loaded_reason` on the workflow detail: the compiler did not write the
+- `load_status` `failed` on the workflow detail: `not_loaded_reason` and
+  `load_error` have the error of the last load. Examples are a condition of a
+  reactor subscription that does not parse, and an import that raises.
+
+Without single trust, the server loads a package from the metadata document that
+its compiler stored.
+
+- `not_loaded_reason` with no `load_error` on the workflow detail: the compiler did not write the
   document yet, or could not write it. It describes the package on its next
   pass.
 - `build_status` `failed` with "is refused" in `build_error`: an accumulator
@@ -554,11 +562,15 @@ document that its compiler stored.
 
 **Fix:**
 
-1. For `not_loaded_reason`, make sure that the compiler of the tenant runs,
-   with the version of the server.
-2. For a refusal, correct the accumulator type that the reason names. Then
+1. For a `load_error`, correct the cause. A fault in the package needs a new
+   version. A cause outside the package needs no step: the server tries again
+   after at most 5 minutes. An example is a publisher package that was not there. To try at once, run
+   `cloacinactl package activate <NAME> <VERSION>`.
+2. For a version that waits for its document, make sure that the compiler of the
+   tenant runs, with the version of the server.
+3. For a refusal, correct the accumulator type that the reason names. Then
    publish a new version of the package.
-3. For a package that an earlier release refused, publish a new version.
+4. For a package that an earlier release refused, publish a new version.
 
 ### A poll trigger does not fire: last_poll_error
 
