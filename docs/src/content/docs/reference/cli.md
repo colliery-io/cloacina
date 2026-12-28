@@ -561,8 +561,11 @@ Sends a `.cloacina` archive as a multipart POST to
   [Upgrade across a plugin interface change](../../how-to/constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 - `package versions` lists each stored version, newest upload first. The
   `STATE` column has the [version states](../http-api/#package-versions):
-  `active`, `pending`, `building`, `failed`, `superseded`, `skipped` or
-  `abandoned`. The `build_error` of a `skipped` row gives the reason. A row
+  `active`, `loading`, `not loaded`, `pending`, `building`, `failed`,
+  `superseded`, `skipped` or `abandoned`. `loading` and `not loaded` are the
+  version in service, by its [load status](../http-api/#load-status). A row
+  with a `load_error` has a `reason:` line under it too.
+  The `build_error` of a `skipped` row gives the reason. A row
   with a `build_error` has a `reason:` line under it. The line gives the error
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has

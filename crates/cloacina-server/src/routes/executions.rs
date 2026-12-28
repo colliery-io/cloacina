@@ -496,13 +496,18 @@ pub(crate) async fn not_loaded_or_not_found(
     tenant_id: &str,
     name: &str,
 ) -> axum::response::Response {
+    // CLOACINA-T-1665: the reason of the last failed load, when one is stored.
+    let mut load_error = None;
     let in_service = match state
         .tenant_databases
         .resolve(tenant_id, &state.database)
         .await
     {
         Ok(db) => match WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db) {
-            Ok(registry) => registry.workflow_exists(name).await.unwrap_or(true),
+            Ok(registry) => {
+                load_error = registry.load_error_of_workflow(name).await.unwrap_or(None);
+                registry.workflow_exists(name).await.unwrap_or(true)
+            }
             Err(_) => true,
         },
         Err(_) => true,
@@ -516,11 +521,17 @@ pub(crate) async fn not_loaded_or_not_found(
         ApiError::new(
             StatusCode::NOT_FOUND,
             "workflow_not_loaded",
-            format!(
-                "workflow '{}' of tenant '{}' is in service but this server could not load it; \
-                 the package may have been refused at load (see the package versions)",
-                name, tenant_id
-            ),
+            match load_error {
+                Some(reason) => format!(
+                    "workflow '{name}' of tenant '{tenant_id}' is built, but its load failed: \
+                     {reason}"
+                ),
+                None => format!(
+                    "workflow '{name}' of tenant '{tenant_id}' is in service but this server \
+                     could not load it; the package may have been refused at load (see the \
+                     package versions)"
+                ),
+            },
         )
         .into_response()
     } else {

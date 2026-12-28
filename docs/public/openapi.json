@@ -14765,6 +14765,20 @@
                   "type": "string",
                   "description": "Package UUID."
                 },
+                "load_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+                },
+                "load_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What the last load of a built package gave. `loaded`: it passed.\n`waiting`: no server has loaded the package yet. `failed`: the last try\nof a server failed, and that server tries again.\n\nA `failed` package still runs on a server that loaded it. Absent for a row\nwith no build, and in an answer from an older server."
+                },
                 "needs_new_build": {
                   "oneOf": [
                     {
@@ -14895,6 +14909,20 @@
                 "id": {
                   "type": "string",
                   "description": "Package UUID of this version."
+                },
+                "load_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the last load failed. When the server went back to an earlier\nversion, the text names that version. Absent when `load_status` is not\n`failed`."
+                },
+                "load_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What the last load of this version gave. For the active version it is\n`loaded`, `waiting` (no server has loaded it yet) or `failed`. For\nanother version it is `failed` or absent."
                 },
                 "package_name": {
                   "type": "string",
@@ -15535,6 +15563,20 @@
             "type": "string",
             "description": "Package UUID."
           },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As in [`WorkflowSummary::load_status`]. For a version that is not in\nservice, it is `failed` or absent."
+          },
           "needs_new_build": {
             "oneOf": [
               {
@@ -15551,7 +15593,7 @@
               "string",
               "null"
             ],
-            "description": "Why the server does not load this built package. A server that loads\npackages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the\npackage has a document, has no build, or the server runs with single\ntrust. A package that the server refuses has `build_status` `failed`\nand the reason in `build_error`."
+            "description": "Why the server does not load this built package. It is the reason of the\nlast failed load (`load_error`), or the metadata document. A server that\nloads packages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the last\nload passed, and for a package with no build. A package that the server\nrefuses has `build_status` `failed` and the reason in `build_error`."
           },
           "package_name": {
             "type": "string",
@@ -15883,6 +15925,20 @@
             "type": "string",
             "description": "Package UUID."
           },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last load of a built package gave. `loaded`: it passed.\n`waiting`: no server has loaded the package yet. `failed`: the last try\nof a server failed, and that server tries again.\n\nA `failed` package still runs on a server that loaded it. Absent for a row\nwith no build, and in an answer from an older server."
+          },
           "needs_new_build": {
             "oneOf": [
               {
@@ -16098,6 +16154,20 @@
           "id": {
             "type": "string",
             "description": "Package UUID of this version."
+          },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. When the server went back to an earlier\nversion, the text names that version. Absent when `load_status` is not\n`failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last load of this version gave. For the active version it is\n`loaded`, `waiting` (no server has loaded it yet) or `failed`. For\nanother version it is `failed` or absent."
           },
           "package_name": {
             "type": "string",

@@ -366,8 +366,9 @@ replica.
 
 ### A package with no version in service
 
-`GET /v1/tenants/{tenant_id}/workflows` lists the packages in service: each
-row is a workflow that the server can run. With `?include_unbuilt=true`, the
+`GET /v1/tenants/{tenant_id}/workflows` lists the packages in service. A
+server can run a workflow when the `load_status` of its row is `loaded` (see
+[Load status](#load-status)). With `?include_unbuilt=true`, the
 list also has each package with no version in service: its first version is
 `pending`, `building` or `failed`. Each row has `build_status`, which is
 `success` for a package in service.
@@ -389,6 +390,28 @@ state and a `superseded` flag:
 | `true` | `success` | superseded | Was active. Can be made active again. |
 | `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
+
+#### Load status
+
+A build and a load are two steps. After the build, each server that runs the
+tenant loads the version for itself. `load_status` tells what the last load
+gave. The workflow list, the workflow detail and the versions list have it:
+
+| `load_status` | Meaning |
+|---|---|
+| `waiting` | The version is in service and built. No server has loaded it yet. |
+| `loaded` | The last load passed. |
+| `failed` | The last load failed. `load_error` has the reason. |
+
+A version that is not in service has `failed` or no `load_status`. `failed`
+there is a version that the server tried and went back from. A row with no
+build has no `load_status`.
+
+With more than one server, the status is that of the last try of any server. A
+server that fails writes `failed`, also when another server has the version
+loaded and runs it. It tries again and writes `loaded` when the load passes.
+For the times, see
+[The next try of a failed load](../../explanation/service/reconciler-pipeline/#the-next-try-of-a-failed-load).
 
 An older server left some superseded rows `pending`. The upgrade changes these
 rows to `skipped`. Their reason does not name the newer version.

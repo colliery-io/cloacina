@@ -141,7 +141,7 @@ two steps:
 
 1. The registry makes the earlier version active again and retires the
    version that failed, in one transaction. The failed version keeps its
-   build status and gets the reason in `build_error`:
+   build status and gets the reason in `load_error`:
    `version <NEW> did not load: <error>; the server went back to version
    <EARLIER>`. `cloacinactl package versions` shows the reason under the
    row.
@@ -160,13 +160,36 @@ service and two failed uploads, 1.1.0 and 1.2.0, the server runs 1.0.0. The
 rule is the same when `package activate` names a version that then fails to
 load.
 
+A server can restart between the build of a new version and its first load.
+The version that was in service is then the one that a server loaded last: the
+registry keeps the time of the last load of each version. When the first load of
+the new version fails, the server goes back to that version. When it passes, the
+triggers that only the earlier version declares lose their schedule rows. Their
+names come from the metadata document of the earlier version.
+
 A version with nothing to go back to stays the active version, and no
-version of the package is loaded. The reconciler tries its load again on
-each pass, and a run start fails with an error that says the server could
-not load the workflow. This is so for the first version of a package. It is
-also so when a server with no other replica restarts between the build of a
-new version and its first load: the reconciler starts with no loaded
-version. Then put the earlier version back with `package activate`.
+version of the package is loaded. This is so for the first version of a
+package, and for a version that a server has loaded before. `package versions`
+shows it as `not loaded` with the reason, and a run start fails with the same
+reason.
+
+### The next try of a failed load
+
+The error of a load does not tell if its cause passes. So the reconciler tries
+each failed load again, with a longer wait after each failure: 5, 10, 20, 40, 80
+and 160 seconds, then 5 minutes. The first wait is the interval of the passes
+(`--reconcile-interval-s`). A failed load is due sooner in two cases:
+
+- **Another package loaded.** It can be the publisher that the failed package
+  waits for.
+- **A person activated the version** (`cloacinactl package activate <NAME>
+  <VERSION>`), also when it is the active version already.
+
+The log has an error line for the first failure, and for a failure with another
+reason. A repeat of the same reason is a `DEBUG` line.
+
+A version that waits for its metadata document did not fail. Its
+`load_status` is `waiting`, and each pass looks for the document.
 
 With more than one server replica, the first replica whose load fails moves
 the registry back. Each other replica loads the version that the registry
@@ -197,8 +220,8 @@ that reactor's contract, the accumulators it declares:
   reactor's, in order: the reactor contract check of the scheduler refuses
   the version on any difference, with a reason that names both lists.
 - In a Rust package, a publisher that is not loaded yet fails the load, and
-  the version is not refused: the reconciler tries it again on its next
-  pass, and it loads once the publishing package is loaded.
+  the version is not refused: the reconciler tries it again on the pass after
+  the publishing package loaded.
 
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload

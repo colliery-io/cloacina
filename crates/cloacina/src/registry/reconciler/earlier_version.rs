@@ -87,17 +87,20 @@ impl RegistryReconciler {
 
         match self.load_package(earlier.clone()).await {
             Ok(()) => {
+                self.record_loaded(&earlier).await;
                 info!(
                     "Loaded package: {} v{} (in service again)",
                     package, earlier_version
                 );
                 result.packages_loaded.push(earlier.id);
             }
-            Err(e) => error!(
-                "Package {}: version {} is active again but its load failed; \
-                 it is tried again at the next pass: {}",
-                package, earlier_version, e
-            ),
+            Err(e) => {
+                error!(
+                    "Package {}: version {} is active again but its load failed",
+                    package, earlier_version
+                );
+                self.record_failed_load(&earlier, &e.to_string()).await;
+            }
         }
         true
     }

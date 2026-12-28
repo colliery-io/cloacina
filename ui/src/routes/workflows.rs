@@ -42,11 +42,27 @@ pub(crate) fn unbuilt_status(w: &WorkflowSummary) -> Option<String> {
     w.build_status.clone().filter(|s| s != "success")
 }
 
+/// The mark of a built package that no server has loaded: `not loaded` when
+/// its last load failed, `loading` before its first load. `None` for a loaded
+/// package (CLOACINA-T-1665).
+pub(crate) fn load_mark(load_status: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match load_status {
+        Some("failed") => Some(("not loaded", token::BAD)),
+        Some("waiting") => Some(("loading", token::GOLD)),
+        _ => None,
+    }
+}
+
 /// True for a row of the Workflows list. A package in service with no task
-/// is a graph package, and is not in the list. A package with no build has no
-/// task list yet, and is in the list.
+/// is a graph package, and is not in the list. A package with no build, or
+/// whose load failed, can have no task list yet, and is in the list.
 pub(crate) fn is_listed(w: &WorkflowSummary) -> bool {
-    !w.tasks.is_empty() || unbuilt_status(w).is_some()
+    !w.tasks.is_empty() || unbuilt_status(w).is_some() || load_failed(w)
+}
+
+/// True for a built package whose last load failed.
+pub(crate) fn load_failed(w: &WorkflowSummary) -> bool {
+    w.load_status.as_deref() == Some("failed")
 }
 
 #[component]
@@ -153,7 +169,7 @@ pub fn Workflows() -> impl IntoView {
                             <tbody>
                                 <For
                                     each=move || items.get()
-                                    key=|w| (w.id.clone(), w.paused, w.version.clone(), w.build_status.clone())
+                                    key=|w| (w.id.clone(), w.paused, w.version.clone(), w.build_status.clone(), w.load_status.clone())
                                     children=move |w| {
                                         let unbuilt = unbuilt_status(&w);
                                         let in_service = unbuilt.is_none();
@@ -187,6 +203,11 @@ pub fn Workflows() -> impl IntoView {
                                                             <Pill color=token::GOLD>"paused"</Pill>
                                                         </Show>
                                                         {unbuilt.map(|status| view! { <BuildStatusBadge status=status /> })}
+                                                        {load_mark(w.load_status.as_deref()).map(|(text, color)| view! {
+                                                            <span title=w.load_error.clone().unwrap_or_default()>
+                                                                <Pill color=color>{text}</Pill>
+                                                            </span>
+                                                        })}
                                                     </span>
                                                     {w.description.clone().map(|d| view! {
                                                         <div class="app-desc app-ellipsis" title=d.clone()>{d.clone()}</div>
@@ -265,5 +286,41 @@ pub fn Workflows() -> impl IntoView {
 
             <RunWorkflowModal open=run_open target=run_target />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn built(tasks: &[&str], load_status: Option<&str>) -> WorkflowSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "p1", "package_name": "first", "workflow_name": "first",
+            "version": "0.1.0", "description": null, "tasks": tasks,
+            "created_at": "", "build_status": "success", "load_status": load_status,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_package_whose_load_failed_is_listed_with_its_mark() {
+        // The first version of a Python package has no tasks before its load.
+        let failed = built(&[], Some("failed"));
+        assert!(is_listed(&failed));
+        assert_eq!(
+            load_mark(failed.load_status.as_deref()),
+            Some(("not loaded", token::BAD))
+        );
+        assert_eq!(load_mark(Some("waiting")), Some(("loading", token::GOLD)));
+    }
+
+    #[test]
+    fn a_loaded_package_and_one_of_an_older_server_have_no_mark() {
+        assert_eq!(load_mark(Some("loaded")), None);
+        assert_eq!(load_mark(None), None);
+        // A graph package has no task: it is on the graphs page.
+        assert!(!is_listed(&built(&[], Some("loaded"))));
+        assert!(!is_listed(&built(&[], None)));
+        assert!(is_listed(&built(&["a"], None)));
     }
 }
