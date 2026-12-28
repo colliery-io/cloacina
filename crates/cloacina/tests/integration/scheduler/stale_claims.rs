@@ -332,12 +332,15 @@ async fn test_sweep_abandons_after_recovery_cap() {
 
         let (_exec_id, task_id) = create_claimed_task(&dal, "abandon-test", "runner-killer").await;
 
-        // Burn the recovery budget (default cap 3).
+        // Burn the recovery budget (default cap 3): each runner that takes
+        // the task dies.
+        let te = dal.task_execution();
         for _ in 0..3 {
-            dal.task_execution()
-                .reset_task_for_recovery(task_id)
-                .await
-                .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let claims = te.find_stale_claims(Duration::ZERO).await.unwrap();
+            assert!(te.reset_stale_claim(&claims[0]).await.unwrap());
+            let next = UniversalUuid(uuid::Uuid::new_v4());
+            te.claim_for_runner(task_id, next).await.unwrap();
         }
 
         tokio::time::sleep(Duration::from_millis(1500)).await;

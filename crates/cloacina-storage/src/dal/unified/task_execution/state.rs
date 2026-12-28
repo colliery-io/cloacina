@@ -19,7 +19,8 @@
 //! Each state transition that writes an execution event is transactional. The
 //! status update and the execution event commit together, or neither commits.
 
-use super::TaskExecutionDAL;
+use super::claiming::{no_claim, release_stale_claim};
+use super::{StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
@@ -441,21 +442,34 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         reason: &str,
     ) -> Result<(), ValidationError> {
-        self.abandon(task_id, reason).await.map(|_| ())
+        self.abandon(task_id, reason, None).await.map(|_| ())
     }
 
-    /// [`mark_abandoned`](Self::mark_abandoned), and says whether the call
-    /// changed the task.
+    /// [`mark_abandoned`](Self::mark_abandoned) of the task of a stale claim.
+    /// The release of the claim and the status update are one transaction
+    /// (CLOACINA-T-1710). Returns `false` when the claim is not stale any more
+    /// or the task has ended: the call then changes nothing.
     ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
-    /// Also returns an error when an update or an insert of the transaction fails.
+    /// Returns the errors of [`mark_abandoned`](Self::mark_abandoned).
     #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
-    pub async fn abandon(
+    pub async fn abandon_stale_claim(
+        &self,
+        claim: &StaleClaim,
+        reason: &str,
+    ) -> Result<bool, ValidationError> {
+        self.abandon(claim.task_id, reason, Some(claim.clone()))
+            .await
+    }
+
+    /// Writes the abandon of a task. With a `claim`, only when it can release
+    /// that stale claim. Returns whether the call changed the task.
+    async fn abandon(
         &self,
         task_id: UniversalUuid,
         reason: &str,
+        claim: Option<StaleClaim>,
     ) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
@@ -463,6 +477,11 @@ impl<'a> TaskExecutionDAL<'a> {
         let applied = crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
+                if let Some(claim) = &claim
+                    && release_stale_claim!(conn, claim, now)? == 0
+                {
+                    return Ok(false);
+                }
 
                 let rows = diesel::update(
                     task_executions::table
