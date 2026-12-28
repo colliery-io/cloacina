@@ -416,7 +416,8 @@ error says so. The search reads only the tenant of the request.
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
   was active becomes superseded. A candidate that waits for a build becomes
-  `skipped`. The package keeps its paused flag.
+  `skipped`. The package keeps its paused flag, as it does when a new version
+  comes into service.
 - **Delete** removes the row of the version and what the compilers built for
   it. After the delete, an agent fetch by a digest of the version finds
   nothing.

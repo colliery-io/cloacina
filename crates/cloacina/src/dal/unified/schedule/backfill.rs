@@ -157,11 +157,13 @@ impl<'a> ScheduleDAL<'a> {
         now: DateTime<Utc>,
     ) -> Result<Vec<Schedule>, ValidationError> {
         let now_ts = UniversalTimestamp::from(now);
+        let paused_workflows = self.paused_workflows().await?;
         let results: Vec<UnifiedSchedule> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq(BACKFILL_SCHEDULE_TYPE))
                 .filter(schedules::enabled.eq(UniversalBool::from(true)))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.le(Some(now_ts)))
                 .order(schedules::next_run_at.asc())
                 .load(conn)
@@ -171,7 +173,8 @@ impl<'a> ScheduleDAL<'a> {
 
     /// The earliest `next_run_at` of the enabled, not paused backfills,
     /// leaving out those in `excluded`: the ones the scheduler holds at
-    /// their limit on active runs.
+    /// their limit on active runs. It also leaves out the backfills of a paused
+    /// workflow.
     ///
     /// # Errors
     ///
@@ -180,11 +183,13 @@ impl<'a> ScheduleDAL<'a> {
         &self,
         excluded: Vec<UniversalUuid>,
     ) -> Result<Option<DateTime<Utc>>, ValidationError> {
+        let paused_workflows = self.paused_workflows().await?;
         let earliest: Option<UniversalTimestamp> = crate::interact_on_backend!(self.dal, |conn| {
             let mut query = schedules::table
                 .filter(schedules::schedule_type.eq(BACKFILL_SCHEDULE_TYPE))
                 .filter(schedules::enabled.eq(UniversalBool::from(true)))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.is_not_null())
                 .into_boxed();
             for id in excluded {

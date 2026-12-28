@@ -315,8 +315,20 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
+    /// The workflows that an operator paused. A schedule of one of them does
+    /// not fire: it stays due, as a paused schedule does (CLOACINA-T-1698).
+    async fn paused_workflows(&self) -> Result<Vec<String>, ValidationError> {
+        self.dal
+            .workflow_packages()
+            .paused_workflow_names()
+            .await
+            .map_err(|e| ValidationError::ExecutionFailed {
+                message: format!("Failed to read the paused workflows: {e}"),
+            })
+    }
+
     /// Retrieves all enabled, not paused cron schedules that are due for
-    /// execution.
+    /// execution. A schedule of a paused workflow is not in the list.
     ///
     /// # Errors
     ///
@@ -328,11 +340,13 @@ impl<'a> ScheduleDAL<'a> {
         let now_ts = UniversalTimestamp::from(now);
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let results: Vec<UnifiedSchedule> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.le(Some(now_ts)))
                 .order(schedules::next_run_at.asc())
                 .load(conn)
@@ -342,7 +356,8 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Earliest `next_run_at` over all enabled, not paused cron schedules, or
-    /// `None` when there are none. The timer-driven scheduler uses it in its
+    /// `None` when there are none. It leaves out the schedules of a paused
+    /// workflow. The timer-driven scheduler uses it in its
     /// sleep-until-next-due loop (CLOACINA-T-0743). The scheduler sleeps until
     /// this instant, and does not poll on a fixed interval.
     ///
@@ -352,11 +367,13 @@ impl<'a> ScheduleDAL<'a> {
     pub async fn next_cron_due_time(&self) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let earliest: Option<UniversalTimestamp> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.is_not_null())
                 .order(schedules::next_run_at.asc())
                 .select(schedules::next_run_at)
@@ -581,7 +598,7 @@ impl<'a> ScheduleDAL<'a> {
     /// without the schedules in `excluded` (CLOACINA-T-1020). The scheduler
     /// excludes the schedules that it holds at their limit on active runs.
     /// They stay due, and their due time must not hide the next fire of the
-    /// others.
+    /// others. It also leaves out the schedules of a paused workflow.
     ///
     /// # Errors
     ///
@@ -592,11 +609,13 @@ impl<'a> ScheduleDAL<'a> {
     ) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let earliest: Option<UniversalTimestamp> = crate::interact_on_backend!(self.dal, |conn| {
             let mut query = schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.is_not_null())
                 .into_boxed();
             for id in excluded {
@@ -783,7 +802,8 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Retrieves all enabled, not paused trigger schedules.
+    /// Retrieves all enabled, not paused trigger schedules. A trigger of a
+    /// paused workflow is not in the list.
     ///
     /// # Errors
     ///
@@ -791,11 +811,13 @@ impl<'a> ScheduleDAL<'a> {
     pub async fn get_enabled_triggers(&self) -> Result<Vec<Schedule>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let results: Vec<UnifiedSchedule> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("trigger"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .order(schedules::created_at.asc())
                 .load(conn)
         })?;

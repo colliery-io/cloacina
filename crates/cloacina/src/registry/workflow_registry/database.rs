@@ -243,6 +243,31 @@ macro_rules! skip_pending {
     }};
 }
 
+/// Gives the row `$to` the paused flag of the row `$from`, which it replaces:
+/// an operator pauses a workflow, not one version of it (CLOACINA-T-1698). It
+/// runs on the connection of a transaction of either backend.
+///
+/// The transaction must first retire `$from`. That write locks the row, so
+/// the read here has each pause and resume that came before. One that comes
+/// later finds the row retired, and goes to the new one.
+macro_rules! copy_pause {
+    ($conn:expr, $from:expr, $to:expr) => {{
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalTimestamp};
+        let (paused, paused_at): (UniversalBool, Option<UniversalTimestamp>) =
+            workflow_packages::table
+                .find($from)
+                .select((workflow_packages::paused, workflow_packages::paused_at))
+                .first($conn)?;
+        diesel::update(workflow_packages::table.find($to))
+            .set((
+                workflow_packages::paused.eq(paused),
+                workflow_packages::paused_at.eq(paused_at),
+            ))
+            .execute($conn)?;
+    }};
+}
+
 /// Builds the task dependency graph from the task list of the stored package
 /// metadata (CLOACINA-T-0663). The graph has one node for each task, with its
 /// upstream dependencies. The API and the UI show the full DAG from it.
@@ -823,6 +848,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///   [`Self::mark_build_success_with_docs`] swaps the two. When the build
     ///   fails, it stays in service.
     ///
+    /// The new row takes the paused flag of the active row. The swap takes it
+    /// again: an operator can resume the workflow during the build
+    /// (CLOACINA-T-1698).
+    ///
     /// With `prebuilt` (reuse of an artifact by content hash, CLOACINA-T-0523), the
     /// new row starts as `success`. The swap then happens here: the method
     /// marks the active row as superseded in the same transaction.
@@ -896,6 +925,25 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 let live = workflow_packages::table
                     .filter(workflow_packages::package_name.eq(&name_in_tx))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)));
+                // A no-change write first: it locks the rows before the read.
+                diesel::update(live)
+                    .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
+                    .execute(tx)?;
+                // The row whose pause the new version takes: the active one. A
+                // package that is built again for a new plugin interface has
+                // none for that time, but its row can be paused.
+                let live_rows: Vec<(UniversalUuid, String, UniversalBool)> = live
+                    .select((
+                        workflow_packages::id,
+                        workflow_packages::build_status,
+                        workflow_packages::paused,
+                    ))
+                    .load(tx)?;
+                let replaced = live_rows
+                    .iter()
+                    .find(|(_, status, _)| status == "success")
+                    .or_else(|| live_rows.iter().find(|(_, _, paused)| paused.is_true()))
+                    .map(|(id, _, _)| *id);
                 // CLOACINA-T-1173: a candidate that waits for its build is
                 // never built once superseded: it ends `skipped`.
                 skip_pending!(tx, &name_in_tx, &skip_reason, now)?;
@@ -919,6 +967,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 diesel::insert_into(workflow_packages::table)
                     .values(&new_row)
                     .execute(tx)?;
+                if let Some(replaced) = replaced {
+                    copy_pause!(tx, replaced, new_id);
+                }
                 Ok(new_id.0)
             })
         })
@@ -1178,14 +1229,13 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     return Ok(Outcome::Active(target_id.0));
                 }
 
-                let replaced: Option<(UniversalBool, Option<UniversalTimestamp>)> =
-                    workflow_packages::table
-                        .filter(workflow_packages::package_name.eq(&name))
-                        .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                        .filter(workflow_packages::build_status.eq("success"))
-                        .select((workflow_packages::paused, workflow_packages::paused_at))
-                        .first(tx)
-                        .optional()?;
+                let replaced: Option<UniversalUuid> = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&name))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .select(workflow_packages::id)
+                    .first(tx)
+                    .optional()?;
 
                 // Retire the active row and the candidates first: the unique
                 // index allows one active row per name. A candidate that waits
@@ -1202,26 +1252,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 ))
                 .execute(tx)?;
 
-                let target_row =
-                    workflow_packages::table.filter(workflow_packages::id.eq(target_id));
-                match replaced {
-                    Some((paused, paused_at)) => diesel::update(target_row)
-                        .set((
-                            workflow_packages::superseded.eq(UniversalBool(false)),
-                            workflow_packages::build_error.eq(None::<String>),
-                            workflow_packages::paused.eq(paused),
-                            workflow_packages::paused_at.eq(paused_at),
-                            workflow_packages::updated_at.eq(now),
-                        ))
-                        .execute(tx)?,
-                    None => diesel::update(target_row)
-                        .set((
-                            workflow_packages::superseded.eq(UniversalBool(false)),
-                            workflow_packages::build_error.eq(None::<String>),
-                            workflow_packages::updated_at.eq(now),
-                        ))
-                        .execute(tx)?,
-                };
+                diesel::update(workflow_packages::table.find(target_id))
+                    .set((
+                        workflow_packages::superseded.eq(UniversalBool(false)),
+                        workflow_packages::build_error.eq(None::<String>),
+                        workflow_packages::updated_at.eq(now),
+                    ))
+                    .execute(tx)?;
+                if let Some(replaced) = replaced {
+                    copy_pause!(tx, replaced, target_id);
+                }
                 Ok(Outcome::Active(target_id.0))
             })
         })
@@ -1253,7 +1293,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// The failed row then gets the superseded flag and `reason` in
     /// `build_error`, and keeps its build status. The earlier row is active
-    /// again, and keeps its paused flag. A candidate of the name that waits
+    /// again, and takes the paused flag of the failed row: an operator can
+    /// pause or resume the workflow until then. A candidate of the name that waits
     /// for its build does not change: its build makes it active.
     ///
     /// In each other state the method changes nothing and returns `false`.
@@ -1323,6 +1364,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                         workflow_packages::updated_at.eq(now),
                     ))
                     .execute(tx)?;
+                copy_pause!(tx, failed, earlier);
                 Ok(true)
             })
         })
@@ -1720,6 +1762,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             use crate::database::universal_types::UniversalBool;
             use diesel::prelude::*;
             let swap = conn.transaction::<usize, diesel::result::Error, _>(|tx| {
+                // A no-change write first: on SQLite a transaction that reads
+                // and then writes fails when another connection wrote in
+                // between, for example a resume (CLOACINA-T-1698).
+                diesel::update(workflow_packages::table.find(pid))
+                    .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
+                    .execute(tx)?;
                 // Only a live claim may swap: `building` and not superseded.
                 // A candidate that a newer upload or an activation replaced
                 // is superseded, so its late build cannot become active.
@@ -1751,18 +1799,19 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 };
                 // Retire the active row first: the unique index allows one
                 // active row per name.
-                diesel::update(
-                    workflow_packages::table
-                        .filter(workflow_packages::package_name.eq(&name))
-                        .filter(workflow_packages::superseded.eq(UniversalBool(false)))
-                        .filter(workflow_packages::build_status.eq("success"))
-                        .filter(workflow_packages::id.ne(pid)),
-                )
-                .set((
-                    workflow_packages::superseded.eq(UniversalBool(true)),
-                    workflow_packages::updated_at.eq(now),
-                ))
-                .execute(tx)?;
+                let active = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&name))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .filter(workflow_packages::id.ne(pid));
+                let replaced: Option<UniversalUuid> =
+                    active.select(workflow_packages::id).first(tx).optional()?;
+                diesel::update(active)
+                    .set((
+                        workflow_packages::superseded.eq(UniversalBool(true)),
+                        workflow_packages::updated_at.eq(now),
+                    ))
+                    .execute(tx)?;
                 let target = workflow_packages::table
                     .filter(workflow_packages::id.eq(pid))
                     .filter(workflow_packages::build_status.eq("building"))
@@ -1803,6 +1852,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     // the retire so the old version stays active.
                     return Err(diesel::result::Error::RollbackTransaction);
                 }
+                if let Some(replaced) = replaced {
+                    copy_pause!(tx, replaced, pid);
+                }
                 Ok(n)
             });
             match swap {
@@ -1821,8 +1873,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Sets the `paused` flag of a package row by ID (CLOACINA-T-0749). Returns
-    /// `true` when the method changed a row. The execute chokepoint refuses
-    /// new executions of a paused package. Running executions continue.
+    /// `true` when the method changed a row. It does not change a row that
+    /// another version replaced (CLOACINA-T-1698). The execute chokepoint
+    /// refuses new executions of a paused package, and the scheduler starts
+    /// none. Running executions continue.
     ///
     /// # Errors
     ///
@@ -1843,13 +1897,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let dal = self.dal();
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
             use diesel::prelude::*;
-            diesel::update(workflow_packages::table.filter(workflow_packages::id.eq(pid)))
-                .set((
-                    workflow_packages::paused.eq(paused_val),
-                    workflow_packages::paused_at.eq(paused_at_val),
-                    workflow_packages::updated_at.eq(now),
-                ))
-                .execute(conn)
+            diesel::update(
+                workflow_packages::table
+                    .find(pid)
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false))),
+            )
+            .set((
+                workflow_packages::paused.eq(paused_val),
+                workflow_packages::paused_at.eq(paused_at_val),
+                workflow_packages::updated_at.eq(now),
+            ))
+            .execute(conn)
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
 
