@@ -109,6 +109,9 @@ impl RegistryReconciler {
     ///
     /// The unload then deletes no schedule. A cron fire that comes due
     /// before the next load stays due, and the new version takes it.
+    ///
+    /// The tasks of the version stay for the runs that started on it
+    /// (CLOACINA-T-1639).
     pub(super) async fn replace_version(
         &self,
         package_id: WorkflowPackageId,
@@ -120,7 +123,9 @@ impl RegistryReconciler {
             .filter(|state| names_to_load.contains(state.metadata.package_name.as_str()))?;
         let schedule_ids = std::mem::take(&mut state.cron_schedule_ids);
         let metadata = state.metadata.clone();
+        let task_namespaces = state.task_namespaces.clone();
         drop(loaded);
+        self.keep_tasks_for_runs(&metadata, &task_namespaces).await;
         self.replaced_schedule_ids.lock().await.extend(schedule_ids);
         Some(metadata)
     }

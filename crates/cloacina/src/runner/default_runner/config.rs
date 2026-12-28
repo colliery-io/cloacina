@@ -978,6 +978,7 @@ impl DefaultRunnerBuilder {
 
         // Create executor with the scoped runtime — skip with_global_registry() since
         // the runtime provides task lookups and the old TaskRegistry is unused.
+        let reconciler_slot = crate::registry::reconciler::ReconcilerSlot::default();
         let executor = ThreadTaskExecutor::with_runtime_and_registry(
             database.clone(),
             Arc::new(crate::TaskRegistry::new()),
@@ -987,7 +988,8 @@ impl DefaultRunnerBuilder {
         // CLOACINA-T-0858: thread the secret resolution side channel to the
         // executor so task contexts can resolve secrets in-process.
         .with_secret_resolver(self.secret_resolver.clone())
-        .with_secret_grants(self.config.secret_grants());
+        .with_secret_grants(self.config.secret_grants())
+        .with_reconciler_slot(reconciler_slot.clone());
 
         // Configure dispatcher for push-based task execution. Every task is sent
         // to the one configured executor key (CLOACINA-T-0640).
@@ -1007,6 +1009,7 @@ impl DefaultRunnerBuilder {
             service_manager: Arc::new(RwLock::new(ServiceManager::new())),
             cron_change: Arc::new(tokio::sync::Notify::new()),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
+            reconciler_slot,
         };
 
         // Start the background services immediately

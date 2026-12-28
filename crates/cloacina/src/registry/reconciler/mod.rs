@@ -34,6 +34,9 @@
 mod earlier_version;
 mod from_document;
 mod loading;
+mod run_versions;
+
+pub(crate) use run_versions::ReconcilerSlot;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -499,6 +502,11 @@ pub struct RegistryReconciler {
     /// holds.
     pub(super) replaced_schedule_ids: tokio::sync::Mutex<Vec<String>>,
 
+    /// CLOACINA-T-1639: the tasks of the versions that another version
+    /// replaced, for the runs that started on them. It is the last lock that a
+    /// thread takes, as a registry of the runtime is.
+    earlier_versions: parking_lot::Mutex<run_versions::EarlierVersions>,
+
     /// CLOACINA-T-1027: the check of the task placements of a package (agent
     /// pool, CPU and memory requests) at load. `None` loads every package.
     /// The constructor takes it from the process-wide registration
@@ -577,6 +585,7 @@ impl RegistryReconciler {
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
             replaced_schedule_ids: tokio::sync::Mutex::new(Vec::new()),
+            earlier_versions: parking_lot::Mutex::new(HashMap::new()),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
@@ -839,6 +848,7 @@ impl RegistryReconciler {
         // CLOACINA-T-1697: also after an error, so no schedule stays for a
         // version that this pass did not load.
         self.delete_replaced_schedules().await;
+        self.drop_finished_versions().await;
         if let Ok(result) = &result {
             *self.last_failed.write().await =
                 result.packages_failed.iter().map(|(id, _)| *id).collect();
@@ -1177,6 +1187,18 @@ impl RegistryReconciler {
         )> = {
             let signatures = self.loaded_signatures.read().await;
             let loaded = self.loaded_packages.read().await;
+            // CLOACINA-T-1639: also the earlier versions that a run still
+            // uses. Their entry has no workflow name: a run of the workflow
+            // with no pin is not theirs.
+            let earlier: Vec<_> = self
+                .earlier_versions
+                .lock()
+                .iter()
+                .filter_map(|(id, version)| {
+                    let signature = version.signature.clone()?;
+                    Some((*id, version.metadata.clone(), None, signature))
+                })
+                .collect();
             loaded
                 .iter()
                 .filter_map(|(id, state)| {
@@ -1189,6 +1211,7 @@ impl RegistryReconciler {
                         )
                     })
                 })
+                .chain(earlier)
                 .collect()
         };
 
@@ -1303,7 +1326,9 @@ impl RegistryReconciler {
             }
         };
 
-        if let Err(e) = self.unload_package(id).await {
+        if !self.drop_earlier_version(id)
+            && let Err(e) = self.unload_package(id).await
+        {
             warn!(
                 package_name = %metadata.package_name,
                 package_version = %metadata.version,
