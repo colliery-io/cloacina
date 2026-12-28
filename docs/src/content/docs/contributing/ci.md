@@ -109,7 +109,7 @@ Some jobs need a build that changes only when a lock file or a pinned version ch
 | `deps` | The compiled third-party crates of the root crates, for the debug builds of the jobs, and the crate files that cargo downloaded | Debug Binaries, Integration Tests (rust, postgres), Server Tests, Compiler Tests, Crate Tests, OpenAPI Spec Drift, HTTP Provider Tests, Provider Tests (cloacina-provider-postgres), the job `Build Cache` of the examples, and the nightly jobs that build the root crates. Unit Tests, the Feature Builds, Integration Tests (rust, sqlite) and the other provider jobs do not use it: the crate `cloacina` is most of their compile time, and the step takes longer than it saves |
 | `duckdb` | The compiled third-party crates of the DuckDB provider and of its certify harness. DuckDB is one of them: its debug build and its release build | Provider Tests (cloacina-provider-duckdb) |
 | `aws-emulator` | The image that `providers/aws-emulator/Dockerfile` builds | AWS Emulator, Provider Tests (cloacina-provider-duckdb) |
-| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Helm chart e2e, Build Jobs e2e, Images (amd64), the nightly Upgrade job (`server-deps`) |
+| `server-deps`, `agent-deps`, `compiler-deps` | The stage `deps` of the Dockerfile of a release image: the third-party crates, compiled in release mode | Release Images, the nightly Upgrade job (`server-deps`) |
 
 The files of the images are in the folder `ci/images/`. The workflow `.github/workflows/ci-images.yml` builds them.
 
@@ -332,11 +332,26 @@ A test lane is a job that runs `cargo test`. Only one lane builds each test prog
 3. Add the job to the `needs` list of `CI result`.
 4. If the job starts one of the four binaries, use the job `Debug Binaries`.
 
+### Add a crate
+
+The tests of `cloacina-storage` run in the same commands as the tests of `cloacina`. The tests of `cloacina-server-fleet` run in the same commands as the tests of `cloacina-server`. When you move code to a new crate, add `-p <crate>` to each command that ran its tests. If you do not, the tests do not run, and no job fails. Compare the number of tests before and after.
+
+Name the default features of the new crate in the default features of the crate above it, for example `cloacina-storage/default` in `cloacina`. If you do not, `cargo test -p cloacina` and `cargo test -p cloacina -p cloacina-storage` have different features. Then cargo compiles almost all the crates again after each switch.
+
+Also add the crate to these places:
+
+- the path filters of `ci.yml`
+- the publish order in `unified_release.yml`
+- `ci/images/deps/build.sh`, if a job tests the crate with a command of its own
+- the scripts that read a source path. Some scripts join a path from separate words, so a search for the full path does not find it.
+
 ### The provider jobs
 
 A debug build of the runtime compiles each WASM provider with Cranelift when it loads the provider. The file `.cargo/config.toml` in the root of the repository builds Cranelift with optimization, also in a debug build. Without it, a loader test takes about 10 times as long. The file applies to each cargo command below the root, thus also to the providers, their certify harnesses and the examples.
 
-The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus one job builds cloacina one time. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
+The certify harnesses of AWS Emulator, Provider Tests and HTTP Provider Tests build cloacina in the root `target` folder (`CARGO_TARGET_DIR` on the step). Thus the harnesses of one job share one build of cloacina. Each harness has its own lock file, so the cache `cloacina-workspace` gives it nothing.
+
+The loader tests in the same job build cloacina a second time, because they use other features. A harness must build cloacina as a user of the published crate does.
 
 The DuckDB provider compiles DuckDB from the C++ source in the crate `libduckdb-sys` (the feature `bundled`). The S3 tests of the DuckDB provider run in `Provider Tests (cloacina-provider-duckdb)`, which starts the AWS Emulator for them. Thus only one job builds the DuckDB provider.
 
