@@ -45,10 +45,23 @@
 //! This is brief (one control tick). It is NOT a leader connection for the
 //! life of the server. The database calls of `work` take *other* connections
 //! from the pool, so the lock does not affect them.
+//!
+//! ## When the unlock does not succeed
+//! A connection that goes back to the pool with the lock keeps the lock, and
+//! no replica gets it again (CLOACINA-T-1701). Thus the tick closes the
+//! connection when the unlock fails, when it gets no answer, or when `work`
+//! panics or stops. Postgres then releases the lock.
 
 use cloacina::database::Database;
 use std::future::Future;
+use std::time::Duration;
 use tracing::warn;
+
+/// The longest time to get the connection and the lock, and the longest time
+/// of the unlock (CLOACINA-T-1701). The two waits of the pool, 30 s each, fit
+/// in it.
+#[cfg(feature = "postgres")]
+const LOCK_CALL_LIMIT: Duration = Duration::from_secs(90);
 
 /// The fixed advisory lock key for "cloacina fleet control" (CLOACINA-T-0811 /
 /// COLLIERY-I-0126). Each value works if all replicas agree. This value holds
@@ -93,14 +106,14 @@ where
 #[cfg(feature = "postgres")]
 pub async fn with_fleet_lock_waiting<F, Fut, T>(
     db: &Database,
-    max_wait: std::time::Duration,
+    max_wait: Duration,
     work: F,
 ) -> Option<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = T>,
 {
-    const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+    const RETRY: Duration = Duration::from_millis(250);
     let deadline = tokio::time::Instant::now() + max_wait;
     let mut work = Some(work);
     loop {
@@ -128,9 +141,6 @@ where
 /// key, so the loops do not block each other. The return value and the
 /// fail-safe behavior are those of [`with_fleet_leadership`].
 #[cfg(feature = "postgres")]
-// Cognitive complexity 50 (limit 25), 8 with no tracing macro calls. Clippy
-// counts the branches in each macro expansion; a split only hides the count.
-#[allow(clippy::cognitive_complexity)]
 pub async fn with_advisory_leadership<F, Fut, T>(
     db: &Database,
     key: i64,
@@ -141,62 +151,151 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = T>,
 {
-    // Hold ONE pooled connection for the whole tick so lock + unlock land on the
-    // same Postgres session (see module docs).
-    let conn = match db.get_postgres_connection().await {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(error = %e, what, "leadership: failed to acquire a connection; skipping tick");
-            return None;
-        }
-    };
-
-    // Try to take the lock. A non-blocking try: if another replica holds it we
-    // get `false` and bow out rather than queueing.
-    let lock_sql = format!("SELECT pg_try_advisory_lock({key}) AS locked");
-    let acquired = match conn
-        .interact(move |conn| {
-            use diesel::RunQueryDsl;
-            diesel::sql_query(lock_sql).get_result::<AdvisoryLockRow>(conn)
-        })
-        .await
-    {
-        Ok(Ok(row)) => row.locked,
-        Ok(Err(e)) => {
-            warn!(error = %e, what, "leadership: pg_try_advisory_lock query failed; skipping tick");
-            return None;
-        }
-        Err(e) => {
-            warn!(error = %e, what, "leadership: interact failed during lock; skipping tick");
-            return None;
-        }
-    };
-
-    if !acquired {
-        // Another replica leads this tick. Drop the connection back to the pool.
-        return None;
-    }
+    let session =
+        match tokio::time::timeout(LOCK_CALL_LIMIT, LockSession::take(db, key, what)).await {
+            // Another replica leads this tick, or a warning is in the log.
+            Ok(None) => return None,
+            Ok(Some(session)) => session,
+            Err(_) => {
+                warn!(
+                    what,
+                    limit_s = LOCK_CALL_LIMIT.as_secs(),
+                    "leadership: no answer from the database for the lock; skipping tick"
+                );
+                return None;
+            }
+        };
 
     // We are the leader. Run the work, then ALWAYS unlock.
     let out = work().await;
+    session.unlock().await;
+    Some(out)
+}
 
-    let unlock_sql = format!("SELECT pg_advisory_unlock({key}) AS locked");
-    match conn
-        .interact(move |conn| {
-            use diesel::RunQueryDsl;
-            diesel::sql_query(unlock_sql).get_result::<AdvisoryLockRow>(conn)
-        })
-        .await
-    {
-        Ok(Ok(row)) if row.locked => {}
-        Ok(Ok(_)) => warn!(
+/// The one pooled connection that holds the advisory lock `key`. A drop
+/// closes the connection, and Postgres releases the lock. Only
+/// [`Self::unlock`] gives the connection back to the pool.
+#[cfg(feature = "postgres")]
+struct LockSession {
+    conn: Option<PgObject>,
+    key: i64,
+    what: &'static str,
+}
+
+#[cfg(feature = "postgres")]
+type PgObject = deadpool::managed::Object<deadpool_diesel::postgres::Manager>;
+
+#[cfg(feature = "postgres")]
+impl LockSession {
+    /// Takes a connection and tries the lock. It does not wait for the lock.
+    /// `None` when another session holds the lock, or a call fails. A failure
+    /// goes to the log.
+    async fn take(db: &Database, key: i64, what: &'static str) -> Option<Self> {
+        let conn = match db.get_postgres_connection().await {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(error = %e, what, "leadership: failed to acquire a connection; skipping tick");
+                return None;
+            }
+        };
+        // From here a drop closes the connection: a call that ends at the
+        // limit can still take the lock.
+        let session = Self {
+            conn: Some(conn),
+            key,
             what,
-            "leadership: pg_advisory_unlock returned false (lock was not held on this \
-             session); the lock will free when this connection is recycled"
-        ),
-        Ok(Err(e)) => warn!(error = %e, what, "leadership: pg_advisory_unlock query failed"),
-        Err(e) => warn!(error = %e, what, "leadership: interact failed during unlock"),
+        };
+        match session.call("pg_try_advisory_lock").await {
+            Ok(true) => Some(session),
+            Ok(false) => {
+                session.give_back();
+                None
+            }
+            Err(e) => {
+                warn!(error = %e, what, "leadership: pg_try_advisory_lock query failed; skipping tick");
+                None
+            }
+        }
     }
 
-    Some(out)
+    /// Runs the lock function `function` on the session, and gives its answer.
+    async fn call(&self, function: &str) -> Result<bool, String> {
+        let sql = format!("SELECT {function}({}) AS locked", self.key);
+        let conn = self.conn.as_ref().ok_or("the connection is gone")?;
+        conn.interact(move |conn| {
+            use diesel::RunQueryDsl;
+            diesel::sql_query(sql).get_result::<AdvisoryLockRow>(conn)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|row| row.locked)
+        .map_err(|e| e.to_string())
+    }
+
+    /// Releases the lock. When that does not succeed, the drop closes the
+    /// connection.
+    async fn unlock(self) {
+        let unlock = self.call("pg_advisory_unlock");
+        let error = match tokio::time::timeout(LOCK_CALL_LIMIT, unlock).await {
+            Ok(Ok(true)) => return self.give_back(),
+            Ok(Ok(false)) => "the session did not hold the lock".to_string(),
+            Ok(Err(e)) => e,
+            Err(_) => format!("no answer in {} s", LOCK_CALL_LIMIT.as_secs()),
+        };
+        warn!(
+            error,
+            what = self.what,
+            "leadership: the unlock failed; the connection is closed, so that Postgres releases \
+             the lock"
+        );
+    }
+
+    /// Gives the connection back to the pool. The session must not hold the
+    /// lock.
+    fn give_back(mut self) {
+        drop(self.conn.take());
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl Drop for LockSession {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            // Out of the pool: the drop of the connection closes it.
+            drop(PgObject::take(conn));
+        }
+    }
+}
+
+/// The database session that holds the fleet lock, as text for a log line: its
+/// process id, its address and its start. `None` when no session holds it, or
+/// the read fails.
+#[cfg(feature = "postgres")]
+pub async fn fleet_lock_holder(db: &Database) -> Option<String> {
+    #[derive(diesel::QueryableByName)]
+    struct Holder {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        holder: String,
+    }
+    // The key fits in the low half of the 64 bits: `classid` is 0.
+    let sql = format!(
+        "SELECT concat('pid ', a.pid, ' from ', coalesce(host(a.client_addr), 'local'), \
+         ', connected since ', a.backend_start) AS holder \
+         FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'advisory' AND l.granted AND l.classid = 0 \
+         AND l.objid = {FLEET_CONTROL_LOCK_KEY} AND l.objsubid = 1 \
+         AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    );
+    let read = async {
+        let conn = db.get_postgres_connection().await.ok()?;
+        conn.interact(move |conn| {
+            use diesel::RunQueryDsl;
+            diesel::sql_query(sql).get_result::<Holder>(conn)
+        })
+        .await
+        .ok()?
+        .ok()
+        .map(|row| row.holder)
+    };
+    tokio::time::timeout(LOCK_CALL_LIMIT, read).await.ok()?
 }
