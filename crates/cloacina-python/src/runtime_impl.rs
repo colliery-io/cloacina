@@ -28,7 +28,6 @@ use std::sync::Arc;
 use cloacina::computation_graph::scheduler::ComputationGraphDeclaration;
 use cloacina::python_runtime::{LoadedPythonWorkflow, PythonRuntime, register_python_runtime};
 use cloacina::runtime::Runtime;
-use cloacina::task::TaskNamespace;
 
 /// A runtime with no state. Each method is a thin wrapper of a helper of
 /// this crate.
@@ -47,55 +46,32 @@ impl PythonRuntime for CloacinaPythonRuntime {
         tenant_id: &str,
         runtime: &Arc<Runtime>,
     ) -> Result<LoadedPythonWorkflow, String> {
-        std::fs::create_dir_all(staging_dir)
-            .map_err(|e| format!("Failed to create Python staging dir: {}", e))?;
+        load_workflow(
+            archive_data,
+            vendored_set,
+            staging_dir,
+            tenant_id,
+            runtime,
+            false,
+        )
+    }
 
-        let extracted =
-            crate::package_loader::extract_python_package(archive_data, vendored_set, staging_dir)
-                .map_err(|e| format!("Failed to extract Python package: {}", e))?;
-
-        pyo3::Python::initialize();
-        let task_namespaces: Vec<TaskNamespace> =
-            crate::loader::import_and_register_python_workflow_named(
-                &extracted.workflow_dir,
-                &extracted.vendor_dir,
-                &extracted.entry_module,
-                &extracted.package_name,
-                &extracted.workflow_name,
-                tenant_id,
-                runtime.clone(),
-            )
-            .map_err(|e| format!("Python workflow import failed: {}", e))?;
-
-        // Capture each task's dependency edges from the scoped Runtime while it
-        // is still alive — Python tasks live on the Runtime, not in a cdylib, so
-        // this is the only place the dependency graph is reachable host-side.
-        // We strip namespaces down to local task ids so the shape matches the
-        // Rust path's persisted task list. (CLOACINA-T-0672)
-        let tasks = task_namespaces
-            .iter()
-            .map(|ns| {
-                let dependencies = runtime
-                    .get_task(ns)
-                    .map(|task| {
-                        task.dependencies()
-                            .iter()
-                            .map(|dep| dep.task_id.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                cloacina::python_runtime::PythonTaskNode {
-                    id: ns.task_id.clone(),
-                    dependencies,
-                }
-            })
-            .collect();
-
-        Ok(LoadedPythonWorkflow {
-            task_namespaces,
-            tasks,
-            workflow_name: extracted.workflow_name,
-        })
+    fn load_earlier_workflow_package(
+        &self,
+        archive_data: &[u8],
+        vendored_set: Option<&[u8]>,
+        staging_dir: &Path,
+        tenant_id: &str,
+        runtime: &Arc<Runtime>,
+    ) -> Result<LoadedPythonWorkflow, String> {
+        load_workflow(
+            archive_data,
+            vendored_set,
+            staging_dir,
+            tenant_id,
+            runtime,
+            true,
+        )
     }
 
     fn load_cg_package(
@@ -137,6 +113,67 @@ impl PythonRuntime for CloacinaPythonRuntime {
             accumulator_overrides,
         ))
     }
+}
+
+/// Extracts a Python workflow package and imports it into `runtime`.
+/// `earlier_version`: another version of the package is in service.
+fn load_workflow(
+    archive_data: &[u8],
+    vendored_set: Option<&[u8]>,
+    staging_dir: &Path,
+    tenant_id: &str,
+    runtime: &Arc<Runtime>,
+    earlier_version: bool,
+) -> Result<LoadedPythonWorkflow, String> {
+    std::fs::create_dir_all(staging_dir)
+        .map_err(|e| format!("Failed to create Python staging dir: {}", e))?;
+
+    let extracted =
+        crate::package_loader::extract_python_package(archive_data, vendored_set, staging_dir)
+            .map_err(|e| format!("Failed to extract Python package: {}", e))?;
+
+    pyo3::Python::initialize();
+    let task_namespaces = crate::loader::WorkflowImport {
+        workflow_dir: extracted.workflow_dir,
+        vendor_dir: extracted.vendor_dir,
+        entry_module: extracted.entry_module,
+        package_name: extracted.package_name,
+        workflow_name: extracted.workflow_name.clone(),
+        tenant_id: tenant_id.to_string(),
+        earlier_version,
+    }
+    .start(runtime.clone())
+    .map_err(|e| format!("Python workflow import failed: {}", e))?;
+
+    // Capture each task's dependency edges from the scoped Runtime while it
+    // is still alive — Python tasks live on the Runtime, not in a cdylib, so
+    // this is the only place the dependency graph is reachable host-side.
+    // We strip namespaces down to local task ids so the shape matches the
+    // Rust path's persisted task list. (CLOACINA-T-0672)
+    let tasks = task_namespaces
+        .iter()
+        .map(|ns| {
+            let dependencies = runtime
+                .get_task(ns)
+                .map(|task| {
+                    task.dependencies()
+                        .iter()
+                        .map(|dep| dep.task_id.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            cloacina::python_runtime::PythonTaskNode {
+                id: ns.task_id.clone(),
+                dependencies,
+            }
+        })
+        .collect();
+
+    Ok(LoadedPythonWorkflow {
+        task_namespaces,
+        tasks,
+        workflow_name: extracted.workflow_name,
+    })
 }
 
 /// Installs [`CloacinaPythonRuntime`] as the Python runtime of this process.

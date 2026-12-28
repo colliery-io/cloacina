@@ -69,10 +69,10 @@ whole run. On the agent fleet, each later task is dispatched on that version,
 with its retry policy, time limit, placement and dependency contexts. A version
 stored without a task list or a metadata document uses the loaded version for
 what it lacks. The in-process executor (single trust, or embedded with the
-reconciler) holds one loaded version of a package:
-after the swap, a later task of an execution that started on the old version
-fails with an error that names both versions; it does not run the new code. In
-both executors, a task whose pinned version is gone fails.
+reconciler) keeps the tasks of the old version loaded until its executions end,
+and runs each later task from them (see
+[Executions that are open at a change](../workflow-versioning/#executions-that-are-open-at-a-change)).
+In both executors, a task whose pinned version is gone fails.
 
 ## See also
 

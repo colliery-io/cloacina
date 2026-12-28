@@ -60,7 +60,7 @@ Each step depends only on steps before it:
 
 Unload goes the other way: the workflow, graphs with no trigger, the graph
 (unbound from its reactor), the package's own reactors, triggers and cron
-schedule rows, then the tasks (which drops the loaded library).
+schedule rows, then the tasks and the constructor nodes.
 
 A new version of a package is an unload and a load in one pass: the
 reconciler unloads the old version, then loads the new one. The schedule rows
@@ -77,6 +77,18 @@ of the old version stay in the database until the end of the pass:
   row, and its first fire counts from the load.
 
 No restart is necessary.
+
+An open execution ends on the version that it started with. So a process that
+runs tasks itself keeps the tasks of the old version, by their package row, when
+the rest of that version is unloaded. At the end of each pass, the reconciler
+drops the versions that no open execution uses. When a task needs a version
+that is not loaded, for example after a restart, the reconciler loads the tasks
+of that version from the registry. It first loads the versions in service. It
+registers no trigger, graph, reactor or schedule of the old version. With
+`--require-signatures`, this load makes the same signature check. A revoke of
+the key refuses an old version too, and cancels its executions. For the full
+rule, see
+[Executions that are open at a change](../../engine/workflow-versioning/#executions-that-are-open-at-a-change).
 
 A reactor that another package's graph still binds to is not torn down:
 `unload_reactor` refuses with
