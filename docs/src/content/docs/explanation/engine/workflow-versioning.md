@@ -69,3 +69,15 @@ the reason, which `cloacinactl package versions` shows. A first version
 whose load fails has nothing to go back to: no version is in service. The
 [reconciler pipeline](../../service/reconciler-pipeline/#failures) has the
 full rule.
+
+A pause of a workflow holds across versions. A new version of a paused
+workflow is paused when it comes into service, and so is the version that a
+return or an activation puts back. A resume during the build of the new
+version counts: the new version is then not paused.
+
+While a workflow is paused, `cloacinactl workflow run` is refused, and no cron
+schedule, poll trigger, reactor subscription or backfill starts an execution.
+They wait for the resume. The catch-up policy of a cron schedule then decides
+about the fires in between, as after a pause of the schedule. A reactor
+firing waits until the end of its retention time. A fire by hand
+(`cloacinactl trigger fire`) starts an execution also during a pause.
