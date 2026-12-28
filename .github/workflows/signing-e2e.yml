@@ -77,3 +77,4 @@ jobs:
       # The task starts its own Postgres with docker compose and resets it.
       - name: Signing e2e (publish --sign to a server that requires signatures)
         run: angreal test e2e signed-publish
+# CLOACINA-T-1682: a throwaway line, to select each job of CI.

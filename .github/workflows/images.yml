@@ -286,3 +286,4 @@ jobs:
           # exercise --version. Verifies the entrypoint, the binary
           # actually runs, and clap reports the build version.
           docker run --rm "${IMAGE}:${VERSION}" --version
+# CLOACINA-T-1682: a throwaway line, to select each job of CI.

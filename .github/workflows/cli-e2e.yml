@@ -91,3 +91,4 @@ jobs:
       # `cloacinactl` is of this run.
       - name: Compose files (a Rust and a Python package, an agent, a provider)
         run: angreal test e2e compose
+# CLOACINA-T-1682: a throwaway line, to select each job of CI.

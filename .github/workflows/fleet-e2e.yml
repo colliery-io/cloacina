@@ -189,3 +189,4 @@ jobs:
         env:
           CLOACINA_E2E_DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/graph_runner_kafka
         run: angreal test e2e graph-runner-kafka
+# CLOACINA-T-1682: a throwaway line, to select each job of CI.
