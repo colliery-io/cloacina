@@ -35,14 +35,23 @@ use crate::database::universal_types::{
 use crate::error::ValidationError;
 use crate::models::schedule::{CatchupPolicy, CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
-use diesel::sql_types::Nullable;
+
+/// The end of the last page: 9999-12-31, later than each link. SQLite compares
+/// times as text, and this one sorts last there too.
+const NO_END: UniversalTimestamp = UniversalTimestamp(
+    chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
+        .unwrap()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc(),
+);
 
 /// The links that one transaction of [`ScheduleDAL::delete`] copies.
 const ORIGIN_PAGE: i64 = 1000;
 
 /// Writes schedule `$1` into its runs that have no schedule in their row
 /// (CLOACINA-T-1722). It takes the links that started after `$2` and not after
-/// `$3` (NULL: no end). The newest link of a run counts, as in
+/// `$3`. Both ends are plain comparisons, so SQLite also reads only the links
+/// of the page from the index. The newest link of a run counts, as in
 /// `run_alerts::schedules_of_runs`.
 const COPY_ORIGIN: &str = "\
     UPDATE workflow_executions \
@@ -56,7 +65,7 @@ const COPY_ORIGIN: &str = "\
     JOIN schedules s ON s.id = link.schedule_id \
     WHERE link.schedule_id = $1 \
       AND link.started_at > $2 \
-      AND ($3 IS NULL OR link.started_at <= $3) \
+      AND link.started_at <= $3 \
       AND workflow_executions.id = link.workflow_execution_id \
       AND workflow_executions.schedule_id IS NULL \
       AND NOT EXISTS ( \
@@ -356,7 +365,7 @@ impl<'a> ScheduleDAL<'a> {
                 diesel::sql_query(COPY_ORIGIN)
                     .bind::<DbUuid, _>(id)
                     .bind::<DbTimestamp, _>(after)
-                    .bind::<Nullable<DbTimestamp>, _>(None::<UniversalTimestamp>)
+                    .bind::<DbTimestamp, _>(NO_END)
                     .execute(conn)?;
                 diesel::delete(schedules::table.find(id)).execute(conn)
             })
@@ -382,11 +391,11 @@ impl<'a> ScheduleDAL<'a> {
                 .offset(ORIGIN_PAGE - 1)
                 .first(conn)
                 .optional()?;
-            if end.is_some() {
+            if let Some(end) = end {
                 diesel::sql_query(COPY_ORIGIN)
                     .bind::<DbUuid, _>(id)
                     .bind::<DbTimestamp, _>(after)
-                    .bind::<Nullable<DbTimestamp>, _>(end)
+                    .bind::<DbTimestamp, _>(end)
                     .execute(conn)?;
             }
             Ok::<_, diesel::result::Error>(end)
