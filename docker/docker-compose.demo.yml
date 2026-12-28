@@ -410,7 +410,7 @@ services:
   # loaded the packages, this pushes a continuous market-data stream into the CG
   # accumulators so the graphs actually fire and the UI shows live activity:
   # `orderbook`/`pricing` over the server WS producer endpoint (feeding
-  # market_pipeline + market_maker) and the `demo.kafka.stream` topic over Kafka
+  # market_pipeline) and the `demo.kafka.stream` topic over Kafka
   # (feeding kafka_alpha → demo_kafka_graph). Runs continuously.
   producer:
     build:
@@ -432,8 +432,8 @@ services:
       #   - mixed_graph's `alpha`
       #   - demo_py_graph's `py_alpha`
       #   - demo_py_state's `py_window` (bounded rolling window — CLOACI-T-0688)
-      #   - market_pipeline (demo-pipeline-rust) + the packaged-graph market
-      #     maker share `orderbook` + `pricing` (when_any → fire on either)
+      #   - market_pipeline's `orderbook` + `pricing` (demo-pipeline-rust;
+      #     when_any → fire on either)
       # (demo_kafka_graph's `kafka_alpha` is fed via Kafka above, not WS.)
       HARNESS_WS_ACCUMULATORS: "alpha,py_alpha,py_window,orderbook,pricing"
     depends_on:
