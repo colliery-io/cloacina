@@ -20,7 +20,73 @@ workflow uses one of its members by name.
 - All members of one kind share one fidius interface. The `configure` payload
   carries the name of the selected member.
 
-## 1. Write the members
+## 1. Make the crate
+
+You need Rust 1.100 or later and the build target of the sandbox:
+
+```bash
+rustup target add wasm32-wasip2
+```
+
+A provider for WASI 0.3 also needs `wasm32-wasip3` (see
+[Members that wait](#members-that-wait-build-for-wasm32-wasip3)).
+
+The crate has these files:
+
+```
+cloacina-provider-files/
+├── Cargo.toml
+├── src/
+│   ├── lib.rs                  # The members and the provider.
+│   └── bin/emit_manifest.rs    # Prints the index of the members.
+└── sandbox-test/               # A crate of its own: runs a member in the sandbox.
+    ├── Cargo.toml
+    └── tests/sandbox.rs
+```
+
+Copy this manifest. Then change the name, the version and the description:
+
+```toml title="Cargo.toml"
+[package]
+name = "cloacina-provider-files"
+version = "0.1.0"
+description = "Read and write files"
+edition = "2024"
+rust-version = "1.100"
+
+[lib]
+# cdylib: the WASM component. rlib: `emit_manifest` and the tests link it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cloacina-constructor-contract = "0.15"
+cloacina-macros = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The macros use these crates in the WASM build only.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fidius-guest = "0.6.1"
+fidius-macro = "0.6.1"
+wit-bindgen = "0.44"
+
+# The macros check these features. The crate does not have them.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("host", "native"))'] }
+```
+
+The packaging step runs the binary `emit_manifest` on your machine, and writes
+its output to `provider.json`. The name in the first line of `main` is the
+crate name, with `_` for each `-`:
+
+```rust title="src/bin/emit_manifest.rs"
+fn main() {
+    let manifest = cloacina_provider_files::__provider_manifest();
+    print!("{}", manifest.to_json().expect("serialize the manifest"));
+}
+```
+
+## 2. Write the members
 
 Each member is a struct and one body method for its kind. Each field has one of
 these attributes:
@@ -30,9 +96,14 @@ these attributes:
 - `#[param(required)]` or `#[param(optional)]`: the member reads the value from
   the runtime context. Only `kind = task` members can have `#[param]` fields.
 
-```rust
+```rust title="src/lib.rs"
 use cloacina_constructor_contract::ConstructorError;
 use cloacina_macros::{constructor, constructor_provider};
+
+/// The number of lines that are not blank. A plain function: a unit test calls it.
+fn count_lines(text: &str) -> i64 {
+    text.lines().filter(|line| !line.trim().is_empty()).count() as i64
+}
 
 #[constructor(kind = task, name = "read_file", version = "0.1.0")]
 pub struct ReadFile {
@@ -43,6 +114,7 @@ impl ReadFile {
     fn execute(&self) -> Result<(), ConstructorError> {
         let contents = std::fs::read_to_string(&self.path)
             .map_err(|e| ConstructorError::msg(format!("read {}: {e}", self.path)))?;
+        self.set("lines", count_lines(&contents));
         self.set("contents", contents);
         Ok(())
     }
@@ -69,12 +141,13 @@ impl WriteFile {
 `contract`, `fidius_crate`, `interface`, `interface_version`, `description` and
 `author`.
 
-## 2. Declare the provider
+## 3. Declare the provider
 
 Use one `constructor_provider!` in each crate. It puts the members in the
-component, grouped by kind, and makes the `provider.json` index.
+component, grouped by kind, and makes the `provider.json` index. Add it to
+`src/lib.rs`, after the members:
 
-```rust
+```rust title="src/lib.rs"
 constructor_provider!(
     task = [ReadFile, WriteFile],
     // Other kinds: trigger = [...], accumulator = [...], reactor = [...],
@@ -85,28 +158,162 @@ constructor_provider!(
 The macro accepts these arguments: `name`, `version`, `component`, `contract`,
 `fidius_crate`, `task`, `trigger`, `accumulator`, `reactor` and
 `stream_accumulator`. If you do not set `name`, it is the Cargo package name of
-the crate (here `cloacina-provider-fs`). If you do not set `version`, it is the
-Cargo package version. A workflow's `from` refers to the name and the version.
+the crate (here `cloacina-provider-files`). If you do not set `version`, it is
+the Cargo package version. A workflow's `from` refers to the name and the
+version.
 
-The crate has `crate-type = ["cdylib", "rlib"]`. It also has a small host binary,
-`emit_manifest`, that prints `__provider_manifest()`. The packaging step reads
-that output to write `provider.json`.
+## 4. Test the provider
 
-## 3. Distribute the provider
+Test the provider at two levels: the plain functions, and a member in the
+sandbox.
+
+### Plain functions
+
+Put the logic of a member in plain functions, and test them as in any crate.
+These tests do not cover the config, the context or the grants. A test cannot
+make a member with `ReadFile { path: .. }`: the macro adds private fields to
+the struct.
+
+```rust title="src/lib.rs"
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_lines_do_not_count() {
+        assert_eq!(count_lines("a\n\n  \nb\n"), 2);
+    }
+}
+```
+
+Run them with `cargo test` in the folder of the provider.
+
+### A member in the sandbox
+
+This test packages the provider, and runs one member in two workflows: with
+its grant and without it. It uses an embedded runner, so it needs no server and
+no agent.
+
+Keep the test in a crate of its own. Do not add `cloacina` to the
+`[dev-dependencies]` of the provider: a compiler that builds offline then
+cannot build the provider.
+
+```toml title="sandbox-test/Cargo.toml"
+[package]
+name = "sandbox-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+cloacina = { version = "0.15", default-features = false, features = ["macros", "sqlite", "constructors-wasm"] }
+cloacina-workflow = "0.15"
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# The macros check this feature. The crate does not have it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("packaged"))'] }
+```
+
+```rust title="sandbox-test/tests/sandbox.rs"
+use cloacina::packaging::constructor_provider::{
+    ProviderPackageOptions, package_constructor_provider,
+};
+use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
+use cloacina::runner::DefaultRunner;
+use cloacina::{Context, WorkflowExecutor, WorkflowStatus, workflow};
+
+// `config` and `grants` take string literals, so the folder has a fixed path.
+const DATA: &str = "/tmp/cloacina-provider-files-test";
+
+#[workflow(name = "granted")]
+pub mod granted {
+    constructor!(
+        id = "reader",
+        from = "cloacina-provider-files",
+        constructor = "read_file",
+        config = { path = "/tmp/cloacina-provider-files-test/in.txt" },
+        grants = { fs = ["ro:/tmp/cloacina-provider-files-test"] },
+    );
+}
+
+#[workflow(name = "denied")]
+pub mod denied {
+    constructor!(
+        id = "reader",
+        from = "cloacina-provider-files",
+        constructor = "read_file",
+        config = { path = "/tmp/cloacina-provider-files-test/in.txt" },
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_needs_its_grant() {
+    std::fs::create_dir_all(DATA).unwrap();
+    std::fs::write(format!("{DATA}/in.txt"), "one\n\ntwo\n").unwrap();
+
+    // Package the provider and put it on the search path of the loader.
+    let work = tempfile::tempdir().unwrap();
+    let mut options = ProviderPackageOptions::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+    options.output = Some(work.path().join("provider.cloacina"));
+    options.release = false;
+    let package = package_constructor_provider(&options).expect("package the provider");
+    let providers = work.path().join("providers");
+    unpack_provider_archive(&package.archive, &providers, &[]).expect("unpack the provider");
+    set_provider_search_path(&providers);
+
+    let runner = DefaultRunner::new(":memory:").await.unwrap();
+
+    // With the grant, the member reads the file.
+    let run = runner.execute("granted", Context::new()).await.unwrap();
+    assert_eq!(run.status, WorkflowStatus::Completed, "{:?}", run.error_message);
+    assert_eq!(run.final_context.get("lines"), Some(&serde_json::json!(2)));
+
+    // Without the grant, the sandbox denies the read and the run fails.
+    let run = runner.execute("denied", Context::new()).await.unwrap();
+    assert_eq!(run.status, WorkflowStatus::Failed);
+
+    runner.shutdown().await.unwrap();
+}
+```
+
+Run it with `cargo test` in the folder `sandbox-test`.
+
+- To give a `#[param]` field a value, insert its key in the `Context` of
+  `execute`.
+- The build links `libpq`, also for SQLite. Install it first: see
+  [Prerequisites](../../install/#prerequisites).
+- The first `cargo test` takes some minutes, because it compiles the WASM
+  runtime.
+- To test a trigger member, call its logic as a plain function. For a run in
+  the sandbox, see the harness of the HTTP provider,
+  `providers/cloacina-provider-http/certify`.
+
+## 5. Distribute the provider
 
 **Usually, you do not package the provider yourself.** Publish the provider as
-a normal Cargo crate, on crates.io, in git or at a path. A packaged workflow
-lists the provider crate as a dependency. The **compiler** builds the crate to
-`wasm32-wasip2` (or `wasm32-wasip3`, see
+a normal Cargo crate, on crates.io or in git, or put it in the folder of the
+workflow package. A packaged workflow lists the provider crate as a
+dependency. The **compiler** builds the crate to `wasm32-wasip2` (or
+`wasm32-wasip3`, see
 [Members that wait](#members-that-wait-build-for-wasm32-wasip3)) and puts the
 result in the workflow package. See
 [Consume a Constructor Provider](../consume-a-provider/).
 
-For the **embedded** path, with no server and no compiler, package the provider
-yourself:
+To check that the crate builds to a component, package it in the debug
+profile. The command prints the tier and the members:
 
 ```bash
-cloacinactl constructor package ./cloacina-provider-fs --sign-key key.secret
+cloacinactl constructor package ./cloacina-provider-files --debug
+```
+
+For the **embedded** path, with no server and no compiler, package the provider
+yourself, in the release profile:
+
+```bash
+cloacinactl constructor package ./cloacina-provider-files --sign-key key.secret
 ```
 
 The command builds the crate to `wasm32-wasip2` (or to the `wasm-target` of the crate) and writes `provider.json`. It makes a `runtime = "wasm"` package, signs it if you give `--sign-key`, and prints the path of the archive. The other flags are in the [CLI reference](../../../reference/cli/).
@@ -115,7 +322,7 @@ Put the archive on a provider search path. The loader reads the search path from
 `set_provider_search_path`, then from `CLOACINA_PROVIDER_PATH`. The default is
 the `providers` folder of the current directory.
 
-## 4. Use a member with grants
+## 6. Use a member with grants
 
 In a `#[workflow]`, each `constructor!(...)` node makes an instance of ONE
 member. The workflow gives the `config` values by name and the `grants`.
@@ -129,7 +336,7 @@ pub mod granted {
 
     constructor!(
         id = "reader",
-        from = "cloacina-provider-fs@0.1.1",
+        from = "cloacina-provider-files@0.1.0",
         constructor = "read_file",
         config = { path = "/data/secret.txt" },
         grants = { fs = ["ro:/data"] },   // Without grants, the sandbox denies the read.
@@ -224,6 +431,12 @@ ID that the member saw.
   clears it.
 - A poll that does not call `set_cursor` keeps its cursor.
 - A poll that returns an error keeps the old cursor.
+
+A trigger member that sets no cursor fires at each poll while its condition is
+true. For example, a member that returns `Ok(true)` while a file exists starts
+a run at each poll until the file goes away. With `allow_concurrent = false`, a
+poll starts no run while a run with the same context is active. To fire one time for each change,
+keep what the member saw in the cursor, as here:
 
 ```rust
 #[constructor(kind = trigger, name = "new_rows", version = "0.1.0")]
