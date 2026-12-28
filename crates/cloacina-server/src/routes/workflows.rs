@@ -1169,6 +1169,11 @@ async fn set_workflow_paused(
     name: String,
     pause: bool,
 ) -> axum::response::Response {
+    let (verb, status, action) = if pause {
+        ("pause", "paused", audit_record::actions::WORKFLOW_PAUSE)
+    } else {
+        ("resume", "resumed", audit_record::actions::WORKFLOW_RESUME)
+    };
     let tenant_db: cloacina::database::Database = match state
         .tenant_databases
         .resolve(&tenant_id, &state.database)
@@ -1195,16 +1200,9 @@ async fn set_workflow_paused(
                 wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
             }
             info!(
-                "{} workflow '{}' for tenant '{}'",
-                if pause { "Paused" } else { "Resumed" },
-                name,
-                tenant_id
+                "workflow '{}' of tenant '{}' is {}",
+                name, tenant_id, status
             );
-            let action = if pause {
-                audit_record::actions::WORKFLOW_PAUSE
-            } else {
-                audit_record::actions::WORKFLOW_RESUME
-            };
             audit_record::note(
                 Some(&tenant_id),
                 AuditEvent::ok(action, name.as_str())
@@ -1214,7 +1212,7 @@ async fn set_workflow_paused(
                 tenant_id,
                 id: id.to_string(),
                 name,
-                status: if pause { "paused" } else { "resumed" }.to_string(),
+                status: status.to_string(),
                 paused: pause,
             })
             .into_response()
@@ -1227,10 +1225,7 @@ async fn set_workflow_paused(
         Err(e) => {
             warn!(
                 "Failed to {} workflow '{}' for tenant '{}': {}",
-                if pause { "pause" } else { "resume" },
-                name,
-                tenant_id,
-                e
+                verb, name, tenant_id, e
             );
             ApiError::internal_logged("set workflow paused failed", &e).into_response()
         }
