@@ -400,8 +400,11 @@ jobs:
   # schema one minor ahead). An SQL error or a failing test fails the job.
   # The rule starts at 0.13.0: with a last tag below it the job is skipped,
   # with a notice. The last release's server tests are not run: they read
-  # `public`, and the server keeps its global tables in `cloacina_global`
-  # (CLOACINA-T-1500).
+  # `public`, and the server keeps its global tables in `cloacina_global`.
+  # The job `rolling-upgrade` covers a server of the previous minor on the
+  # new schema: servers of the previous release run on the migrated database
+  # during the roll, with no SQL error (CLOACINA-T-1500). That release is a
+  # minor behind only after the version bump, so the release run is the check.
   # -----------------------------------------------------------------------
 
   previous-minor-schema:
