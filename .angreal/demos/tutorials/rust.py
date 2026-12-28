@@ -70,12 +70,12 @@ def _run_pages(max_attempts=1):
 @rust()
 @angreal.command(
     name="pages",
-    about="build the Rust code of each embed tutorial page of the docs, and the build.rs of the cloacina-build page",
+    about="build the Rust code of each embed tutorial page of the docs, the build.rs of the cloacina-build page, and run the Rust tests of the testing how-to",
     when_to_use=["after a change of a tutorial page", "after a change of the macros or the runner API"],
     when_not_to_use=["running the example crates (use `all` or a numbered command)"],
 )
 def run_pages():
-    """Build one crate from the Rust blocks of each page, and run the short programs."""
+    """Build one crate from the Rust blocks of each page, and run the short programs and the tests."""
     failed = _run_pages()
     if failed:
         print(f"\n{len(failed)} page(s) failed: {', '.join(failed)}", flush=True)

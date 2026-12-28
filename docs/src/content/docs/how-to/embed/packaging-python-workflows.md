@@ -213,6 +213,8 @@ finally:
     runner.shutdown()
 ```
 
+[Test a Python workflow](../testing-workflows/#test-a-python-workflow) shows how to test one task, a failure and a retry with `pytest`.
+
 ## Step 5: Build the Package
 
 1. Optional: check the layout. `cloacinactl package validate .` does the same schema, `workflow/` and `entry_module` checks as the server, on a source directory or a packed archive. It does not upload.
