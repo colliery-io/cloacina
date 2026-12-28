@@ -70,6 +70,16 @@ impl Drop for PollInFlight {
     }
 }
 
+/// What happens to a fire that waits for its workflow (CLOACINA-T-1713).
+enum KeptFire {
+    /// The workflow is there: start its run, with this schedule row.
+    Start(Box<Schedule>),
+    /// The runtime does not have the workflow, or a pause holds the trigger.
+    Wait,
+    /// The trigger does not exist any more.
+    End,
+}
+
 /// The answer of one trigger poll (CLOACINA-T-1307).
 struct TriggerPoll {
     /// Fire or skip.
@@ -342,11 +352,12 @@ impl Scheduler {
     /// run (CLOACINA-T-1307). A failed poll, a cursor over the limit, or a
     /// fire that fails keeps the old cursor.
     ///
-    /// A new version of a package can unload the workflow during the poll. A fire with no new cursor then waits for the load
-    /// (CLOACINA-T-1713). A fire with one does not wait: the next poll gets the
-    /// old cursor and sees the same rows.
-    // Cognitive complexity 69 (limit 25), 13 with no tracing macro calls. Clippy
-    // counts the branches in each macro expansion; a split only hides the count.
+    /// A new version of a package can unload the workflow during the poll. A
+    /// fire with no new cursor then waits for the load (CLOACINA-T-1713). A
+    /// fire with one does not wait: the next poll gets the old cursor and sees
+    /// the same rows.
+    // Over the limit of cognitive complexity from the tracing macro calls:
+    // Clippy counts the branches in each macro expansion.
     #[allow(clippy::cognitive_complexity)]
     async fn apply_poll(
         &self,
@@ -453,6 +464,10 @@ impl Scheduler {
             };
             let failure = match handoff {
                 Ok(workflow_execution_id) => {
+                    info!(
+                        "Successfully scheduled workflow '{}' for trigger '{}' (execution: {})",
+                        schedule.workflow_name, trigger_name, workflow_execution_id
+                    );
                     self.record_fired(&schedule, trigger_name, execution.id, workflow_execution_id)
                         .await;
                     return Ok(());
@@ -507,29 +522,34 @@ impl Scheduler {
                 _ = tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL) => {}
                 _ = shutdown.wait_for(|stop| *stop) => return None,
             }
-            match self.dal.schedule().get_by_trigger_name(trigger_name).await {
-                Ok(Some(row)) if row.id == schedule.id => {}
-                Ok(_) => return None,
-                Err(e) => {
-                    warn!("Trigger '{}': schedule read failed: {}", trigger_name, e);
-                    continue;
-                }
-            }
-            // The enabled triggers leave out a trigger with a pause, and one
-            // whose workflow has a pause.
-            let enabled = match self.dal.schedule().get_enabled_triggers().await {
-                Ok(enabled) => enabled,
-                Err(e) => {
-                    warn!("Trigger '{}': schedule read failed: {}", trigger_name, e);
-                    continue;
-                }
-            };
-            if let Some(row) = enabled.into_iter().find(|row| row.id == schedule.id)
-                && self.runtime.get_workflow(&row.workflow_name).is_some()
-            {
-                return Some(row);
+            match self.kept_fire(schedule.id, trigger_name).await {
+                Ok(KeptFire::Start(row)) => return Some(*row),
+                Ok(KeptFire::Wait) => {}
+                Ok(KeptFire::End) => return None,
+                Err(e) => warn!("Trigger '{}': schedule read failed: {}", trigger_name, e),
             }
         }
+    }
+
+    /// What the schedule row and the runtime say about a kept fire now.
+    async fn kept_fire(
+        &self,
+        schedule_id: UniversalUuid,
+        trigger_name: &str,
+    ) -> Result<KeptFire, ValidationError> {
+        let schedules = self.dal.schedule();
+        let row = schedules.get_by_trigger_name(trigger_name).await?;
+        if row.is_none_or(|row| row.id != schedule_id) {
+            return Ok(KeptFire::End);
+        }
+        // The enabled triggers leave out a trigger with a pause, and one
+        // whose workflow has a pause.
+        let enabled = schedules.get_enabled_triggers().await?;
+        Ok(enabled
+            .into_iter()
+            .find(|row| row.id == schedule_id)
+            .filter(|row| self.runtime.get_workflow(&row.workflow_name).is_some())
+            .map_or(KeptFire::Wait, |row| KeptFire::Start(Box::new(row))))
     }
 
     /// Records a fire that started its run. It writes the link to the run and
@@ -553,11 +573,6 @@ impl Scheduler {
                 e
             );
         }
-
-        info!(
-            "Successfully scheduled workflow '{}' for trigger '{}' (execution: {})",
-            schedule.workflow_name, trigger_name, workflow_execution_id
-        );
 
         // CLOACINA-T-1612: the trigger list shows the last fire.
         if let Err(e) = self
