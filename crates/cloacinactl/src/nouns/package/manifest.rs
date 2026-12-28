@@ -253,7 +253,8 @@ pub(crate) fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
 /// Lints for common author mistakes (CLOACINA-T-0680). `validate` and `pack`
 /// run them, to find mistakes that else show only at upload or load:
 /// - A `__WORKSPACE__` placeholder in `Cargo.toml` that has no real value.
-/// - A computation graph package that does not declare `graph_name`.
+/// - A package that builds a computation graph and does not declare
+///   `graph_name`.
 /// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
 ///   trigger binds through `on`, not through the poll-trigger list of the
 ///   workflow.
@@ -323,13 +324,18 @@ fn lint_python_source(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliErro
         None => return Ok(()),
     };
 
-    let is_cg = src.contains("ComputationGraphBuilder")
-        || src.contains("cloaca.reactor")
-        || src.contains("@cloaca.reactor");
-    if is_cg && meta.graph_name.is_none() {
+    // The manifest says what the package is. Without `graph_name`, the loader
+    // loads the module as a workflow and never runs its graph. A
+    // `cloaca.reactor` says nothing of a graph: a workflow subscribes to a
+    // reactor with it, and a module can declare reactors only.
+    let builds_a_graph = src
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .any(|code| code.contains("ComputationGraphBuilder("));
+    if builds_a_graph && meta.graph_name.is_none() {
         return Err(CliError::UserError(
-            "the entry module uses ComputationGraphBuilder/@cloaca.reactor but \
-             [metadata].graph_name is unset — a computation-graph package must declare graph_name."
+            "the entry module uses ComputationGraphBuilder but [metadata].graph_name is unset — \
+             a computation-graph package must declare graph_name."
                 .to_string(),
         ));
     }
@@ -709,5 +715,27 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:?}").contains("graph_name"));
+    }
+
+    /// CLOACINA-T-1666: a reactor is no sign of a graph. A module that only
+    /// declares reactors is a workflow package to the loader. A comment about
+    /// a graph is not a graph.
+    #[test]
+    fn lint_python_reactor_needs_no_graph_name() {
+        for source in [
+            "import cloaca\ncloaca.workflow(triggers=[cloaca.reactor(\"prices\")])\n",
+            "import cloaca\n@cloaca.reactor(name=\"r\", accumulators=[\"a\"])\nclass R:\n    pass\n",
+            "import cloaca\n# The graph uses ComputationGraphBuilder(...)\n",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            fs::create_dir_all(tmp.path().join("workflow/w")).unwrap();
+            fs::write(tmp.path().join("workflow/w/tasks.py"), source).unwrap();
+            lint_footguns(
+                tmp.path(),
+                PackageLanguage::Python,
+                &meta("python", None, Some("w.tasks")),
+            )
+            .expect(source);
+        }
     }
 }

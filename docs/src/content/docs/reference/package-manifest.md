@@ -163,7 +163,7 @@ lock_file = "requirements.lock"
 |-------|------|----------|-------------|
 | `language` | string | no | `"rust"` or `"python"`. Without it, the resolver reads the layout: `Cargo.toml` and `src/lib.rs` give `"rust"`, a `workflow/` folder gives `"python"`. Both, or neither, is an error |
 | `workflow_name` | string | for workflows | The workflow name. A Rust package can take it from `#[workflow(name = …)]` |
-| `graph_name` | string | for computation graphs | The graph name, in place of `workflow_name`. For Python, it marks a computation graph package |
+| `graph_name` | string | for computation graphs | The graph name, in place of `workflow_name`. For Python, it marks a computation graph package: the loader then loads the graph only, and a `@cloaca.task` in the module fails the build. A package that subscribes to a reactor, or that only declares reactors, has a `workflow_name` |
 | `entry_module` | string | Python only | The dotted module path, relative to `workflow/`, that the loader imports. The default is `<name>.tasks`, with each `-` of the package name changed to `_` |
 | `requires_python` | string | no | A PEP 440 specifier, for example `">=3.10"` (Python only). The check uses the Python that runs the package: at `package validate`, at upload (the Python of the server) and at load (the loading interpreter) |
 | `vendored` | table | no | `[metadata.vendored]`, written by `cloacinactl package build` (Python only) |
