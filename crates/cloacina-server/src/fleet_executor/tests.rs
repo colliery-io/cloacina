@@ -1270,6 +1270,35 @@ mod refusals {
         assert_eq!(cancels_sent(&stack).await.len(), 1, "one cancel");
     }
 
+    /// CLOACINA-T-1704: the start of a task shows a `Pending` execution as
+    /// `Running`. A pause, a cancel or an end that came after the scheduler
+    /// chose the task stays.
+    #[tokio::test]
+    async fn the_start_of_a_task_keeps_a_pause_a_cancel_and_an_end() {
+        for (before, after) in [
+            ("Pending", "Running"),
+            ("Paused", "Paused"),
+            ("Cancelled", "Cancelled"),
+            ("Completed", "Completed"),
+        ] {
+            let stack = stack(RetryPolicy::default()).await;
+            let event = waiting_task(&stack.dal).await;
+            let executions = stack.dal.workflow_execution();
+            executions
+                .update_status(event.workflow_execution_id, before)
+                .await
+                .unwrap();
+
+            dispatch(&stack, &event, 0, refused(RefusalReason::Shutdown)).await;
+
+            let execution = executions
+                .get_by_id(event.workflow_execution_id)
+                .await
+                .unwrap();
+            assert_eq!(execution.status, after, "from {before}");
+        }
+    }
+
     #[tokio::test]
     async fn a_task_refused_by_a_full_agent_is_ready_again_with_its_attempt_and_its_wait() {
         let stack = stack(RetryPolicy::default()).await;
