@@ -751,3 +751,62 @@ async fn test_stale_recovery_claim_is_taken_over() {
         "a stale claim must be taken over so a crashed service cannot lock a handoff forever"
     );
 }
+
+/// CLOACINA-T-1698: the lost handoff of a paused workflow waits for the
+/// resume. A pass during the pause fires nothing and uses up no attempt.
+#[tokio::test]
+#[serial]
+async fn a_lost_handoff_of_a_paused_workflow_waits_for_the_resume() {
+    use super::paused_workflow::{build, registry, upload};
+    const WORKFLOW: &str = "t1698-lost-handoff";
+
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    fixture.reset_database().await;
+    let dal = fixture.get_dal();
+
+    let version = upload(&dal, WORKFLOW, "1.0.0").await;
+    build(&dal, version).await;
+    let registry = registry(&dal);
+    registry.set_workflow_paused(WORKFLOW, true).await.unwrap();
+    let schedule = dal
+        .schedule()
+        .create(NewSchedule::cron(
+            WORKFLOW,
+            "*/15 * * * *",
+            UniversalTimestamp(Utc::now()),
+        ))
+        .await
+        .unwrap();
+    let audit = dal
+        .schedule_execution()
+        .create(NewScheduleExecution {
+            schedule_id: schedule.id,
+            workflow_execution_id: None,
+            scheduled_time: Some(UniversalTimestamp(Utc::now())),
+            claimed_at: Some(UniversalTimestamp(Utc::now())),
+            context_hash: None,
+        })
+        .await
+        .unwrap();
+
+    let executor = Arc::new(CountingExecutor::new(fixture.get_dal()));
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let recovery = CronRecoveryService::new(
+        Arc::new(fixture.get_dal()),
+        executor.clone(),
+        aged_past_threshold_config(),
+        shutdown_rx,
+    );
+    // More passes than the limit on attempts.
+    for _ in 0..5 {
+        recovery.recover_lost_executions_once().await.unwrap();
+    }
+    assert_eq!(executor.fires(), 0, "a paused workflow was fired");
+    assert_eq!(recovery.get_recovery_attempts(audit.id).await, 0);
+
+    registry.set_workflow_paused(WORKFLOW, false).await.unwrap();
+    recovery.recover_lost_executions_once().await.unwrap();
+    assert_eq!(executor.fires(), 1, "the handoff is recovered");
+}
