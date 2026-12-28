@@ -491,8 +491,8 @@ fn top_level_of(entry_module: &str) -> &str {
     entry_module.split('.').next().unwrap_or(entry_module)
 }
 
-/// Prepares `sys.modules` and `sys.path` for the import of a package, so that
-/// the import runs the code of this version and not of an earlier one.
+/// Prepares `sys.modules` and `sys.path` for the import of a package. The
+/// import then runs the code of this version and not of an earlier one.
 fn prepare_module_import(
     py: Python<'_>,
     top_level: &str,
@@ -507,8 +507,8 @@ fn prepare_module_import(
 }
 
 /// Drops the triggers (CLOACINA-T-1642) and the reactor subscriptions
-/// (CLOACINA-T-1224) that an earlier import left in the lists of the process:
-/// one that failed, or one outside a load. Without this, they would go to the
+/// (CLOACINA-T-1224) that an earlier import left in the lists of the process.
+/// That import failed, or was outside a load. Without this, they go to the
 /// package that loads now.
 fn forget_declarations() {
     let _ = crate::workflow::drain_workflow_reactor_subscriptions();
