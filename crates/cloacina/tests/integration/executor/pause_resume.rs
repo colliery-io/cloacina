@@ -337,7 +337,7 @@ async fn test_resume_paused_workflow() {
 }
 
 #[tokio::test]
-async fn test_pause_non_running_workflow_fails() {
+async fn test_pause_resume_and_cancel_of_a_completed_workflow_fail() {
     let fixture = get_or_init_fixture().await;
     let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -402,11 +402,22 @@ async fn test_pause_non_running_workflow_fails() {
         .await
         .expect("Workflow execution should complete");
 
-    // Try to pause a completed workflow execution - should fail
-    let result = execution.pause(None).await;
+    // A pause, a resume and a cancel of a completed execution are refused, and
+    // name the status.
+    let paused = execution.pause(None).await.unwrap_err().to_string();
     assert!(
-        result.is_err(),
-        "Pausing a completed workflow execution should fail"
+        paused.contains("Cannot pause workflow with status 'Completed'"),
+        "{paused}"
+    );
+    let resumed = execution.resume().await.unwrap_err().to_string();
+    assert!(
+        resumed.contains("Cannot resume workflow with status 'Completed'"),
+        "{resumed}"
+    );
+    let cancelled = execution.cancel().await.unwrap_err().to_string();
+    assert!(
+        cancelled.contains("Cannot cancel workflow with status 'Completed'"),
+        "{cancelled}"
     );
 
     // Cleanup
