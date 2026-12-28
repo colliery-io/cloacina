@@ -386,8 +386,9 @@ The rules:
 - An error message names the method and the host, not the path or the query,
   because a URL can hold a secret.
 - The base does not follow a redirect: a 3xx status is a response.
-- The host trusts only public certificate authorities. A host with a private
-  or self-signed certificate fails with a TLS error.
+- The host trusts the public certificate authorities, and the authorities in
+  the file of `--extra-ca-bundle`. Another certificate fails with a TLS error.
+  See [A private CA for WASM providers](../../service/transport-security/#a-private-ca-for-wasm-providers---extra-ca-bundle).
 - Each member of the provider needs an `http` grant, also a member that sends
   no request. The component imports `wasi:http`, and the host links it only
   with the grant.

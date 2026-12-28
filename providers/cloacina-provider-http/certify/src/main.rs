@@ -36,8 +36,9 @@
 //!    `on_job_done` on each poll while the value is `"done"`.
 //!
 //! Exit 0 earns the compat claim. The harness sets `HTTP_CERTIFY_TOKEN`
-//! itself. Plain HTTP only: the host trusts public CAs only, so a test HTTPS
-//! server with its own CA cannot be used.
+//! itself. Plain HTTP only: the harness installs no extra CA file, so the
+//! host trusts the public CAs only. `constructor_extra_ca_wasm` in
+//! `crates/cloacina/tests` covers HTTPS with a private CA.
 
 // `#[workflow]` emits `cfg(feature = "packaged")` arms; this crate has none.
 #![allow(unexpected_cfgs)]
