@@ -24,6 +24,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 documentation.workspace = true
+readme.workspace = true
 description = "WASM constructor contract for cloacina — constructor manifest schema + per-primitive sync wire types (CLOACI-I-0132)."
 
 [dependencies]

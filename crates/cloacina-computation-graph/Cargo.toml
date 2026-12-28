@@ -3,8 +3,12 @@ name = "cloacina-computation-graph"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme.workspace = true
 description = "Core types for Cloacina computation graph plugins"
-license = "Apache-2.0"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

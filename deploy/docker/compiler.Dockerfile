@@ -56,16 +56,11 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-bookworm AS toolchain
 
-# Same build chain as the cloacina-server builder stage.
+# The same packages as the builder stage of the cloacina-server image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
         libpq-dev \
-        libsasl2-dev \
-        libssl-dev \
         pkg-config \
-        git \
         ca-certificates \
         python3 \
         python3-dev \
