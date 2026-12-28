@@ -406,7 +406,7 @@ test.describe("a workflow with a trigger", () => {
     );
   });
 
-  test("with two triggers an execution links only the one that fired, and a removed trigger leaves a dash", async ({
+  test("with two triggers an execution links only the one that fired, and a removed trigger keeps its name with no link", async ({
     page,
   }) => {
     test.skip(!TRIGGER_PACKAGE, "no trigger package provided by the harness");
@@ -478,13 +478,13 @@ test.describe("a workflow with a trigger", () => {
       await expect(field.getByRole("link")).toHaveCount(1);
 
       // The trigger is removed after it fired: the page still opens, and the
-      // field is a dash.
+      // field names the trigger with no link, because its page is gone.
       const res = await remove();
       expect(res.ok(), `delete instance: HTTP ${res.status()}`).toBeTruthy();
       removed = true;
       await page.reload();
       await expect(page.getByTestId("execution-status")).toBeVisible();
-      await expect(field).toHaveText("—");
+      await expect(field).toHaveText(`cron ${SECOND_CRON}`);
       await expect(field.getByRole("link")).toHaveCount(0);
       await expect(
         page.getByRole("link", { name: CRON_WORKFLOW, exact: true }),
