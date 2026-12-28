@@ -727,6 +727,28 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(schedules.into_iter().map(|s| s.id.to_string()).collect())
     }
 
+    async fn schedule_ids_of_triggers(
+        &self,
+        trigger_names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let schedules = DAL::new(self.database.clone())
+            .schedule()
+            .list(None, false, i64::MAX, 0)
+            .await
+            .map_err(|e| format!("Failed to list schedules: {}", e))?;
+        // An instance of a workflow is of a person, not of a package.
+        Ok(schedules
+            .into_iter()
+            .filter(|s| s.instance_name.is_none())
+            .filter(|s| {
+                s.trigger_name
+                    .as_ref()
+                    .is_some_and(|name| trigger_names.contains(name))
+            })
+            .map(|s| s.id.to_string())
+            .collect())
+    }
+
     async fn release_trigger_names(
         &self,
         replaced: &[String],

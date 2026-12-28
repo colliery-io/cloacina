@@ -41,6 +41,12 @@ class WorkflowVersionSummary:
             describe_error (None | str | Unset): Why the compiler could not write the metadata document of this built
                 version. Absent when the compiler described the version, or has not
                 tried yet.
+            load_error (None | str | Unset): Why the last load failed. When the server went back to an earlier
+                version, the text names that version. Absent when `load_status` is not
+                `failed`.
+            load_status (None | str | Unset): What the last load of this version gave. For the active version it is
+                `loaded`, `waiting` (no server has loaded it yet) or `failed`. For
+                another version it is `failed` or absent.
             source (None | PackageSource | Unset):
     """
 
@@ -55,6 +61,8 @@ class WorkflowVersionSummary:
     build_error: None | str | Unset = UNSET
     compiled_at: None | str | Unset = UNSET
     describe_error: None | str | Unset = UNSET
+    load_error: None | str | Unset = UNSET
+    load_status: None | str | Unset = UNSET
     source: None | PackageSource | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -95,6 +103,18 @@ class WorkflowVersionSummary:
         else:
             describe_error = self.describe_error
 
+        load_error: None | str | Unset
+        if isinstance(self.load_error, Unset):
+            load_error = UNSET
+        else:
+            load_error = self.load_error
+
+        load_status: None | str | Unset
+        if isinstance(self.load_status, Unset):
+            load_status = UNSET
+        else:
+            load_status = self.load_status
+
         source: dict[str, Any] | None | Unset
         if isinstance(self.source, Unset):
             source = UNSET
@@ -123,6 +143,10 @@ class WorkflowVersionSummary:
             field_dict["compiled_at"] = compiled_at
         if describe_error is not UNSET:
             field_dict["describe_error"] = describe_error
+        if load_error is not UNSET:
+            field_dict["load_error"] = load_error
+        if load_status is not UNSET:
+            field_dict["load_status"] = load_status
         if source is not UNSET:
             field_dict["source"] = source
 
@@ -176,6 +200,24 @@ class WorkflowVersionSummary:
 
         describe_error = _parse_describe_error(d.pop("describe_error", UNSET))
 
+        def _parse_load_error(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_error = _parse_load_error(d.pop("load_error", UNSET))
+
+        def _parse_load_status(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_status = _parse_load_status(d.pop("load_status", UNSET))
+
         def _parse_source(data: object) -> None | PackageSource | Unset:
             if data is None:
                 return data
@@ -205,6 +247,8 @@ class WorkflowVersionSummary:
             build_error=build_error,
             compiled_at=compiled_at,
             describe_error=describe_error,
+            load_error=load_error,
+            load_status=load_status,
             source=source,
         )
 

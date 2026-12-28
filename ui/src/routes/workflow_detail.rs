@@ -43,6 +43,7 @@ use crate::data::poll_resource;
 use crate::markdown::Markdown;
 use crate::nav::{UrlTabs, url_tabs, use_url_tab, workflow_label};
 use crate::routes::execution_detail::ExecutionView;
+use crate::routes::workflows::load_mark;
 use crate::util::sentence_parts;
 
 /// The tabs of the page. The current execution is the tab of the plain URL.
@@ -367,6 +368,10 @@ pub fn WorkflowDetail() -> impl IntoView {
                     </Show>
                     {move || data.get().map(|d| view! {
                         <BuildStatusBadge status=d.build_status.clone() />
+                        // CLOACINA-T-1665: built, and not loaded.
+                        {load_mark(d.load_status.as_deref()).map(|(text, color)| view! {
+                            <Pill color=color>{text}</Pill>
+                        })}
                         <span class="app-meta app-meta--md app-faint">
                             {format!("v{} · created ", d.version)}
                             <RelativeTime iso=d.created_at.clone() />
@@ -777,8 +782,8 @@ pub fn WorkflowDetail() -> impl IntoView {
                         </Alert>
                     </Show>
 
-                    // CLOACINA-T-1075: a server that loads packages from their
-                    // metadata only has not loaded this built package.
+                    // CLOACINA-T-1075, CLOACINA-T-1665: why the server has not
+                    // loaded this built package.
                     <Show when=move || data.get().and_then(|d| d.not_loaded_reason).is_some()>
                         <Alert title="Not loaded" color=token::BAD>
                             <span class="app-prewrap">

@@ -443,6 +443,44 @@ pub trait WorkflowRegistry: Send + Sync {
         Ok(false)
     }
 
+    /// Records what the load of a version gave (CLOACINA-T-1665): `error`,
+    /// or a load that passed. Each server that loads the package calls it.
+    ///
+    /// The default implementation keeps no record.
+    async fn record_load(
+        &self,
+        package_id: WorkflowPackageId,
+        error: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        let _ = (package_id, error);
+        Ok(())
+    }
+
+    /// Returns the versions in service whose last load failed, as
+    /// [`Self::record_load`] recorded it (CLOACINA-T-1665). A person who
+    /// activates such a version removes its record. The reconciler then tries
+    /// the load again at once.
+    ///
+    /// The default implementation returns none.
+    async fn versions_with_load_error(
+        &self,
+    ) -> Result<std::collections::HashSet<WorkflowPackageId>, RegistryError> {
+        Ok(std::collections::HashSet::new())
+    }
+
+    /// Returns the version that was in service before `package_id`, when no
+    /// server has loaded `package_id` (CLOACINA-T-1665). After a restart, the
+    /// reconciler does not know which version it had loaded.
+    ///
+    /// The default implementation returns `None`.
+    async fn version_in_service_before(
+        &self,
+        package_id: WorkflowPackageId,
+    ) -> Result<Option<WorkflowMetadata>, RegistryError> {
+        let _ = package_id;
+        Ok(None)
+    }
+
     /// CLOACINA-T-1230: tells if each package that this registry lists has a
     /// row in the `workflow_packages` table of the runner. Only then does the
     /// reconciler record the package version of a loaded task. An execution

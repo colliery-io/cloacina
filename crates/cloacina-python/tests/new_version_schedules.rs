@@ -225,6 +225,21 @@ impl Server {
         }
     }
 
+    fn registry(&self) -> Registry {
+        WorkflowRegistryImpl::new(
+            UnifiedRegistryStorage::new(self.db.clone()),
+            self.db.clone(),
+        )
+        .expect("registry")
+    }
+
+    /// Starts the server again on its database: it knows nothing of the
+    /// packages that it had loaded.
+    fn restart(&mut self, schedules: Arc<dyn CronWorkflowRegistrar>) {
+        self.runtime = Arc::new(cloacina::Runtime::empty());
+        (self.reconciler, self._stop) = reconciler(&self.db, self.runtime.clone(), schedules);
+    }
+
     /// Moves the server to the database of `runner`. Its triggers become
     /// schedules of that runner.
     fn use_runner(&mut self, runner: &cloacina::runner::DefaultRunner) {
@@ -347,7 +362,7 @@ impl Server {
                 } else {
                     "live"
                 };
-                (v.version, state, v.build_error)
+                (v.version, state, v.load.load_error)
             })
             .collect()
     }
@@ -480,9 +495,15 @@ async fn a_version_that_fails_to_load_does_not_take_the_schedules_of_the_next() 
     // CLOACINA-T-1664: a first version has no version to go back to. It
     // stays the active version of the registry, and no version is loaded.
     assert_eq!(server.loaded().await, Vec::<String>::new());
+    // CLOACINA-T-1665: its row has the reason.
+    let versions = server.versions().await;
+    assert_eq!((versions[0].0.as_str(), versions[0].1), ("1.0.0", "active"));
     assert_eq!(
-        server.versions().await,
-        vec![("1.0.0".to_string(), "active", None)]
+        versions[0]
+            .2
+            .as_deref()
+            .map(|r| r.contains("the reactor subscriptions")),
+        Some(true)
     );
 
     let good = format!("{TASK}{triggers}");
@@ -619,6 +640,101 @@ async fn a_failed_load_between_two_good_versions_goes_back_to_the_earlier_one() 
     assert_eq!(server.task_ids(), vec!["count".to_string()]);
     assert_eq!(server.count_version().await, Some("1.3.0".into()));
     assert_eq!(server.schedules.now(), schedules);
+}
+
+/// CLOACINA-T-1665: the load of a first version that fails is not tried again
+/// at the next pass. It is tried at once after an activation of the version,
+/// and after the load of another package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_load_is_tried_again_by_its_rule() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+    let gate = tmp.path().join("gate");
+    let module = format!(
+        "import os\nif not os.path.exists({:?}):\n    raise RuntimeError('the gate is shut')\n{TASK}",
+        gate.display().to_string()
+    );
+    let id = server.publish(pack(tmp.path(), "1.0.0", &module)).await;
+    let pass = async || {
+        let result = server.reconciler.reconcile().await.expect("reconcile");
+        (result.packages_loaded, result.packages_failed.len())
+    };
+    let status =
+        async || server.registry().load_states().await.expect("load states")[&id].status(true);
+    assert_eq!(status().await, Some("waiting"));
+
+    assert_eq!(pass().await, (vec![], 1));
+    assert_eq!(status().await, Some("failed"));
+    assert_eq!(pass().await, (vec![], 0), "the next try is not due");
+
+    server
+        .registry()
+        .activate_package_version("t1631-py", "1.0.0")
+        .await
+        .expect("activate");
+    assert_eq!(pass().await, (vec![], 1), "tried after the activation");
+    assert_eq!(pass().await, (vec![], 0));
+
+    // Another package loads: the failed one is due at the next pass.
+    let other = pack_package(
+        tmp.path(),
+        "t1665-other",
+        "1.0.0",
+        "workflow_name = \"t1665_other\"",
+        "t1665_other",
+        TASK,
+    );
+    assert_eq!(server.upload(other).await, None);
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(pass().await, (vec![id], 0));
+    assert_eq!(status().await, Some("loaded"));
+}
+
+/// CLOACINA-T-1665: a new version whose first load comes after a restart fails.
+/// The server goes back to the version that was in service before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_first_load_after_a_restart_goes_back_to_the_earlier_version() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut server = Server::start().await;
+    assert_eq!(
+        server
+            .upload(pack(tmp.path(), "1.0.0", &count_task("1.0.0")))
+            .await,
+        None
+    );
+    server
+        .publish(pack(tmp.path(), "1.1.0", "raise RuntimeError('no')\n"))
+        .await;
+    server.restart(Arc::new(Schedules::default()));
+
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(pass.packages_failed.len(), 1);
+    assert_eq!(server.loaded().await, vec!["t1631-py 1.0.0".to_string()]);
+    assert_eq!(server.count_version().await, Some("1.0.0".into()));
+    let versions = server.versions().await;
+    assert_eq!(
+        versions
+            .iter()
+            .map(|(v, state, _)| (v.as_str(), *state))
+            .collect::<Vec<_>>(),
+        vec![("1.0.0", "active"), ("1.1.0", "superseded")]
+    );
+    assert!(
+        versions[1]
+            .2
+            .as_deref()
+            .is_some_and(|r| r.contains("RuntimeError: no"))
+    );
+
+    // A restart after a good load does not go back.
+    server
+        .upload(pack(tmp.path(), "1.2.0", &count_task("1.2.0")))
+        .await;
+    server.restart(Arc::new(Schedules::default()));
+    server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(server.loaded().await, vec!["t1631-py 1.2.0".to_string()]);
 }
 
 /// CLOACINA-T-1642: a trigger that an import declared before it raised does
@@ -1033,6 +1149,80 @@ async fn a_new_python_version_takes_the_schedule_rows_of_the_old_one() {
     assert_eq!(row.id, watch);
     assert!(row.paused.0, "the pause holds");
     assert_eq!(row.trigger_cursor.as_deref(), Some("7"));
+}
+
+/// CLOACINA-T-1665: a new version loads for the first time after a restart. The
+/// schedule row of a trigger that only the old version declares goes, and the
+/// row of a trigger that both declare stays. The names come from the metadata
+/// document of the old version. A row that no package declares stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_removed_trigger_loses_its_schedule_row_after_a_restart() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut running = RunningServer::start(false).await;
+    let first = format!(
+        "{TASK}{}{}{}",
+        named_cron("hourly", "0 * * * *", ""),
+        named_cron("daily", "0 1 * * *", ""),
+        named_poll("watch")
+    );
+    let old = running
+        .server
+        .publish(pack(tmp.path(), "1.0.0", &first))
+        .await;
+    running
+        .server
+        .reconciler
+        .reconcile()
+        .await
+        .expect("reconcile");
+    let trigger = |name: &str| {
+        serde_json::json!({
+            "name": name, "workflow_name": WORKFLOW, "package_name": "t1631-py",
+            "poll_interval": "60s", "cron_expression": null, "allow_concurrent": false,
+        })
+    };
+    let document = serde_json::from_value(serde_json::json!({
+        "format_version": cloacina::registry::PACKAGE_DESCRIPTION_VERSION,
+        "language": "python",
+        "described_by": "test",
+        "package_name": "t1631-py",
+        "workflow_name": WORKFLOW,
+        "tasks": [],
+        "triggers": [trigger("hourly"), trigger("daily"), trigger("watch")],
+    }))
+    .expect("a metadata document");
+    running
+        .server
+        .registry()
+        .store_package_description(old, &document)
+        .await
+        .expect("store the document");
+    running
+        .runner
+        .cron_registrar()
+        .register_cron_workflow(WORKFLOW, "0 5 * * *", "UTC")
+        .await
+        .expect("a schedule of a person");
+    let hourly = running.rows().await["hourly"].id;
+
+    let second = format!("{TASK}{}", named_cron("hourly", "0 * * * *", ""));
+    running
+        .server
+        .publish(pack(tmp.path(), "1.1.0", &second))
+        .await;
+    running.server.restart(running.runner.cron_registrar());
+    let pass = running
+        .server
+        .reconciler
+        .reconcile()
+        .await
+        .expect("reconcile");
+    assert_eq!(pass.packages_failed.len(), 0, "{:?}", pass.packages_failed);
+
+    let rows = running.rows().await;
+    assert_eq!(rows.keys().collect::<Vec<_>>(), ["", "hourly"]);
+    assert_eq!(rows["hourly"].id, hourly);
 }
 
 /// CLOACINA-T-1697: the schedule rows are those of the triggers that the new
