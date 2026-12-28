@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::Context;
 use crate::UniversalUuid;
 use crate::dal::DAL;
+use crate::error::ValidationError;
 use crate::executor::result_handler::retry_transient;
 use crate::executor::workflow_executor::{
     WorkflowExecution, WorkflowExecutionError, WorkflowExecutionResult, WorkflowExecutor,
@@ -33,6 +34,16 @@ use crate::executor::workflow_executor::{
 };
 
 use super::DefaultRunner;
+
+/// The error of a pause or a resume: the text of a refusal as it is, and each
+/// other error after `failed`.
+fn refusal_or(failed: &str, error: ValidationError) -> WorkflowExecutionError {
+    let message = match error {
+        ValidationError::ExecutionFailed { message } => message,
+        other => format!("{failed}: {other}"),
+    };
+    WorkflowExecutionError::ExecutionFailed { message }
+}
 
 /// Implementation of WorkflowExecutor trait for DefaultRunner
 ///
@@ -274,26 +285,34 @@ impl WorkflowExecutor for DefaultRunner {
         self.build_workflow_result(execution_id).await
     }
 
-    /// Cancels an in-progress workflow execution
+    /// Cancels a workflow execution that has not ended
     ///
     /// # Arguments
     /// * `execution_id` - UUID of the workflow execution to cancel
     ///
     /// # Returns
-    /// * `Result<(), WorkflowExecutionError>` - Success or error status
+    /// * `Result<(), WorkflowExecutionError>` - Success, or an error that
+    ///   names the status of an execution that has ended
     async fn cancel_execution(&self, execution_id: Uuid) -> Result<(), WorkflowExecutionError> {
-        // Implementation would mark execution as cancelled in database
-        // and notify scheduler/executor to stop processing
         let dal = DAL::new(self.database.clone());
 
-        dal.workflow_execution()
-            .cancel(execution_id.into())
+        let outcome = dal
+            .workflow_execution()
+            .cancel_run(execution_id.into())
             .await
             .map_err(|e| WorkflowExecutionError::ExecutionFailed {
                 message: format!("Failed to cancel execution: {}", e),
             })?;
 
-        Ok(())
+        let message = match outcome {
+            Some(outcome) if outcome.cancelled => return Ok(()),
+            Some(outcome) => format!(
+                "Cannot cancel workflow with status '{}'. It has already ended.",
+                outcome.previous_status
+            ),
+            None => format!("Failed to cancel execution: no execution has the id {execution_id}"),
+        };
+        Err(WorkflowExecutionError::ExecutionFailed { message })
     }
 
     /// Pauses a live workflow execution
@@ -312,36 +331,11 @@ impl WorkflowExecutor for DefaultRunner {
         execution_id: Uuid,
         reason: Option<&str>,
     ) -> Result<(), WorkflowExecutionError> {
-        let dal = DAL::new(self.database.clone());
-
-        // Verify the workflow is in a pausable state (Pending or Running)
-        let execution = dal
+        DAL::new(self.database.clone())
             .workflow_execution()
-            .get_by_id(UniversalUuid(execution_id))
-            .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to get execution: {}", e),
-            })?;
-
-        // Allow pausing both Pending and Running workflows
-        // Pending = waiting to start, Running = actively executing
-        if execution.status != "Running" && execution.status != "Pending" {
-            return Err(WorkflowExecutionError::ExecutionFailed {
-                message: format!(
-                    "Cannot pause workflow with status '{}'. Only 'Pending' or 'Running' workflows can be paused.",
-                    execution.status
-                ),
-            });
-        }
-
-        dal.workflow_execution()
             .pause(execution_id.into(), reason)
             .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to pause execution: {}", e),
-            })?;
-
-        Ok(())
+            .map_err(|e| refusal_or("Failed to pause execution", e))
     }
 
     /// Resumes a paused workflow execution
@@ -355,34 +349,11 @@ impl WorkflowExecutor for DefaultRunner {
     /// # Returns
     /// * `Result<(), WorkflowExecutionError>` - Success or error status
     async fn resume_execution(&self, execution_id: Uuid) -> Result<(), WorkflowExecutionError> {
-        let dal = DAL::new(self.database.clone());
-
-        // Verify the workflow is in a resumable state (Paused)
-        let execution = dal
+        DAL::new(self.database.clone())
             .workflow_execution()
-            .get_by_id(UniversalUuid(execution_id))
-            .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to get execution: {}", e),
-            })?;
-
-        if execution.status != "Paused" {
-            return Err(WorkflowExecutionError::ExecutionFailed {
-                message: format!(
-                    "Cannot resume workflow with status '{}'. Only 'Paused' workflows can be resumed.",
-                    execution.status
-                ),
-            });
-        }
-
-        dal.workflow_execution()
             .resume(execution_id.into())
             .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to resume execution: {}", e),
-            })?;
-
-        Ok(())
+            .map_err(|e| refusal_or("Failed to resume execution", e))
     }
 
     /// Lists recent workflow executions

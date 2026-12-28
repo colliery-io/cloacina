@@ -16,6 +16,7 @@
 
 //! Recovery operations for orphaned and failed tasks.
 
+use super::state::CLAIMABLE_TASK_STATUSES;
 use super::{RetryStats, TaskExecutionDAL};
 use crate::database::schema::unified::task_executions;
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -30,7 +31,9 @@ impl<'a> TaskExecutionDAL<'a> {
     // recovery is the StaleClaimSweeper's job: heartbeat-based, claim-aware,
     // and capped via `reset_task_for_recovery` / `mark_abandoned` below.
 
-    /// Resets a task to the "Ready" state for recovery, from any state.
+    /// Resets a `Ready` or `Running` task to the "Ready" state for recovery.
+    /// A task in another state stays as it is, and the call returns `false`
+    /// (CLOACINA-T-1704).
     ///
     /// It clears `started_at`, adds one to `recovery_attempts` and sets
     /// `last_recovery_at`. `waiting_since` (CLOACINA-T-1036): a task that is
@@ -46,17 +49,28 @@ impl<'a> TaskExecutionDAL<'a> {
     pub(crate) async fn reset_task_for_recovery(
         &self,
         task_id: UniversalUuid,
-    ) -> Result<(), ValidationError> {
+    ) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
         let now = UniversalTimestamp::now();
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let applied = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+                // A no-change update locks the row before the read.
+                let claimable = diesel::update(
+                    task_executions::table
+                        .find(task_id)
+                        .filter(task_executions::status.eq_any(CLAIMABLE_TASK_STATUSES.to_vec())),
+                )
+                .set(task_executions::status.eq(task_executions::status))
+                .execute(conn)?;
                 let (status, waiting_since): (String, Option<UniversalTimestamp>) =
                     task_executions::table
                         .find(task_id)
                         .select((task_executions::status, task_executions::waiting_since))
                         .first(conn)?;
+                if claimable == 0 {
+                    return Ok(false);
+                }
                 let waiting_since = match waiting_since {
                     Some(since) if status == "Ready" => since,
                     _ => now,
@@ -71,11 +85,12 @@ impl<'a> TaskExecutionDAL<'a> {
                         task_executions::last_recovery_at.eq(Some(now)),
                         task_executions::updated_at.eq(now),
                     ))
-                    .execute(conn)
+                    .execute(conn)?;
+                Ok(true)
             })
         })?;
 
-        Ok(())
+        Ok(applied)
     }
 
     /// Calculates retry statistics for a specific workflow execution.
@@ -137,9 +152,9 @@ impl<'a> TaskExecutionDAL<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::dal::DAL;
     use crate::database::Database;
-    use crate::database::universal_types::UniversalUuid;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
@@ -232,14 +247,51 @@ mod tests {
         let task = dal.task_execution().get_by_id(task_id).await.unwrap();
         assert_eq!(task.recovery_attempts, 1);
 
-        // Simulate it going back to Running (would normally happen via claiming)
-        // We can just reset again since the method only checks the ID
+        // A second recovery, of a task that no runner has started yet.
         dal.task_execution()
             .reset_task_for_recovery(task_id)
             .await
             .unwrap();
         let task = dal.task_execution().get_by_id(task_id).await.unwrap();
         assert_eq!(task.recovery_attempts, 2);
+    }
+
+    /// CLOACINA-T-1704: the sweeper releases a stale claim in one statement
+    /// and writes the task in the next. The task can end in between, for
+    /// example by a cancel of its run. That end stays.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_late_write_leaves_the_end_of_a_task() {
+        let dal = unique_dal().await;
+        let workflow_id = create_workflow(&dal).await;
+        let te = dal.task_execution();
+        for end in ["Completed", "Failed", "Skipped", "Cancelled"] {
+            let task_id = create_task(&dal, workflow_id, end, end, 1, 3).await;
+            assert!(!te.reset_task_for_recovery(task_id).await.unwrap());
+            assert!(!te.abandon(task_id, "runner gone").await.unwrap());
+            te.mark_ready(task_id).await.unwrap();
+            te.mark_started(task_id).await.unwrap();
+            te.mark_completed(task_id, None).await.unwrap();
+            te.mark_failed(task_id, "late", None).await.unwrap();
+            te.mark_skipped(task_id, "late").await.unwrap();
+            te.schedule_retry(task_id, UniversalTimestamp::now(), 2, Some("late"))
+                .await
+                .unwrap();
+
+            let task = te.get_by_id(task_id).await.unwrap();
+            assert_eq!(task.status, end);
+            assert_eq!(task.attempt, 1, "{end}");
+            assert_eq!(task.recovery_attempts, 0, "{end}");
+            assert_eq!(task.error_details, None, "{end}");
+        }
+        let events = dal
+            .execution_event()
+            .list_by_workflow(workflow_id)
+            .await
+            .unwrap();
+        let mut events: Vec<_> = events.into_iter().map(|e| e.event_type).collect();
+        events.dedup();
+        assert_eq!(events, ["workflow_started", "task_created"]);
     }
 
     // ── mark_failed: message and details (CLOACINA-T-1024) ─────────
@@ -290,7 +342,7 @@ mod tests {
     async fn mark_failed_with_no_details_keeps_the_column() {
         let dal = unique_dal().await;
         let workflow_id = create_workflow(&dal).await;
-        let task_id = create_task(&dal, workflow_id, "plain_fail", "NotStarted", 1, 1).await;
+        let task_id = create_task(&dal, workflow_id, "plain_fail", "Ready", 1, 1).await;
 
         dal.task_execution()
             .mark_failed(task_id, "something broke", None)
@@ -300,19 +352,22 @@ mod tests {
         assert_eq!(task.last_error.as_deref(), Some("something broke"));
         assert_eq!(task.error_details, None);
 
-        // A value another write put there (an abandon reason) is not lost.
+        // A value another write put there is not lost.
+        let task_id = create_task(&dal, workflow_id, "with_details", "Ready", 1, 1).await;
+        crate::interact_on_backend!(&dal, |conn| {
+            diesel::update(task_executions::table.find(task_id))
+                .set(task_executions::error_details.eq("the details of attempt 1"))
+                .execute(conn)
+        })
+        .unwrap();
         dal.task_execution()
-            .mark_abandoned(task_id, "runner gone")
-            .await
-            .unwrap();
-        dal.task_execution()
-            .mark_failed(task_id, "late report", None)
+            .mark_failed(task_id, "attempt 2 broke", None)
             .await
             .unwrap();
         let task = dal.task_execution().get_by_id(task_id).await.unwrap();
         assert_eq!(
             task.error_details.as_deref(),
-            Some("ABANDONED: runner gone")
+            Some("the details of attempt 1")
         );
     }
 
