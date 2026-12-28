@@ -947,6 +947,19 @@ fn register_graph_executor(
     Ok(())
 }
 
+/// Removes the executor that an earlier import of this package registered for
+/// `name`. Then an import that declares no such graph finds none, and not the
+/// graph of the earlier version (CLOACINA-T-1645). A loaded graph keeps its
+/// own executor.
+pub(crate) fn forget_graph_executor(name: &str) {
+    let forgotten = GRAPH_EXECUTORS
+        .lock()
+        .unwrap()
+        .remove(&GraphKey::current(name));
+    // Dropped after the registry is released, as in `register_graph_executor`.
+    drop(forgotten);
+}
+
 /// Gives a registered graph executor by name, in the current
 /// [`RegistrationScope`] of the thread. Tests, reactors and agents use it.
 pub fn get_graph_executor(name: &str) -> Option<Arc<PythonGraphExecutor>> {

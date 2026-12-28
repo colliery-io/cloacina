@@ -1480,6 +1480,45 @@ static T1074_MARK: extern "C" fn() = {{
         stage
     }
 
+    /// CLOACINA-T-1645: the triggers of a Python graph module are in the document
+    /// of its package, beside the graph.
+    #[test]
+    #[serial]
+    fn a_python_graph_document_has_the_triggers_of_its_module() {
+        let stage = stage_fixture_with(
+            "demo-py-graph",
+            "workflow/demo_py_graph/graph.py",
+            "\n\n@cloaca.trigger(on=\"report\", cron=\"0 * * * *\")\n\
+         def t1645_cron():\n    pass\n\n\n\
+         @cloaca.trigger(on=\"report\", poll_interval=\"9s\")\n\
+         def t1645_poll():\n    return cloaca.TriggerResult.skip()\n",
+        );
+        let archive = stage.path().join("package.cloacina");
+        std::fs::write(&archive, pack_dir(stage.path())).unwrap();
+
+        let doc = describe_in_child("--python-archive", &archive);
+        let mut triggers: Vec<(&str, &str, Option<&str>)> = doc
+            .triggers
+            .iter()
+            .map(|t| {
+                (
+                    t.name.as_str(),
+                    t.workflow_name.as_str(),
+                    t.cron_expression.as_deref(),
+                )
+            })
+            .collect();
+        triggers.sort_unstable();
+        assert_eq!(
+            triggers,
+            vec![
+                ("t1645_cron", "report", Some("0 * * * *")),
+                ("t1645_poll", "report", None),
+            ]
+        );
+        assert_eq!(doc.graph.expect("the graph").graph_name, "demo_py_graph");
+    }
+
     /// With the metadata-only load, the reconciler in this process never opens
     /// the library of a tenant. The load-time code of the library appends the
     /// process id to a file. The file holds the id of the describe child, and

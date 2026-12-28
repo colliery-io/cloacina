@@ -2037,6 +2037,53 @@ mod tests {
         });
     }
 
+    /// CLOACINA-T-1645: a trigger in the module of a computation graph gets
+    /// its schedule in an embedded application too.
+    #[test]
+    #[serial]
+    fn test_embedded_trigger_beside_a_graph_gets_its_schedule() {
+        Python::initialize();
+        let rt = std::sync::Arc::new(cloacina::Runtime::empty());
+        let _scope = crate::runtime_scope::ScopedRuntime::new(rt).expect("ScopedRuntime install");
+        Python::attach(|py| {
+            crate::trigger::drain_python_triggers();
+            crate::loader::ensure_cloaca_module(py).unwrap();
+            let globals = pyo3::types::PyDict::new(py);
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+import cloaca
+
+@cloaca.reactor(name="t1645_emb_reactor", accumulators=["ticks"])
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder(
+    "t1645_emb_graph", reactor=TickReactor, graph={"entry": {"inputs": ["ticks"]}}
+):
+
+    @cloaca.node
+    def entry(ticks):
+        return {"seen": True}
+
+@cloaca.trigger(on="report", cron="0 * * * *")
+def beside_a_graph():
+    pass
+"#
+                ),
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+            let runner = PyDefaultRunner::new(py, &unique_sqlite_url()).unwrap();
+            let rows = runner.list_cron_schedules(None, None, None, py).unwrap();
+            assert_eq!(rows.len(), 1);
+            let workflow = rows[0].bind(py).get_item("workflow_name").unwrap();
+            assert_eq!(workflow.to_string(), "report");
+            runner.shutdown(py).unwrap();
+        });
+    }
+
     /// CLOACINA-T-1219: the list and history methods take their optional
     /// arguments as keyword defaults.
     #[test]
