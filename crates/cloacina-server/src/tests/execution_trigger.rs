@@ -101,6 +101,14 @@ async fn the_execution_detail_names_the_schedule_that_started_it() {
     )
     .await;
 
+    // A cron schedule can have the name of its trigger.
+    assert!(
+        dal.schedule()
+            .name_cron_schedule(cron.id, &format!("nightly_{unique}"))
+            .await
+            .expect("name")
+    );
+
     let by_trigger = execution_of(&dal, &workflow).await;
     fire(&dal, &trigger, by_trigger).await;
     let by_cron = execution_of(&dal, &workflow).await;
@@ -136,7 +144,7 @@ async fn the_execution_detail_names_the_schedule_that_started_it() {
             "schedule_type": "cron",
             "workflow_name": workflow,
             "cron_expression": "0 2 * * *",
-            "trigger_name": null,
+            "trigger_name": format!("nightly_{unique}"),
         }),
         "body: {body:?}"
     );
@@ -150,14 +158,7 @@ async fn the_execution_detail_names_the_schedule_that_started_it() {
     assert!(body["trigger"].is_null(), "body: {body:?}");
     assert!(body["trigger_origin"].is_null(), "body: {body:?}");
 
-    // CLOACINA-T-1612: each row of the executions list names the schedule
-    // too, with the name that the trigger of a cron schedule gave it.
-    assert!(
-        dal.schedule()
-            .name_cron_schedule(cron.id, &format!("nightly_{unique}"))
-            .await
-            .expect("name")
-    );
+    // CLOACINA-T-1612: each row of the executions list names the schedule too.
     let request = axum::http::Request::builder()
         .method("GET")
         .uri(format!("/v1/tenants/public/executions?workflow={workflow}"))
@@ -206,11 +207,12 @@ async fn the_execution_detail_names_the_schedule_that_started_it() {
         .expect("delete trigger");
 }
 
-/// After a delete of a schedule that fired, the server still gives the
-/// execution, and the execution names no schedule.
+/// CLOACINA-T-1640: after a delete of a schedule that fired, the execution
+/// still names the schedule, in the detail and in the list. This is so for a
+/// trigger that a new version of a package does not declare.
 #[tokio::test]
 #[serial]
-async fn the_execution_detail_of_a_removed_schedule_names_no_trigger() {
+async fn an_execution_names_its_schedule_after_the_delete_of_the_schedule() {
     let state = test_state().await;
     let token = create_test_api_key(&state).await;
     let dal = cloacina::dal::DAL::new(state.database.clone());
@@ -223,14 +225,21 @@ async fn the_execution_detail_of_a_removed_schedule_names_no_trigger() {
     .await;
     let execution = execution_of(&dal, &workflow).await;
     fire(&dal, &cron, execution).await;
-    let body = detail_of(&state, &token, execution).await;
-    assert_eq!(body["trigger"]["id"], cron.id.0.to_string());
+    let before = detail_of(&state, &token, execution).await;
+    assert_eq!(before["trigger"]["id"], cron.id.0.to_string());
 
-    // As the delete of a named instance does.
     dal.schedule().delete(cron.id).await.expect("delete");
 
     let body = detail_of(&state, &token, execution).await;
-    assert!(body["trigger"].is_null(), "body: {body:?}");
+    assert_eq!(body["trigger"], before["trigger"], "body: {body:?}");
     assert!(body["trigger_origin"].is_null(), "body: {body:?}");
     assert_eq!(body["status"], "Completed", "body: {body:?}");
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!("/v1/tenants/public/executions?workflow={workflow}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (_, list) = send_request(build_router(state.clone()), request).await;
+    assert_eq!(list["items"][0]["trigger"], before["trigger"], "{list:?}");
 }
