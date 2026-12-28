@@ -128,6 +128,8 @@ mod autoscale_step;
 mod backfill_routes;
 /// The compiler status counts the packages of each tenant (CLOACINA-T-1612).
 mod compiler_status_tenants;
+/// The time limits of a tick of the fleet control loop (CLOACINA-T-1701).
+mod control_loop_limit;
 /// Router tests of the run cancel (CLOACINA-T-1166).
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).

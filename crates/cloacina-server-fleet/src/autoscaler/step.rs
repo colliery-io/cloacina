@@ -254,6 +254,8 @@ pub struct StepInputs<'a> {
     /// The spare timers of the pools (CLOACINA-T-1145), in the memory of this
     /// replica.
     pub spare: &'a SpareTimers,
+    /// The time limit of the work for one tenant (CLOACINA-T-1701).
+    pub limit: &'a super::limit::StepLimit,
 }
 
 /// Runs the autoscale step for each tenant and for each pool of the tenant.
@@ -323,6 +325,8 @@ pub struct StepInputs<'a> {
 ///   waiting work or the placements of that tenant. The other tenants go on.
 /// - It skips the pool `default` when it cannot read the agent limit of the
 ///   tenant.
+/// - It ends the work for a tenant that gets no answer in the limit
+///   (CLOACINA-T-1701). The other tenants go on.
 /// - It skips a write that fails. The next tick tries again.
 /// - It keeps the count when the second read before a step-down or a
 ///   scale-down fails.
@@ -344,16 +348,21 @@ pub struct StepInputs<'a> {
 #[cfg(feature = "postgres")]
 pub async fn run(inputs: StepInputs<'_>) {
     let admin_dal = DAL::new(inputs.admin.clone());
-    let Some(fleet) = read_fleet_rows(inputs.admin, &admin_dal).await else {
+    let rows = read_fleet_rows(inputs.admin, &admin_dal);
+    let Some(Some(mut fleet)) = inputs.limit.run("autoscale: read the pools", rows).await else {
         return;
     };
+    let limit = inputs.limit;
+    limit.stalled_last(&mut fleet.tenants, |t| t);
     let ctx = StepContext {
         inputs: &inputs,
         admin_dal,
         now: chrono::Utc::now().naive_utc(),
     };
     for tenant in &fleet.tenants {
-        scale_tenant(&ctx, &fleet, tenant).await;
+        limit
+            .run_tenant("autoscale", tenant, scale_tenant(&ctx, &fleet, tenant))
+            .await;
     }
 }
 
