@@ -49,6 +49,26 @@ pub struct AuthenticatedKey {
     /// The highest priority that the key can set (CLOACINA-T-1123). `None`: the
     /// default of its role.
     pub max_priority: Option<u8>,
+    /// When the key expires. `None`: never.
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// For a renewed agent key, the first key of its line, which holds the agent
+    /// (CLOACINA-T-1488, [`ApiKeyInfo::renewed_from`]). `None` for each other key.
+    pub renewed_from: Option<uuid::Uuid>,
+}
+
+impl From<&ApiKeyInfo> for AuthenticatedKey {
+    fn from(info: &ApiKeyInfo) -> Self {
+        Self {
+            key_id: info.id,
+            name: info.name.clone(),
+            permissions: info.permissions.clone(),
+            tenant_id: info.tenant_id.clone(),
+            is_admin: info.is_admin,
+            max_priority: info.max_priority,
+            expires_at: info.expires_at,
+            renewed_from: info.renewed_from(),
+        }
+    }
 }
 
 /// A cache entry, with the time of its insert for the TTL.
@@ -269,28 +289,14 @@ pub async fn validate_token(state: &AppState, token: &str) -> Result<Authenticat
 
     // Check cache first (avoids DB hit)
     if let Some(info) = state.key_cache.get(&hash).await {
-        return Ok(AuthenticatedKey {
-            key_id: info.id,
-            name: info.name,
-            permissions: info.permissions,
-            tenant_id: info.tenant_id,
-            is_admin: info.is_admin,
-            max_priority: info.max_priority,
-        });
+        return Ok(AuthenticatedKey::from(&info));
     }
 
     // Cache miss — check DB
     let dal = cloacina::dal::DAL::new(state.database.clone());
     match dal.api_keys().validate_hash(&hash).await {
         Ok(Some(info)) => {
-            let auth = AuthenticatedKey {
-                key_id: info.id,
-                name: info.name.clone(),
-                permissions: info.permissions.clone(),
-                tenant_id: info.tenant_id.clone(),
-                is_admin: info.is_admin,
-                max_priority: info.max_priority,
-            };
+            let auth = AuthenticatedKey::from(&info);
             state.key_cache.insert(hash, info).await;
             Ok(auth)
         }
@@ -396,6 +402,25 @@ impl AuthenticatedKey {
 // ---------------------------------------------------------------------------
 
 use std::collections::HashMap;
+
+/// The first key of the line of a renewed agent key (CLOACINA-T-1488). The
+/// ticket row does not have it. After a failed read, the agent gets no socket
+/// and tries again.
+async fn renewed_from(
+    dal: &cloacina::dal::DAL,
+    ticket: &cloacina_service_dal::WsTicketAuth,
+) -> Option<uuid::Uuid> {
+    if ticket.permissions != "agent" {
+        return None;
+    }
+    match dal.api_keys().get_key(ticket.key_id).await {
+        Ok(key) => key.and_then(|k| k.renewed_from()),
+        Err(e) => {
+            warn!(error = %e, "ws-ticket: the agent key could not be read");
+            None
+        }
+    }
+}
 
 /// A single-use WebSocket ticket with a time limit. With a ticket, a client
 /// does not put a long-lived API key in a query parameter.
@@ -512,6 +537,8 @@ impl WsTicketStore {
             let dal = cloacina::dal::DAL::new(db.clone());
             return match dal.ws_tickets().redeem(ticket).await {
                 Ok(Some(auth)) => Some(AuthenticatedKey {
+                    renewed_from: renewed_from(&dal, &auth).await,
+                    expires_at: None,
                     key_id: auth.key_id,
                     name: auth.name,
                     permissions: auth.permissions,
@@ -550,6 +577,8 @@ mod tests {
             tenant_id: None,
             is_admin: false,
             max_priority: None,
+            expires_at: None,
+            renewed_from: None,
         }
     }
 
@@ -745,6 +774,8 @@ mod tests {
             tenant_id: tenant.map(str::to_string),
             is_admin,
             max_priority: None,
+            expires_at: None,
+            renewed_from: None,
         }
     }
 

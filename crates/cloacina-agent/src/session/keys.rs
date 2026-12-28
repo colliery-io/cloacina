@@ -29,7 +29,7 @@ use cloacina_fleet_protocol::{
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info, warn};
 
-use super::Session;
+use super::{ApiKey, Session};
 
 /// CLOACINA-T-0861 / D-5: how many one-time ephemeral keys the agent advertises
 /// at registration, and the most keys it makes for one heartbeat answer. The
@@ -89,14 +89,22 @@ fn warn_key_expires_soon(at: chrono::DateTime<chrono::Utc>) {
     warn!(
         key_expires_at = %at.to_rfc3339(),
         "the agent's API key expires soon; after it the server refuses the agent \
-         (401 key_expired). Give the agent a new key before then"
+         (401 key_expired). The server renews a key of the Kubernetes actuator by itself. \
+         Give the agent a new key before then if a person made this one"
     );
 }
 
+/// How long after the start of the warning window the warning waits. By then
+/// the agent has renewed a key that the server renews (CLOACINA-T-1488).
+const RENEWAL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Logs the key's expiry at register. When the expiry is after the warning
-/// window, a task warns when the window starts. The caller aborts the task
-/// when the session ends.
-pub(crate) fn log_key_expiry(raw: Option<&str>) -> Option<tokio::task::JoinHandle<()>> {
+/// window, a task warns when the window starts, unless the agent renews the
+/// key. The caller aborts the task when the session ends.
+pub(crate) fn log_key_expiry(
+    raw: Option<&str>,
+    api_key: &ApiKey,
+) -> Option<tokio::task::JoinHandle<()>> {
     match key_expiry_log(raw, chrono::Utc::now()) {
         KeyExpiryLog::None => None,
         KeyExpiryLog::Unreadable(raw) => {
@@ -111,9 +119,12 @@ pub(crate) fn log_key_expiry(raw: Option<&str>) -> Option<tokio::task::JoinHandl
             info!(key_expires_at = %at.to_rfc3339(), "the agent's API key expires");
             let warn_at = at - chrono::Duration::days(KEY_EXPIRY_WARNING_DAYS);
             let wait = (warn_at - chrono::Utc::now()).to_std().unwrap_or_default();
+            let (api_key, start_key) = (api_key.clone(), api_key.current());
             Some(tokio::spawn(async move {
-                tokio::time::sleep(wait).await;
-                warn_key_expires_soon(at);
+                tokio::time::sleep(wait + RENEWAL_WAIT).await;
+                if api_key.current() == start_key {
+                    warn_key_expires_soon(at);
+                }
             }))
         }
     }
@@ -150,7 +161,7 @@ pub(crate) async fn maybe_replenish_keys(session: &Session, requested: usize) {
     match session
         .http
         .post(format!("{}/v1/agent/keys", session.server))
-        .bearer_auth(&session.api_key)
+        .bearer_auth(session.api_key.current())
         .json(&body)
         .send()
         .await

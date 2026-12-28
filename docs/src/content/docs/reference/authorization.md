@@ -152,6 +152,7 @@ This page has two tables. The first table gives the permissions of each role. Th
 | POST | `/v1/agent/register` | caller's key | `agent.act` | `agent.register` |
 | POST | `/v1/agent/heartbeat` | caller's key | `agent.act` | none: one every few seconds for each agent |
 | POST | `/v1/agent/keys` | caller's key | `agent.act` | `agent.keys` |
+| POST | `/v1/agent/key` | caller's key | `agent.act` | `agent.key_renew` |
 | POST | `/v1/agent/result` | caller's key | `agent.act` | none: one for each task; the execution history holds the outcome |
 | POST | `/v1/agent/undecodable` | caller's key | `agent.act` | none: one for each refused packet; the execution history holds the outcome |
 | GET | `/v1/agent/artifact/{digest}` | caller's key | `agent.act` | none (read) |

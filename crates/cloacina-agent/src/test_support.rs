@@ -52,7 +52,7 @@ pub(crate) fn session(server: &str) -> Session {
     Session {
         http: reqwest::Client::new(),
         server: server.to_string(),
-        api_key: "key".into(),
+        api_key: crate::session::ApiKey::new("key"),
         agent_id: "agent-a".into(),
         target_triple: "any-triple".into(),
         max_concurrency: 1,
@@ -108,18 +108,32 @@ pub(crate) fn a_report() -> AgentResultRequest {
 /// A local HTTP server that answers each request with the next status of
 /// `statuses` (the last one repeats) and counts the requests.
 pub(crate) async fn result_server(statuses: Vec<u16>) -> (String, Arc<AtomicU32>) {
+    let hits = Arc::new(AtomicU32::new(0));
+    let counter = hits.clone();
+    let url = answering_server(move |_| {
+        let n = counter.fetch_add(1, Ordering::SeqCst) as usize;
+        let status = statuses[n.min(statuses.len() - 1)];
+        (status, r#"{"protocol_version":1}"#.to_string())
+    })
+    .await;
+    (url, hits)
+}
+
+/// A local HTTP server that answers each request with the status and the JSON
+/// body that `answer` gives for its text. Returns its URL.
+pub(crate) async fn answering_server(
+    answer: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let hits = Arc::new(AtomicU32::new(0));
-    let counter = hits.clone();
+    let answer = Arc::new(answer);
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
-            let n = counter.fetch_add(1, Ordering::SeqCst) as usize;
-            let status = statuses[n.min(statuses.len() - 1)];
+            let answer = answer.clone();
             tokio::spawn(async move {
                 // Read the head and the body the head announces.
                 let mut buf = Vec::new();
@@ -144,7 +158,7 @@ pub(crate) async fn result_server(statuses: Vec<u16>) -> (String, Arc<AtomicU32>
                         }
                     }
                 }
-                let body = r#"{"protocol_version":1}"#;
+                let (status, body) = answer(&String::from_utf8_lossy(&buf));
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
                      content-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -155,5 +169,5 @@ pub(crate) async fn result_server(statuses: Vec<u16>) -> (String, Arc<AtomicU32>
             });
         }
     });
-    (format!("http://{addr}"), hits)
+    format!("http://{addr}")
 }

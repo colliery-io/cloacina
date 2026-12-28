@@ -275,6 +275,7 @@ impl Modify for BodyErrorAddon {
         crate::routes::agent::register_agent,
         crate::routes::agent::heartbeat_agent,
         crate::routes::agent::replenish_keys,
+        crate::routes::agent::renew_key,
         crate::routes::agent::report_result,
         crate::routes::agent::report_undecodable,
         crate::routes::agent::fetch_artifact,

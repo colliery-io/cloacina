@@ -85,8 +85,8 @@ pub fn agent_log_format_env_value(format: LogFormat) -> Option<&'static str> {
 /// The expiry and rotation rule of the agent keys that the Kubernetes actuator
 /// mints (CLOACINA-T-1083). A key expires `lifetime` after the actuator mints
 /// it. When less than `rotate_before` remains, the key is no longer live for
-/// the actuator. The next reconcile then mints a new key and rolls the pods
-/// onto it. Docker actuator keys have no expiry, because the Docker actuator
+/// the actuator. The next reconcile then mints a new key for the Secret, and
+/// the running agents renew their own (CLOACINA-T-1488). Docker actuator keys have no expiry, because the Docker actuator
 /// is for one user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentKeyExpiry {

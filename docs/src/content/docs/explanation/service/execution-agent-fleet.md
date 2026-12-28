@@ -410,7 +410,8 @@ owner is the tenant and the API key that registered it.
   may register it again, as an agent does when it reconnects.
 - **Heartbeat, result, key top-up, delivery socket.** Only from the key that
   holds the agent (`404 agent_not_registered`, `403 agent_access_denied`).
-  A platform admin key gets no bypass.
+  A platform admin key gets no bypass. A key that the agent renewed counts as
+  the key that it registered with.
 - **Result.** It counts only from the agent the packet is addressed to (a
   moved packet is addressed to the new agent), in the packet's tenant, with
   the packet's `dispatch_id`. A report stored for another replica carries
@@ -516,11 +517,28 @@ thing.
 
 Each actuator mints a key of role `agent` for the tenant. Docker gives each
 container its own key and revokes it when the container stops. Kubernetes
-keeps one key per tenant in a Secret, names it on each pool's pod template
-(so a new key rolls the pods), and rotates it before it expires (see
-[Key expiry](../security-model/#key-expiry)). Keys the actuator mints are
-named `agent:<tenant>:<uuid>`; do not give that prefix to a key of your own.
-Every list, start and scale is scoped to one tenant.
+keeps one key per tenant in a Secret, for the pods that start, and rotates it
+before it expires (see [Key expiry](../security-model/#key-expiry)). Keys the
+actuator mints are named `agent:<tenant>:<uuid>`; do not give that prefix to a
+key of your own. Every list, start and scale is scoped to one tenant.
+
+A rotation does not stop a running agent or its tasks. The heartbeat answer
+asks the agent to renew its key, and the agent gets one of its own from
+`POST /v1/agent/key`. It keeps the new key in memory only and uses it from the
+next request on, also to report a task that started before. The old key stays
+valid until it expires.
+
+The pods of a pool roll for a key, and drain first (see
+[Stopping an agent](#stopping-an-agent)), only when:
+
+- a person revoked the key that the pods started with. That revoke also
+  revokes the keys renewed from it;
+- the key expired before the actuator replaced it;
+- an agent of the pool is of a release that cannot renew its key.
+
+When a person revokes the renewed key of one agent, that agent takes no new
+work, lets running work end, and exits. Its container starts again with the
+key of the Secret.
 
 The tenant's NetworkPolicy is a second line: the server's own checks are
 the tenant boundary. An agent has no health endpoint, so the pods have no

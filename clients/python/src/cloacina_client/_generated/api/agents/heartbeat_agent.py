@@ -93,7 +93,7 @@ def sync_detailed(
     """Agent heartbeat
 
      Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for
-    more one-time keys.
+    more one-time keys, and for a renewal of the API key.
 
     Args:
         body (HeartbeatAgentBody):
@@ -125,7 +125,7 @@ def sync(
     """Agent heartbeat
 
      Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for
-    more one-time keys.
+    more one-time keys, and for a renewal of the API key.
 
     Args:
         body (HeartbeatAgentBody):
@@ -152,7 +152,7 @@ async def asyncio_detailed(
     """Agent heartbeat
 
      Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for
-    more one-time keys.
+    more one-time keys, and for a renewal of the API key.
 
     Args:
         body (HeartbeatAgentBody):
@@ -182,7 +182,7 @@ async def asyncio(
     """Agent heartbeat
 
      Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for
-    more one-time keys.
+    more one-time keys, and for a renewal of the API key.
 
     Args:
         body (HeartbeatAgentBody):

@@ -284,17 +284,45 @@ pub struct MintedKey {
 pub trait KeyMinter: Send + Sync {
     /// Mints a key of role `agent` for the tenant.
     async fn mint(&self, tenant_id: &str) -> Result<MintedKey, ActuatorError>;
-    /// True when `key_id` is a key of the tenant, of role `agent`, and not
-    /// revoked. A key of another role cannot act as an agent, so the actuator
-    /// replaces the agents that hold it.
-    async fn is_live_agent_key(&self, tenant_id: &str, key_id: &str)
-    -> Result<bool, ActuatorError>;
+    /// The state of the key `key_id` as the key of agents of the tenant.
+    async fn agent_key_state(
+        &self,
+        tenant_id: &str,
+        key_id: &str,
+    ) -> Result<AgentKeyState, ActuatorError>;
+    /// True when the state of `key_id` is [`AgentKeyState::Live`].
+    async fn is_live_agent_key(
+        &self,
+        tenant_id: &str,
+        key_id: &str,
+    ) -> Result<bool, ActuatorError> {
+        Ok(self.agent_key_state(tenant_id, key_id).await? == AgentKeyState::Live)
+    }
     /// Revokes one key. A key that no longer exists is not an error.
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError>;
     /// Revokes each key that the actuator minted for the tenant, except `keep`.
     /// These are the keys of agents that no longer exist, and the `read` keys from
     /// before CLOACINA-T-1055. Gives the number of revoked keys.
     async fn revoke_others(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError>;
+    /// Revokes each key that the actuator minted for the tenant before the oldest
+    /// key of `keep` (CLOACINA-T-1488). An agent that runs can hold a key that is
+    /// newer than the key its pod started with. Gives the number of revoked keys.
+    async fn revoke_older(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError>;
+}
+
+/// The state of a stored key as the key of the agents of a tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKeyState {
+    /// The agents can stay on the key.
+    Live,
+    /// The key is valid and due for rotation (CLOACINA-T-1083).
+    Due,
+    /// The expiry of the key has passed.
+    Expired,
+    /// The key cannot be the key of the agents. It does not exist, a person
+    /// revoked it, or it has another role or tenant. Or it has no expiry under an
+    /// expiry rule: a key from before the rule.
+    Invalid,
 }
 
 /// The real [`KeyMinter`], on the api-keys DAL.
@@ -326,22 +354,76 @@ impl DalKeyMinter {
     }
 }
 
-/// Whether a stored key can stay the key of the agents of the tenant. The key
-/// must be a key of the tenant, of role `agent`, not revoked and not expired.
-/// Under an expiry rule, it must also have an expiry and not be due for
-/// rotation (CLOACINA-T-1083). A key with no expiry under a rule is from
-/// before the rule. The first reconcile replaces it.
-pub fn agent_key_is_live(
+/// The state of a stored key as the key of the agents of the tenant.
+pub fn agent_key_state(
     key: &cloacina_service_dal::api_keys::ApiKeyInfo,
     tenant_id: &str,
     expiry: Option<super::AgentKeyExpiry>,
     now: chrono::DateTime<chrono::Utc>,
+) -> AgentKeyState {
+    if key.revoked
+        || key.permissions != AGENT_KEY_ROLE
+        || key.tenant_id.as_deref() != Some(tenant_id)
+        || (expiry.is_some() && key.expires_at.is_none())
+    {
+        AgentKeyState::Invalid
+    } else if key.expires_at.is_some_and(|at| at <= now) {
+        AgentKeyState::Expired
+    } else if expiry.is_some_and(|e| e.is_due(key.expires_at, now)) {
+        AgentKeyState::Due
+    } else {
+        AgentKeyState::Live
+    }
+}
+
+/// Whether the server renews the key of a running agent now (CLOACINA-T-1488).
+/// The actuator made the key, which its name shows, and it is due under `rule`.
+/// The keys of the Docker actuator have no expiry, so they are never due.
+pub fn agent_key_renews(
+    name: &str,
+    tenant_id: Option<&str>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    rule: super::AgentKeyExpiry,
+    now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
-    !key.revoked
-        && key.permissions == AGENT_KEY_ROLE
-        && key.tenant_id.as_deref() == Some(tenant_id)
-        && key.expires_at.is_none_or(|at| at > now)
-        && !expiry.is_some_and(|e| key.expires_at.is_none() || e.is_due(key.expires_at, now))
+    tenant_id.is_some_and(|t| name.starts_with(&agent_key_name_prefix(t)))
+        && rule.is_due(expires_at, now)
+}
+
+/// A renewed agent key: its id, its plaintext and its expiry.
+pub struct RenewedKey {
+    /// The id of the key.
+    pub id: Uuid,
+    /// The plaintext of the key, for the agent.
+    pub plaintext: String,
+    /// When the key expires.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Makes the key that replaces `old` for one running agent (CLOACINA-T-1488).
+/// It does not change `old`.
+///
+/// # Errors
+///
+/// Returns the error of the database when the write of the key fails.
+pub async fn renew_agent_key(
+    dal: &cloacina::dal::DAL,
+    old: &cloacina_service_dal::api_keys::ApiKeyInfo,
+    rule: super::AgentKeyExpiry,
+) -> Result<RenewedKey, cloacina::error::ValidationError> {
+    let (plaintext, hash) = cloacina::security::api_keys::generate_api_key();
+    let tenant = old.tenant_id.as_deref().unwrap_or_default();
+    let name = format!("{}{}", agent_key_name_prefix(tenant), Uuid::new_v4());
+    let expires_at = rule.expires_at(chrono::Utc::now());
+    let info = dal
+        .api_keys()
+        .renew_agent_key(&hash, &name, old, expires_at)
+        .await?;
+    Ok(RenewedKey {
+        id: info.id,
+        plaintext,
+        expires_at,
+    })
 }
 
 #[async_trait]
@@ -369,13 +451,13 @@ impl KeyMinter for DalKeyMinter {
         })
     }
 
-    async fn is_live_agent_key(
+    async fn agent_key_state(
         &self,
         tenant_id: &str,
         key_id: &str,
-    ) -> Result<bool, ActuatorError> {
+    ) -> Result<AgentKeyState, ActuatorError> {
         let Ok(id) = Uuid::parse_str(key_id) else {
-            return Ok(false);
+            return Ok(AgentKeyState::Invalid);
         };
         let dal = cloacina::dal::DAL::new(self.database.clone());
         let info = dal
@@ -384,7 +466,9 @@ impl KeyMinter for DalKeyMinter {
             .await
             .map_err(|e| ActuatorError::KeyMint(e.to_string()))?;
         let now = chrono::Utc::now();
-        Ok(info.is_some_and(|k| agent_key_is_live(&k, tenant_id, self.expiry, now)))
+        Ok(info.map_or(AgentKeyState::Invalid, |k| {
+            agent_key_state(&k, tenant_id, self.expiry, now)
+        }))
     }
 
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
@@ -421,6 +505,36 @@ impl KeyMinter for DalKeyMinter {
         }
         Ok(revoked)
     }
+
+    async fn revoke_older(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
+        let dal = cloacina::dal::DAL::new(self.database.clone());
+        let keys = dal
+            .api_keys()
+            .list_keys_for_tenant(tenant_id)
+            .await
+            .map_err(|e| ActuatorError::KeyMint(e.to_string()))?;
+        let Some(oldest) = keys
+            .iter()
+            .filter(|key| keep.contains(&key.id.to_string()))
+            .map(|key| key.created_at)
+            .min()
+        else {
+            return Ok(0);
+        };
+        let prefix = agent_key_name_prefix(tenant_id);
+        let mut revoked = 0;
+        for key in keys {
+            if key.revoked || !key.name.starts_with(&prefix) || key.created_at >= oldest {
+                continue;
+            }
+            dal.api_keys()
+                .revoke_key(key.id)
+                .await
+                .map_err(|e| ActuatorError::KeyMint(e.to_string()))?;
+            revoked += 1;
+        }
+        Ok(revoked)
+    }
 }
 
 /// A [`KeyMinter`] that sends the key revocation notice after each revoke
@@ -444,12 +558,12 @@ impl KeyMinter for NotifyingMinter {
         self.inner.mint(tenant_id).await
     }
 
-    async fn is_live_agent_key(
+    async fn agent_key_state(
         &self,
         tenant_id: &str,
         key_id: &str,
-    ) -> Result<bool, ActuatorError> {
-        self.inner.is_live_agent_key(tenant_id, key_id).await
+    ) -> Result<AgentKeyState, ActuatorError> {
+        self.inner.agent_key_state(tenant_id, key_id).await
     }
 
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
@@ -460,6 +574,14 @@ impl KeyMinter for NotifyingMinter {
 
     async fn revoke_others(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
         let revoked = self.inner.revoke_others(tenant_id, keep).await?;
+        if revoked > 0 {
+            self.notice.announce().await;
+        }
+        Ok(revoked)
+    }
+
+    async fn revoke_older(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
+        let revoked = self.inner.revoke_older(tenant_id, keep).await?;
         if revoked > 0 {
             self.notice.announce().await;
         }
@@ -1192,15 +1314,20 @@ mod tests {
                 plaintext: format!("clk_test_{n}"),
             })
         }
-        async fn is_live_agent_key(
+        async fn agent_key_state(
             &self,
             _tenant_id: &str,
             key_id: &str,
-        ) -> Result<bool, ActuatorError> {
+        ) -> Result<AgentKeyState, ActuatorError> {
             // A UUID is a key as the DAL mints them (CLOACINA-T-1145).
-            Ok(key_id.starts_with("k-")
+            let live = key_id.starts_with("k-")
                 || key_id.starts_with("minted-")
-                || Uuid::parse_str(key_id).is_ok())
+                || Uuid::parse_str(key_id).is_ok();
+            Ok(if live {
+                AgentKeyState::Live
+            } else {
+                AgentKeyState::Invalid
+            })
         }
         async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
             self.revoked.lock().unwrap().push(key_id.to_string());
@@ -1213,6 +1340,13 @@ mod tests {
         ) -> Result<u32, ActuatorError> {
             self.kept.lock().unwrap().push(keep.to_vec());
             Ok(0)
+        }
+        async fn revoke_older(
+            &self,
+            _tenant_id: &str,
+            _keep: &[String],
+        ) -> Result<u32, ActuatorError> {
+            unreachable!("only the Kubernetes actuator calls it")
         }
     }
 

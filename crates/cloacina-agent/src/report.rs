@@ -35,8 +35,8 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, warn};
 
-use crate::session::Session;
 use crate::session::push::finish_and_ack;
+use crate::session::{ApiKey, Session};
 
 /// Why one POST of a report failed (CLOACINA-T-1015).
 #[derive(Debug)]
@@ -89,13 +89,13 @@ impl PacketReport for AgentUndecodableRequest {
 async fn post_result<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     req: &R,
     attempt_timeout: Duration,
 ) -> std::result::Result<(), PostError> {
     let resp = http
         .post(format!("{}{}", server, R::PATH))
-        .bearer_auth(api_key)
+        .bearer_auth(api_key.current())
         .timeout(attempt_timeout)
         .json(req)
         .send()
@@ -245,7 +245,7 @@ pub(crate) fn server_wait_end(received_at: Instant, timeout_seconds: u32) -> Ins
 pub(crate) async fn report_outcome<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     req: &R,
     server_gives_up_at: Instant,
 ) -> ReportDelivery {
@@ -266,7 +266,7 @@ pub(crate) async fn report_outcome<R: PacketReport>(
 async fn report_with_policy<R: PacketReport>(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     req: &R,
     server_gives_up_at: Instant,
     policy: &ReportPolicy,
@@ -356,7 +356,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             &server,
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now() + Duration::from_secs(60),
             &fast_policy(),
@@ -376,7 +376,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             "http://127.0.0.1:1",
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now(),
             &ReportPolicy {
@@ -400,7 +400,7 @@ mod tests {
             let got = report_with_policy(
                 &http,
                 &server,
-                "key",
+                &ApiKey::new("key"),
                 &a_report(),
                 Instant::now() + Duration::from_secs(60),
                 &fast_policy(),
@@ -419,7 +419,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             &server,
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now() + Duration::from_millis(300),
             &ReportPolicy {
@@ -442,7 +442,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             &server,
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now(),
             &ReportPolicy {
@@ -463,7 +463,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             &server,
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now(),
             &fast_policy(),
@@ -485,7 +485,7 @@ mod tests {
         let got = report_with_policy(
             &http,
             &server,
-            "key",
+            &ApiKey::new("key"),
             &a_report(),
             Instant::now() + Duration::from_secs(60),
             &ReportPolicy {

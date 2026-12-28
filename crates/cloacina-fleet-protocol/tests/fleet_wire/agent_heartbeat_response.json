@@ -1,4 +1,5 @@
 {
   "protocol_version": 1,
-  "replenish_keys": 16
+  "replenish_keys": 16,
+  "renew_key": true
 }
