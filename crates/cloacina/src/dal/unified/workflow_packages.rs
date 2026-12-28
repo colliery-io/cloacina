@@ -1160,8 +1160,8 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
-    /// Of the package rows `package_ids`, those that an execution which has
-    /// not ended is pinned to (CLOACINA-T-1639).
+    /// Of the package rows `package_ids`, those with the pin of an execution
+    /// that has not ended (CLOACINA-T-1639).
     ///
     /// # Errors
     ///

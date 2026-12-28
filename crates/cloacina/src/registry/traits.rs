@@ -156,8 +156,7 @@ pub trait WorkflowRegistry: Send + Sync {
 
     /// Reads the package version of the row `package_id`, also when another
     /// version replaced it (CLOACINA-T-1639). The reconciler loads the tasks
-    /// of an earlier version with it, for a run that is pinned to that
-    /// version.
+    /// of an earlier version with it, for a run with a pin to that version.
     ///
     /// `None` when the registry has no such row, or its build did not succeed.
     /// The default implementation returns `None`. It is for registries that

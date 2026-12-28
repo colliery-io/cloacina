@@ -523,10 +523,9 @@ fn evict_cached_modules(sys: &Bound<'_, PyModule>, top_level: &str) -> PyResult<
 
 /// The dictionary `sys.modules`.
 fn module_table<'py>(sys: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyDict>> {
-    Ok(sys
-        .getattr("modules")?
+    sys.getattr("modules")?
         .cast_into::<PyDict>()
-        .map_err(PyErr::from)?)
+        .map_err(PyErr::from)
 }
 
 /// The names of the modules of the package `top_level` in `sys.modules`.

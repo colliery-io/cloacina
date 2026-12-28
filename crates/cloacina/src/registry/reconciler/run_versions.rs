@@ -21,7 +21,7 @@
 //! version comes into service, the pass keeps the tasks of the version before
 //! it here. Each other part of that version goes out of service: its
 //! workflow, triggers, graphs, reactors and schedules. A version leaves this
-//! store when no open run is pinned to it.
+//! store when no open run has a pin to it.
 //!
 //! A version that is not in the store loads again from its row, when a task
 //! of one of its runs asks for it. This occurs after a restart, and after the
@@ -66,11 +66,11 @@ pub(super) type EarlierVersions = HashMap<WorkflowPackageId, EarlierVersion>;
 
 impl RegistryReconciler {
     /// Returns the task `namespace` of the package version `package_id`, for a
-    /// run that is pinned to that version.
+    /// run with a pin to that version.
     ///
-    /// The version can be the one in service or an earlier one. When neither
-    /// is loaded, this function waits for the pass in flight and loads the
-    /// packages in service that are not loaded yet. Then it loads the version
+    /// The version can be the one in service or an earlier one. When this
+    /// process does not have it, the function waits for the pass in flight. It
+    /// loads the other packages in service first. Then it loads the version
     /// from its row. The load runs on its own task: it goes on when the caller
     /// stops its wait.
     ///
@@ -112,7 +112,8 @@ impl RegistryReconciler {
         .map_err(|e| format!("the load of the version stopped: {e}"))?
     }
 
-    /// The task `namespace` of the version `package_id`, when it is loaded.
+    /// The task `namespace` of the version `package_id`, when this process has
+    /// it.
     /// The constructor runs after the locks are free: see "Lock order" in the
     /// docs of [`crate::runtime`].
     fn loaded_task_of_version(
@@ -134,8 +135,9 @@ impl RegistryReconciler {
     }
 
     /// Keeps the tasks of a loaded version, before its unload for another
-    /// version. An unload with no other version keeps none: the package left
-    /// the registry, and a delete is refused while a run is pinned to it.
+    /// version. The caller does not use it for a package that left the
+    /// registry: a delete does not succeed while an open run has a pin to the
+    /// version.
     pub(super) async fn keep_tasks_for_runs(
         &self,
         metadata: &WorkflowMetadata,
@@ -218,7 +220,7 @@ impl RegistryReconciler {
         dropped.is_some()
     }
 
-    /// Takes out of the store each version that no open run is pinned to, and
+    /// Takes out of the store each version with no pin of an open run, and
     /// each version that is in service again. A task that runs now keeps its
     /// code until it ends. When the read of the runs fails, each version stays
     /// until the next pass.

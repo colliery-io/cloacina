@@ -141,13 +141,13 @@ impl<'a> StateManager<'a> {
     }
 
     /// The edges of the version of the pin of `workflow_execution`
-    /// (CLOACINA-T-1146). It is `None` when it has no pin (its tasks did not
-    /// come from a package, or it has no pin yet), and when the pinned row
-    /// stores no task list. Readiness then uses the loaded workflow.
+    /// (CLOACINA-T-1146). It is `None` in three cases. Its tasks did not come from a
+    /// package. It has no pin yet. The pinned row stores no task list. Readiness
+    /// then uses the loaded workflow.
     ///
-    /// The pin counts whatever version is loaded now (CLOACINA-T-1639): a new
-    /// version can lack a task of the execution, and no version is loaded in
-    /// the middle of a change.
+    /// The pin counts for each loaded version (CLOACINA-T-1639). A new version
+    /// can lack a task of the execution. In the middle of a change, the
+    /// runtime has no version.
     ///
     /// A read that fails is an error: the execution waits for the next pass.
     /// It does not use the edges of another version.
@@ -747,8 +747,8 @@ mod pinned_edge_tests {
             .status
     }
 
-    /// CLOACINA-T-1639: the edges of the pin count while no version is
-    /// loaded, and when the loaded version lacks the task that waits.
+    /// CLOACINA-T-1639: the edges of the pin count while the runtime has no
+    /// version, and when the loaded version lacks the task that waits.
     #[tokio::test]
     async fn the_pinned_edges_count_when_the_loaded_version_lacks_the_task() {
         let dal = dal().await;

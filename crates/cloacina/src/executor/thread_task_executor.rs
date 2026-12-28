@@ -360,8 +360,8 @@ impl ThreadTaskExecutor {
     ///
     /// The planner pins an execution to a version at its start. An execution
     /// with no pin gets the loaded version as its pin here. Each task of the
-    /// execution, and each retry, runs the code of that version. When another
-    /// version is loaded, or none, the reconciler gives the task. A task from
+    /// execution, and each retry, runs the code of that version. When the
+    /// runtime does not have that version, the reconciler gives the task. A task from
     /// no package (macros, embedded use) has no version and gets no pin.
     async fn find_task(
         &self,

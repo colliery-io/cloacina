@@ -602,9 +602,9 @@ impl RegistryReconciler {
     }
 
     /// Loads the tasks of a package version, and no other part of it
-    /// (CLOACINA-T-1639). They register in the runtime of this reconciler: the
-    /// tasks of a Rust library with its constructor nodes, or the import of a
-    /// Python workflow module.
+    /// (CLOACINA-T-1639). They register in the runtime of this reconciler. For
+    /// a Rust package, they are the tasks of the library and its constructor
+    /// nodes. For a Python package, the function imports the workflow module.
     pub(super) async fn load_tasks_only(
         &self,
         version: crate::registry::types::LoadedWorkflow,
