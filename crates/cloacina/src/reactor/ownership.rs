@@ -23,7 +23,7 @@
 //!
 //! # The shape, and why it differs from the fleet control loop
 //!
-//! `cloacina-server::autoscaler::leader` takes an advisory lock, does the work
+//! `cloacina_server_fleet::autoscaler::leader` takes an advisory lock, does the work
 //! of one tick, and unlocks. It holds one pooled connection for that short
 //! time. A reactor owner does not work in ticks: a replica owns a reactor for
 //! as long as it runs it. The fleet pattern for each reactor would hold one

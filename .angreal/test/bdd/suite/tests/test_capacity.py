@@ -497,7 +497,7 @@ class HeldBackTest(unittest.TestCase):
                          {"cpu_limit": "1", "max_agents": 0})
 
     def test_the_scenario_reads_the_message_the_server_writes(self):
-        # The text of `held_back_reason` (cloacina-server autoscaler/step.rs).
+        # The text of `held_back_reason` (cloacina-server-fleet autoscaler/step.rs).
         message = ("pool sized of tenant team_a is at its max of 1 agent(s): the autoscaler "
                    "adds no agent for the tasks that wait")
         self.assertIn(f"pool {chapter.POOL} ", message)
