@@ -22,7 +22,7 @@ A runner works only in its own schema. If you drop the schema while the runner r
 
 ## Give each tenant its own database user
 
-`DatabaseAdmin::create_tenant` creates a schema and a database user that can reach only that schema. The admin user needs `CREATEDB` and `CREATEROLE`. With an empty password, it makes a password:
+`DatabaseAdmin::create_tenant` creates a schema and a database user that can reach only that schema. The admin user needs the `CREATE` right on the database and `CREATEROLE`. With an empty password, it makes a password:
 
 ```rust
 let admin = DatabaseAdmin::new(Database::new(admin_url, "cloacina", 10));
@@ -33,6 +33,10 @@ let creds = admin.create_tenant(TenantConfig {
 }).await?;
 let runner = DefaultRunner::with_schema(&creds.connection_string, &creds.schema_name).await?;
 ```
+
+The tenant user needs no right on the database: its schema exists before the runner starts.
+
+The tenant user does not own the tables, so it cannot run a migration. When a new version of the `cloacina` crate has migrations, run `admin.migrate_tenant_schema("tenant_secure")` as the admin user before you start the runner.
 
 Keep the credentials in a secrets manager. `admin.remove_tenant(schema, username)` removes the tenant and its user. [Database Admin](../../../reference/database-admin/) gives the API.
 

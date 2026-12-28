@@ -37,7 +37,8 @@ use serial_test::serial;
 #[serial]
 async fn test_firing_round_trip_and_watermark_advance() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -105,7 +106,8 @@ async fn test_firing_round_trip_and_watermark_advance() {
 #[serial]
 async fn test_fan_out_two_subscriptions_independent() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -168,7 +170,8 @@ async fn test_fan_out_two_subscriptions_independent() {
 #[serial]
 async fn test_tenant_isolation_on_poll() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -222,7 +225,8 @@ async fn test_tenant_isolation_on_poll() {
 #[serial]
 async fn test_at_least_once_on_crash_simulates_redelivery() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -264,7 +268,8 @@ async fn test_at_least_once_on_crash_simulates_redelivery() {
 #[serial]
 async fn test_ttl_prune_removes_old_firings_and_documents_gotcha() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -318,7 +323,8 @@ async fn test_ttl_prune_removes_old_firings_and_documents_gotcha() {
 #[serial]
 async fn test_subscribe_is_idempotent() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -352,7 +358,8 @@ async fn test_subscribe_is_idempotent() {
 #[serial]
 async fn test_subscribe_rejects_invalid_cel_predicate() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 
@@ -384,7 +391,8 @@ async fn test_subscribe_rejects_invalid_cel_predicate() {
 #[serial]
 async fn test_subscribe_persists_predicate_and_upserts_on_re_subscribe() {
     let fixture = get_or_init_fixture().await;
-    let fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
     let dal = fixture.get_dal();
     let api = dal.reactor_subscriptions();
 

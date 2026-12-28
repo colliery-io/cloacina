@@ -20,7 +20,7 @@ This example demonstrates how to use Cloacina's `DatabaseAdmin` to create databa
 ## Prerequisites
 
 1. **PostgreSQL Running**: Docker Compose or local PostgreSQL instance
-2. **Admin Privileges**: The admin user needs `CREATEDB` and `CREATEROLE` privileges
+2. **Admin Privileges**: The admin user needs the `CREATE` right on the database and `CREATEROLE`
 
 ## Running the Example
 
@@ -105,9 +105,10 @@ Same API, same functionality, enhanced security!
 
 ## Troubleshooting
 
-**Permission errors**: Ensure the admin user has `CREATEDB` and `CREATEROLE` privileges:
+**Permission errors**: The admin user needs the `CREATE` right on the database and `CREATEROLE`:
 ```sql
-ALTER USER admin_user CREATEDB CREATEROLE;
+ALTER USER admin_user CREATEROLE;
+GRANT CREATE ON DATABASE cloacina TO admin_user;
 ```
 
 **Connection errors**: Verify PostgreSQL is running and accessible with the provided credentials.
