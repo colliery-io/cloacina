@@ -1167,6 +1167,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
     /// # Errors
     ///
     /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
     pub async fn versions_with_open_runs(
         &self,
         package_ids: &[Uuid],
