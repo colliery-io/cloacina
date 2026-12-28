@@ -101,6 +101,10 @@ const SQLITE_POOL_SIZE: usize = 4;
 /// process: the 180 s scenario kill of the SQLite flake. With the limit, the
 /// same problem gives a fast `pool timeout` error to the caller of the
 /// checkout.
+///
+/// The same limit holds for a new connection and for the check of a pooled
+/// connection (CLOACINA-T-1701). A lost network packet or a query that still
+/// runs on the connection would stop the checkout for minutes, or with no end.
 const POOL_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The errors of database operations.
@@ -636,6 +640,8 @@ impl Database {
                     .max_size(max_size as usize)
                     .runtime(PgRuntime::Tokio1)
                     .wait_timeout(Some(POOL_WAIT_TIMEOUT))
+                    .create_timeout(Some(POOL_WAIT_TIMEOUT))
+                    .recycle_timeout(Some(POOL_WAIT_TIMEOUT))
                     .build()
                     .map_err(|e| DatabaseError::PoolCreation {
                         backend: "PostgreSQL",
@@ -682,6 +688,8 @@ impl Database {
                     .max_size(sqlite_pool_size)
                     .runtime(SqliteRuntime::Tokio1)
                     .wait_timeout(Some(POOL_WAIT_TIMEOUT))
+                    .create_timeout(Some(POOL_WAIT_TIMEOUT))
+                    .recycle_timeout(Some(POOL_WAIT_TIMEOUT))
                     .build()
                     .map_err(|e| DatabaseError::PoolCreation {
                         backend: "SQLite",
@@ -715,6 +723,8 @@ impl Database {
                 .max_size(max_size as usize)
                 .runtime(PgRuntime::Tokio1)
                 .wait_timeout(Some(POOL_WAIT_TIMEOUT))
+                .create_timeout(Some(POOL_WAIT_TIMEOUT))
+                .recycle_timeout(Some(POOL_WAIT_TIMEOUT))
                 .build()
                 .map_err(|e| DatabaseError::PoolCreation {
                     backend: "PostgreSQL",
@@ -751,6 +761,8 @@ impl Database {
                 .max_size(sqlite_pool_size)
                 .runtime(SqliteRuntime::Tokio1)
                 .wait_timeout(Some(POOL_WAIT_TIMEOUT))
+                .create_timeout(Some(POOL_WAIT_TIMEOUT))
+                .recycle_timeout(Some(POOL_WAIT_TIMEOUT))
                 .build()
                 .map_err(|e| DatabaseError::PoolCreation {
                     backend: "SQLite",

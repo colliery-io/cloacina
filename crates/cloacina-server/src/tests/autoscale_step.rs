@@ -96,6 +96,7 @@ async fn step(
         default_max_agents: state.default_max_agents,
         cfg,
         spare,
+        limit: &crate::autoscaler::limit::StepLimit::default(),
     })
     .await;
 }

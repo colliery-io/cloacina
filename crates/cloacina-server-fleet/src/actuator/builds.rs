@@ -54,6 +54,7 @@ use uuid::Uuid;
 use cloacina::cloacina_workflow_plugin::BuildLimits;
 
 use super::{ActuatorError, FleetActuator};
+use crate::autoscaler::limit::StepLimit;
 
 /// The maximum number of live builds of one tenant (COLLIERY-I-0705, decision
 /// 1).
@@ -237,10 +238,10 @@ pub struct BuildPlan {
     pub waiting: Vec<(String, u64, Cap)>,
 }
 
-/// The builds of the actuator. `None` when the list fails: the failure goes
-/// to the log, and the caller skips the pass.
-async fn list_builds(actuator: &dyn FleetActuator) -> Option<Vec<LiveBuild>> {
-    match actuator.list_builds().await {
+/// The builds of the actuator. `None` when the list fails or gets no answer:
+/// the failure goes to the log, and the caller skips the pass.
+async fn list_builds(actuator: &dyn FleetActuator, limit: &StepLimit) -> Option<Vec<LiveBuild>> {
+    match limit.run("builds: list", actuator.list_builds()).await? {
         Ok(b) => Some(b),
         Err(e) => {
             warn!(error = %e, "builds: list of the builds failed; pass skipped");
@@ -433,6 +434,7 @@ pub trait BuildRows: Send + Sync {
 pub struct DalBuildRows {
     admin: cloacina::database::Database,
     tenants: Arc<crate::tenant_databases::TenantDatabaseCache>,
+    limit: StepLimit,
 }
 
 impl DalBuildRows {
@@ -441,7 +443,40 @@ impl DalBuildRows {
         admin: cloacina::database::Database,
         tenants: Arc<crate::tenant_databases::TenantDatabaseCache>,
     ) -> Self {
-        Self { admin, tenants }
+        Self {
+            admin,
+            tenants,
+            limit: StepLimit::default(),
+        }
+    }
+
+    /// Reads the build queue of one tenant. `None` when the read fails: the
+    /// failure goes to the log.
+    async fn queue(&self, tenant: &str) -> Option<BuildQueue> {
+        use cloacina::registry::workflow_registry as registry;
+        let db = match self.database(tenant).await {
+            Ok(db) => db,
+            Err(e) => {
+                warn!(tenant = %tenant, error = %e, "builds: no database for the tenant; skipped");
+                return None;
+            }
+        };
+        let read = async {
+            let stats = registry::build_queue_stats(&db).await?;
+            let oldest = registry::oldest_pending_build_at(&db).await?;
+            Ok::<_, cloacina::registry::error::RegistryError>(BuildQueue {
+                pending: stats.pending,
+                oldest_pending_at: oldest,
+                maintenance_due: stats.undescribed > 0 || stats.interface_due > 0,
+            })
+        };
+        match read.await {
+            Ok(queue) => Some(queue),
+            Err(e) => {
+                warn!(tenant = %tenant, error = %e, "builds: build queue read failed; skipped");
+                None
+            }
+        }
     }
 
     async fn database(&self, tenant_id: &str) -> Result<cloacina::database::Database, String> {
@@ -460,34 +495,21 @@ impl DalBuildRows {
 #[async_trait]
 impl BuildRows for DalBuildRows {
     async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
-        use cloacina::registry::workflow_registry as registry;
-        let schemas = cloacina::database::DatabaseAdmin::new(self.admin.clone())
-            .list_tenant_schemas()
+        let admin = cloacina::database::DatabaseAdmin::new(self.admin.clone());
+        let mut tenants = self
+            .limit
+            .run("builds: list the tenants", admin.list_tenant_schemas())
             .await
+            .ok_or("no answer from the database")?
             .map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(schemas.len() + 1);
-        for tenant in std::iter::once("public".to_string()).chain(schemas) {
-            let db = match self.database(&tenant).await {
-                Ok(db) => db,
-                Err(e) => {
-                    warn!(tenant = %tenant, error = %e, "builds: no database for the tenant; skipped");
-                    continue;
-                }
-            };
-            let read = async {
-                let stats = registry::build_queue_stats(&db).await?;
-                let oldest = registry::oldest_pending_build_at(&db).await?;
-                Ok::<_, cloacina::registry::error::RegistryError>(BuildQueue {
-                    pending: stats.pending,
-                    oldest_pending_at: oldest,
-                    maintenance_due: stats.undescribed > 0 || stats.interface_due > 0,
-                })
-            };
-            match read.await {
-                Ok(queue) => out.push((tenant, queue)),
-                Err(e) => {
-                    warn!(tenant = %tenant, error = %e, "builds: build queue read failed; skipped");
-                }
+        tenants.insert(0, "public".to_string());
+        self.limit.stalled_last(&mut tenants, |t| t);
+        let mut out = Vec::with_capacity(tenants.len());
+        for tenant in tenants {
+            let read = self.queue(&tenant);
+            let queue = self.limit.run_tenant("builds: queue", &tenant, read).await;
+            if let Some(Some(queue)) = queue {
+                out.push((tenant, queue));
             }
         }
         Ok(out)
@@ -601,6 +623,8 @@ pub struct BuildPass {
     /// last time was (CLOACINA-T-1591). Only the leader of the fleet loop
     /// writes it, so a new leader or a restart starts each count again.
     retries: Mutex<HashMap<Uuid, (u32, Instant)>>,
+    /// The time limit of each step of the pass (CLOACINA-T-1701).
+    limit: StepLimit,
 }
 
 impl BuildPass {
@@ -610,6 +634,7 @@ impl BuildPass {
             rows,
             old_compilers_removed: AtomicBool::new(false),
             retries: Mutex::new(HashMap::new()),
+            limit: StepLimit::default(),
         }
     }
 
@@ -638,16 +663,24 @@ impl BuildPass {
         listed: &HashSet<Uuid>,
     ) {
         for (tenant, _) in queues {
-            let ids = match self.rows.building(tenant).await {
-                Ok(ids) => ids,
-                Err(e) => {
-                    warn!(tenant = %tenant, error = %e, "builds: building rows read failed");
-                    continue;
-                }
-            };
-            for id in ids.into_iter().filter(|id| !listed.contains(id)) {
-                self.release_row(tenant, id).await;
+            let release = self.release_rows_of(tenant, listed);
+            self.limit
+                .run_tenant("builds: release rows", tenant, release)
+                .await;
+        }
+    }
+
+    /// [`Self::release_rows_with_no_build`] for one tenant.
+    async fn release_rows_of(&self, tenant: &str, listed: &HashSet<Uuid>) {
+        let ids = match self.rows.building(tenant).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                warn!(tenant = %tenant, error = %e, "builds: building rows read failed");
+                return;
             }
+        };
+        for id in ids.into_iter().filter(|id| !listed.contains(id)) {
+            self.release_row(tenant, id).await;
         }
     }
 
@@ -687,6 +720,26 @@ impl BuildPass {
                 }
             }
         }
+    }
+
+    /// Takes the next run of a planned start, and starts it. Gives true when
+    /// the build started.
+    async fn start_next(
+        &self,
+        actuator: &dyn FleetActuator,
+        planned: &PlannedStart,
+        running: &mut Vec<LiveBuild>,
+    ) -> bool {
+        let tenant = &planned.tenant_id;
+        let Some(run) = self.next_run(tenant, planned.maintenance).await else {
+            return false;
+        };
+        let start = BuildStart {
+            new_credential: !running.iter().any(|b| b.tenant_id == *tenant),
+            tenant_id: tenant.clone(),
+            run,
+        };
+        self.start_planned(actuator, &start, running).await
     }
 
     /// Starts one planned build. A build that starts goes into `running`, and
@@ -739,7 +792,10 @@ impl BuildPass {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, (_, at)| at.elapsed() < RETRY_MEMORY);
         for build in builds.iter().filter(|b| !b.is_running()) {
-            self.end_build(actuator, build).await;
+            let end = self.end_build(actuator, build);
+            self.limit
+                .run_tenant("builds: end a build", &build.tenant_id, end)
+                .await;
         }
     }
 
@@ -761,7 +817,7 @@ impl BuildPass {
             self.remove_old_compilers(actuator, &queues).await;
         }
 
-        let Some(builds) = list_builds(actuator).await else {
+        let Some(builds) = list_builds(actuator, &self.limit).await else {
             return 0;
         };
         self.end_listed_builds(actuator, &builds).await;
@@ -781,18 +837,28 @@ impl BuildPass {
         report_waiting(&plan.waiting, &caps);
 
         let mut started = 0;
-        for planned in plan.starts {
-            let tenant = planned.tenant_id;
-            let Some(run) = self.next_run(&tenant, planned.maintenance).await else {
+        let mut starts = plan.starts;
+        self.limit.stalled_last(&mut starts, |s| &s.tenant_id);
+        // A start with no answer can still make its build. Another start of
+        // the tenant could then set a new password while that build runs. The
+        // next tick lists the builds first.
+        let mut unknown: HashSet<String> = HashSet::new();
+        for planned in starts {
+            let tenant = planned.tenant_id.as_str();
+            if unknown.contains(tenant) {
                 continue;
-            };
-            let start = BuildStart {
-                new_credential: !running.iter().any(|b| b.tenant_id == tenant),
-                tenant_id: tenant.clone(),
-                run,
-            };
-            if self.start_planned(actuator, &start, &mut running).await {
-                started += 1;
+            }
+            let start = self.start_next(actuator, &planned, &mut running);
+            match self
+                .limit
+                .run_tenant("builds: start a build", tenant, start)
+                .await
+            {
+                Some(true) => started += 1,
+                Some(false) => {}
+                None => {
+                    unknown.insert(planned.tenant_id);
+                }
             }
         }
         metrics::gauge!("cloacina_builds_running").set(running.len() as f64);
@@ -905,9 +971,18 @@ impl BuildPass {
     ) {
         let mut done = true;
         for (tenant, _) in queues {
-            if let Err(e) = actuator.remove_old_compilers(tenant).await {
-                warn!(tenant = %tenant, error = %e, "builds: removal of the old compiler failed; next tick tries again");
-                done = false;
+            let removal = actuator.remove_old_compilers(tenant);
+            match self
+                .limit
+                .run_tenant("builds: remove the old compiler", tenant, removal)
+                .await
+            {
+                Some(Ok(())) => {}
+                Some(Err(e)) => {
+                    warn!(tenant = %tenant, error = %e, "builds: removal of the old compiler failed; next tick tries again");
+                    done = false;
+                }
+                None => done = false,
             }
         }
         if done {
@@ -1186,6 +1261,8 @@ mod tests {
         old_removed: Mutex<Vec<String>>,
         /// `start_build` fails while this is true.
         refuse_starts: Mutex<bool>,
+        /// `start_build` never answers for this tenant (CLOACINA-T-1701).
+        stuck_starts: Mutex<Option<String>>,
         /// `start_build` refuses each package build with this reason while
         /// set, as a package over a cap (CLOACINA-T-1485).
         refuse_packages: Mutex<Option<String>>,
@@ -1230,6 +1307,9 @@ mod tests {
             Ok(self.builds.lock().unwrap().clone())
         }
         async fn start_build(&self, start: &BuildStart) -> Result<(), ActuatorError> {
+            if self.stuck_starts.lock().unwrap().as_ref() == Some(&start.tenant_id) {
+                std::future::pending::<()>().await;
+            }
             if *self.refuse_starts.lock().unwrap() {
                 return Err(ActuatorError::Substrate("quota".to_string()));
             }
@@ -1273,6 +1353,28 @@ mod tests {
 
     fn pass(rows: &Arc<FakeRows>) -> BuildPass {
         BuildPass::new(rows.clone())
+    }
+
+    /// CLOACINA-T-1701: a start with no answer ends at the limit. The tenant
+    /// gets no more starts in this tick, the other tenants get theirs, and the
+    /// next tick puts the row back and tries again.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_with_no_answer_does_not_stop_the_pass() {
+        let rows = Arc::new(FakeRows::default());
+        let stuck = rows.tenant("acme", 2, false);
+        rows.tenant("beta", 1, false);
+        let a = FakeBuilds::default();
+        *a.stuck_starts.lock().unwrap() = Some("acme".to_string());
+        let p = pass(&rows);
+
+        assert_eq!(p.run(&a).await, 1);
+        assert_eq!(a.running("beta"), 1);
+        assert_eq!(rows.building.lock().unwrap()["acme"], [stuck[0]]);
+
+        *a.stuck_starts.lock().unwrap() = None;
+        p.run(&a).await;
+        assert_eq!(*rows.released.lock().unwrap(), [stuck[0]]);
+        assert_eq!(a.running("acme"), 2);
     }
 
     /// The pass claims a pending row (`building`) before its build starts, and
