@@ -258,7 +258,7 @@ class PreviousReleaseTest(unittest.TestCase):
         self.assertEqual(len(found["migrated"]), 2)
 
     def test_the_server_logs_the_first_start_lines(self):
-        path = os.path.join(ROOT, "crates", "cloacina-server", "src", "startup_migrations.rs")
+        path = os.path.join(ROOT, "crates", "cloacina-server-fleet", "src", "startup_migrations.rs")
         with open(path, encoding="utf-8") as handle:
             source = handle.read()
         for words in upgrade_plan.FIRST_START.values():

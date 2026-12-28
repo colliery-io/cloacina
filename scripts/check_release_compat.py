@@ -75,6 +75,9 @@ OLD_MIGRATIONS = "crates/cloacina/src/database/migrations"
 BACKENDS = ("postgres", "sqlite")
 SERVER_MAIN = "crates/cloacina-server/src/main.rs"
 SERVER_SRC = "crates/cloacina-server/src"
+# The code of the server: a release before CLOACINA-T-1706 has the first folder
+# only.
+SERVER_FOLDERS = (SERVER_SRC, "crates/cloacina-server-fleet/src")
 FLAGS_PAGE = flag_reference.page_path(flag_reference.SERVER)
 SERVER_FLAGS_JSON = flag_reference.data_path(flag_reference.SERVER)
 CHANGELOG = "CHANGELOG.md"
@@ -828,7 +831,7 @@ def parse_server_flags(text):
 
 def server_env_only(src, flags):
     names = set()
-    for path in src.files(SERVER_SRC, ".rs"):
+    for path in [path for folder in SERVER_FOLDERS for path in src.files(folder, ".rs")]:
         parts = path.split("/")
         if "tests" in parts or parts[-1] in ("tests.rs", "test.rs"):
             continue

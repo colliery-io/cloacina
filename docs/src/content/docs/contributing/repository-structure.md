@@ -5,7 +5,7 @@ sidebar:
   order: 64
 ---
 
-The Cloacina repository has nineteen Rust crates. One of them builds the Python
+The Cloacina repository has twenty Rust crates. One of them builds the Python
 wheel. This page tells what is where, and which crate to read for a given
 subject. To list the examples, benchmarks and tests, read the folders; to
 list the development tasks, run `angreal tree`.
@@ -14,7 +14,7 @@ list the development tasks, run `angreal tree`.
 
 ```
 cloacina/
-  crates/                          # Rust workspace members (19)
+  crates/                          # Rust workspace members (20)
     cloacina/                      # Engine: tasks, workflows, runner, executor, registry, computation graph runtime
     cloacina-agent/                # Agent binary (cloacina-agent), with no database
     cloacina-api-types/            # Shared HTTP/WS wire types (list envelopes, health, delivery, reactor)
@@ -27,6 +27,7 @@ cloacina/
     cloacina-macros/               # Proc macros: #[task], #[workflow], #[trigger], #[reactor], #[computation_graph], accumulator and constructor macros
     cloacina-python/               # PyO3 crate of the `cloaca` Python module
     cloacina-server/               # Server binary (cloacina-server)
+    cloacina-server-fleet/         # Agent fleet of the server: agents, pools, build Jobs (internal to the server)
     cloacina-service-dal/          # Data access of the server tables (internal to the server)
     cloacina-storage/              # Storage layer of the engine: connections, migrations, DAL, models, errors
     cloacina-tabular/              # Parquet and CSV writer of the database providers
@@ -138,6 +139,11 @@ file at the repository root. Each crate has its integration tests in
 
 - **`cloacina-server`**: the multi-tenant server binary, on PostgreSQL. See
   the [HTTP API Reference](../../reference/http-api/).
+- **`cloacina-server-fleet`**: the agent fleet of the server. It keeps
+  the roster of agents and sends work to them. It sets the size of the agent
+  pools, and it runs the build Jobs. It also has the package sources and the
+  connections of the tenant schemas. `cloacina-server` uses the modules at its
+  own paths. The crate has no API promise.
 - **`cloacina-service-dal`**: the data access of the tables that only the
   server uses. It has API keys, local accounts, sign-in sessions, the agent
   fleet, pools and limits, tenant settings and declarations, and retention. The
