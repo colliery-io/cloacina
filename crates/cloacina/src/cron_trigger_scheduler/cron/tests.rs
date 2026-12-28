@@ -981,6 +981,74 @@ mod cron_backlog {
         runner.shutdown().await.expect("shutdown");
     }
 
+    /// CLOACINA-T-1697. The unload of a package comes between the claim of a
+    /// fire and the start of its run. So the scheduler knows the workflow, and
+    /// the executor does not know it any more. The schedule is due again for the
+    /// same fires, and they run in order when the workflow is there. Before the
+    /// fix, the claim closed the fires with no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fires_whose_workflow_is_unloaded_before_the_start_stay_due() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let url = format!("sqlite://{}", dir.path().join("scheduler.db").display());
+        let unloaded = Arc::new(Runtime::empty());
+        let config = DefaultRunnerConfig::builder()
+            .enable_cron_scheduling(false)
+            .enable_trigger_scheduling(false)
+            .enable_registry_reconciler(false)
+            .build()
+            .expect("runner config");
+        let runner = DefaultRunner::builder()
+            .database_url(&url)
+            .with_config(config)
+            .runtime_arc(unloaded.clone())
+            .build()
+            .await
+            .expect("runner");
+        let dal = runner.dal();
+        let loaded = Arc::new(Runtime::empty());
+        register_workflow(&loaded, "packaged_workflow", true);
+        let (_stop, stopped) = watch::channel(false);
+        let scheduler = Scheduler::with_defaults(
+            Arc::new(dal.clone()),
+            Arc::new(runner.clone()),
+            stopped,
+            loaded,
+        );
+        let backlog = schedule_with_missed_fires(&dal, "packaged_workflow", 3, Some(5)).await;
+        let id = backlog.schedule.id;
+        let before = dal.schedule().get_by_id(id).await.expect("row");
+
+        scheduler
+            .process_cron_schedule(&before, Utc::now())
+            .await
+            .expect("process");
+        let after = dal.schedule().get_by_id(id).await.expect("row");
+        assert_eq!(after.next_run_at.map(|t| t.0), Some(backlog.fire(1)));
+        assert_eq!(after.last_run_at.map(|t| t.0), Some(backlog.last_fire));
+        let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+        assert_eq!(rows.expect("rows").len(), 0, "no claim stays");
+        assert!(scheduler.cron_held.lock().contains(&id), "looked at later");
+
+        let (seen, _gate) = register_workflow(&unloaded, "packaged_workflow", true);
+        scheduler
+            .process_cron_schedule(&after, Utc::now())
+            .await
+            .expect("process");
+        assert!(
+            wait_until(Duration::from_secs(15), || async { seen.lock().len() == 3 }).await,
+            "each fire has its run"
+        );
+        let mut fires: Vec<String> = seen
+            .lock()
+            .iter()
+            .map(|run| run.scheduled_time.clone())
+            .collect();
+        fires.sort();
+        let expected: Vec<String> = (1..=3).map(|n| backlog.fire(n).to_rfc3339()).collect();
+        assert_eq!(fires, expected);
+        runner.shutdown().await.expect("shutdown");
+    }
+
     /// CLOACINA-T-1041. The same restart with a `run_all` schedule that
     /// missed 4 fires: each of them runs after the load, oldest first,
     /// one at a time.

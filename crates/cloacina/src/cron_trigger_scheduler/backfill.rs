@@ -239,7 +239,7 @@ impl Scheduler {
                 schedule.id,
                 now,
                 expected_next_run,
-                candidates,
+                candidates.clone(),
                 self.max_active_runs(schedule),
             )
             .await
@@ -274,7 +274,7 @@ impl Scheduler {
             claimed.last().map(|f| f.scheduled_time).unwrap_or(now),
         );
 
-        for fire in claimed {
+        for (index, fire) in claimed.iter().enumerate() {
             let schedule_execution_id = fire.schedule_execution_id;
             let scheduled_time = fire.scheduled_time;
 
@@ -309,6 +309,16 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
+                    // The unload of the package came between the claim and
+                    // the start of the run (CLOACINA-T-1697).
+                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                        && self
+                            .return_fires(schedule, &candidates, &claimed, index)
+                            .await
+                    {
+                        self.backfill_held.lock().insert(schedule.id);
+                        return Ok(());
+                    }
                     // The interval counts as failed: its row is closed with
                     // no workflow execution. The backfill goes on.
                     error!(
