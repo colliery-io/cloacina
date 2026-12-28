@@ -22,25 +22,41 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use cloacina::database::Database;
+use std::time::Duration;
 use tracing::{info, warn};
 
 use super::Core;
+use crate::autoscaler::limit::StepLimit;
 use crate::{AppState, TenantDatabaseCache};
 use cloacina_service_dal::ServiceDal;
 
+/// How long a replica goes without the fleet lock before it logs who holds the
+/// lock (CLOACINA-T-1701). It logs this again each time that the period ends.
+const LOCK_MISS_REPORT: Duration = Duration::from_secs(600);
+
+/// The time limits of the steps of a tick (CLOACINA-T-1701), one for each
+/// phase. The build pass has its own.
+#[derive(Default)]
+pub(crate) struct Limits {
+    pub(crate) poll_floor: StepLimit,
+    pub(crate) autoscale: StepLimit,
+    pub(crate) reconcile: StepLimit,
+}
+
 /// What each tick of the fleet control loop reads. One for the life of the
 /// loop.
-struct ControlLoop {
-    actuator: Arc<dyn crate::actuator::FleetActuator>,
-    dal: cloacina::dal::unified::DAL,
-    db: Database,
-    registry: Arc<crate::agent_registry::AgentRegistry>,
-    builds: crate::actuator::builds::BuildPass,
-    poll_floor: bool,
-    tenant_databases: Arc<TenantDatabaseCache>,
-    scale_cfg: crate::autoscaler::ScaleConfig,
-    autoscale_enabled: bool,
-    default_max_agents: u32,
+pub(crate) struct ControlLoop {
+    pub(crate) actuator: Arc<dyn crate::actuator::FleetActuator>,
+    pub(crate) dal: cloacina::dal::unified::DAL,
+    pub(crate) db: Database,
+    pub(crate) registry: Arc<crate::agent_registry::AgentRegistry>,
+    pub(crate) builds: crate::actuator::builds::BuildPass,
+    pub(crate) poll_floor: bool,
+    pub(crate) tenant_databases: Arc<TenantDatabaseCache>,
+    pub(crate) scale_cfg: crate::autoscaler::ScaleConfig,
+    pub(crate) autoscale_enabled: bool,
+    pub(crate) default_max_agents: u32,
+    pub(crate) limits: Limits,
 }
 
 /// Starts the fleet control loop when a fleet actuator is active. Each
@@ -115,6 +131,7 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
             scale_cfg,
             autoscale_enabled,
             default_max_agents: state.default_max_agents,
+            limits: Limits::default(),
         };
         tokio::spawn(async move {
             // The autoscaler's state (idle time, last scale-down) lives in the
@@ -127,15 +144,22 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
             let spare_timers = crate::autoscaler::SpareTimers::default();
             let mut ticker = tokio::time::interval(tick);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_led = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     _ = ticker.tick() => {
                         // Whole body is leader-gated: only the replica holding the
                         // advisory lock runs it; others skip this tick.
-                        crate::autoscaler::leader::with_fleet_leadership(&ctx.db, || {
+                        let led = crate::autoscaler::leader::with_fleet_leadership(&ctx.db, || {
                             control_tick(&ctx, &spare_timers)
                         })
                         .await;
+                        if led.is_some() {
+                            last_led = tokio::time::Instant::now();
+                        } else if last_led.elapsed() >= LOCK_MISS_REPORT {
+                            report_lock_miss(&ctx.db).await;
+                            last_led = tokio::time::Instant::now();
+                        }
                     }
                     res = loop_shutdown.changed() => {
                         if res.is_err() || *loop_shutdown.borrow() {
@@ -148,9 +172,22 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
     }
 }
 
+/// Logs the database session that holds the fleet lock (CLOACINA-T-1701).
+/// With two or more replicas, another replica can lead all the time. With one
+/// replica, the line shows a session that keeps the lock.
+async fn report_lock_miss(db: &Database) {
+    let holder = crate::autoscaler::leader::fleet_lock_holder(db).await;
+    warn!(target: LOG_TARGET,
+        holder = holder.as_deref().unwrap_or("not known"),
+        without_lock_s = LOCK_MISS_REPORT.as_secs(),
+        "fleet control loop: this replica did not get the fleet lock; another replica runs the \
+         loop, or a database session keeps the lock"
+    );
+}
+
 /// One tick of the fleet control loop, on the leader: autoscale, reconcile,
 /// then builds.
-async fn control_tick(ctx: &ControlLoop, spare_timers: &crate::autoscaler::SpareTimers) {
+pub(crate) async fn control_tick(ctx: &ControlLoop, spare_timers: &crate::autoscaler::SpareTimers) {
     let poll_tenants = poll_floor_tenants(ctx).await;
     metrics::gauge!("cloacina_fleet_poll_floor_tenants").set(poll_tenants.len() as f64);
 
@@ -181,7 +218,12 @@ async fn poll_floor_tenants(ctx: &ControlLoop) -> HashSet<String> {
     if !ctx.poll_floor {
         return HashSet::new();
     }
-    match crate::fleet_poll_dispatcher::tenants_with_polls(&ctx.db, &ctx.tenant_databases).await {
+    let tenants = crate::fleet_poll_dispatcher::tenants_with_polls(
+        &ctx.db,
+        &ctx.tenant_databases,
+        &ctx.limits.poll_floor,
+    );
+    match tenants.await {
         Ok(t) => t,
         Err(e) => {
             warn!(target: LOG_TARGET, error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
@@ -198,7 +240,12 @@ async fn autoscale(
 ) {
     // CLOACINA-T-0916: the DB-backed live roster — the
     // WHOLE fleet, not this replica's slice.
-    match ctx.registry.live_agents().await {
+    let limit = &ctx.limits.autoscale;
+    let live = ctx.registry.live_agents();
+    let Some(live) = limit.run("autoscale: read the agents", live).await else {
+        return;
+    };
+    match live {
         Ok(live) => {
             crate::autoscaler::step::run(crate::autoscaler::step::StepInputs {
                 admin: &ctx.db,
@@ -208,6 +255,7 @@ async fn autoscale(
                 default_max_agents: ctx.default_max_agents,
                 cfg: &ctx.scale_cfg,
                 spare: spare_timers,
+                limit,
             })
             .await;
         }
@@ -219,13 +267,18 @@ async fn autoscale(
 
 /// The wanted agent count of each tenant: the stored desired counts, each
 /// tenant with stored agent pools, and the poll floor. `None` when the read
-/// of the desired counts fails: the tick then skips the reconcile and the
-/// builds.
+/// of the desired counts fails, or a read gets no answer: the tick then skips
+/// the reconcile and the builds.
 async fn desired_counts(
     ctx: &ControlLoop,
     poll_tenants: &HashSet<String>,
 ) -> Option<Vec<(String, u32)>> {
-    let mut desired = match ctx.dal.agent_desired().list_all().await {
+    let limit = &ctx.limits.reconcile;
+    let counts = ctx.dal.agent_desired();
+    let mut desired = match limit
+        .run("reconcile: read the counts", counts.list_all())
+        .await?
+    {
         Ok(rows) => rows,
         Err(e) => {
             warn!(target: LOG_TARGET, error = %e, "fleet reconcile: failed to read desired counts; skipping reconcile step");
@@ -235,7 +288,11 @@ async fn desired_counts(
     // CLOACINA-T-1021: a tenant with stored agent pools is
     // reconciled too, also with no desired count (0 agents
     // in `default`): its other pools run their own counts.
-    match ctx.dal.agent_pools().list_tenants().await {
+    let pools = ctx.dal.agent_pools();
+    match limit
+        .run("reconcile: read the pools", pools.list_tenants())
+        .await?
+    {
         Ok(pool_tenants) => {
             for tenant in pool_tenants {
                 if !desired.iter().any(|(t, _)| *t == tenant) {
@@ -256,9 +313,15 @@ async fn desired_counts(
 }
 
 /// Moves the agents of each tenant toward its wanted count.
-async fn actuate(ctx: &ControlLoop, desired: Vec<(String, u32)>) {
+async fn actuate(ctx: &ControlLoop, mut desired: Vec<(String, u32)>) {
+    let limit = &ctx.limits.reconcile;
+    limit.stalled_last(&mut desired, |(tenant, _)| tenant);
     for (tenant, want) in desired {
-        match ctx.actuator.reconcile(&tenant, want).await {
+        let reconcile = ctx.actuator.reconcile(&tenant, want);
+        let Some(outcome) = limit.run_tenant("reconcile", &tenant, reconcile).await else {
+            continue;
+        };
+        match outcome {
             Ok(out) if out.spawned > 0 || out.stopped > 0 => {
                 info!(target: LOG_TARGET,
                     tenant = %tenant,

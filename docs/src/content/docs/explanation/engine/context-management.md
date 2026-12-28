@@ -42,6 +42,11 @@ The dependency contexts merge in the order the task lists them in
 run and on each database backend. For `dependencies = ["extract", "enrich"]`,
 a key that both set gets the value of `enrich`.
 
+The merge does not know which task changed a key. The output of a dependency
+also holds the keys that it received and left alone. So if `extract` changes a
+key that both received, and `enrich` does not, the old value from `enrich`
+wins. Tasks that run in parallel should each write their own keys.
+
 [Trigger rules](../trigger-rules/) with a `context_value` condition read the
 same merge: the rule and the task it gates see one value for each key.
 

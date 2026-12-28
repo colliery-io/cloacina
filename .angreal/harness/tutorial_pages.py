@@ -10,13 +10,21 @@ of this checkout. `angreal demos tutorials rust pages` runs it, and
 A page in `BUILD_SCRIPT_PAGES` shows a `build.rs`. For it, the module makes a
 crate with that file as its build script (CLOACINA-T-1621).
 
+A page in `PROJECT_PAGES` shows whole projects, and gives each code block a
+title. The module writes the files of each project and runs the commands of
+the page in it (CLOACINA-T-1606). The Rust lane takes the projects with a
+`Cargo.toml`, the Python lane takes the others.
+
 Stdlib only.
 """
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
+
+from .provider_guide import crates_from_registry, files_of, with_local_crates
 
 PAGES_DIR = Path("docs/src/content/docs/tutorials/embed")
 OUT_DIR = Path("target/tutorial-pages")
@@ -51,6 +59,14 @@ BUILD_SCRIPT_PAGES = {
     "cloacina-build": Path("docs/src/content/docs/reference/cloacina-build.md"),
 }
 
+# Pages that show whole projects. The title of a code block is
+# `<project>/<file>`; blocks with one title make one file, in page order. The
+# title of a `bash` block is the project whose folder its commands run in.
+# Each code block of such a page needs a title, so that none stays unchecked.
+PROJECT_PAGES = {
+    "testing-workflows": Path("docs/src/content/docs/how-to/embed/testing-workflows.md"),
+}
+
 # The crates of this checkout that a page can name.
 LOCAL_CRATES = [
     "cloacina",
@@ -70,6 +86,9 @@ tracing-subscriber = "0.3"
 """
 
 _RUST_BLOCK = re.compile(r"^```rust[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+_CODE_BLOCK = re.compile(r"^```(\w*)([^\n]*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
+# The one form of a title that `files_of` reads.
+_TITLE = re.compile(r' title="([^"]+)"')
 _BUILD_SCRIPT_BLOCK = re.compile(
     r'^```rust title="build\.rs"\n(.*?)^```', re.MULTILINE | re.DOTALL
 )
@@ -102,14 +121,14 @@ def build_script_of(text):
 
 def pages(project_root):
     """`(name, path)` of each page that has Rust code to build: the embed
-    tutorial pages, then the pages of `BUILD_SCRIPT_PAGES`."""
+    tutorial pages, then the pages of `BUILD_SCRIPT_PAGES` and `PROJECT_PAGES`."""
     found = []
     for path in sorted((Path(project_root) / PAGES_DIR).iterdir()):
         if path.suffix not in (".md", ".mdx") or path.stem in EXCERPT_PAGES:
             continue
         if rust_blocks(path.read_text(encoding="utf-8")):
             found.append((path.stem, path))
-    found.extend((name, Path(project_root) / rel) for name, rel in BUILD_SCRIPT_PAGES.items())
+    found.extend((name, Path(project_root) / rel) for name, rel in {**BUILD_SCRIPT_PAGES, **PROJECT_PAGES}.items())
     return found
 
 
@@ -152,6 +171,8 @@ def check_page(project_root, name, path):
 
     Returns 0 when the page passes.
     """
+    if name in PROJECT_PAGES:
+        return check_projects(project_root, name, path)
     root = Path(project_root).resolve()
     text = path.read_text(encoding="utf-8")
     if name in BUILD_SCRIPT_PAGES:
@@ -200,6 +221,71 @@ def check_page(project_root, name, path):
             flush=True,
         )
         return 1
+    return 0
+
+
+def projects_of(text):
+    """`{project: (files, commands)}` from the code blocks of a page.
+
+    Raises `ValueError` for a block with no title, and for a project with no
+    files or no commands: the check would not run that code.
+    """
+    commands = {}
+    for language, attributes, code in _CODE_BLOCK.findall(text):
+        title = _TITLE.fullmatch(attributes)
+        if title is None:
+            raise ValueError(f"a {language or 'code'} block has no title: {code.splitlines()[:1]}")
+        if language == "bash":
+            commands.setdefault(title.group(1), []).extend(code.splitlines())
+    files = {}
+    for title, code in files_of(text).items():
+        if title not in commands:
+            name, _, file = title.partition("/")
+            files.setdefault(name, {})[file] = code
+    if files.keys() != commands.keys():
+        raise ValueError(f"no files or no bash block: {sorted(files.keys() ^ commands.keys())}")
+    return {name: (files[name], commands[name]) for name in files}
+
+
+def check_projects(project_root, name, path, python_exe=None):
+    """Run the commands of the Rust projects of a page, or of its Python
+    projects when `python_exe` names the Python that has the cloaca wheel.
+
+    Returns 0 when each command passes.
+    """
+    root = Path(project_root).resolve()
+    page = path.relative_to(root)
+    try:
+        projects = projects_of(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        print(f"FAILED: {page}: {e}", flush=True)
+        return 1
+    env = os.environ.copy()
+    if python_exe is None:
+        env.setdefault("CARGO_TARGET_DIR", str(root / OUT_DIR / "target"))
+    else:
+        env["PATH"] = os.pathsep.join([str(Path(python_exe).parent), env["PATH"]])
+
+    for project_name, (files, commands) in projects.items():
+        if ("Cargo.toml" in files) != (python_exe is None):
+            continue
+        folder = root / OUT_DIR / name / project_name
+        shutil.rmtree(folder, ignore_errors=True)
+        for file, code in files.items():
+            target = folder / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(with_local_crates(code, root) if file == "Cargo.toml" else code, encoding="utf-8")
+        for command in commands:
+            print(f"[{project_name}] $ {command}", flush=True)
+            ran = subprocess.run(["bash", "-c", command], cwd=folder, env=env, check=False)
+            if ran.returncode != 0:
+                print(f"FAILED: `{command}` of the project {project_name!r} of {page}", flush=True)
+                return ran.returncode
+        if python_exe is None:
+            released = crates_from_registry((folder / "Cargo.lock").read_text(encoding="utf-8"))
+            if released:
+                print(f"FAILED: {page} names an old version of {released}: the tests ran on crates.io", flush=True)
+                return 1
     return 0
 
 
