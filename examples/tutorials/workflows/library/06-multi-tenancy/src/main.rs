@@ -247,7 +247,11 @@ async fn advanced_admin_demo(admin_database_url: &str) -> Result<(), Box<dyn std
 
             // Create runner with tenant-specific credentials
             info!("Creating runner with dedicated credentials...");
-            let tenant_runner = DefaultRunner::new(&credentials.connection_string).await?;
+            let tenant_runner = DefaultRunner::with_schema(
+                &credentials.connection_string,
+                &credentials.schema_name,
+            )
+            .await?;
 
             // Workflow is auto-registered by the #[workflow] macro
 

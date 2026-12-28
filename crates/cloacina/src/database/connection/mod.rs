@@ -312,6 +312,23 @@ fn folded_schema_name(schema: &str) -> String {
     schema.to_ascii_lowercase()
 }
 
+/// True when the database holds the schema. A role needs no right on the
+/// schema or on the database to ask.
+#[cfg(feature = "postgres")]
+pub(super) fn schema_exists(
+    conn: &mut diesel::PgConnection,
+    schema: &str,
+) -> diesel::QueryResult<bool> {
+    use diesel::prelude::*;
+
+    diesel::sql_query(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1) AS present",
+    )
+    .bind::<diesel::sql_types::Text, _>(folded_schema_name(schema))
+    .get_result::<SchemaPresentRow>(conn)
+    .map(|row| row.present)
+}
+
 /// The cause text of a search path whose first usable schema is not the
 /// tenant schema (CLOACINA-T-1686). `actual` is `current_schema()`.
 #[cfg(feature = "postgres")]
@@ -1104,6 +1121,8 @@ impl Database {
     /// Sets up the PostgreSQL schema of a tenant.
     ///
     /// Creates the schema if it does not exist and runs the migrations in it.
+    /// Only a schema that does not exist needs the `CREATE` right on the
+    /// database.
     /// Returns an error on a SQLite backend, or if the schema name is not
     /// valid. The name check stops SQL injection.
     ///
@@ -1140,8 +1159,13 @@ impl Database {
         let schema_name = validated_schema.to_string();
         let schema_name_clone = schema_name.clone();
 
-        // Create schema if it doesn't exist
+        // CLOACINA-T-1702: PostgreSQL asks for the CREATE right on the
+        // database for `CREATE SCHEMA IF NOT EXISTS`, also when the schema
+        // exists. The user of one tenant does not have that right.
         conn.interact(move |conn| {
+            if schema_exists(conn, &schema_name)? {
+                return Ok(0);
+            }
             let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS {}", schema_name);
             diesel::sql_query(&create_schema_sql).execute(conn)
         })
@@ -1445,9 +1469,7 @@ impl Database {
     /// A message when the pool gives no connection or the query fails.
     #[cfg(feature = "postgres")]
     pub async fn tenant_schema_exists(&self) -> Result<Option<bool>, String> {
-        use diesel::prelude::*;
-
-        let Some(schema) = self.schema.as_deref().map(folded_schema_name) else {
+        let Some(schema) = self.schema.clone() else {
             return Ok(None);
         };
         #[cfg(feature = "sqlite")]
@@ -1460,14 +1482,9 @@ impl Database {
 
         let conn = pool.get().await.map_err(|e| e.to_string())?;
         conn.interact(move |conn| {
-            diesel::sql_query(
-                "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1) \
-                 AS present",
-            )
-            .bind::<diesel::sql_types::Text, _>(schema)
-            .get_result::<SchemaPresentRow>(conn)
-            .map(|row| Some(row.present))
-            .map_err(|e| e.to_string())
+            schema_exists(conn, &schema)
+                .map(Some)
+                .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
