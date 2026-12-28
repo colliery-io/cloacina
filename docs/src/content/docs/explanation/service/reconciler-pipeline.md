@@ -72,6 +72,12 @@ of the old version stay in the database until the end of the pass:
   declares, or the defaults.
 - A cron fire that comes due while no version is loaded stays due. It runs
   after the load, by the catch-up policy of the trigger. No fire runs twice.
+- A poll trigger can answer "fire" while its workflow is unloaded. With no new
+  cursor, the server keeps the fire, and starts its execution after the load.
+  A pause holds it until the resume. The server keeps it in memory: a stop of
+  the server loses it, and so does a new version without the trigger. With a
+  new cursor, the server keeps nothing. The next poll gets the old cursor and
+  sees the same rows.
 - A trigger that the new version does not declare loses its row at the end of
   the pass. A cron trigger with a new expression or a new timezone gets a new
   row, and its first fire counts from the load.
