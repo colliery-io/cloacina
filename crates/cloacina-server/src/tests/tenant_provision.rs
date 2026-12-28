@@ -23,6 +23,7 @@ use crate::tenant_provision::{ProvisionError, provision_tenant};
 use cloacina::dal::unified::audit_events::AuditEventFilter;
 use cloacina::database::{AdminError, DatabaseAdmin, build_role_name, server_role_name};
 use cloacina_service_dal::ServiceDal;
+use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
 #[derive(diesel::QueryableByName)]
@@ -195,4 +196,50 @@ async fn a_direct_call_refuses_a_taken_name_and_a_taken_namespace() {
         "{shared:?}"
     );
     assert_eq!(second_role, 0, "a refused name makes no tenant");
+}
+
+/// CLOACINA-T-1663: a dropped database leaves the roles of its tenants on
+/// the PostgreSQL server. The server refuses to create such a tenant, and
+/// names the cause and the fix. The fix works: a delete of the tenant drops
+/// the roles, and the next create makes the tenant.
+#[tokio::test]
+#[serial]
+async fn the_roles_of_a_dropped_database_are_named_and_a_delete_removes_them() {
+    let cleanup = Cleanup::new();
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let name = cleanup.tenant(&format!("t1663_{}", uuid::Uuid::new_v4().simple()));
+    diesel::PgConnection::establish(TEST_DB_URL)
+        .expect("connect")
+        .batch_execute(&format!(
+            "CREATE ROLE {name} LOGIN; CREATE ROLE \"{}\" LOGIN NOINHERIT; \
+             CREATE ROLE \"{}\" NOLOGIN NOINHERIT",
+            build_role_name(&name),
+            server_role_name(&name)
+        ))
+        .expect("the roles that a dropped database leaves");
+    let create = || {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/tenants")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(serde_json::json!({ "name": name }).to_string()))
+            .unwrap()
+    };
+
+    let (refused, body) = send_request(build_router(state.clone()), create()).await;
+    let removed = delete(&state, &token, &name).await;
+    let (made, made_body) = send_request(build_router(state.clone()), create()).await;
+    delete(&state, &token, &name).await;
+
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "body: {body}");
+    assert_eq!(body["code"], "tenant_creation_failed");
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(&format!("remove the tenant '{name}' to drop its roles")),
+        "{message}"
+    );
+    assert_eq!(removed, StatusCode::OK);
+    assert_eq!(made, StatusCode::CREATED, "body: {made_body}");
 }
