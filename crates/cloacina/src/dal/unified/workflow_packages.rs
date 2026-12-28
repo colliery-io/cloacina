@@ -1160,6 +1160,42 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
+    /// Of the package rows `package_ids`, those that an execution which has
+    /// not ended is pinned to (CLOACINA-T-1639).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    pub async fn versions_with_open_runs(
+        &self,
+        package_ids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        use crate::dal::unified::workflow_execution::TERMINAL_EXECUTION_STATUSES;
+        use crate::database::schema::unified::{
+            workflow_execution_package_pins as pins, workflow_executions,
+        };
+        let ids: Vec<UniversalUuid> = package_ids.iter().map(|id| UniversalUuid(*id)).collect();
+        let open: Vec<UniversalUuid> = crate::interact_on_backend!(self.dal, |conn| {
+            pins::table
+                .filter(pins::package_id.eq_any(ids))
+                .filter(
+                    pins::workflow_execution_id.eq_any(
+                        workflow_executions::table
+                            .filter(
+                                workflow_executions::status
+                                    .ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
+                            )
+                            .select(workflow_executions::id),
+                    ),
+                )
+                .select(pins::package_id)
+                .distinct()
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(open.into_iter().map(|id| id.0).collect())
+    }
+
     /// The version pin of an execution for a package. When there is no pin,
     /// this function writes it now (CLOACINA-T-1137). The in-process executor
     /// calls it with the version that it has loaded. The first task of an

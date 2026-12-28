@@ -271,56 +271,79 @@ pub fn import_and_register_python_workflow_named(
     tenant_id: &str,
     runtime: Arc<Runtime>,
 ) -> Result<Vec<TaskNamespace>, PythonLoaderError> {
-    // A wedged interpreter cannot run another import — fail fast instead of
-    // parking a thread on a GIL that will never be released (CLOACINA-T-0919).
-    crate::import_guard::ensure_python_runtime_usable(package_name)?;
-
-    // SECURITY: Check for stdlib shadowing before importing
-    validate_no_stdlib_shadowing(workflow_dir, vendor_dir)?;
-
-    let import = WorkflowImport {
+    WorkflowImport {
         workflow_dir: workflow_dir.to_path_buf(),
         vendor_dir: vendor_dir.to_path_buf(),
         entry_module: entry_module.to_string(),
         package_name: package_name.to_string(),
         workflow_name: workflow_name.to_string(),
         tenant_id: tenant_id.to_string(),
-    };
-    let timeout = import_timeout();
-
-    // CLOACINA-T-0919: the supervisor needs the import thread's Python thread id
-    // so it can inject an async exception if module-scope code never returns.
-    let ident = ImportThreadIdent::new();
-    let thread_ident = ident.clone();
-    let supervise_label = import.package_name.clone();
-
-    // PyO3 operations must happen on a thread that can acquire the GIL.
-    // Wrap in a timeout to catch infinite loops during import.
-    // CLOACINA-T-0925: the loader installs the package's provider scope on the
-    // calling thread; capture it here so the import thread we are about to spawn
-    // resolves `cloaca.constructor(from = ..)` against THIS package's staged
-    // providers (a thread-local does not follow a thread hop).
-    let provider_scope = provider_scope_of_caller();
-
-    let _one_import = one_import_at_a_time();
-    let handle = std::thread::spawn(move || import.run(runtime, provider_scope, thread_ident));
-
-    // Wait with timeout — and, on timeout, escalate through the interrupt →
-    // surface ladder instead of abandoning a GIL-holding thread (CLOACINA-T-0919).
-    supervise_import(&supervise_label, handle, ident, timeout)
+        earlier_version: false,
+    }
+    .start(runtime)
 }
 
 /// One import of a Python workflow package, on its own import thread.
-struct WorkflowImport {
-    workflow_dir: PathBuf,
-    vendor_dir: PathBuf,
-    entry_module: String,
-    package_name: String,
-    workflow_name: String,
-    tenant_id: String,
+pub(crate) struct WorkflowImport {
+    pub(crate) workflow_dir: PathBuf,
+    pub(crate) vendor_dir: PathBuf,
+    pub(crate) entry_module: String,
+    pub(crate) package_name: String,
+    pub(crate) workflow_name: String,
+    pub(crate) tenant_id: String,
+    /// The import is of an earlier version, while another version of the
+    /// package is in service (CLOACINA-T-1639). Its modules leave
+    /// `sys.modules` and `sys.path` after the import.
+    pub(crate) earlier_version: bool,
 }
 
 impl WorkflowImport {
+    /// Checks the package, then runs the import on a new thread and waits for
+    /// it. The errors are those of [`import_and_register_python_workflow_named`].
+    pub(crate) fn start(
+        self,
+        runtime: Arc<Runtime>,
+    ) -> Result<Vec<TaskNamespace>, PythonLoaderError> {
+        // A wedged interpreter cannot run another import — fail fast instead of
+        // parking a thread on a GIL that will never be released (CLOACINA-T-0919).
+        crate::import_guard::ensure_python_runtime_usable(&self.package_name)?;
+
+        // SECURITY: Check for stdlib shadowing before importing
+        validate_no_stdlib_shadowing(&self.workflow_dir, &self.vendor_dir)?;
+
+        let timeout = import_timeout();
+
+        // CLOACINA-T-0919: the supervisor needs the import thread's Python thread id
+        // so it can inject an async exception if module-scope code never returns.
+        let ident = ImportThreadIdent::new();
+        let thread_ident = ident.clone();
+        let supervise_label = self.package_name.clone();
+
+        // PyO3 operations must happen on a thread that can acquire the GIL.
+        // Wrap in a timeout to catch infinite loops during import.
+        // CLOACINA-T-0925: the loader installs the package's provider scope on the
+        // calling thread; capture it here so the import thread we are about to spawn
+        // resolves `cloaca.constructor(from = ..)` against THIS package's staged
+        // providers (a thread-local does not follow a thread hop).
+        let provider_scope = provider_scope_of_caller();
+
+        let _one_import = one_import_at_a_time();
+        let handle = std::thread::spawn(move || self.run(runtime, provider_scope, thread_ident));
+
+        // Wait with timeout — and, on timeout, escalate through the interrupt →
+        // surface ladder instead of abandoning a GIL-holding thread (CLOACINA-T-0919).
+        supervise_import(&supervise_label, handle, ident, timeout)
+    }
+
+    /// The first part of the entry module: the root of the modules of the
+    /// package.
+    fn top_level(&self) -> &str {
+        self.entry_module
+            .split('.')
+            .next()
+            .unwrap_or(self.entry_module.as_str())
+    }
+
     /// Runs the import on the import thread.
     ///
     /// The function sets the thread-local scopes first, with no interpreter
@@ -347,8 +370,18 @@ impl WorkflowImport {
             // Publish this thread's Python ident BEFORE any user code runs,
             // so a module-scope hang is interruptible (CLOACINA-T-0919).
             thread_ident.record(py);
-            let context = self.import_entry_module(py)?;
-            self.register(&context)
+            let in_service = if self.earlier_version {
+                Some(PackageModules::of(py, self.top_level())?)
+            } else {
+                None
+            };
+            let imported = self
+                .import_entry_module(py)
+                .and_then(|context| self.register(&context));
+            if let Some(in_service) = in_service {
+                in_service.put_back(py, self.top_level())?;
+            }
+            imported
         })
     }
 
@@ -375,11 +408,7 @@ impl WorkflowImport {
 
         let sys = py.import("sys")?;
         let path = sys.getattr("path")?;
-        let top_level = self
-            .entry_module
-            .split('.')
-            .next()
-            .unwrap_or(self.entry_module.as_str());
+        let top_level = self.top_level();
         evict_cached_modules(&sys, top_level)?;
         prune_stale_path_roots(&path, top_level, &self.workflow_dir, &self.vendor_dir)?;
         append_package_paths(&path, &self.workflow_dir, &self.vendor_dir)?;
@@ -481,29 +510,78 @@ impl WorkflowImport {
 /// Tasks in flight of the old version continue: their Python objects stay
 /// alive outside `sys.modules`.
 fn evict_cached_modules(sys: &Bound<'_, PyModule>, top_level: &str) -> PyResult<()> {
+    let modules = module_table(sys)?;
+    for key in cached_modules(&modules, top_level) {
+        tracing::debug!(
+            module = %key,
+            "evicting cached module before package (re)import (CLOACI-T-0840)"
+        );
+        modules.del_item(key)?;
+    }
+    Ok(())
+}
+
+/// The dictionary `sys.modules`.
+fn module_table<'py>(sys: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyDict>> {
+    Ok(sys
+        .getattr("modules")?
+        .cast_into::<PyDict>()
+        .map_err(PyErr::from)?)
+}
+
+/// The names of the modules of the package `top_level` in `sys.modules`.
+fn cached_modules(modules: &Bound<'_, PyDict>, top_level: &str) -> Vec<String> {
     // Read the keys as a list, not through the Python iterator protocol: with
     // pyo3 0.29 on Linux that iteration errors, and an iterator that keeps
     // erroring never ends while holding the GIL (CLOACINA-T-0966).
-    let modules = sys
-        .getattr("modules")?
-        .cast_into::<PyDict>()
-        .map_err(PyErr::from)?;
-    let keys: Vec<String> = modules
+    let prefix = format!("{top_level}.");
+    modules
         .keys()
         .iter()
         .filter_map(|k| k.extract::<String>().ok())
-        .collect();
-    let prefix = format!("{top_level}.");
-    for key in keys {
-        if key == top_level || key.starts_with(&prefix) {
-            tracing::debug!(
-                module = %key,
-                "evicting cached module before package (re)import (CLOACI-T-0840)"
-            );
-            modules.call_method1("__delitem__", (key,))?;
+        .filter(|key| key == top_level || key.starts_with(&prefix))
+        .collect()
+}
+
+/// The modules of the version of a package that is in service, and
+/// `sys.path`, before the import of an earlier version (CLOACINA-T-1639).
+struct PackageModules {
+    modules: Vec<(String, Py<PyAny>)>,
+    path: Vec<String>,
+}
+
+impl PackageModules {
+    fn of(py: Python<'_>, top_level: &str) -> PyResult<Self> {
+        let sys = py.import("sys")?;
+        let table = module_table(&sys)?;
+        let mut modules = Vec::new();
+        for name in cached_modules(&table, top_level) {
+            if let Some(module) = table.get_item(&name)? {
+                modules.push((name, module.unbind()));
+            }
         }
+        Ok(Self {
+            modules,
+            path: sys.getattr("path")?.extract()?,
+        })
     }
-    Ok(())
+
+    /// Removes the modules of the earlier version, and puts those of the
+    /// version in service back. The tasks of the earlier version hold their
+    /// own modules.
+    fn put_back(self, py: Python<'_>, top_level: &str) -> PyResult<()> {
+        let sys = py.import("sys")?;
+        evict_cached_modules(&sys, top_level)?;
+        let table = module_table(&sys)?;
+        for (name, module) in self.modules {
+            table.set_item(name, module)?;
+        }
+        let path = sys
+            .getattr("path")?
+            .cast_into::<PyList>()
+            .map_err(PyErr::from)?;
+        path.set_slice(0, path.len(), PyList::new(py, self.path)?.as_any())
+    }
 }
 
 /// Removes the `sys.path` roots, other than the directories of this load,

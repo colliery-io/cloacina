@@ -967,6 +967,12 @@ async fn test_delete_is_refused_while_pinned_and_then_removes_artifacts() {
         RegistryError::PackageInUse { active_count, .. } => assert_eq!(active_count, 1),
         other => panic!("expected PackageInUse, got {other:?}"),
     }
+    // CLOACINA-T-1639: the reconciler keeps a version with such a run.
+    let other = Uuid::new_v4();
+    assert_eq!(
+        wp.versions_with_open_runs(&[id, other]).await.unwrap(),
+        std::collections::HashSet::from([id])
+    );
     // The by-id path is refused the same way.
     assert!(matches!(
         wp.delete_package_metadata_by_id(id).await,
@@ -997,6 +1003,7 @@ async fn test_delete_is_refused_while_pinned_and_then_removes_artifacts() {
             .execute(conn)
     })
     .unwrap();
+    assert!(wp.versions_with_open_runs(&[id]).await.unwrap().is_empty());
     wp.delete_package_metadata_by_id(id).await.unwrap();
 
     assert!(wp.get_package_metadata_by_id(id).await.unwrap().is_none());

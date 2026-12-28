@@ -21,61 +21,42 @@
 
 use tracing::debug;
 
-use std::sync::Arc;
-
 use crate::Context;
-use crate::Runtime;
 use crate::dal::DAL;
 use crate::error::ValidationError;
 use crate::executor::TaskContextBuilder;
 use crate::models::task_execution::TaskExecution;
+use crate::task::TaskNamespace;
 
 use super::trigger_rules::ValueOperator;
 
 /// Context management operations for the scheduler.
 pub(super) struct ContextManager<'a> {
     dal: &'a DAL,
-    runtime: Arc<Runtime>,
 }
 
 impl<'a> ContextManager<'a> {
     /// Creates a new `ContextManager`.
-    pub(super) fn new(dal: &'a DAL, runtime: Arc<Runtime>) -> Self {
-        Self { dal, runtime }
+    pub(super) fn new(dal: &'a DAL) -> Self {
+        Self { dal }
     }
 
-    /// Loads the context for a specific task based on its dependencies.
+    /// Loads the context for a specific task based on `dependencies`, its
+    /// dependencies in the version that the execution runs on.
     // Cognitive complexity 27 (limit 25), 6 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn load_context_for_task(
         &self,
         task_execution: &TaskExecution,
+        dependencies: &[TaskNamespace],
     ) -> Result<Context<serde_json::Value>, ValidationError> {
-        // Get the workflow to find task dependencies
-        let workflow_execution = self
-            .dal
-            .workflow_execution()
-            .get_by_id(task_execution.workflow_execution_id)
-            .await?;
-        let workflow = match self.runtime.get_workflow(&workflow_execution.workflow_name) {
-            Some(wf) => wf,
-            None => {
-                return Err(ValidationError::WorkflowNotFound(
-                    workflow_execution.workflow_name.clone(),
-                ));
-            }
-        };
-
-        // Parse the task name string to TaskNamespace
-        let task_namespace = crate::task::TaskNamespace::from_string(&task_execution.task_name)
-            .map_err(ValidationError::InvalidTaskName)?;
-
-        let dependencies = workflow
-            .get_dependencies(&task_namespace)
-            .map_err(|e| ValidationError::InvalidTaskName(e.to_string()))?;
-
         if dependencies.is_empty() {
+            let workflow_execution = self
+                .dal
+                .workflow_execution()
+                .get_by_id(task_execution.workflow_execution_id)
+                .await?;
             // No dependencies: read initial workflow execution context
             if let Some(context_id) = workflow_execution.context_id {
                 let context = self.dal.context().read(context_id).await.map_err(|_e| {
@@ -515,9 +496,6 @@ mod same_merge_tests {
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
     use crate::models::workflow_execution::NewWorkflowExecution;
-    use crate::task::TaskNamespace;
-    use crate::{Task, TaskError};
-    use async_trait::async_trait;
     use serde_json::json;
 
     const PACKAGE: &str = "merge_pkg";
@@ -525,43 +503,6 @@ mod same_merge_tests {
 
     fn ns(task: &str) -> TaskNamespace {
         TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
-    }
-
-    struct StubTask {
-        id: String,
-        deps: Vec<TaskNamespace>,
-    }
-
-    #[async_trait]
-    impl Task for StubTask {
-        async fn execute(
-            &self,
-            context: Context<serde_json::Value>,
-        ) -> Result<Context<serde_json::Value>, TaskError> {
-            Ok(context)
-        }
-        fn id(&self) -> &str {
-            &self.id
-        }
-        fn dependencies(&self) -> &[TaskNamespace] {
-            &self.deps
-        }
-    }
-
-    fn runtime(tasks: &[(&str, &[&str])]) -> Arc<Runtime> {
-        let runtime = Arc::new(Runtime::empty());
-        let mut workflow = crate::workflow::Workflow::new(WORKFLOW);
-        workflow.set_package(PACKAGE);
-        for (id, deps) in tasks {
-            workflow
-                .add_task(Arc::new(StubTask {
-                    id: id.to_string(),
-                    deps: deps.iter().map(|d| ns(d)).collect(),
-                }))
-                .unwrap();
-        }
-        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
-        runtime
     }
 
     async fn dal() -> DAL {
@@ -610,7 +551,6 @@ mod same_merge_tests {
     #[tokio::test]
     async fn the_rule_and_the_task_see_the_same_nested_value() {
         let dal = dal().await;
-        let runtime = runtime(&[("left", &[]), ("right", &[]), ("join", &["left", "right"])]);
         let run = dal
             .workflow_execution()
             .create(NewWorkflowExecution {
@@ -626,8 +566,8 @@ mod same_merge_tests {
         completed(&dal, run, "right", json!({"mode": "fast"})).await;
         let join = task_row(&dal, run, "join", "NotStarted").await;
 
-        let rule_context = ContextManager::new(&dal, runtime)
-            .load_context_for_task(&join)
+        let rule_context = ContextManager::new(&dal)
+            .load_context_for_task(&join, &[ns("left"), ns("right")])
             .await
             .unwrap();
         let claimed = ClaimedTask {
