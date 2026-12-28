@@ -28,13 +28,13 @@ use axum::extract::Query;
 
 use cloacina_api_types::{
     DeclaredSurface, FireTriggerRequest, FireTriggerResponse, FiredExecution, InputSlot,
-    ListTriggersQuery, TenantListResponse, TriggerDetailResponse, TriggerExecution,
-    TriggerPauseResponse, TriggerScheduleInfo, TriggerScheduleSummary,
+    ListTriggersQuery, NotStartedWorkflow, TenantListResponse, TriggerDetailResponse,
+    TriggerExecution, TriggerPauseResponse, TriggerScheduleInfo, TriggerScheduleSummary,
 };
 
 use cloacina::dal::UnifiedRegistryStorage;
 use cloacina::database::universal_types::UniversalUuid;
-use cloacina::executor::WorkflowExecutor;
+use cloacina::executor::{WorkflowExecutionError, WorkflowExecutor};
 use cloacina::models::schedule::Schedule;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
@@ -48,6 +48,11 @@ use crate::routes::json_body::ApiJson;
 
 const DEFAULT_TRIGGERS_LIMIT: i64 = 100;
 const MAX_TRIGGERS_LIMIT: i64 = 1000;
+
+/// The code of a workflow that this server could not load.
+const NOT_LOADED: &str = "workflow_not_loaded";
+/// The code of a workflow whose execution the runner refused.
+const START_FAILED: &str = "execution_failed";
 
 /// The schedule that the path segment `key` of a trigger route names
 /// (CLOACINA-T-1570). A schedule id names one cron or trigger schedule. Any
@@ -420,11 +425,14 @@ async fn set_trigger_paused(
 /// the context of each fired workflow, with the trigger metadata. The started
 /// executions have the mark `manual` (CLOACINA-T-0776). A paused workflow gets
 /// no run, and the answer names it (CLOACINA-T-1711).
+///
+/// The answer also names each workflow that did not start, with the reason. A
+/// fire that starts nothing is an error (CLOACINA-T-1721).
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/fire",
     summary = "Fire a trigger",
-    description = "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.",
+    description = "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. `not_started` names each other workflow that did not start, with the reason. A fire that starts no workflow is an error.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -433,10 +441,10 @@ async fn set_trigger_paused(
     request_body = FireTriggerRequest,
     responses(
         (status = 200, description = "Trigger fired; fan-out result", body = FireTriggerResponse),
-        (status = 400, description = "Event does not match the trigger's declared pass-through schema. Codes: `trigger_event_invalid`.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Event does not match the trigger's declared pass-through schema, or no workflow started and the start of one of them failed. Codes: `trigger_event_invalid`, `execution_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
-        (status = 404, description = "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Or no workflow started, because this server could not load them. Codes: `trigger_not_found`, `workflow_not_loaded`.", body = cloacina_api_types::ErrorBody),
         (status = 409, description = "Every workflow of the trigger is paused. Codes: `workflow_paused`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
@@ -558,16 +566,8 @@ pub async fn fire_trigger(
 
     let triggered_at = chrono::Utc::now().to_rfc3339();
     let mut executions: Vec<FiredExecution> = Vec::with_capacity(subscribers.len());
+    let mut not_started: Vec<NotStartedWorkflow> = Vec::new();
     for workflow_name in subscribers.iter().filter(|w| !paused.contains(w)) {
-        // CLOACINA-T-1312: a subscriber this replica has not loaded yet is
-        // loaded now, from its stored document, before its run is asked for.
-        if !crate::package_load::workflow_loaded(&tenant_runner, workflow_name).await {
-            warn!(
-                "trigger '{}' fan-out: workflow '{}' is not loaded on this server; not fired",
-                name, workflow_name
-            );
-            continue;
-        }
         let mut context = cloacina::Context::new();
         let _ = context.insert("trigger_name".to_string(), serde_json::json!(name));
         let _ = context.insert("triggered_at".to_string(), serde_json::json!(triggered_at));
@@ -577,8 +577,8 @@ pub async fn fire_trigger(
                 let _ = context.insert(k.clone(), v.clone());
             }
         }
-        match tenant_runner.execute_async(workflow_name, context).await {
-            Ok(execution) => {
+        match start_fired(&tenant_runner, workflow_name, context).await {
+            Ok(execution_id) => {
                 // Mark the run as a manual operator intervention (CLOACINA-T-0776).
                 if let Ok(db) = state
                     .tenant_databases
@@ -587,44 +587,100 @@ pub async fn fire_trigger(
                 {
                     let _ = cloacina::dal::DAL::new(db)
                         .workflow_execution()
-                        .set_trigger_origin(
-                            cloacina::database::universal_types::UniversalUuid::from(
-                                execution.execution_id,
-                            ),
-                            "manual",
-                        )
+                        .set_trigger_origin(UniversalUuid::from(execution_id), "manual")
                         .await;
                 }
                 executions.push(FiredExecution {
                     workflow_name: workflow_name.clone(),
-                    execution_id: execution.execution_id.to_string(),
+                    execution_id: execution_id.to_string(),
                 });
             }
-            Err(e) => {
+            Err(refused) => {
                 warn!(
-                    "trigger '{}' fan-out: failed to fire '{}': {}",
-                    name, workflow_name, e
+                    "trigger '{}' fan-out: workflow '{}' did not start: {}",
+                    name, workflow_name, refused.error
                 );
+                not_started.push(refused);
             }
         }
     }
 
-    if !executions.is_empty() {
-        let ids: Vec<&str> = executions.iter().map(|e| e.execution_id.as_str()).collect();
-        audit_record::note(
-            Some(&tenant_id),
-            AuditEvent::ok(audit_record::actions::TRIGGER_FIRE, name.as_str())
-                .detail(serde_json::json!({ "execution_ids": ids })),
-        );
+    if executions.is_empty() {
+        return nothing_started(&name, &paused, &not_started).into_response();
     }
+    let ids: Vec<&str> = executions.iter().map(|e| e.execution_id.as_str()).collect();
+    audit_record::note(
+        Some(&tenant_id),
+        AuditEvent::ok(audit_record::actions::TRIGGER_FIRE, name.as_str())
+            .detail(serde_json::json!({ "execution_ids": ids })),
+    );
     Json(FireTriggerResponse {
         tenant_id,
         trigger: name,
         fired: executions.len() as u32,
         executions,
         skipped_paused: paused,
+        not_started,
     })
     .into_response()
+}
+
+/// Starts the run of one workflow of a fire by hand, and gives the id of its
+/// execution. The error names the workflow and the reason, with the code that
+/// the execute route has for it (CLOACINA-T-1721).
+async fn start_fired(
+    runner: &cloacina::DefaultRunner,
+    workflow_name: &str,
+    context: cloacina::Context<serde_json::Value>,
+) -> Result<uuid::Uuid, NotStartedWorkflow> {
+    let refused = |code: &str, error: String| NotStartedWorkflow {
+        workflow_name: workflow_name.to_string(),
+        code: code.to_string(),
+        error,
+    };
+    let not_loaded = || {
+        refused(
+            NOT_LOADED,
+            format!("workflow '{workflow_name}' is not loaded on this server"),
+        )
+    };
+    // CLOACINA-T-1312: a subscriber this replica has not loaded yet is
+    // loaded now, from its stored document, before its run is asked for.
+    if !crate::package_load::workflow_loaded(runner, workflow_name).await {
+        return Err(not_loaded());
+    }
+    match runner.execute_async(workflow_name, context).await {
+        Ok(execution) => Ok(execution.execution_id),
+        // Unloaded since the check.
+        Err(WorkflowExecutionError::WorkflowNotFound { .. }) => Err(not_loaded()),
+        Err(e) => Err(refused(START_FAILED, e.to_string())),
+    }
+}
+
+/// The answer of a fire by hand that started no run (CLOACINA-T-1721). Its
+/// message names each workflow of the trigger. The codes are those of the
+/// execute route. `execution_failed` says that the start of one of them
+/// failed. `workflow_not_loaded` says that this server has none of them.
+fn nothing_started(name: &str, paused: &[String], not_started: &[NotStartedWorkflow]) -> ApiError {
+    let mut reasons: Vec<String> = not_started
+        .iter()
+        .map(|w| format!("{}: {}", w.workflow_name, w.error))
+        .collect();
+    reasons.extend(
+        paused
+            .iter()
+            .map(|w| format!("{w}: the workflow is paused")),
+    );
+    let message = format!(
+        "no workflow of trigger '{}' started ({})",
+        name,
+        reasons.join("; ")
+    );
+    if not_started.iter().any(|w| w.code == START_FAILED) {
+        ApiError::bad_request(START_FAILED, message)
+    } else {
+        ApiError::not_found(NOT_LOADED, message)
+    }
 }
 
 /// The workflows of `workflows` that an operator paused (CLOACINA-T-1711). A
@@ -726,4 +782,44 @@ pub async fn get_trigger_interface(
         slots,
     })
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(workflow: &str, code: &str, error: &str) -> NotStartedWorkflow {
+        NotStartedWorkflow {
+            workflow_name: workflow.to_string(),
+            code: code.to_string(),
+            error: error.to_string(),
+        }
+    }
+
+    /// One start that failed gives its code, also next to a workflow that this
+    /// server does not have. The message names each workflow and its reason.
+    #[tokio::test]
+    async fn a_fire_whose_starts_failed_says_execution_failed() {
+        let answer = nothing_started(
+            "hook",
+            &["held".to_string()],
+            &[
+                refused("absent", NOT_LOADED, "not here"),
+                refused("broken", START_FAILED, "no slot"),
+            ],
+        )
+        .into_response();
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(body["code"], "execution_failed", "{body}");
+        assert_eq!(
+            body["error"],
+            "no workflow of trigger 'hook' started (absent: not here; broken: no slot; \
+             held: the workflow is paused)",
+            "{body}"
+        );
+    }
 }

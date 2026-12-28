@@ -164,6 +164,23 @@ pub struct FireTriggerResponse {
     /// older server does not send the field.
     #[serde(default)]
     pub skipped_paused: Vec<String>,
+    /// The other workflows of the trigger that did not start, each with the
+    /// reason. An older server does not send the field.
+    #[serde(default)]
+    pub not_started: Vec<NotStartedWorkflow>,
+}
+
+/// One workflow that a manual trigger fire could not start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct NotStartedWorkflow {
+    /// The name of the workflow that did not start.
+    pub workflow_name: String,
+    /// The error code, as the execute route gives it: `workflow_not_loaded`
+    /// or `execution_failed`.
+    pub code: String,
+    /// Why the workflow did not start.
+    pub error: String,
 }
 
 /// One workflow that a manual trigger fire started.

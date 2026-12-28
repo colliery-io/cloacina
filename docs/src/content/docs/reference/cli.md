@@ -758,7 +758,9 @@ execution. With `run_all` each one starts its own.
 `trigger fire` fires every workflow of the trigger, and the server marks the
 executions as `manual`. It does not start a paused workflow: `skipped_paused`
 in the output names it. The server refuses the fire (`409 workflow_paused`)
-when every workflow of the trigger has a pause.
+when every workflow of the trigger has a pause. `not_started` in the output
+names each other workflow that did not start, with the reason. A fire that
+starts no workflow is an error.
 
 ## `backfill`
 
