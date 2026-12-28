@@ -34,6 +34,44 @@ stored secrets of a restored database.
    pg_restore -h "$PGHOST" -d cloacina --clean --if-exists cloacina.dump
    ```
 
+### Restore on a new PostgreSQL server
+
+A dump does not hold PostgreSQL roles: they belong to the server, not to the
+database. Each tenant has a user (`acme`), a build role (`"acme$build"`) and a
+server role (`"acme$server"`). On a new server, `pg_restore` restores all
+tables and rows. It then shows one error for each grant, such as
+`role "acme$server" does not exist`, and ends with exit code 1.
+
+To restore with no error, copy the roles first:
+
+1. On the old server, write the roles to a file. This command reads the
+   password hashes, so it needs a superuser:
+
+   ```bash
+   pg_dumpall -h "$OLD_PGHOST" --roles-only -f roles.sql
+   ```
+
+2. Examine `roles.sql`. It holds each role of the old server with its password
+   hash, the admin user too. Remove the roles that the new server must not
+   get. Keep the file as secret as a password.
+3. On the new server, load the roles, then the dump:
+
+   ```bash
+   psql -h "$PGHOST" -d postgres -f roles.sql
+   pg_restore -h "$PGHOST" -d cloacina --clean --if-exists cloacina.dump
+   ```
+
+If you have no copy of the roles, restore the dump and start the server. At
+start, the server makes the build role and the server role of each tenant, with
+their grants. It does not make the tenant user. Only a program that connects to
+the database as the tenant needs that user. To make it, run
+`cloacinactl tenant create acme`: the command keeps the tables of the tenant,
+and gives the user a new password.
+
+If you drop a database and do not restore it, its roles stay on the PostgreSQL
+server. See
+[Remove the roles of a dropped database](../decommission-a-tenant/#remove-the-roles-of-a-dropped-database).
+
 ### Back up and restore one tenant
 
 Each tenant is a PostgreSQL schema with the name of the tenant. You can back
@@ -50,6 +88,11 @@ up and restore one tenant alone. The examples use the tenant `acme`.
    ```bash
    psql -h "$PGHOST" -d cloacina -f acme.sql
    ```
+
+If the tenant was deleted, its roles are gone too. `psql` then shows one
+error for each grant and restores the tables. The server makes the build role
+and the server role again when it opens the tenant. To make the tenant user,
+run `cloacinactl tenant create acme`.
 
 The schema holds the tables of the tenant: its packages, executions and
 secrets. The global schema `cloacina_global` holds the other rows of the

@@ -315,7 +315,10 @@ fn folded_schema_name(schema: &str) -> String {
 /// True when the database holds the schema. A role needs no right on the
 /// schema or on the database to ask.
 #[cfg(feature = "postgres")]
-fn schema_exists(conn: &mut diesel::PgConnection, schema: &str) -> diesel::QueryResult<bool> {
+pub(super) fn schema_exists(
+    conn: &mut diesel::PgConnection,
+    schema: &str,
+) -> diesel::QueryResult<bool> {
     use diesel::prelude::*;
 
     diesel::sql_query(

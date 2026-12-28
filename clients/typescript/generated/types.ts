@@ -7985,7 +7985,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantCreatedResponse"];
                 };
             };
-            /** @description Invalid tenant name. Codes: `tenant_creation_failed`. */
+            /** @description Invalid tenant name, or a PostgreSQL user of this name exists with no tenant in this database. Codes: `tenant_creation_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;

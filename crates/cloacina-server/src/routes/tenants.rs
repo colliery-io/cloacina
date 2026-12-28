@@ -56,8 +56,9 @@ pub(crate) fn initial_desired_count(initial_agents: u32, default_max_agents: u32
 /// The answer to a failed tenant create or remove (CLOACINA-T-1035).
 ///
 /// - the tenant exists: 409 `tenant_exists`, with a message that names it;
-/// - the name fails validation: 400 with `invalid_code` and the validation
-///   text (it describes the name, it is not database text);
+/// - the name fails validation, or a PostgreSQL user of this name exists and
+///   the tenant does not (CLOACINA-T-1663): 400 with `invalid_code` and the
+///   text of the refusal (it is not database text);
 /// - each other error (SQL, pool, migration): 500 with a fixed text. The
 ///   server logs the cause and never sends it.
 pub(crate) fn admin_error_response(
@@ -105,7 +106,7 @@ pub(crate) fn namespace_taken(tenant: &str, other: &str) -> ApiError {
     request_body = CreateTenantRequest,
     responses(
         (status = 201, description = "Tenant created (credentials intentionally excluded)", body = TenantCreatedResponse),
-        (status = 400, description = "Invalid tenant name. Codes: `tenant_creation_failed`.", body = cloacina_api_types::ErrorBody),
+        (status = 400, description = "Invalid tenant name, or a PostgreSQL user of this name exists with no tenant in this database. Codes: `tenant_creation_failed`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not a platform admin key, or its role lacks the permission. Codes: `admin_required`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 409, description = "A tenant of this name exists, a tenant of another name has its Kubernetes namespace, or the tenants file declares the name (platform admins are refused too). Codes: `tenant_exists`, `tenant_namespace_taken`, `declared_in_tenants_file`.", body = cloacina_api_types::ErrorBody),

@@ -279,6 +279,44 @@ the right to give the grants of a tenant.
 
 See the [DatabaseAdmin requirements](../database-admin/#requirements).
 
+### A tenant create fails and the tenant does not exist
+
+**Symptom:** a tenant create fails with
+`this database has no tenant 'acme', but the database user 'acme' exists on the PostgreSQL server, and all databases of a server share its users`.
+The code of the API error is `tenant_creation_failed`.
+
+**Cause:** a PostgreSQL role belongs to the server, not to one database. The
+end of the message tells the case:
+
+- `No database uses it`: the user is left from a database that somebody
+  dropped, or a person or a program outside Cloacina uses it. `DROP DATABASE`
+  removes the schema of a tenant and leaves its user, its build role and its
+  server role.
+- `A database of the server uses it`: a tenant of a different database has
+  this user.
+
+**Fix:** for a user that a dropped database left, remove the tenant to drop
+its roles, then create it again:
+
+```bash
+cloacinactl tenant delete acme
+cloacinactl tenant create acme
+```
+
+In a program, call `DatabaseAdmin::remove_tenant("acme", "acme")`. For a user
+that is in use, choose a different tenant name. PostgreSQL refuses to drop a
+role that has rights in a database.
+
+To see the databases that use a role, run:
+
+```sql
+SELECT DISTINCT d.datname
+  FROM pg_shdepend s
+  JOIN pg_roles r ON r.oid = s.refobjid AND s.refclassid = 'pg_authid'::regclass
+  JOIN pg_database d ON d.oid = s.dbid
+ WHERE r.rolname = 'acme';
+```
+
 ---
 
 ## Packages
