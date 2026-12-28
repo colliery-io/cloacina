@@ -27,8 +27,7 @@
   transaction that uses these tables, and new reads and writes of the tables
   wait behind them. So end long transactions, such as a `pg_dump`, before the
   upgrade. A server of the release before keeps working on the new schema.
-- The first delete of a schedule after the upgrade takes longer when the
-  schedule started many runs before the upgrade: about 30 seconds for 1
-  million runs (CLOACINA-T-1722). This is also so when a new version of a
+- The delete of a schedule takes longer when it started many runs before the
+  upgrade: about 30 seconds for 1 million runs (CLOACINA-T-1722). This is also so when a new version of a
   package removes a trigger. The server copies the schedule to these runs in
   pages of 1000, and other work goes on.
