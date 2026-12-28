@@ -51,6 +51,10 @@ its data in PostgreSQL. For the flags, see the
 flag, then `DATABASE_URL`, then `database_url` in `~/.cloacina/config.toml`.
 The first source that has a value wins.
 
+Give each deployment a PostgreSQL server of its own, not only a database of
+its own. See
+[One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 ### A database that requires TLS
 
 The server opens two kinds of connection to Postgres: the pool, and one

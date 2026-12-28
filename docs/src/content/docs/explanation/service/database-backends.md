@@ -26,6 +26,9 @@ refuses any other database URL at start.
 | Per-tenant database users (`DatabaseAdmin`) | yes | no |
 | `cloacina-server` | yes | no |
 
+Each `cloacina-server` deployment needs a PostgreSQL server of its own: see
+[One PostgreSQL server for each deployment](../multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 Tenants, several runners and the server need PostgreSQL. SQLite fits one
 process: development, tests, an embedded application, and the local daemon.
 
