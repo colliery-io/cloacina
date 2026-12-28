@@ -19,7 +19,9 @@ name = "cloacina-server"
 path = "src/main.rs"
 
 [features]
-default = ["postgres"]
+# `cloacina-server-fleet/default` turns on no code: see the same line in
+# crates/cloacina/Cargo.toml.
+default = ["postgres", "cloacina-server-fleet/default"]
 postgres = ["cloacina-server-fleet/postgres", "cloacina/postgres", "cloacina-service-dal/postgres", "diesel/postgres"]
 sqlite = ["cloacina-server-fleet/sqlite", "cloacina/sqlite", "cloacina-service-dal/sqlite"]
 

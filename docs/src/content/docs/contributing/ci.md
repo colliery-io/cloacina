@@ -336,6 +336,8 @@ A test lane is a job that runs `cargo test`. Only one lane builds each test prog
 
 The tests of `cloacina-storage` run in the same commands as the tests of `cloacina`. The tests of `cloacina-server-fleet` run in the same commands as the tests of `cloacina-server`. When you move code to a new crate, add `-p <crate>` to each command that ran its tests. If you do not, the tests do not run, and no job fails. Compare the number of tests before and after.
 
+Name the default features of the new crate in the default features of the crate above it, for example `cloacina-storage/default` in `cloacina`. If you do not, `cargo test -p cloacina` and `cargo test -p cloacina -p cloacina-storage` have different features. Then cargo compiles almost all the crates again after each switch.
+
 Also add the crate to these places:
 
 - the path filters of `ci.yml`
