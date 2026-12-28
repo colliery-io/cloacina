@@ -983,6 +983,82 @@ async fn test_delete() {
     assert!(result.is_err());
 }
 
+/// CLOACINA-T-1722: runs from before migration 118 have only the link to
+/// their schedule. The delete gives each of them the schedule, over more than
+/// one page, also when many links started at one time. It does not
+/// change a run that a newer link ties to another schedule, and a run keeps
+/// the schedule that it has.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_delete_copies_the_schedule_to_the_runs_with_only_the_link() {
+    use diesel::connection::SimpleConnection;
+
+    #[derive(diesel::QueryableByName, Debug, PartialEq)]
+    struct Counts {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        copied: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        by_newer_link: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        kept: i64,
+    }
+
+    let dal = unique_dal().await;
+    let next_run = UniversalTimestamp::now();
+    let new = NewSchedule::cron("wf", "0 * * * *", next_run);
+    let schedule = dal.schedule().create(new).await.unwrap();
+    let new = NewSchedule::cron("wf", "5 * * * *", next_run);
+    let other = dal.schedule().create(new).await.unwrap();
+    let (first, second) = (schedule.id.0.simple(), other.id.0.simple());
+    // 3500 runs. Runs 1001 to 2500 started at one time. Run 7 also has a newer
+    // link to the other schedule. Run 8 has a schedule in its row.
+    let sql = format!(
+        "CREATE TABLE seed AS
+           WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3500)
+           SELECT i, CAST(printf('%016d', i) AS BLOB) AS run,
+                  strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01',
+                      '+' || iif(i BETWEEN 1001 AND 2500, 1001, i) || ' seconds') AS time
+           FROM n;
+         INSERT INTO workflow_executions
+             (id, workflow_name, status, started_at, created_at, updated_at)
+           SELECT run, 'wf', 'Completed', time, time, time FROM seed;
+         UPDATE workflow_executions SET schedule_id = X'0A' WHERE id = CAST('0000000000000008' AS BLOB);
+         INSERT INTO schedule_executions
+             (id, schedule_id, workflow_execution_id, scheduled_time, started_at, created_at, updated_at)
+           SELECT randomblob(16), X'{first}', run,
+                  strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01', '+' || i || ' seconds'),
+                  time, time, time FROM seed
+           UNION ALL
+           SELECT randomblob(16), X'{second}', run, NULL, time, '2026-02-01T00:00:00+00:00', time
+           FROM seed WHERE i = 7;"
+    );
+    crate::interact_on_backend!(&dal, |conn| conn.batch_execute(&sql)).unwrap();
+
+    dal.schedule().delete(schedule.id).await.unwrap();
+
+    assert!(dal.schedule().get_by_id(schedule.id).await.is_err());
+    let sql = format!(
+        "SELECT
+           SUM(schedule_id = X'{first}' AND schedule_type = 'cron' AND schedule_workflow_name = 'wf'
+               AND schedule_cron_expression = '0 * * * *' AND schedule_trigger_name IS NULL
+               AND schedule_time = (SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01',
+                   '+' || i || ' seconds') FROM seed WHERE run = id)) AS copied,
+           SUM(id = CAST('0000000000000007' AS BLOB) AND schedule_id IS NULL) AS by_newer_link,
+           SUM(schedule_id = X'0A') AS kept
+         FROM workflow_executions"
+    );
+    let counts: Counts =
+        crate::interact_on_backend!(&dal, |conn| diesel::sql_query(sql).get_result(conn)).unwrap();
+    assert_eq!(
+        counts,
+        Counts {
+            copied: 3498,
+            by_newer_link: 1,
+            kept: 1
+        }
+    );
+}
+
 // ── find_by_workflow ────────────────────────────────────────────
 
 #[cfg(feature = "sqlite")]

@@ -223,8 +223,11 @@ type StoredSchedule = (
 ///
 /// The run has the schedule in its own row (CLOACINA-T-1640), so the answer
 /// stays after a delete of the schedule. For a run with no schedule in its
-/// row, the function reads the link in `schedule_executions`. A server of the
-/// release before writes only that link, for example in a rolling upgrade.
+/// row, the function reads the link in `schedule_executions`. The runs from
+/// before migration 118 have only that link, and a server of release 0.15
+/// writes only that link. The migration does not fill them in
+/// (CLOACINA-T-1722). So this read stays for as long as such runs can exist,
+/// and the default keeps the run history for ever.
 ///
 /// # Errors
 /// Returns a `ValidationError` when the database connection or a query fails.
@@ -479,9 +482,10 @@ mod tests {
         })
         .unwrap();
         let from_link = schedule_of_run(&dal, run).await.unwrap();
-        assert_eq!(from_link, Some(from_run));
+        assert_eq!(from_link.as_ref(), Some(&from_run));
 
+        // CLOACINA-T-1722: the delete copies the schedule of the link.
         dal.schedule().delete(schedule.id).await.unwrap();
-        assert_eq!(schedule_of_run(&dal, run).await.unwrap(), None);
+        assert_eq!(schedule_of_run(&dal, run).await.unwrap(), Some(from_run));
     }
 }
