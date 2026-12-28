@@ -135,9 +135,8 @@ impl RegistryReconciler {
     }
 
     /// Keeps the tasks of a loaded version, before its unload for another
-    /// version. The caller does not use it for a package that left the
-    /// registry: a delete does not succeed while an open run has a pin to the
-    /// version.
+    /// version. A package that left the registry has no open run: a delete
+    /// does not succeed while a run has a pin to the version.
     pub(super) async fn keep_tasks_for_runs(
         &self,
         metadata: &WorkflowMetadata,
