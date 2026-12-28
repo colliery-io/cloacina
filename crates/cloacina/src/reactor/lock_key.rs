@@ -23,7 +23,7 @@
 //!
 //! A replica claims a reactor with a Postgres **session-level advisory
 //! lock**, as the fleet control loop does
-//! (`cloacina-server::autoscaler::leader`). Advisory locks share one key
+//! (`cloacina_server_fleet::autoscaler::leader`). Advisory locks share one key
 //! space for the **whole database**: a schema does NOT separate them.
 //!
 //! Cloacina isolates tenants by **schema within one database**
@@ -59,7 +59,7 @@
 /// locks of other parts of the system. They all share one key space for the
 /// database.
 ///
-/// `cloacina-server::autoscaler::leader::FLEET_CONTROL_LOCK_KEY` is the small
+/// `cloacina_server_fleet::autoscaler::leader::FLEET_CONTROL_LOCK_KEY` is the small
 /// positive integer `8_110_127`. This bit makes each reactor key negative. So
 /// a reactor key is never equal to that key. It is also never equal to a
 /// small key that a later part of the system chooses by hand.

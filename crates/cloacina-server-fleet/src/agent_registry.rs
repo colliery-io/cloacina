@@ -34,7 +34,7 @@
 //!   once.
 //!
 //! One thing stays local to the replica on purpose: **a cached roster
-//! snapshot** ([`AgentRegistry::cached_agents`]). The sync
+//! snapshot** (`AgentRegistry::cached_agents`). The sync
 //! `TaskExecutor::has_capacity()` and `metrics()` calls use it. Each async
 //! roster access and each tick of the fleet sweeper refresh it. Selection and
 //! reclaim never use it.
@@ -49,6 +49,8 @@ use cloacina_fleet_protocol::EphemeralKeyEntry;
 use cloacina_service_dal::ServiceDal;
 use cloacina_service_dal::{FleetAgent, FleetAgentRegistration};
 
+/// The roster of the agents, for each replica of the server. See the module
+/// documentation.
 pub struct AgentRegistry {
     /// The admin (public-schema) database. The roster is global to the server,
     /// as the delivery outbox is.
@@ -78,6 +80,8 @@ enum SweepHold {
 }
 
 impl AgentRegistry {
+    /// Makes the registry on the admin database. An agent is live while its last
+    /// heartbeat is not older than `liveness_timeout` (one second or more).
     pub fn new(database: cloacina::database::Database, liveness_timeout: Duration) -> Self {
         Self {
             dal: cloacina::dal::DAL::new(database),
@@ -102,13 +106,8 @@ impl AgentRegistry {
     /// of one server process go one after another, and each sees the ones before
     /// it. The check after the write is then only for another server replica,
     /// which this lock does not reach.
-    pub async fn placement_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    pub(crate) async fn placement_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.placement_lock.lock().await
-    }
-
-    /// The heartbeat window that defines "live" for each roster read.
-    pub fn liveness_timeout(&self) -> Duration {
-        self.liveness_timeout
     }
 
     // ── roster (DB-backed, multi-replica) ──────────────────────────────────
@@ -118,6 +117,10 @@ impl AgentRegistry {
     /// earlier process with the same id. The key becomes the owner of the row
     /// (CLOACINA-T-1051). `Ok(Err(_))`: another tenant or another key holds the
     /// id. Then the function writes nothing, and the holder keeps its key pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot write the row or the keys.
     pub async fn register(
         &self,
         reg: FleetAgentRegistration,
@@ -136,6 +139,10 @@ impl AgentRegistry {
     /// Records a heartbeat (capacity and recency). Returns `true` if and only if
     /// the agent is in the roster, on ANY replica. `false` means that the agent
     /// must register again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot write the heartbeat.
     pub async fn record_heartbeat(
         &self,
         agent_id: &str,
@@ -157,6 +164,10 @@ impl AgentRegistry {
     /// function reads them from the shared table, so each replica gives the same
     /// answer. `None` when the agent is unknown. The ownership checks of the agent
     /// routes and of the delivery socket use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot read the roster.
     pub async fn agent_owner(&self, agent_id: &str) -> Result<Option<AgentOwner>, ValidationError> {
         self.dal.fleet_agents().agent_owner(agent_id).await
     }
@@ -165,6 +176,10 @@ impl AgentRegistry {
     /// table. It is the source of truth for selection, capacity views, operator
     /// lists and the use figure of the autoscaler. It also refreshes the local
     /// cache of the replica.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot read the roster.
     pub async fn live_agents(&self) -> Result<Vec<FleetAgent>, ValidationError> {
         let live = self
             .dal
@@ -182,7 +197,7 @@ impl AgentRegistry {
     /// roster access and each tick of the fleet sweeper refresh it. It can be up
     /// to one heartbeat interval behind the database. Selection and reclaim never
     /// use it.
-    pub fn cached_agents(&self) -> Vec<FleetAgent> {
+    pub(crate) fn cached_agents(&self) -> Vec<FleetAgent> {
         self.cache
             .read()
             .map(|c| c.clone())
@@ -190,7 +205,7 @@ impl AgentRegistry {
     }
 
     /// Reads the live roster again into the local cache (best effort).
-    pub async fn refresh_cache(&self) {
+    pub(crate) async fn refresh_cache(&self) {
         if let Ok(live) = self
             .dal
             .fleet_agents()
@@ -217,6 +232,11 @@ impl AgentRegistry {
     /// window to send a heartbeat. A read error during the hold starts the outage
     /// again. An agent that died during the outage stays in the roster one window
     /// longer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot read the roster or evict an
+    /// agent.
     pub async fn sweep_dead(&self) -> Result<Vec<FleetAgent>, ValidationError> {
         let hold = *self.sweep_hold.lock().unwrap_or_else(|e| e.into_inner());
         if hold != SweepHold::Off {
@@ -268,6 +288,10 @@ impl AgentRegistry {
     }
 
     /// Removes an agent and its one-time keys from the roster. Idempotent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot remove the row.
     pub async fn deregister(&self, agent_id: &str) -> Result<(), ValidationError> {
         self.dal.fleet_agents().delete(agent_id).await
     }
@@ -278,6 +302,10 @@ impl AgentRegistry {
     /// the oldest first. It removes the key from the shared pool, so no replica
     /// can give it out again. `Ok(None)`: the pool is empty. The caller then sends
     /// no secrets (never plaintext, never a key again), and the task waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot take the key.
     pub async fn consume_secret_key(
         &self,
         agent_id: &str,
@@ -289,6 +317,10 @@ impl AgentRegistry {
     /// agent. Returns the number of keys that the pool took. The pool skips a key
     /// id that it has already. The caller first checks that the key holds the
     /// agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot write the keys.
     pub async fn replenish_secret_keys(
         &self,
         agent_id: &str,
@@ -300,6 +332,10 @@ impl AgentRegistry {
     /// CLOACINA-T-0861 / D-5: the number of keys that the agent must add to get
     /// to `target` in its shared pool. The heartbeat replenish signal uses it.
     /// Each replica gives the same answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the database when it cannot count the keys.
     pub async fn key_pool_deficit(
         &self,
         agent_id: &str,
@@ -347,8 +383,11 @@ impl<'a> TaskDemand<'a> {
 /// (CLOACINA-T-1027): the number of tasks, and the sum of what they count for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentLoad {
+    /// The number of tasks.
     pub tasks: u32,
+    /// The CPU that the tasks count for, in millicores.
     pub cpu_millis: u64,
+    /// The memory that the tasks count for, in bytes.
     pub memory_bytes: u64,
 }
 
@@ -363,7 +402,7 @@ pub type FleetLoad = HashMap<String, AgentLoad>;
 /// - The task has no request: the share of one slot, which is the agent's
 ///   total divided by its max concurrency. Thus an agent full of tasks with
 ///   no request is full at exactly its slot count, as before requests.
-pub fn charge(request: Option<u64>, total: Option<u64>, max_concurrency: u32) -> u64 {
+pub(crate) fn charge(request: Option<u64>, total: Option<u64>, max_concurrency: u32) -> u64 {
     match (total, request) {
         (None, _) => 0,
         (Some(_), Some(request)) => request,
@@ -375,7 +414,7 @@ pub fn charge(request: Option<u64>, total: Option<u64>, max_concurrency: u32) ->
 /// [`fleet_placements`](cloacina::dal::unified::task_execution::TaskExecutionDAL::fleet_placements))
 /// into a load per agent. The function ignores a placement on an agent that
 /// is not in `live`: that agent does not exist now.
-pub fn fleet_load(
+pub(crate) fn fleet_load(
     live: &[FleetAgent],
     placements: &[cloacina::dal::unified::task_execution::FleetPlacement],
 ) -> FleetLoad {
@@ -436,7 +475,7 @@ pub fn fits(agent: &FleetAgent, load: &AgentLoad, demand: &TaskDemand<'_>) -> bo
 /// replica writes its placement, reads the load again, and takes the
 /// placement back when this is true. Two replicas can select the last free
 /// memory of one agent at the same moment. They cannot both pass this check.
-pub fn over_committed(agent: &FleetAgent, load: &AgentLoad) -> bool {
+pub(crate) fn over_committed(agent: &FleetAgent, load: &AgentLoad) -> bool {
     load.tasks > agent.max_concurrency
         || agent
             .cpu_millis
@@ -464,13 +503,16 @@ fn can_run_package(agent: &FleetAgent, runnable_triples: &Option<Vec<String>>) -
 /// from before the record) goes to each agent. A package with a version goes
 /// only to an agent that reports the same number. An agent that reports no
 /// version gets no such package.
-pub fn loads_plugin_interface(agent: &FleetAgent, package_interface: Option<u32>) -> bool {
+pub(crate) fn loads_plugin_interface(agent: &FleetAgent, package_interface: Option<u32>) -> bool {
     package_interface.is_none_or(|v| agent.plugin_interface_version == Some(v))
 }
 
 /// The agents of `live` that can load a package of this plugin interface
 /// version ([`loads_plugin_interface`]). The selection uses these agents.
-pub fn agents_loading(live: &[FleetAgent], package_interface: Option<u32>) -> Vec<FleetAgent> {
+pub(crate) fn agents_loading(
+    live: &[FleetAgent],
+    package_interface: Option<u32>,
+) -> Vec<FleetAgent> {
     live.iter()
         .filter(|a| loads_plugin_interface(a, package_interface))
         .cloned()
@@ -481,7 +523,7 @@ pub fn agents_loading(live: &[FleetAgent], package_interface: Option<u32>) -> Ve
 /// plugin interface version (CLOACINA-T-1086). `None` when the version is not
 /// the reason. The cases are: the package records no interface, the tenant and
 /// pool have no agent, or one of their agents loads it.
-pub fn plugin_interface_wait_reason(
+pub(crate) fn plugin_interface_wait_reason(
     live: &[FleetAgent],
     task_tenant: &Option<String>,
     pool: &str,
@@ -526,7 +568,7 @@ pub fn plugin_interface_wait_reason(
 /// of the package, when the compiler set one. `None`: the package has the
 /// server's own interface, or none. Then the task waits, as CLOACINA-T-1086
 /// decided.
-pub fn fails_at_once_reason(
+pub(crate) fn fails_at_once_reason(
     wait_reason: &str,
     package_interface: Option<u32>,
     needs_new_build: Option<&str>,
@@ -551,10 +593,10 @@ pub fn fails_at_once_reason(
 /// Why no agent can take a task (CLOACINA-T-1148): the reason that the task
 /// row records while it waits. Call it when [`select_fleet_agent`] found no
 /// agent, with the same inputs. `live` is the full roster, before the filter
-/// of [`agents_loading`]. The result is the first true item of:
+/// of `agents_loading`. The result is the first true item of:
 ///
 /// 1. `plugin_interface`: the agents of the tenant and pool load another
-///    plugin interface version ([`plugin_interface_wait_reason`]).
+///    plugin interface version (`plugin_interface_wait_reason`).
 /// 2. `no_agent`: the tenant and pool have no live agent.
 /// 3. `platform`: none of them runs on a platform that the package has a
 ///    build for.

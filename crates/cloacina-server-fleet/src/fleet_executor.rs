@@ -265,7 +265,7 @@ fn cancel_row(
 // Cognitive complexity 35 (limit 25), 7 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub(crate) async fn send_cancel(
+pub async fn send_cancel(
     outbox_dal: &cloacina::dal::DAL,
     delivery_wake: &cloacina::delivery::WakeHandle,
     id: &str,

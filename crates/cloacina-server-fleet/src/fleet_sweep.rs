@@ -37,12 +37,12 @@ use crate::delivery_sink::WsDeliverySink;
 
 /// The gauge of the agent sockets that one tick found with no roster row,
 /// and closed (CLOACINA-T-1190). There is one per replica.
-pub const UNREGISTERED_SOCKETS_GAUGE: &str = "cloacina_fleet_agent_sockets_unregistered";
+pub(crate) const UNREGISTERED_SOCKETS_GAUGE: &str = "cloacina_fleet_agent_sockets_unregistered";
 
 /// The counter of the agent sockets that the sweep closed, on the replica
 /// that closed them (CLOACINA-T-1245). A scrape between two ticks still sees
 /// a close that the gauge no longer shows.
-pub const CLOSED_SOCKETS_COUNTER: &str = "cloacina_fleet_agent_sockets_closed_total";
+pub(crate) const CLOSED_SOCKETS_COUNTER: &str = "cloacina_fleet_agent_sockets_closed_total";
 
 /// One tick of the fleet heartbeat sweeper. The tick logs errors, and the
 /// next tick tries again.

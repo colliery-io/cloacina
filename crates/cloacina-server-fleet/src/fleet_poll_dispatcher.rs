@@ -540,7 +540,7 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 #[allow(clippy::cognitive_complexity)]
 pub async fn tenants_with_polls(
     admin: &cloacina::database::Database,
-    tenants: &crate::TenantDatabaseCache,
+    tenants: &crate::tenant_databases::TenantDatabaseCache,
 ) -> Result<std::collections::HashSet<String>, String> {
     let mut out = std::collections::HashSet::new();
     // The reactors of every tenant are in one global table.

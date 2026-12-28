@@ -46,8 +46,8 @@ use cloacina::database::Database;
 use cloacina::security::read_workflow_secret;
 use cloacina::security::{SecretAllow, SecretStore, SecretStoreResolver, tenant_org_id};
 
-use crate::TenantDatabaseCache;
 use crate::fleet_executor::FleetSecretResolverFactory;
+use crate::tenant_databases::TenantDatabaseCache;
 use cloacina_service_dal::ServiceDal;
 
 /// The concrete [`FleetSecretResolverFactory`] on the tenant secrets
@@ -75,6 +75,7 @@ pub struct ServerFleetSecretResolverFactory {
 }
 
 impl ServerFleetSecretResolverFactory {
+    /// Makes the factory on the admin database and the shared tenant databases.
     pub fn new(admin_db: Database, tenant_databases: Arc<TenantDatabaseCache>) -> Self {
         Self {
             admin_db,
@@ -92,7 +93,7 @@ impl ServerFleetSecretResolverFactory {
 ///
 /// CLOACINA-T-1518: the resolver always exists. Thus a workflow secret of the
 /// tenants file resolves with no `CLOACINA_SECRET_KEK`.
-/// [`RunnerSecretResolver`] reads a workflow secret from its mounted files.
+/// `RunnerSecretResolver` reads a workflow secret from its mounted files.
 /// It reads a stored secret through the secret store of the tenant when the
 /// server has the KEK.
 pub fn runner_secret_resolver(tenant: &str, db: &Database) -> Option<Arc<dyn SecretResolver>> {
@@ -116,7 +117,7 @@ pub fn runner_secret_resolver(tenant: &str, db: &Database) -> Option<Arc<dyn Sec
 ///   the Kubernetes API for a value.
 /// - Any other name: the stored secret, through the tenant's secret store.
 ///   With no `CLOACINA_SECRET_KEK`, an error that says so.
-pub struct RunnerSecretResolver {
+pub(crate) struct RunnerSecretResolver {
     /// The pool of the tenant schema (or of `public`).
     db: Database,
     /// The stored secrets of the tenant. `None`: no KEK.
@@ -126,17 +127,6 @@ pub struct RunnerSecretResolver {
 }
 
 impl RunnerSecretResolver {
-    /// A resolver over `db` with the stored secrets `stored` and the
-    /// workflow secret files below `root`. Only the tests use it.
-    #[cfg(test)]
-    pub fn new(
-        db: Database,
-        stored: Option<Arc<dyn SecretResolver>>,
-        root: std::path::PathBuf,
-    ) -> Self {
-        Self { db, stored, root }
-    }
-
     async fn resolve_scoped(
         &self,
         name: &str,
@@ -210,7 +200,7 @@ impl SecretResolver for RunnerSecretResolver {
 
 /// The text of the refusal of the workflow secret `name` to a task of
 /// `package`. Names only.
-pub fn workflow_secret_refusal(name: &str, package: &str) -> String {
+pub(crate) fn workflow_secret_refusal(name: &str, package: &str) -> String {
     format!(
         "{name}: a workflow secret of the tenants file; package `{package}` is not in its \
          packages, so its tasks do not get it"
@@ -264,7 +254,7 @@ impl FleetSecretResolverFactory for ServerFleetSecretResolverFactory {
 }
 
 /// The audit action of a refused request for a secret (CLOACINA-T-1081).
-pub const ACTION_SECRET_REFUSED: &str = "secret.refused";
+pub(crate) const ACTION_SECRET_REFUSED: &str = "secret.refused";
 
 /// Writes an audit row for each secret that a task asked for and that its
 /// package does not declare (CLOACINA-T-1081). The server registers it once
@@ -276,13 +266,14 @@ pub struct AuditSecretRefusalRecorder {
 }
 
 impl AuditSecretRefusalRecorder {
+    /// Makes the recorder on the admin database.
     pub fn new(admin_db: Database) -> Self {
         Self { admin_db }
     }
 }
 
 /// The audit row of a refusal.
-pub fn refusal_audit_row(
+pub(crate) fn refusal_audit_row(
     refusal: &cloacina::security::SecretRefusal,
 ) -> cloacina::dal::unified::audit_events::NewAuditEvent {
     cloacina::dal::unified::audit_events::NewAuditEvent {
@@ -326,7 +317,7 @@ impl cloacina::security::SecretRefusalRecorder for AuditSecretRefusalRecorder {
 mod tests {
     // Full end-to-end coverage of the factory (`resolver_for` resolving a stored
     // secret + tenant isolation) lives in the postgres integration lane
-    // (`lib.rs mod tests::secret_factory_*`) since the server crate is
+    // (`secret_factory_*` in `src/tests/mod.rs` of cloacina-server) since that crate is
     // postgres-only for tests. The composition the factory performs —
     // `tenant_org_id` → `SecretStore::new` → `SecretStoreResolver::new` — is
     // additionally proven piecewise by the `cloacina` crate's own

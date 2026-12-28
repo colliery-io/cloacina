@@ -332,7 +332,7 @@ def gauge(text: str, tenant: str, pool: str) -> str | None:
     return None
 
 
-# The server's parser (crates/cloacina-server/src/actuator/kubernetes.rs,
+# The server's parser (crates/cloacina-server-fleet/src/actuator/kubernetes.rs,
 # `missing_secret_in`), in Python, for the kubelet messages the checks see.
 def missing_secret_in(message: str) -> str | None:
     end = message.find('" not found')

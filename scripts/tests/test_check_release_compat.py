@@ -398,6 +398,24 @@ struct Cli {
         self.assertEqual(kinds.get('default of `--mode` changed from `"inline"` to `"worker"`'),
                          gate.NOTE)
 
+    def test_an_environment_variable_that_moves_to_the_fleet_crate_is_no_break(self):
+        class Src:
+            def __init__(self, files):
+                self.sources = {gate.SERVER_MAIN: FlagsTests.OLD, **files}
+
+            def read(self, path):
+                return self.sources.get(path)
+
+            def files(self, prefix, suffix):
+                return [p for p in self.sources if p.startswith(prefix + "/")]
+
+        code = 'fn n() { std::env::var("CLOACINA_POOL_N").ok(); }'
+        old = Src({"crates/cloacina-server/src/pool.rs": code})
+        moved = Src({"crates/cloacina-server-fleet/src/pool.rs": code})
+        self.assertEqual(changes(gate.compare_flags(old, moved)), [])
+        self.assertEqual(changes(gate.compare_flags(old, Src({}))),
+                         ["environment variable `CLOACINA_POOL_N` is no longer read"])
+
     # The output of `cloacina-server emit-flags` (cloacina::flag_reference).
     @staticmethod
     def emitted(drain_default="30", mode_default="inline", drain_long="drain-s"):

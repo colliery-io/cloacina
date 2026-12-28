@@ -30,13 +30,12 @@
 use super::support::{dal, file, send};
 use super::*;
 
-use crate::secrets::RunnerSecretResolver;
+use crate::secrets::runner_secret_resolver;
 use crate::tenants_file::reconcile::{Outcome, pass};
 use crate::tenants_file::watch::digest;
 use base64::Engine as _;
-use cloacina::SecretResolver;
 use cloacina::SecretResolverError;
-use cloacina::security::{KEK_ENV_VAR, SecretStore, tenant_org_id};
+use cloacina::security::{KEK_ENV_VAR, SecretStore, WORKFLOW_SECRETS_DIR_ENV, tenant_org_id};
 use cloacina_service_dal::ServiceDal;
 
 /// A tenant name of this test, held by `cleanup`.
@@ -408,14 +407,20 @@ async fn a_task_in_the_server_process_reads_the_mount_for_its_package_only() {
     std::fs::create_dir_all(root.join("orders-db")).unwrap();
     std::fs::write(root.join("orders-db").join("password"), CANARY).unwrap();
 
-    // SAFETY: a serial test; no KEK.
-    unsafe { std::env::remove_var(KEK_ENV_VAR) };
     let tenant_db = state
         .tenant_databases
         .resolve(&a, &state.database)
         .await
         .unwrap();
-    let resolver = RunnerSecretResolver::new(tenant_db, None, root.clone());
+    // SAFETY: a serial test; no KEK. The resolver reads the folder when it
+    // is made.
+    let resolver = unsafe {
+        std::env::remove_var(KEK_ENV_VAR);
+        std::env::set_var(WORKFLOW_SECRETS_DIR_ENV, &root);
+        let resolver = runner_secret_resolver(&a, &tenant_db).unwrap();
+        std::env::remove_var(WORKFLOW_SECRETS_DIR_ENV);
+        resolver
+    };
 
     let value = resolver
         .resolve_for_package("orders-db", "orders_etl")
