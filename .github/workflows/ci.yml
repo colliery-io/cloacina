@@ -2198,6 +2198,25 @@ jobs:
           echo "=== agent logs ==="
           kubectl logs -n cloacina-tenant-public --prefix \
             -l cloacina.managed=true --tail=200 || true
+          # CLOACINA-T-1581: why an agent container restarted. The last state
+          # has the reason and the exit code; the kernel log names each
+          # process that an OOM kill took, in order.
+          echo "=== agent container states ==="
+          kubectl get pods -n cloacina-tenant-public -o json \
+            | jq '.items[] | {pod: .metadata.name, containers: [.status.containerStatuses[]?
+                | {name, restartCount, state, lastState}]}' || true
+          echo "=== agent logs before the restart ==="
+          for pod in $(kubectl get pods -n cloacina-tenant-public -o json \
+              | jq -r '.items[] | select(any(.status.containerStatuses[]?; .restartCount > 0))
+                  | .metadata.name'); do
+            kubectl logs -n cloacina-tenant-public "${pod}" --previous --prefix --tail=200 || true
+          done
+          echo "=== tenant namespace events ==="
+          kubectl get events -n cloacina-tenant-public --sort-by=.lastTimestamp || true
+          echo "=== kernel OOM kills ==="
+          sudo dmesg -T \
+            | grep -E "invoked oom-killer|oom-kill:|Killed process|oom_score_adj" \
+            | tail -n 60 || true
           echo "=== describe ==="
           kubectl describe pods -l app.kubernetes.io/instance=cloacina \
             -n cloacina-e2e || true

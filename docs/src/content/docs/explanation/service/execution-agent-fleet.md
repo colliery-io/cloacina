@@ -617,7 +617,11 @@ Not enforced:
   the container, the agent too. A kubelet with `singleProcessOOMKill: true`
   (Kubernetes 1.32 or later) kills one process, a worker by its OOM score:
   the task fails with `the agent ran out of memory: the kernel killed the
-  task's worker`, and the agent goes on.
+  task's worker`, and the agent goes on. The kernel needs some milliseconds
+  to free the memory of the killed worker. When the agent asks for memory in
+  that time, the kernel can kill the agent too. Its container then starts
+  again, and the server runs the tasks of the agent again, with the same
+  attempt number.
 - **Mapped files** are not counted; memory shared after a `fork` is counted
   for each process.
 - **A cgroup per worker.** A restricted pod has a read-only cgroup
