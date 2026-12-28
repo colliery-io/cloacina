@@ -1471,7 +1471,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a schedule
-         * @description The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+         * @description The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with `skip` (the default) they start one run, with `run_all` each one starts its own.
          */
         post: operations["resume_trigger"];
         delete?: never;

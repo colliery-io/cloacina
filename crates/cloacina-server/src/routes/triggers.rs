@@ -43,6 +43,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::validate_declared_params;
+use crate::routes::instances::wake_cron_scheduler;
 use crate::routes::json_body::ApiJson;
 
 const DEFAULT_TRIGGERS_LIMIT: i64 = 100;
@@ -298,13 +299,13 @@ pub async fn pause_trigger(
 }
 
 /// POST /tenants/:tenant_id/triggers/:name/resume: resumes a paused schedule
-/// (CLOACINA-T-0749). The schedule starts again on its normal times. The
-/// scheduler does not run the fires that it missed (skip policy).
+/// (CLOACINA-T-0749). The schedule fires again. Its catch-up policy decides
+/// about the fires that it missed during the pause.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/resume",
     summary = "Resume a schedule",
-    description = "The schedule fires again on its normal times. Fires missed while it was paused are skipped.",
+    description = "The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with `skip` (the default) they start one run, with `run_all` each one starts its own.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -352,7 +353,7 @@ async fn set_trigger_paused(
             return ApiError::internal_logged("tenant database unavailable", &e).into_response();
         }
     };
-    let dal = cloacina::dal::DAL::new(tenant_db);
+    let dal = cloacina::dal::DAL::new(tenant_db.clone());
 
     let schedule = match find_schedule(&dal, &name).await {
         Ok(Some(s)) => s,
@@ -375,6 +376,11 @@ async fn set_trigger_paused(
     };
 
     if result.is_ok() {
+        if !pause {
+            // The schedule can be due: the cron loop does not count it during
+            // the pause, so it can sleep (CLOACINA-T-1712).
+            wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
+        }
         let action = if pause {
             audit_record::actions::TRIGGER_PAUSE
         } else {

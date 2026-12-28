@@ -29,7 +29,7 @@ use cloacina::registry::{PackageDescription, PackageLoadMode};
 
 /// The package and workflow names of the Python fixture.
 const PACKAGE: &str = "test-fixture-python";
-const WORKFLOW: &str = "test_fixture_python";
+pub(super) const WORKFLOW: &str = "test_fixture_python";
 
 /// A replica as the server runs it. Its tenant runners load packages from
 /// their metadata document into the runtime and the graph scheduler of this
@@ -58,7 +58,7 @@ async fn replica_state() -> AppState {
 
 /// The metadata document of the workflow of the fixture, with one task, as a
 /// compiler stores it.
-fn workflow_document() -> PackageDescription {
+pub(super) fn workflow_document() -> PackageDescription {
     let task = serde_json::json!({
         "index": 0,
         "id": "only",
@@ -153,16 +153,16 @@ fn request(
 /// Two replicas, and a tenant that published a package through replica A.
 /// Then the compiler built it. Replica B got its runner before the build, as
 /// its runner pass makes one. Thus replica B did not load the package.
-struct Published {
+pub(super) struct Published {
     replica_a: AppState,
-    replica_b: AppState,
+    pub(super) replica_b: AppState,
     /// An admin key.
     token: String,
-    tenant: String,
+    pub(super) tenant: String,
 }
 
 impl Published {
-    async fn new(cleanup: &Cleanup, document: Option<PackageDescription>) -> Self {
+    pub(super) async fn new(cleanup: &Cleanup, document: Option<PackageDescription>) -> Self {
         let replica_a = replica_state().await;
         let replica_b = replica_state().await;
         let token = create_test_api_key(&replica_a).await;
@@ -194,7 +194,7 @@ impl Published {
         }
     }
 
-    async fn stop(&self) {
+    pub(super) async fn stop(&self) {
         for state in [&self.replica_a, &self.replica_b] {
             let _ = state.tenant_runners.shutdown_all().await;
             state.tenant_databases.evict(&self.tenant).await;
@@ -202,7 +202,7 @@ impl Published {
     }
 
     /// Posts an empty object to a route of the tenant on replica B.
-    async fn post_to_b(&self, path: &str) -> (StatusCode, serde_json::Value) {
+    pub(super) async fn post_to_b(&self, path: &str) -> (StatusCode, serde_json::Value) {
         send_request(
             build_router(self.replica_b.clone()),
             request(
@@ -215,7 +215,7 @@ impl Published {
         .await
     }
 
-    async fn execute(&self, state: &AppState) -> (StatusCode, serde_json::Value) {
+    pub(super) async fn execute(&self, state: &AppState) -> (StatusCode, serde_json::Value) {
         send_request(
             build_router(state.clone()),
             request(

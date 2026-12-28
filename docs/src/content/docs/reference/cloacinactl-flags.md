@@ -956,7 +956,7 @@ Commands: [`list`](#cloacinactl-trigger-list), [`inspect`](#cloacinactl-trigger-
 
 Stop a trigger firing, without disabling or deleting it.
 
-In-flight executions are unaffected — this only gates NEW ones. Missed fires are not caught up on resume (skip policy).
+In-flight executions are unaffected — this only gates NEW ones. After the resume, the catch-up policy decides about the missed fires.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
