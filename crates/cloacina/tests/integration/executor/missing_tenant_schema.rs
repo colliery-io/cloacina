@@ -163,21 +163,54 @@ async fn a_runner_of_a_tenant_user_whose_schema_is_removed_names_the_schema() {
         })
         .await
         .expect("create the tenant");
-    // The start of a runner runs `CREATE SCHEMA IF NOT EXISTS`. PostgreSQL
-    // asks for the right to make schemas also when the schema exists.
-    let url = postgres_test_url();
-    let database_name = url.rsplit('/').next().expect("a database name");
-    admin_sql(&format!(
-        "GRANT CREATE ON DATABASE \"{database_name}\" TO {username}"
-    ));
-
     let error = execute_after_the_schema_is_dropped(&creds.connection_string, &schema).await;
-    admin_sql(&format!("DROP OWNED BY {username}; DROP ROLE {username}"));
+    admin
+        .remove_tenant(&schema, &username)
+        .await
+        .expect("remove the roles of the tenant");
 
     assert!(
         error.contains(&format!("search_path mismatch: expected '{schema}'")),
         "{error}"
     );
+}
+
+/// The steps of the how-to "Configure PostgreSQL Schema-Based Multi-Tenancy":
+/// a runner starts with the database user that `create_tenant` made. That
+/// user has no `CREATE` right on the database, and needs none: its schema
+/// exists (CLOACINA-T-1702).
+#[tokio::test]
+#[serial]
+async fn a_runner_starts_with_the_user_of_its_tenant() {
+    let schema = new_name("t1702_secure");
+    let username = new_name("t1702_user");
+    let admin = DatabaseAdmin::new(Database::new(&postgres_test_url(), "cloacina", 2));
+    let creds = admin
+        .create_tenant(TenantConfig {
+            schema_name: schema.clone(),
+            username: username.clone(),
+            password: String::new(),
+        })
+        .await
+        .expect("create the tenant");
+
+    let runner = DefaultRunner::with_schema(&creds.connection_string, &creds.schema_name).await;
+    let started = match runner {
+        Ok(runner) => {
+            let checkout = runner
+                .database()
+                .get_connection_with_schema()
+                .await
+                .map(|_| ());
+            let _ = runner.shutdown().await;
+            checkout.map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    let removed = admin.remove_tenant(&schema, &username).await;
+
+    started.expect("the runner starts and its pool gives a connection");
+    removed.expect("remove the tenant");
 }
 
 /// The pool of a tenant as the server and `cloacinactl admin cleanup-events
