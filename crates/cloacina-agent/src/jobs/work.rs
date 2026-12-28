@@ -597,7 +597,7 @@ mod tests {
         // short-circuit, the fetch would error out and we'd see
         // `ArtifactFetchFailed`, not `TargetTripleMismatch`.
         let session = Session {
-            api_key: "ignored-key".into(),
+            api_key: crate::session::ApiKey::new("ignored-key"),
             target_triple: agent_triple.into(),
             ..session("http://nowhere.invalid:1")
         };
@@ -617,7 +617,7 @@ mod tests {
         let agent_triple = host_target_triple();
         let packet = pkt(&agent_triple);
         let session = Session {
-            api_key: "ignored".into(),
+            api_key: crate::session::ApiKey::new("ignored"),
             target_triple: agent_triple,
             ..session("http://127.0.0.1:1")
         };

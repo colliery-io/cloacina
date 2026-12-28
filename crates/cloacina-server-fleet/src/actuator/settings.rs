@@ -627,6 +627,16 @@ pub trait AgentPoolSource: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The pools of the tenant with a live agent that cannot renew its API key
+    /// with no restart (CLOACINA-T-1488): an agent of an older release. The
+    /// default: none.
+    async fn pools_that_cannot_renew(
+        &self,
+        _tenant_id: &str,
+    ) -> Result<std::collections::BTreeSet<String>, ActuatorError> {
+        Ok(Default::default())
+    }
+
     /// The idle agents of a pool in the order of removal, and its busy agents, as
     /// the autoscale step of this tick wrote them (CLOACINA-T-1145). `None`: not
     /// known. The actuator then removes agents as before.
@@ -660,6 +670,27 @@ impl AgentPoolSource for DalPoolSource {
         load_pools(&self.database, tenant_id)
             .await
             .map_err(ActuatorError::Settings)
+    }
+
+    async fn pools_that_cannot_renew(
+        &self,
+        tenant_id: &str,
+    ) -> Result<std::collections::BTreeSet<String>, ActuatorError> {
+        // The sweep removes the row of an agent that is gone. Until then an
+        // agent that missed some heartbeats counts.
+        const SEEN: std::time::Duration = std::time::Duration::from_secs(600);
+        let agents = cloacina::dal::DAL::new(self.database.clone())
+            .fleet_agents()
+            .list_live(SEEN)
+            .await
+            .map_err(|e| ActuatorError::Settings(format!("agent roster read failed: {e}")))?;
+        let renews = cloacina_fleet_protocol::RENEW_KEY_CAPABILITY;
+        Ok(agents
+            .iter()
+            .filter(|a| a.tenant_id.as_deref() == Some(tenant_id))
+            .filter(|a| !a.capabilities.iter().any(|c| c == renews))
+            .map(|a| cloacina_api_types::agent_pool_of(&a.capabilities).to_string())
+            .collect())
     }
 
     #[cfg(feature = "postgres")]

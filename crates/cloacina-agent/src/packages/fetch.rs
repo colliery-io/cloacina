@@ -17,6 +17,7 @@
 //! The requests of the agent to the server for the files of a package, and
 //! the writes of those files to the cache directory.
 
+use crate::session::ApiKey;
 use anyhow::{Context as _, Result};
 use tracing::debug;
 
@@ -26,13 +27,13 @@ use tracing::debug;
 pub(crate) async fn fetch_source_archive(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     digest: &str,
 ) -> Result<Vec<u8>> {
     let url = format!("{}/v1/agent/source/{}", server, digest);
     let resp = http
         .get(&url)
-        .bearer_auth(api_key)
+        .bearer_auth(api_key.current())
         .send()
         .await?
         .error_for_status()?;
@@ -47,7 +48,7 @@ pub(crate) async fn fetch_source_archive(
 pub(crate) async fn fetch_vendored_set(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     digest: &str,
 ) -> Result<Option<Vec<u8>>> {
     let platform = cloacina::cloacina_workflow_plugin::python_env::host_platform();
@@ -56,7 +57,7 @@ pub(crate) async fn fetch_vendored_set(
         "{}/v1/agent/python-vendor/{}?platform={}",
         server, digest, platform
     );
-    let resp = http.get(&url).bearer_auth(api_key).send().await?;
+    let resp = http.get(&url).bearer_auth(api_key.current()).send().await?;
     match resp.status() {
         reqwest::StatusCode::NO_CONTENT | reqwest::StatusCode::NOT_FOUND => Ok(None),
         _ => Ok(Some(resp.error_for_status()?.bytes().await?.to_vec())),
@@ -82,7 +83,7 @@ pub(crate) fn write_cache_file(path: &std::path::Path, bytes: &[u8]) -> std::io:
 pub(crate) async fn fetch_and_cache_artifact(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     artifact: &cloacina_fleet_protocol::ArtifactRef,
     cache_dir: &std::path::Path,
 ) -> Result<std::path::PathBuf> {
@@ -110,7 +111,7 @@ pub(crate) async fn fetch_and_cache_artifact(
 
     let bytes = http
         .get(&url)
-        .bearer_auth(api_key)
+        .bearer_auth(api_key.current())
         .send()
         .await
         .with_context(|| format!("GET {}", url))?

@@ -572,7 +572,7 @@ async fn a_reactor_holds_one_slot_an_older_start_is_ignored_and_a_stop_frees_the
         spawn_reactor_runner(
             reqwest::Client::new(),
             "http://127.0.0.1:1".to_string(),
-            "key".to_string(),
+            ApiKey::new("key"),
             start_packet("slot_graph", epoch),
             in_flight.clone(),
             ack_tx.clone(),

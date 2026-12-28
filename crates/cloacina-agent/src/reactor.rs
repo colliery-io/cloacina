@@ -97,6 +97,7 @@ use tracing::{debug, info, warn};
 
 use crate::packages::cache::prepare_package;
 use crate::packages::providers::use_providers;
+use crate::session::ApiKey;
 use crate::session::push::{finish_and_ack, make_ack, push_registry};
 use crate::worker::{self, PreparedPackage, Providers, WorkerEvent};
 
@@ -1261,7 +1262,7 @@ pub(crate) enum PackageSource {
     Server {
         http: reqwest::Client,
         server: String,
-        api_key: String,
+        api_key: ApiKey,
         cache_dir: Arc<PathBuf>,
     },
     #[cfg(test)]
@@ -1456,7 +1457,7 @@ pub(crate) async fn run_reactor(
 pub(crate) fn spawn_reactor_runner(
     http: reqwest::Client,
     server: String,
-    api_key: String,
+    api_key: ApiKey,
     packet: ReactorStartPacket,
     in_flight: Arc<AtomicU32>,
     ack_tx: mpsc::UnboundedSender<Message>,
