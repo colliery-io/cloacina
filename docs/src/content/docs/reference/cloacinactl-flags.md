@@ -974,7 +974,7 @@ Re-arm a paused trigger on its normal schedule.
 
 Fire a trigger by hand, fanning out to every subscribed workflow.
 
-The started executions are marked `manual` so they are distinguishable from scheduled ones. The server does not start a paused workflow: `skipped_paused` names it. When every workflow has a pause, the server refuses the fire.
+The started executions are marked `manual` so they are distinguishable from scheduled ones. The server does not start a paused workflow: `skipped_paused` names it. `not_started` names each other workflow that did not start, with the reason. A fire that starts no workflow is an error.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|

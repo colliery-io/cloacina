@@ -107,7 +107,8 @@ def sync_detailed(
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
     each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
-    `skipped_paused` names it. When every workflow is paused, the fire is refused.
+    `skipped_paused` names it. `not_started` names each other workflow that did not start, with the
+    reason. A fire that starts no workflow is an error.
 
     Args:
         tenant_id (str):
@@ -148,7 +149,8 @@ def sync(
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
     each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
-    `skipped_paused` names it. When every workflow is paused, the fire is refused.
+    `skipped_paused` names it. `not_started` names each other workflow that did not start, with the
+    reason. A fire that starts no workflow is an error.
 
     Args:
         tenant_id (str):
@@ -184,7 +186,8 @@ async def asyncio_detailed(
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
     each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
-    `skipped_paused` names it. When every workflow is paused, the fire is refused.
+    `skipped_paused` names it. `not_started` names each other workflow that did not start, with the
+    reason. A fire that starts no workflow is an error.
 
     Args:
         tenant_id (str):
@@ -223,7 +226,8 @@ async def asyncio(
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
     each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
-    `skipped_paused` names it. When every workflow is paused, the fire is refused.
+    `skipped_paused` names it. `not_started` names each other workflow that did not start, with the
+    reason. A fire that starts no workflow is an error.
 
     Args:
         tenant_id (str):
