@@ -195,6 +195,12 @@ In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compil
 
 A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
 
+### The demo stack and the development compiler image
+
+No job of `ci.yml` builds `docker/Dockerfile.demo` or `docker/Dockerfile.compiler`. The workflow `.github/workflows/demo-stack.yml` builds the two each Sunday. Each build compiles the root crates in release mode, which takes long. So the workflow does not run on a pull request, in the merge queue or before a release.
+
+The workflow builds the demo images and starts the stack with `angreal ui up`. Then it checks the result of the seed runs, and that each demo package builds. When you change one of these files, start the workflow by hand on your branch: `gh workflow run demo-stack.yml --ref <branch>`.
+
 ### Build Jobs e2e
 
 Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two workers (`.github/kind/build-jobs-e2e.yaml`). The server builds the packages of each tenant as Kubernetes Jobs. The script checks the cap of 4 builds per tenant, the cluster cap and a build at its memory limit. It also checks a Job deleted by hand, the removal of the compiler Deployment of an older server, and the cache `volume` with `ReadWriteOnce`. It holds Jobs before they start with `kubectl cordon` on the workers, so it can count them. The job runs when the build code, the chart, the compiler or a workflow changes.

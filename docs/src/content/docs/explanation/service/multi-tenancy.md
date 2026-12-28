@@ -224,6 +224,37 @@ slow the others. A platform admin key reaches every tenant. With
 `--single-trust`, tenant code runs in the server process. See
 [Multi-tenant isolation](../security-model/#multi-tenant-isolation).
 
+## One PostgreSQL server for each deployment
+
+Give each Cloacina deployment a PostgreSQL server of its own. Do not put the
+databases of two deployments, for example staging and production, on one
+PostgreSQL server. A PostgreSQL server here is one instance with all its
+databases. The replicas of one deployment share one database, so the rule
+does not touch them.
+
+A PostgreSQL role belongs to the server, not to one database. The name of a
+build role or a server role holds the tenant and not the database. Thus each
+Cloacina database of a PostgreSQL server uses the same `public$build` and
+`public$server`. Two deployments on one PostgreSQL server have these faults:
+
+- **A build login opens the two databases.** `public$build` has its rights in
+  each of them. Build code of staging can then read and change the package
+  rows and the build artifacts of `public` in production.
+- **One deployment stops the builds of the other.** A server sets a new
+  password on the build role when a build starts and the tenant has no live
+  build. A build container of the other deployment that starts with the
+  password from before cannot log in. It shows
+  `password authentication failed for user "public$build"`.
+- **With a second admin user, the second server does not start.** Only the
+  user that made `public$server`, or a superuser, can grant it. The start fails
+  with `permission denied to grant role "public$server"`.
+- **A tenant name is in use one time only.** Each tenant has a database user
+  with its name. The second deployment cannot create a tenant `acme` when the
+  first one has it.
+
+Embedded use has the same limit for a schema that `DatabaseAdmin` makes: see
+[Give each tenant its own database user](../../../how-to/embed/multi-tenant-setup/#give-each-tenant-its-own-database-user).
+
 ## See also
 
 - [Configure a Multi-Tenant Deployment](../../../how-to/service/configure-multi-tenant-deployment/)

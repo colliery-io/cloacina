@@ -221,6 +221,7 @@ What multi-tenant isolation **does not** guarantee:
 
 - **CPU side-channels** between tenants' code on one host. Agents of several tenants can run on one node; with single trust every tenant's code runs in the one server process. If this threat is in scope, keep each tenant's agents on their own nodes.
 - **Privileged operator actions.** An `is_admin` key can do anything: a leaked one is a leak of everything. Keep it like a cloud root credential.
+- **Two deployments on one PostgreSQL server.** The build role and the server role of a tenant belong to the PostgreSQL server, and each Cloacina database there uses the same ones. The build login of one deployment opens the build tables of the other. Give each deployment its own PostgreSQL server: see [One PostgreSQL server for each deployment](../multi-tenancy/#one-postgresql-server-for-each-deployment).
 - **Row-level security.** Cloacina isolates by schema, the search path and the tenant's role; it adds no PostgreSQL row-level security policies.
 - **Tenant isolation of the agents on the Docker actuator.** The Docker actuator is for one user. Every tenant's containers run on one Docker host and one network, with no namespaces, no network policies and no hardened pods. Run several teams on one server with the Kubernetes actuator only. The server logs a warning at start when the actuator is `docker` and more than one tenant exists.
 
