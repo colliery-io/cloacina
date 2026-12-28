@@ -29,7 +29,7 @@ use cloacina::registry::{PackageDescription, PackageLoadMode};
 
 /// The package and workflow names of the Python fixture.
 const PACKAGE: &str = "test-fixture-python";
-const WORKFLOW: &str = "test_fixture_python";
+pub(super) const WORKFLOW: &str = "test_fixture_python";
 
 /// A replica as the server runs it. Its tenant runners load packages from
 /// their metadata document into the runtime and the graph scheduler of this
@@ -58,7 +58,7 @@ async fn replica_state() -> AppState {
 
 /// The metadata document of the workflow of the fixture, with one task, as a
 /// compiler stores it.
-fn workflow_document() -> PackageDescription {
+pub(super) fn workflow_document() -> PackageDescription {
     let task = serde_json::json!({
         "index": 0,
         "id": "only",
@@ -79,25 +79,46 @@ fn workflow_document() -> PackageDescription {
 }
 
 /// Marks the package as built, as the compiler of the tenant does. Stores
-/// `document` when there is one.
+/// `document`, and what it says of the workflow, when there is one.
 async fn build(tenant: &str, package_id: uuid::Uuid, document: Option<PackageDescription>) {
     let database = tenant_database(tenant);
     let registry = DAL::new(database.clone())
         .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database));
     registry.claim_next_build().await.expect("claim the build");
-    registry
-        .mark_build_success(package_id, Vec::new())
-        .await
-        .expect("mark built");
-    if let Some(document) = document {
-        assert!(
+    let built = match document {
+        Some(document) => {
             registry
-                .store_package_description(package_id, &document)
+                .mark_build_success_described(
+                    package_id,
+                    Vec::new(),
+                    &document,
+                    Default::default(),
+                    Vec::new(),
+                    Vec::new(),
+                )
                 .await
-                .expect("store the document"),
-            "the row is not built"
-        );
-    }
+        }
+        None => registry.mark_build_success(package_id, Vec::new()).await,
+    };
+    built.expect("mark built");
+}
+
+/// Uploads a package to the tenant. Returns its id.
+async fn upload(state: &AppState, token: &str, tenant: &str, package: &[u8]) -> uuid::Uuid {
+    let (boundary, body) = multipart_file_body(package);
+    let upload = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/v1/tenants/{tenant}/workflows"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let (status, body) = send_request(build_router(state.clone()), upload).await;
+    assert_eq!(status, StatusCode::CREATED, "upload: {body}");
+    uuid::Uuid::parse_str(body["package_id"].as_str().expect("package id")).expect("uuid")
 }
 
 /// Whether the runtime of the tenant on this replica has the workflow.
@@ -132,16 +153,16 @@ fn request(
 /// Two replicas, and a tenant that published a package through replica A.
 /// Then the compiler built it. Replica B got its runner before the build, as
 /// its runner pass makes one. Thus replica B did not load the package.
-struct Published {
+pub(super) struct Published {
     replica_a: AppState,
-    replica_b: AppState,
+    pub(super) replica_b: AppState,
     /// An admin key.
     token: String,
-    tenant: String,
+    pub(super) tenant: String,
 }
 
 impl Published {
-    async fn new(cleanup: &Cleanup, document: Option<PackageDescription>) -> Self {
+    pub(super) async fn new(cleanup: &Cleanup, document: Option<PackageDescription>) -> Self {
         let replica_a = replica_state().await;
         let replica_b = replica_state().await;
         let token = create_test_api_key(&replica_a).await;
@@ -160,21 +181,7 @@ impl Published {
             .expect("runner on replica B");
 
         let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
-        let (boundary, body) = multipart_file_body(&package);
-        let upload = axum::http::Request::builder()
-            .method("POST")
-            .uri(format!("/v1/tenants/{tenant}/workflows"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(Body::from(body))
-            .unwrap();
-        let (status, body) = send_request(build_router(replica_a.clone()), upload).await;
-        assert_eq!(status, StatusCode::CREATED, "upload: {body}");
-        let package_id =
-            uuid::Uuid::parse_str(body["package_id"].as_str().expect("package id")).expect("uuid");
+        let package_id = upload(&replica_a, &token, &tenant, &package).await;
 
         // Let the first passes of both runners end before the build.
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -187,14 +194,28 @@ impl Published {
         }
     }
 
-    async fn stop(&self) {
+    pub(super) async fn stop(&self) {
         for state in [&self.replica_a, &self.replica_b] {
             let _ = state.tenant_runners.shutdown_all().await;
             state.tenant_databases.evict(&self.tenant).await;
         }
     }
 
-    async fn execute(&self, state: &AppState) -> (StatusCode, serde_json::Value) {
+    /// Posts an empty object to a route of the tenant on replica B.
+    pub(super) async fn post_to_b(&self, path: &str) -> (StatusCode, serde_json::Value) {
+        send_request(
+            build_router(self.replica_b.clone()),
+            request(
+                "POST",
+                format!("/v1/tenants/{}/{path}", self.tenant),
+                &self.token,
+                Some(serde_json::json!({})),
+            ),
+        )
+        .await
+    }
+
+    pub(super) async fn execute(&self, state: &AppState) -> (StatusCode, serde_json::Value) {
         send_request(
             build_router(state.clone()),
             request(
@@ -308,7 +329,6 @@ async fn a_run_of_a_version_in_service_that_cannot_load_is_workflow_not_loaded()
 async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it() {
     let cleanup = Cleanup::new();
     let published = Published::new(&cleanup, Some(workflow_document())).await;
-    let tenant = &published.tenant;
     let trigger = "t1312_hook";
     let mut row = cloacina::models::schedule::NewSchedule::trigger(
         trigger,
@@ -319,28 +339,102 @@ async fn a_trigger_fired_on_a_replica_that_has_not_loaded_its_workflow_fires_it(
     row.enabled = Some(cloacina::database::universal_types::UniversalBool::new(
         false,
     ));
-    DAL::new(tenant_database(tenant))
+    DAL::new(tenant_database(&published.tenant))
         .schedule()
         .create(row)
         .await
         .expect("trigger row");
-    assert!(!loaded_here(&published.replica_b, tenant));
+    assert!(!loaded_here(&published.replica_b, &published.tenant));
 
-    let (status, body) = send_request(
-        build_router(published.replica_b.clone()),
-        request(
-            "POST",
-            format!("/v1/tenants/{tenant}/triggers/{trigger}/fire"),
-            &published.token,
-            Some(serde_json::json!({})),
-        ),
-    )
-    .await;
+    let (status, body) = published
+        .post_to_b(&format!("triggers/{trigger}/fire"))
+        .await;
     published.stop().await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["fired"], 1, "{body}");
     assert_eq!(body["executions"][0]["workflow_name"], WORKFLOW, "{body}");
+}
+
+/// A person fires a trigger that starts two workflows (CLOACINA-T-1711). The
+/// fire skips the paused one, starts the other and names the skipped one.
+/// When both have a pause, the server refuses the fire and starts nothing.
+#[tokio::test]
+#[serial]
+async fn a_trigger_fired_by_hand_starts_no_paused_workflow() {
+    const SUBSCRIBER: &str = "t1711_subscriber";
+    let trigger = "t1711_hook";
+    let cleanup = Cleanup::new();
+    let published = Published::new(&cleanup, Some(workflow_document())).await;
+    let tenant = &published.tenant;
+
+    let (package, package_name) = super::secret_binding_routes::fixture_of_this_run();
+    let package_id = upload(&published.replica_a, &published.token, tenant, &package).await;
+    let mut document = workflow_document();
+    // The row of a Rust package takes the name of the workflow and the
+    // triggers it subscribes to from the document.
+    document.language = "rust".to_string();
+    document.package_name = package_name;
+    document.workflow_name = SUBSCRIBER.to_string();
+    document.tasks[0].namespaced_id_template =
+        format!("{{tenant}}::{}::{SUBSCRIBER}::only", document.package_name);
+    document.workflow_triggers = vec![trigger.to_string()];
+    // Each new year: only a fire by hand starts a run in this test.
+    document.triggers = serde_json::from_value(serde_json::json!([{
+        "name": trigger,
+        "workflow_name": WORKFLOW,
+        "package_name": document.package_name,
+        "poll_interval": "1h",
+        "cron_expression": "0 0 1 1 *",
+    }]))
+    .expect("trigger");
+    build(tenant, package_id, Some(document)).await;
+    // Replica B loads both packages at this request, and the trigger.
+    let (executed, body) = published.execute(&published.replica_b).await;
+    assert_eq!(executed, StatusCode::ACCEPTED, "{body}");
+
+    let fire = format!("triggers/{trigger}/fire");
+    let (paused, _) = published
+        .post_to_b(&format!("workflows/{SUBSCRIBER}/pause"))
+        .await;
+    let one_paused = published.post_to_b(&fire).await;
+    published
+        .post_to_b(&format!("workflows/{WORKFLOW}/pause"))
+        .await;
+    let both_paused = published.post_to_b(&fire).await;
+    let runs = DAL::new(tenant_database(tenant))
+        .workflow_execution()
+        .list_recent(10)
+        .await
+        .expect("the runs");
+    published
+        .post_to_b(&format!("workflows/{SUBSCRIBER}/resume"))
+        .await;
+    let one_resumed = published.post_to_b(&fire).await;
+    published.stop().await;
+
+    assert_eq!(paused, StatusCode::OK);
+    for ((status, body), started, skipped) in [
+        (one_paused, WORKFLOW, SUBSCRIBER),
+        (one_resumed, SUBSCRIBER, WORKFLOW),
+    ] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["fired"], 1, "{body}");
+        assert_eq!(body["executions"][0]["workflow_name"], started, "{body}");
+        assert_eq!(
+            body["skipped_paused"],
+            serde_json::json!([skipped]),
+            "{body}"
+        );
+    }
+    let (status, body) = both_paused;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "workflow_paused", "{body}");
+    let message = body["error"].as_str().expect("error");
+    assert!(message.contains(WORKFLOW), "{message}");
+    assert!(message.contains(SUBSCRIBER), "{message}");
+    // One of the execute above, one of the first fire.
+    assert_eq!(runs.len(), 2, "the refused fire started a run");
 }
 
 /// A replica reads the stored metadata document of a package through the

@@ -643,7 +643,9 @@ and `max_total_bytes`.
 
 - `name` in a trigger route can be the trigger name or the workflow name. A
   fire starts each workflow that the trigger drives, one time each, and marks
-  the runs `manual`.
+  the runs `manual`. It skips the paused workflows and names them in
+  `skipped_paused`. When each of them has a pause, nothing starts and the answer
+  is `409 workflow_paused`.
 - The read, pause and resume routes (`GET .../triggers/{name}`,
   `POST .../triggers/{name}/pause` and `.../resume`) also take the schedule
   `id` of a row of the trigger list. An id names one cron schedule or trigger.

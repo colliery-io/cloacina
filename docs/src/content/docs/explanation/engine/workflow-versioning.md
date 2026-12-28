@@ -125,4 +125,6 @@ schedule, poll trigger, reactor subscription or backfill starts an execution.
 They wait for the resume. The catch-up policy of a cron schedule then decides
 about the fires in between, as after a pause of the schedule. A reactor
 firing waits until the end of its retention time. A fire by hand
-(`cloacinactl trigger fire`) starts an execution also during a pause.
+(`cloacinactl trigger fire`) skips each paused workflow, starts the others and
+names the skipped ones. It is refused when each workflow of the trigger is
+paused.

@@ -20,6 +20,6 @@
   "crates/cloacinactl/src/nouns/server/mod.rs": 2,
   "crates/cloacinactl/src/nouns/server/start.rs": 13,
   "crates/cloacinactl/src/nouns/tenant/mod.rs": 4,
-  "crates/cloacinactl/src/nouns/trigger/mod.rs": 4,
+  "crates/cloacinactl/src/nouns/trigger/mod.rs": 3,
   "crates/cloacinactl/src/nouns/workflow/mod.rs": 1
 }

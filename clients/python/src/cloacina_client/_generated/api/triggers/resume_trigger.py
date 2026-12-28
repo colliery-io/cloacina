@@ -80,7 +80,8 @@ def sync_detailed(
 ) -> Response[ErrorBody | TriggerPauseResponse]:
     """Resume a schedule
 
-     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+     The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with
+    `skip` (the default) they start one run, with `run_all` each one starts its own.
 
     Args:
         tenant_id (str):
@@ -114,7 +115,8 @@ def sync(
 ) -> ErrorBody | TriggerPauseResponse | None:
     """Resume a schedule
 
-     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+     The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with
+    `skip` (the default) they start one run, with `run_all` each one starts its own.
 
     Args:
         tenant_id (str):
@@ -143,7 +145,8 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | TriggerPauseResponse]:
     """Resume a schedule
 
-     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+     The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with
+    `skip` (the default) they start one run, with `run_all` each one starts its own.
 
     Args:
         tenant_id (str):
@@ -175,7 +178,8 @@ async def asyncio(
 ) -> ErrorBody | TriggerPauseResponse | None:
     """Resume a schedule
 
-     The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+     The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with
+    `skip` (the default) they start one run, with `run_all` each one starts its own.
 
     Args:
         tenant_id (str):
