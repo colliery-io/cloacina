@@ -476,10 +476,13 @@ what started the execution:
 - `trigger` is the schedule that started the execution: `id`,
   `schedule_type` (`cron`, `trigger` or `backfill`), `workflow_name`,
   `cron_expression` and `trigger_name`. `GET .../triggers/{name}` takes `id`
-  for a `cron` or `trigger` schedule, and opens that schedule only.
+  for a `cron` or `trigger` schedule, and opens that schedule only. The
+  values are those of the time when the schedule started the execution. They
+  stay after a change or a delete of the schedule, for example when a new
+  version of a package does not declare the trigger.
 
 `trigger` is `null` for a manual execution and for an execution that no
-schedule started. It is also `null` after a delete of the schedule.
+schedule started.
 
 ### The executions list
 
