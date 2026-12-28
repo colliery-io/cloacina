@@ -24,6 +24,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .provider_guide import crates_from_registry, files_of, with_local_crates
+
 PAGES_DIR = Path("docs/src/content/docs/tutorials/embed")
 OUT_DIR = Path("target/tutorial-pages")
 
@@ -85,9 +87,8 @@ tracing-subscriber = "0.3"
 
 _RUST_BLOCK = re.compile(r"^```rust[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 _CODE_BLOCK = re.compile(r"^```(\w*)([^\n]*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
-_TITLE = re.compile(r'title="([^"]+)"')
-# A dependency on a crate of this repository in the `Cargo.toml` of a page.
-_CLOACINA_PIN = re.compile(r"^(cloacina[\w-]*) = (.+)$", re.MULTILINE)
+# The one form of a title that `files_of` reads.
+_TITLE = re.compile(r' title="([^"]+)"')
 _BUILD_SCRIPT_BLOCK = re.compile(
     r'^```rust title="build\.rs"\n(.*?)^```', re.MULTILINE | re.DOTALL
 )
@@ -223,54 +224,27 @@ def check_page(project_root, name, path):
     return 0
 
 
-class Project:
-    """One project that a page shows: its files, and its commands in page order."""
-
-    def __init__(self):
-        self.files = {}
-        self.commands = []
-
-    def is_rust(self):
-        return "Cargo.toml" in self.files
-
-
 def projects_of(text):
-    """`{name: Project}` from the code blocks of a page.
+    """`{project: (files, commands)}` from the code blocks of a page.
 
     Raises `ValueError` for a block with no title, and for a project with no
     files or no commands: the check would not run that code.
     """
-    projects = {}
+    commands = {}
     for language, attributes, code in _CODE_BLOCK.findall(text):
-        title = _TITLE.search(attributes)
+        title = _TITLE.fullmatch(attributes)
         if title is None:
             raise ValueError(f"a {language or 'code'} block has no title: {code.splitlines()[:1]}")
-        name, _, file = title.group(1).partition("/")
-        project = projects.setdefault(name, Project())
         if language == "bash":
-            project.commands.extend(code.splitlines())
-        elif file:
-            project.files[file] = "\n".join(filter(None, [project.files.get(file), code]))
-        else:
-            raise ValueError(f"the title {name!r} names no file")
-    for name, project in projects.items():
-        if not project.files or not project.commands:
-            raise ValueError(f"the project {name!r} needs files and a bash block")
-    return projects
-
-
-def local_manifest(root, manifest):
-    """`manifest` with each cloacina crate taken from the checkout `root`, as
-    a workspace of its own."""
-
-    def use_path(pin):
-        name, spec = pin.groups()
-        local = f'path = "{(root / "crates" / name).as_posix()}"'
-        if spec.startswith('"'):
-            return f"{name} = {{ {local} }}"
-        return f"{name} = " + re.sub(r'version = "[^"]*"', local, spec)
-
-    return _CLOACINA_PIN.sub(use_path, manifest) + "\n[workspace]\n"
+            commands.setdefault(title.group(1), []).extend(code.splitlines())
+    files = {}
+    for title, code in files_of(text).items():
+        if title not in commands:
+            name, _, file = title.partition("/")
+            files.setdefault(name, {})[file] = code
+    if files.keys() != commands.keys():
+        raise ValueError(f"no files or no bash block: {sorted(files.keys() ^ commands.keys())}")
+    return {name: (files[name], commands[name]) for name in files}
 
 
 def check_projects(project_root, name, path, python_exe=None):
@@ -292,21 +266,26 @@ def check_projects(project_root, name, path, python_exe=None):
     else:
         env["PATH"] = os.pathsep.join([str(Path(python_exe).parent), env["PATH"]])
 
-    for project_name, project in projects.items():
-        if project.is_rust() != (python_exe is None):
+    for project_name, (files, commands) in projects.items():
+        if ("Cargo.toml" in files) != (python_exe is None):
             continue
         folder = root / OUT_DIR / name / project_name
         shutil.rmtree(folder, ignore_errors=True)
-        for file, code in project.files.items():
+        for file, code in files.items():
             target = folder / file
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(local_manifest(root, code) if file == "Cargo.toml" else code, encoding="utf-8")
-        for command in project.commands:
+            target.write_text(with_local_crates(code, root) if file == "Cargo.toml" else code, encoding="utf-8")
+        for command in commands:
             print(f"[{project_name}] $ {command}", flush=True)
             ran = subprocess.run(["bash", "-c", command], cwd=folder, env=env, check=False)
             if ran.returncode != 0:
                 print(f"FAILED: `{command}` of the project {project_name!r} of {page}", flush=True)
                 return ran.returncode
+        if python_exe is None:
+            released = crates_from_registry((folder / "Cargo.lock").read_text(encoding="utf-8"))
+            if released:
+                print(f"FAILED: {page} names an old version of {released}: the tests ran on crates.io", flush=True)
+                return 1
     return 0
 
 
