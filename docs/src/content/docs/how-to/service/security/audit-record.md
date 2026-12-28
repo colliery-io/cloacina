@@ -92,6 +92,7 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `accumulator.connect` | accumulator name | the WebSocket connect |
 | `agent.register` | | |
 | `agent.keys` | | |
+| `agent.key_renew` | | the actor is the old key |
 | `auth.login` | the username, or the OIDC subject | `via` (`local` or `oidc`), `role`; the actor is the key that the login made |
 | `auth.logout` | | |
 | `package.signer_revoked` | package id | see below |

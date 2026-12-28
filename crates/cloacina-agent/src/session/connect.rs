@@ -41,7 +41,7 @@ use tracing::{error, info, warn};
 use super::heartbeat::{HeartbeatEnd, SessionLost, session_lost, spawn_heartbeat_loop};
 use super::keys::{log_key_expiry, mint_for_register};
 use super::receive::receive_loop;
-use super::{Agent, Session};
+use super::{Agent, ApiKey, Session};
 use crate::config::{Config, agent_totals, offered_memory, reserved_memory, worker_settings_from};
 use crate::{drain, tls, worker};
 
@@ -112,7 +112,10 @@ fn is_version_refusal(err: &anyhow::Error) -> bool {
 }
 
 /// Runs the agent: the checks and the setup of the start, then the reconnect
-/// loop. It returns only an error of the start. The loop does not end.
+/// loop. It returns an error of the start. The loop ends only when the server
+/// refuses a renewed API key and the agent has no work (CLOACINA-T-1488). That
+/// key was in memory only. The container starts again with the key that the
+/// actuator gives it.
 ///
 /// A WS drop, or a restart of the server that forgets the registration, does
 /// not stop the agent. It registers again and connects again with a capped
@@ -162,6 +165,16 @@ pub(crate) async fn run(config: Config) -> Result<()> {
                     "the server refused this agent's release; registering again later"
                 );
                 tokio::time::sleep(VERSION_REFUSED_RETRY).await;
+            }
+            Err(e)
+                if agent.api_key.is_renewed()
+                    && is_key_refused(&e)
+                    && agent.in_flight.load(std::sync::atomic::Ordering::SeqCst) == 0 =>
+            {
+                return Err(e).context(
+                    "the server refuses the renewed API key; the agent ends, to start with the \
+                     key of its environment",
+                );
             }
             Err(e) => {
                 // `{:#}`: the whole chain, so the server's message is in the
@@ -243,6 +256,7 @@ fn start_agent(config: Config) -> Result<Agent> {
     drain::spawn_on_sigterm(in_flight.clone(), Duration::from_secs(config.drain_seconds));
 
     Ok(Agent {
+        api_key: ApiKey::new(config.api_key.clone()),
         config,
         http,
         ws_connector,
@@ -271,7 +285,7 @@ async fn connect_and_serve(agent: &Agent, session_agent_id: &mut Option<String>)
     let register_resp = register_session(agent, session_agent_id).await?;
     let agent_id = register_resp.agent_id.clone();
     // CLOACINA-T-1083: when the key expires, and a warning before it.
-    let expiry_warning = log_key_expiry(register_resp.key_expires_at.as_deref());
+    let expiry_warning = log_key_expiry(register_resp.key_expires_at.as_deref(), &agent.api_key);
     let session = Session::new(agent, &agent_id);
 
     // ── 2. Spawn the heartbeat task for THIS session. It also carries the D-5
@@ -376,6 +390,11 @@ fn capabilities(config: &Config) -> Vec<String> {
         capabilities.push(POLL_JOB_CAPABILITY.to_string());
     }
     // CLOACINA-T-1318: and reactors, each in a worker process of its own.
+    // CLOACINA-T-1488: and this agent renews its API key with no restart.
+    let renews = cloacina_fleet_protocol::RENEW_KEY_CAPABILITY;
+    if !capabilities.iter().any(|c| c == renews) {
+        capabilities.push(renews.to_string());
+    }
     if cfg!(unix)
         && !capabilities
             .iter()
@@ -389,7 +408,7 @@ fn capabilities(config: &Config) -> Vec<String> {
 /// Mints a ticket, opens the delivery socket of the session and serves the
 /// socket until it closes.
 async fn serve(agent: &Agent, session: Session) -> Result<()> {
-    let ticket = mint_ws_ticket(&agent.http, &agent.server, &agent.config.api_key)
+    let ticket = mint_ws_ticket(&agent.http, &agent.server, &agent.api_key)
         .await
         .context("mint WS ticket")?;
     let ws_url = ws_url_for(&agent.server, &session.agent_id, &ticket)?;
@@ -405,6 +424,15 @@ async fn serve(agent: &Agent, session: Session) -> Result<()> {
     .with_context(|| format!("WS connect to {}", without_query(&ws_url)))?;
     info!(agent_id = %session.agent_id, "substrate WS connected");
     receive_loop(stream, session).await
+}
+
+/// Whether a register failed because the API key is not valid any more: 401.
+fn is_key_refused(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<RegisterRefused>()
+            .is_some_and(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
+    })
 }
 
 /// Whether a register failed because another key holds the agent id (the
@@ -445,7 +473,7 @@ async fn register(
     let resp = agent
         .http
         .post(format!("{}/v1/agent/register", agent.server))
-        .bearer_auth(&agent.config.api_key)
+        .bearer_auth(agent.api_key.current())
         .json(&body)
         .send()
         .await?;
@@ -459,10 +487,10 @@ async fn register(
 }
 
 /// Gets a ticket for the delivery socket from `POST /v1/auth/ws-ticket`.
-async fn mint_ws_ticket(http: &reqwest::Client, server: &str, api_key: &str) -> Result<String> {
+async fn mint_ws_ticket(http: &reqwest::Client, server: &str, api_key: &ApiKey) -> Result<String> {
     let resp: serde_json::Value = http
         .post(format!("{}/v1/auth/ws-ticket", server))
-        .bearer_auth(api_key)
+        .bearer_auth(api_key.current())
         .json(&serde_json::json!({}))
         .send()
         .await?
@@ -510,6 +538,7 @@ mod tests {
     /// An agent of `server` with the key `key` and the triple `any-triple`.
     fn test_agent(server: &str) -> Agent {
         Agent {
+            api_key: ApiKey::new("key"),
             config: Config {
                 api_key: "key".to_string(),
                 ..Config::for_test(server)

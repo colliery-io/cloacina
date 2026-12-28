@@ -52,6 +52,16 @@ impl ApiKeyInfo {
     pub fn is_live(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         !self.revoked && self.expires_at.is_none_or(|at| at > now)
     }
+
+    /// The first key of the line of a renewed agent key (CLOACINA-T-1488): the
+    /// key that the agent started with. `None` for each other key. Only
+    /// [`ApiKeyDAL::renew_agent_key`] writes the origin that it reads.
+    pub fn renewed_from(&self) -> Option<uuid::Uuid> {
+        self.issued_via
+            .as_deref()
+            .and_then(|via| via.strip_prefix(RENEWED_AGENT_KEY))
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    }
 }
 
 /// The answer of [`ApiKeyDAL::revoke_key_keeping_platform_admin`]
@@ -65,6 +75,10 @@ pub enum RevokeOutcome {
     /// The key is the last live platform admin key: the call does not revoke it.
     LastPlatformAdmin,
 }
+
+/// The start of `issued_via` of a renewed agent key (CLOACINA-T-1488). The id
+/// of the first key of the line follows.
+const RENEWED_AGENT_KEY: &str = "agent_key:";
 
 /// The role of the key of an agent.
 pub(crate) const AGENT_ROLE: &str = "agent";
@@ -230,6 +244,33 @@ impl<'a> ApiKeyDAL<'a> {
         .await
     }
 
+    /// Makes the key that replaces the agent key `old` with no restart of the
+    /// agent (CLOACINA-T-1488). It has the same tenant and role. Its origin
+    /// names the first key of the line ([`ApiKeyInfo::renewed_from`]). The
+    /// function does not change `old`. A revoke of the first key revokes the new key
+    /// too.
+    #[cfg(feature = "postgres")]
+    pub async fn renew_agent_key(
+        &self,
+        key_hash: &str,
+        name: &str,
+        old: &ApiKeyInfo,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ApiKeyInfo, ValidationError> {
+        self.mint_key(
+            key_hash,
+            name,
+            old.tenant_id.as_deref(),
+            AGENT_ROLE,
+            expires_at,
+            &format!(
+                "{RENEWED_AGENT_KEY}{}",
+                old.renewed_from().unwrap_or(old.id)
+            ),
+        )
+        .await
+    }
+
     /// Validate a key hash. Returns the key info when an unrevoked key that
     /// has not expired has the hash.
     #[cfg(feature = "postgres")]
@@ -246,14 +287,15 @@ impl<'a> ApiKeyDAL<'a> {
         crud::list_keys(self.dal).await
     }
 
-    /// Soft-revoke a key. Returns true if found and revoked.
+    /// Soft-revoke a key, and each agent key renewed from it
+    /// (CLOACINA-T-1488). Returns true if found and revoked.
     #[cfg(feature = "postgres")]
     pub async fn revoke_key(&self, id: uuid::Uuid) -> Result<bool, ValidationError> {
         crud::revoke_key(self.dal, id).await
     }
 
-    /// Revoke a key unless it is the last live platform admin key
-    /// (CLOACINA-T-1065).
+    /// Revoke a key, and each agent key renewed from it (CLOACINA-T-1488),
+    /// unless it is the last live platform admin key (CLOACINA-T-1065).
     #[cfg(feature = "postgres")]
     pub async fn revoke_key_keeping_platform_admin(
         &self,

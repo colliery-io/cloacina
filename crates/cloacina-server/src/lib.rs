@@ -1264,6 +1264,7 @@ fn registered_routes(
         .post("/agent/register", crate::routes::agent::register_agent)
         .post("/agent/heartbeat", crate::routes::agent::heartbeat_agent)
         .post("/agent/keys", crate::routes::agent::replenish_keys)
+        .post("/agent/key", crate::routes::agent::renew_key)
         .post("/agent/result", crate::routes::agent::report_result)
         .post(
             "/agent/undecodable",

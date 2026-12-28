@@ -46,6 +46,8 @@ fn tenant_key(tenant: &str) -> AuthenticatedKey {
         tenant_id: Some(tenant.to_string()),
         is_admin: false,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     }
 }
 
@@ -57,6 +59,8 @@ fn platform_admin_key() -> AuthenticatedKey {
         tenant_id: None,
         is_admin: true,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     }
 }
 

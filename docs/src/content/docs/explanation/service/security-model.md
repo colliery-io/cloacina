@@ -58,9 +58,11 @@ After a confirmed compromise, for a hard cut-off that does not depend on the not
 
 #### Key expiry
 
-A key can have an expiry (`expires_at`); after it the key is refused on every route. A key a person creates has none unless its creator gives one, and the bootstrap key has none. Login keys expire after the session TTL. The Kubernetes actuator's agent keys expire and are rotated by the actuator; hand-started agents need a new key before theirs expires. See [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
+A key can have an expiry (`expires_at`); after it the key is refused on every route. A key a person creates has none unless its creator gives one, and the bootstrap key has none. Login keys expire after the session TTL. The Kubernetes actuator's agent keys expire; the actuator rotates the key of the tenant, and each running agent renews its own with no restart. Hand-started agents need a new key before theirs expires. See [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
 
-The actuator revokes an old agent key only after the rollout: on the first reconcile after which every pool runs the new pod template, is available, and has no pod of the old template left. Until then the old pods hold a key that still works; if a rollout never completes, the old key expires.
+A renewed key counts as the key that the agent started with: both hold the agent's id. The server renews only a key that the actuator made, only in its rotation window, and only for an agent that the key holds. A revoke of a key revokes each key renewed from it, so a stolen key does not outlive its revoke through a renewal.
+
+The old key stays valid after a rotation until it expires. When the pods roll onto a new key instead (see [Execution-Agent Fleet](../execution-agent-fleet/)), the actuator revokes the old one only after the rollout: on the first reconcile after which every pool runs the new pod template, is available, and has no pod of the old template left.
 
 ### Roles and the platform admin flag
 

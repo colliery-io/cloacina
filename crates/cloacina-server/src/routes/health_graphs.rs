@@ -1828,6 +1828,8 @@ mod tests {
             tenant_id: tenant.map(str::to_string),
             is_admin,
             max_priority: None,
+            expires_at: None,
+            renewed_from: None,
         }
     }
 

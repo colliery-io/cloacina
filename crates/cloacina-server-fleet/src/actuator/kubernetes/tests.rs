@@ -17,6 +17,7 @@
 //! The unit tests of `kubernetes`.
 
 use super::*;
+use crate::actuator::docker::AgentKeyState;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -74,8 +75,11 @@ struct MockOps {
     deleted: Mutex<Vec<String>>,
     /// The Deployment name whose apply fails, if there is one.
     fail_deployment: Option<String>,
-    /// The key id that the pod template of the `default` Deployment names.
+    /// The key id that the pod template of each Deployment names before the
+    /// first apply.
     key_id: Mutex<Option<String>>,
+    /// The key ids of each applied Deployment.
+    applied_keys: Mutex<BTreeMap<String, DeploymentKeys>>,
     /// The stored Secrets: `namespace/name/key` to the value.
     secret_values: Mutex<BTreeMap<String, String>>,
     /// A Deployment name whose next delete fails, once.
@@ -117,6 +121,7 @@ impl MockOps {
             pool_policies: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
             fail_deployment: None,
+            applied_keys: Mutex::default(),
             // Running agents are on a live `agent` key; with none running
             // there is no Deployment yet.
             key_id: Mutex::new((ready > 0).then(|| "minted-before".to_string())),
@@ -163,9 +168,13 @@ impl KubeOps for MockOps {
         }
         self.deployments.fetch_add(1, Ordering::SeqCst);
         self.deployment_specs.lock().unwrap().push(spec.clone());
-        if spec.name == pool_deployment_name(DEFAULT_AGENT_POOL) {
-            *self.key_id.lock().unwrap() = spec.key_id.clone();
-        }
+        self.applied_keys.lock().unwrap().insert(
+            spec.name.clone(),
+            DeploymentKeys {
+                current: spec.current_key_id.clone(),
+                pods: spec.key_id.clone(),
+            },
+        );
         Ok(())
     }
     async fn ensure_pool_network_policy(
@@ -230,12 +239,19 @@ impl KubeOps for MockOps {
     async fn rollout_complete(&self, _namespace: &str, name: &str) -> Result<bool, ActuatorError> {
         Ok(!self.rolling.lock().unwrap().iter().any(|n| n == name))
     }
-    async fn deployment_key_id(
+    async fn deployment_keys(
         &self,
         _namespace: &str,
-        _name: &str,
-    ) -> Result<Option<String>, ActuatorError> {
-        Ok(self.key_id.lock().unwrap().clone())
+        name: &str,
+    ) -> Result<DeploymentKeys, ActuatorError> {
+        if let Some(keys) = self.applied_keys.lock().unwrap().get(name) {
+            return Ok(keys.clone());
+        }
+        let key_id = self.key_id.lock().unwrap().clone();
+        Ok(DeploymentKeys {
+            current: key_id.clone(),
+            pods: key_id,
+        })
     }
     async fn empty_secret_if_present(
         &self,
@@ -604,8 +620,10 @@ fn the_agent_id_is_the_pod_name() {
 struct MockMinter {
     minted: AtomicU32,
     kept: Mutex<Vec<Vec<String>>>,
-    /// What each `revoke_others` gives: the number of revoked keys.
+    /// What each revoke gives: the number of revoked keys.
     others: AtomicU32,
+    /// The state of a key, when it is not what its id says.
+    states: Mutex<BTreeMap<String, AgentKeyState>>,
 }
 
 #[async_trait]
@@ -620,17 +638,28 @@ impl KeyMinter for MockMinter {
             plaintext: format!("clk_test_{n}"),
         })
     }
-    async fn is_live_agent_key(
+    async fn agent_key_state(
         &self,
         _tenant_id: &str,
         key_id: &str,
-    ) -> Result<bool, ActuatorError> {
-        Ok(key_id.starts_with("minted-"))
+    ) -> Result<AgentKeyState, ActuatorError> {
+        if let Some(state) = self.states.lock().unwrap().get(key_id) {
+            return Ok(*state);
+        }
+        Ok(if key_id.starts_with("minted-") {
+            AgentKeyState::Live
+        } else {
+            AgentKeyState::Invalid
+        })
     }
     async fn revoke(&self, _key_id: &str) -> Result<(), ActuatorError> {
         Ok(())
     }
     async fn revoke_others(&self, _tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
+        self.kept.lock().unwrap().push(keep.to_vec());
+        Ok(self.others.load(Ordering::SeqCst))
+    }
+    async fn revoke_older(&self, _tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
         self.kept.lock().unwrap().push(keep.to_vec());
         Ok(self.others.load(Ordering::SeqCst))
     }
@@ -967,6 +996,7 @@ fn agent_deployment_takes_the_tenant_env_secret_as_optional_env() {
             secret_name: AGENT_SECRET_NAME.to_string(),
             secret_key: AGENT_SECRET_KEY.to_string(),
             key_id: None,
+            current_key_id: None,
             resources: AgentResources::default(),
             log_format: Default::default(),
             drain_seconds: None,
@@ -1043,6 +1073,7 @@ fn agent_deployment_manifest_is_pod_security_restricted() {
         secret_name: AGENT_SECRET_NAME.to_string(),
         secret_key: AGENT_SECRET_KEY.to_string(),
         key_id: None,
+        current_key_id: None,
         resources: AgentResources::default(),
         log_format: Default::default(),
         drain_seconds: None,
@@ -1202,6 +1233,7 @@ fn default_spec() -> AgentDeployment {
         secret_name: AGENT_SECRET_NAME.to_string(),
         secret_key: AGENT_SECRET_KEY.to_string(),
         key_id: None,
+        current_key_id: None,
         resources: AgentResources::default(),
         log_format: Default::default(),
         drain_seconds: None,
@@ -2172,63 +2204,153 @@ async fn a_rolling_default_pool_keeps_the_old_key() {
     assert!(minter.kept.lock().unwrap().is_empty());
 }
 
-/// A minter whose keys are all due for rotation (CLOACINA-T-1083).
-#[derive(Default)]
-struct DueMinter {
-    inner: MockMinter,
-}
+/// The pools of `FixedPools`, and the pools with an agent of an older release.
+struct PoolsWithOldAgents(FixedPools, &'static [&'static str]);
 
 #[async_trait]
-impl KeyMinter for DueMinter {
-    async fn mint(
+impl AgentPoolSource for PoolsWithOldAgents {
+    async fn pools(
         &self,
         tenant_id: &str,
-    ) -> Result<super::super::docker::MintedKey, ActuatorError> {
-        self.inner.mint(tenant_id).await
+    ) -> Result<Vec<(String, AgentPoolSettings)>, ActuatorError> {
+        self.0.pools(tenant_id).await
     }
-    async fn is_live_agent_key(
+    async fn pools_that_cannot_renew(
         &self,
         _tenant_id: &str,
-        key_id: &str,
-    ) -> Result<bool, ActuatorError> {
-        // `minted-before` has 10 days left: due. A key minted now is not.
-        Ok(key_id.starts_with("minted-") && key_id != "minted-before")
-    }
-    async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
-        self.inner.revoke(key_id).await
-    }
-    async fn revoke_others(&self, tenant_id: &str, keep: &[String]) -> Result<u32, ActuatorError> {
-        self.inner.revoke_others(tenant_id, keep).await
+    ) -> Result<std::collections::BTreeSet<String>, ActuatorError> {
+        Ok(self.1.iter().map(|p| p.to_string()).collect())
     }
 }
 
-/// CLOACINA-T-1083: the actuator replaces a key that is due for rotation as
-/// it replaces a key that is not live. The Secret gets a new key, and the
-/// pods of each pool move to it. The actuator revokes the old key after the
-/// rollout is complete.
-#[tokio::test]
-async fn a_key_due_for_rotation_is_replaced_and_the_pods_roll() {
+/// Two reconciles of the pools `default` and `big`, whose pods started with
+/// `minted-before`. That key has the state `before`. Gives the operations and
+/// the minter. `old_agents`: the pools with an agent that cannot renew.
+async fn rotate(
+    before: AgentKeyState,
+    old_agents: &'static [&'static str],
+) -> (Arc<MockOps>, Arc<MockMinter>, KubernetesActuator) {
     let ops = Arc::new(MockOps::with_ready(2));
-    let minter = Arc::new(DueMinter::default());
-    let act = KubernetesActuator::new(ops.clone(), minter.clone(), config());
+    let minter = Arc::new(MockMinter::default());
+    minter
+        .states
+        .lock()
+        .unwrap()
+        .insert("minted-before".to_string(), before);
+    let pools = PoolsWithOldAgents(
+        FixedPools(vec![("big".to_string(), big_pool())]),
+        old_agents,
+    );
+    let act = actuator(ops.clone(), minter.clone()).with_pools(Arc::new(pools));
     act.reconcile("acme", 2).await.unwrap();
-    assert_eq!(minter.inner.minted.load(Ordering::SeqCst), 1);
+    act.reconcile("acme", 2).await.unwrap();
+    assert_eq!(minter.minted.load(Ordering::SeqCst), 1);
     assert_eq!(
         ops.secret_values
             .lock()
             .unwrap()
             .get("cloacina-tenant-acme/cloacina-agent-key/api-key")
             .map(String::as_str),
-        Some("clk_test_0")
+        Some("clk_test_0"),
+        "new pods start with the new key"
     );
+    (ops, minter, act)
+}
+
+/// The key that the pod template of the pool names after the last apply.
+fn pod_key(ops: &MockOps, pool: &str) -> String {
+    let keys = ops.applied_keys.lock().unwrap()[&pool_deployment_name(pool)].clone();
+    assert_eq!(keys.current.as_deref(), Some("minted-0"), "{pool}");
+    keys.pods.expect("a key")
+}
+
+/// CLOACINA-T-1488: at a rotation the Secret gets a new key, and no pod rolls:
+/// the running agents renew their key. The old key stays valid.
+#[tokio::test]
+async fn a_key_due_for_rotation_rolls_no_pod() {
+    let (ops, minter, act) = rotate(AgentKeyState::Due, &[]).await;
+    assert_eq!(pod_key(&ops, DEFAULT_AGENT_POOL), "minted-before");
+    assert_eq!(pod_key(&ops, "big"), "minted-before");
+    let keep = vec!["minted-0".to_string(), "minted-before".to_string()];
+    assert_eq!(*minter.kept.lock().unwrap(), vec![keep.clone(), keep]);
+
+    // The old key expires; the agents left it long ago.
+    minter
+        .states
+        .lock()
+        .unwrap()
+        .insert("minted-before".to_string(), AgentKeyState::Expired);
+    act.reconcile("acme", 2).await.unwrap();
+    assert_eq!(pod_key(&ops, "big"), "minted-before");
+
+    // The next rotation, with the first key expired: no roll.
+    minter
+        .states
+        .lock()
+        .unwrap()
+        .insert("minted-0".to_string(), AgentKeyState::Due);
+    act.reconcile("acme", 2).await.unwrap();
+    let keys = ops.applied_keys.lock().unwrap()[&pool_deployment_name("big")].clone();
+    assert_eq!(keys.current.as_deref(), Some("minted-1"));
+    assert_eq!(keys.pods.as_deref(), Some("minted-before"));
+}
+
+/// CLOACINA-T-1488: a pool with an agent of an older release rolls at the
+/// rotation, as before. The other pool does not.
+#[tokio::test]
+async fn a_pool_with_an_agent_that_cannot_renew_rolls() {
+    let (ops, minter, _) = rotate(AgentKeyState::Due, &["big"]).await;
+    assert_eq!(pod_key(&ops, DEFAULT_AGENT_POOL), "minted-before");
+    assert_eq!(pod_key(&ops, "big"), "minted-0");
     assert_eq!(
-        ops.deployment_specs.lock().unwrap()[0].key_id.as_deref(),
-        Some("minted-0")
+        minter.kept.lock().unwrap().last(),
+        Some(&vec!["minted-0".to_string(), "minted-before".to_string()])
     );
-    assert_eq!(
-        minter.inner.kept.lock().unwrap().clone(),
-        vec![vec!["minted-0".to_string()]]
-    );
+}
+
+/// A key that a person revoked, or that expired before the actuator replaced
+/// it, rolls each pool: no agent can renew with it. Then the actuator keeps
+/// only the new key.
+#[tokio::test]
+async fn a_key_that_is_not_valid_rolls_each_pool() {
+    for state in [AgentKeyState::Invalid, AgentKeyState::Expired] {
+        let (ops, minter, _) = rotate(state, &[]).await;
+        assert_eq!(pod_key(&ops, DEFAULT_AGENT_POOL), "minted-0", "{state:?}");
+        assert_eq!(pod_key(&ops, "big"), "minted-0", "{state:?}");
+        assert_eq!(
+            minter.kept.lock().unwrap().last(),
+            Some(&vec!["minted-0".to_string()]),
+            "{state:?}"
+        );
+    }
+}
+
+/// CLOACINA-T-1488: a person revokes the first key after a rotation. That
+/// revoke takes the keys renewed from it too, so the pool rolls.
+#[tokio::test]
+async fn a_revoke_of_the_first_key_after_a_rotation_rolls_the_pool() {
+    let (ops, minter, act) = rotate(AgentKeyState::Due, &[]).await;
+    minter
+        .states
+        .lock()
+        .unwrap()
+        .insert("minted-before".to_string(), AgentKeyState::Invalid);
+    act.reconcile("acme", 2).await.unwrap();
+    assert_eq!(pod_key(&ops, "big"), "minted-0");
+}
+
+/// The key of the Secret is an annotation of the Deployment itself, so a new
+/// one does not change the pod template.
+#[test]
+fn the_current_key_is_not_in_the_pod_template() {
+    let mut spec = default_spec();
+    spec.key_id = Some("k1".to_string());
+    spec.current_key_id = Some("k1".to_string());
+    let before = agent_deployment_manifest(&spec);
+    spec.current_key_id = Some("k2".to_string());
+    let after = agent_deployment_manifest(&spec);
+    assert_eq!(after["metadata"]["annotations"][KEY_ID_ANNOTATION], "k2");
+    assert_eq!(before["spec"], after["spec"]);
 }
 
 fn key_info(
@@ -2252,7 +2374,10 @@ fn key_info(
 /// key is live with more than 10 days left, and due with less.
 #[test]
 fn a_key_is_rotated_when_10_days_are_left() {
-    use super::super::docker::agent_key_is_live;
+    let agent_key_is_live =
+        |key: &cloacina_service_dal::api_keys::ApiKeyInfo, tenant: &str, rule, now| {
+            super::super::docker::agent_key_state(key, tenant, rule, now) == AgentKeyState::Live
+        };
     let rule = super::super::AgentKeyExpiry::default();
     assert_eq!(rule.lifetime, chrono::Duration::days(30));
     assert_eq!(rule.rotate_before, chrono::Duration::days(10));
@@ -2450,6 +2575,7 @@ fn the_manifest_names_the_key_in_the_pod_template() {
         secret_name: AGENT_SECRET_NAME.to_string(),
         secret_key: AGENT_SECRET_KEY.to_string(),
         key_id: Some("key-1".to_string()),
+        current_key_id: Some("key-1".to_string()),
         resources: config().resources,
         cpu_total: None,
         memory_total: None,
@@ -2841,10 +2967,19 @@ const POOL_OF_0_13_MANIFEST: &str = r#"
         }
     "#;
 
+/// The manifest of 0.13, with the annotation that names the key of the Secret
+/// on the Deployment itself (CLOACINA-T-1488). The pod template has no change,
+/// so an upgrade rolls nothing.
+fn manifest_of_0_13() -> serde_json::Value {
+    let mut manifest: serde_json::Value = serde_json::from_str(POOL_OF_0_13_MANIFEST).unwrap();
+    manifest["metadata"]["annotations"][KEY_ID_ANNOTATION] = "minted-0".into();
+    manifest
+}
+
 #[tokio::test]
 async fn a_pool_with_no_secret_field_keeps_the_manifest_of_0_13() {
     let m = reconciled_manifest(pool_of_0_13()).await;
-    let expected: serde_json::Value = serde_json::from_str(POOL_OF_0_13_MANIFEST).unwrap();
+    let expected = manifest_of_0_13();
     assert_eq!(m, expected);
     assert_eq!(
         serde_json::to_string(&m).unwrap(),
@@ -2878,7 +3013,7 @@ async fn tenant_env_false_drops_the_tenant_env_from() {
         "{m}"
     );
     // The rest of the manifest is as before.
-    let mut expected: serde_json::Value = serde_json::from_str(POOL_OF_0_13_MANIFEST).unwrap();
+    let mut expected = manifest_of_0_13();
     expected["spec"]["template"]["spec"]["containers"][0]
         .as_object_mut()
         .unwrap()
