@@ -612,7 +612,9 @@ jobs:
 
       # CLOACINA-T-1345: the provider wave script (matrix, ship form, notes).
       - name: Provider wave script tests
-        run: python3 -I scripts/tests/test_provider_wave.py
+        run: |
+          python3 -I scripts/tests/test_provider_wave.py
+          python3 -I scripts/tests/test_provider_guard_step.py
 
       # The rules of the behaviour suite (the standing deployment's checker)
       # have unit tests against recorded snapshots. No other job ran them, so
@@ -1521,7 +1523,9 @@ jobs:
 
       # --- Provider guard ---
       # The base is the base branch of the pull request, or the parent
-      # commit of the merge group.
+      # commit of the merge group. The checkout has both with their history.
+      # No fetch here: the base branch can move while the job runs, and a
+      # fetch of depth 1 cuts the history to the merge base (CLOACINA-T-1707).
       - name: "Provider guard: version bump + changelog"
         if: ${{ !cancelled() && env.PROVIDER_GUARD == 'true' }}
         env:
@@ -1532,7 +1536,6 @@ jobs:
           if [ -n "$QUEUE_BASE_SHA" ]; then
             base="$QUEUE_BASE_SHA"
           else
-            git fetch origin "$BASE_REF" --depth=1
             base="origin/$BASE_REF"
           fi
           python3 scripts/provider_wave.py pr-check --base "$base"
