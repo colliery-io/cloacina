@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use cloacina::dal::unified::PrioritySetter;
+use cloacina::dal::unified::priority_grants::PrioritySetter;
 use cloacina::execution_planner::{PriorityAuthority, PriorityChange};
 use cloacina_api_types::{LOWEST_PRIORITY, PriorityGrant};
 use tracing::warn;

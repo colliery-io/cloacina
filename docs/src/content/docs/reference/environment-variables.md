@@ -359,6 +359,20 @@ See [Consume a provider](../../how-to/constructors/consume-a-provider/) for how 
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | The endpoint of the OTLP collector, for a `cloacina-server` built with the `telemetry` Cargo feature. With a value, the server adds the OpenTelemetry tracing layer and exports over gRPC (tonic). With none, the server adds no OpenTelemetry layer. | None (export off) |
 | `OTEL_SERVICE_NAME` | The service name in the traces. | `cloacina` |
 
+The code of `cloacina::dal`, `cloacina::database`, `cloacina::models`,
+`cloacina::error` and `cloacina::context` is in the crate `cloacina-storage`, so
+their log lines have a target that starts with `cloacina_storage::`. A filter for
+such a module, for example `RUST_LOG=info,cloacina::dal=debug`, also sets the
+level of those lines. A program that embeds `cloacina` and makes its own
+subscriber must get its filter from `cloacina::logging::env_filter_from_env()`
+or `cloacina::logging::env_filter(text)`, or name both targets.
+
+The code of the agent fleet of the server is in the crate
+`cloacina-server-fleet`. Its log lines have a target that starts with
+`cloacina_server_fleet::`. On the server, a filter for the module, for example
+`RUST_LOG=info,cloacina_server::actuator=debug`, also sets the level of those
+lines.
+
 The `trace` level of `RUST_LOG` writes task data to the log. On the server, it
 writes the full outcome of each result from an agent: the output context of a
 success, or the message of a failure. In every runner, it writes

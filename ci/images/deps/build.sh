@@ -44,8 +44,8 @@ group cargo build --bin cloacina-server --bin cloacina-compiler \
 # Tests, the Feature Builds and Integration Tests (rust, sqlite) do not take
 # the image: the step takes longer than it saves there.
 group cargo test --no-run -p cloacina --no-default-features --features postgres,macros
-group cargo test --no-run -p cloacina-server
-group cargo test --no-run -p cloacina-server --features sqlite
+group cargo test --no-run -p cloacina-server -p cloacina-server-fleet
+group cargo test --no-run -p cloacina-server -p cloacina-server-fleet --features sqlite
 
 # Compiler Tests.
 group cargo test --no-run -p cloacina-compiler --features postgres,sqlite

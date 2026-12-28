@@ -91,6 +91,11 @@ WASM providers:
   `MYSQL_<CONNECTION>_SSLROOTCERT` (see [Providers](../../../reference/providers/)).
 - It is not the file of `--ca-file`: that one is for the agent's connection
   to the server.
+- An embedded Rust runner has no flag, and it does not read the variable. Call
+  `cloacina::registry::loader::extra_ca::install_from_path(Some(path))` before
+  you start the runner. The function needs the feature `constructors-wasm`.
+- The embedded Python runner and `cloacinactl daemon` have no such setting.
+  There, `wasi:http` calls trust the public roots only.
 
 In Kubernetes:
 

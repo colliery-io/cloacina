@@ -66,6 +66,28 @@ def changes(findings):
     return [f.change for f in findings]
 
 
+class MigrationTests(FixtureCase):
+    """The base has the migrations in the folder of the crate `cloacina`, the
+    head in the folder of `cloacina-storage` (CLOACINA-T-1680)."""
+
+    def test_a_released_migration_in_the_new_folder_is_not_a_finding(self):
+        found = gate.compare_migrations(self.base, self.head)
+        self.assertEqual([f.kind for f in found], [gate.UPGRADE])
+        self.assertIn("002_add_thing_state", found[0].change)
+
+    def test_a_released_migration_that_changed_is_an_error(self):
+        self.write_head(f"{gate.MIGRATIONS}/postgres/001_create_things/up.sql", "SELECT 1;")
+        errors = [f for f in gate.compare_migrations(self.base, self.head) if f.kind == gate.ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("`001_create_things` changed", errors[0].change)
+
+    def test_a_released_migration_that_is_gone_is_an_error(self):
+        shutil.rmtree(os.path.join(self.head_root, gate.MIGRATIONS, "postgres", "001_create_things"))
+        errors = [f for f in gate.compare_migrations(self.base, self.head) if f.kind == gate.ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("`001_create_things` removed", errors[0].change)
+
+
 class OpenApiTests(FixtureCase):
     def findings(self):
         return gate.compare_openapi(self.base.read(gate.OPENAPI), self.head.read(gate.OPENAPI))
@@ -375,6 +397,24 @@ struct Cli {
         self.assertEqual(kinds.get("flag `--drain-s` removed or renamed"), gate.BREAK)
         self.assertEqual(kinds.get('default of `--mode` changed from `"inline"` to `"worker"`'),
                          gate.NOTE)
+
+    def test_an_environment_variable_that_moves_to_the_fleet_crate_is_no_break(self):
+        class Src:
+            def __init__(self, files):
+                self.sources = {gate.SERVER_MAIN: FlagsTests.OLD, **files}
+
+            def read(self, path):
+                return self.sources.get(path)
+
+            def files(self, prefix, suffix):
+                return [p for p in self.sources if p.startswith(prefix + "/")]
+
+        code = 'fn n() { std::env::var("CLOACINA_POOL_N").ok(); }'
+        old = Src({"crates/cloacina-server/src/pool.rs": code})
+        moved = Src({"crates/cloacina-server-fleet/src/pool.rs": code})
+        self.assertEqual(changes(gate.compare_flags(old, moved)), [])
+        self.assertEqual(changes(gate.compare_flags(old, Src({}))),
+                         ["environment variable `CLOACINA_POOL_N` is no longer read"])
 
     # The output of `cloacina-server emit-flags` (cloacina::flag_reference).
     @staticmethod

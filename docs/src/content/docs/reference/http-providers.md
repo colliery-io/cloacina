@@ -146,8 +146,11 @@ credentials](../../how-to/service/deploy-an-execution-agent-fleet/#give-the-agen
 ### Limits
 
 - HTTPS works to a host with a certificate from a public certificate
-  authority. A host with a private or self-signed certificate fails with a
-  TLS error: the host has no way to add a trusted root.
+  authority. If a private certificate authority signs the certificate, the
+  call fails with a TLS error until the process that runs the provider trusts
+  that authority. Set `--extra-ca-bundle` on the server, the agent and the
+  compiler. For an embedded runner, see
+  [A private CA for WASM providers](../../how-to/service/transport-security/#a-private-ca-for-wasm-providers---extra-ca-bundle).
 - The body of a request is plain text from the config or the context. There
   is no template language: a task before the member builds the body.
 

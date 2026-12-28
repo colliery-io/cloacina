@@ -27,6 +27,7 @@
 
 use super::support::{make_state_tenant, sql};
 use super::*;
+use cloacina::registry::RegistryDal;
 
 const REACTOR: &str = "t1247_rx";
 const ACCUMULATOR: &str = "t1247_acc";

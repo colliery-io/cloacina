@@ -327,7 +327,7 @@ Each `cargo run` example has, by default, its own `target` folder. Git ignores t
 
 The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time.
 
-All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The example `fs-grant-demo` compiles it with the WASM runtime and is in the other shard. The file `.angreal/harness/shards.py` has the rule.
+All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The examples `fs-grant-demo` and `provider-guide` compile it with the WASM runtime and are in the other shard. `provider-guide` tests the provider crate that the page [Author a Constructor Provider](../../how-to/constructors/author-a-provider/) shows. The file `.angreal/harness/shards.py` has the rule.
 
 ### Add a test lane
 
@@ -355,6 +355,6 @@ With no image, the job compiles DuckDB two times. One debug build is for `cargo 
 Two commands measure the build times. Use them before and after a change to a build or to a CI job.
 
 - `angreal build-times ci <run>` reads a CI run that is complete. `<run>` is the number in the URL of the run. The command prints the time of each job, its time in the queue, and its slow steps. It also prints each step that compiles the crate `cloacina`. The command uses `gh`. It does not see a compile that runs in a pod, or a compile of a command that hides the output of cargo.
-- `angreal build-times local` does a clean build of all the crates, then a clean build of the tests of `cloacina` and `cloacina-server`. It prints the time of each crate and the slowest units with their features. It uses its own target folder and removes the folder at the end. It needs 40 GiB of free disk.
+- `angreal build-times local` does a clean build of all the crates, then a clean build of the tests of `cloacina`, `cloacina-server` and `cloacina-server-fleet`. It prints the time of each crate and the slowest units with their features. It uses its own target folder and removes the folder at the end. It needs 40 GiB of free disk.
 
 Stop the other builds before you use `angreal build-times local`. The command prints the load average, so that you can compare two results.

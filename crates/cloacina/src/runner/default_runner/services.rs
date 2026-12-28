@@ -20,6 +20,7 @@
 //! adapter, and registers it with the [`ServiceManager`] of the runner.
 //! From then on, the manager owns the lifecycle.
 
+use crate::registry::RegistryDal;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;

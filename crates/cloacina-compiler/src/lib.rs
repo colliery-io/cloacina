@@ -440,7 +440,7 @@ fn install_logging(config: &CompilerConfig) -> Result<tracing_appender::non_bloc
     let filter = if config.verbose {
         EnvFilter::new("debug")
     } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+        cloacina::logging::env_filter_from_env()
     };
 
     let file_layer = fmt::layer().with_ansi(false).with_writer(non_blocking);

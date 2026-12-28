@@ -18,7 +18,7 @@ build_times = angreal.command_group(name="build-times", about="measure the build
 TARGET = REPO_ROOT / "target" / "build-times"
 BUILDS = {
     "build": ["build", "--workspace"],
-    "test": ["test", "--no-run", "-p", "cloacina", "-p", "cloacina-server"],
+    "test": ["test", "--no-run", "-p", "cloacina", "-p", "cloacina-server", "-p", "cloacina-server-fleet"],
 }
 # The larger build, of the tests, takes 19 GiB (2026-12-26). The rest keeps the
 # disk above 20 GiB.
