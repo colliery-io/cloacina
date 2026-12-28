@@ -232,16 +232,26 @@ are different:
 
 - Each member takes `database` in place of `connection`: the path of the
   database file, or `:memory:`. DuckDB makes the file when it does not exist.
-  The members of one process that name `:memory:` share one database.
+  The members of one process that name `:memory:` share one database. On an
+  agent, two tasks usually run in two processes: do not pass data between tasks
+  in `:memory:`.
 - A local database file has no credentials. For objects in S3, see below.
 - The SQL is DuckDB SQL. Each `?` takes the next value of the parameters. A
   JSON value binds by its own kind, as in the MySQL provider.
 - `query_to_file` writes Parquet with DuckDB's `COPY ... TO`, so a Parquet
   file has DuckDB's types. It writes CSV as the other two providers do, with
   the same text forms.
-- One agent runs calls on one file at the same time. A second agent that
-  opens the same file fails with DuckDB's lock error. Give each agent its own
-  file.
+- Only one process at a time can open a database file. A second process that
+  opens it fails with DuckDB's lock error, `Could not set lock on file`. The
+  process keeps the file open until it ends.
+  - An embedded runner and a server with `--single-trust` run all calls in one
+    process. There, calls on one file run at the same time.
+  - An agent runs each task and each poll in a
+    [worker process](../../explanation/service/execution-agent-fleet/#worker-processes-and-limits).
+    Two tasks that use one file at the same time fail with the lock error. A
+    warm worker keeps the file open while it is idle. Give each task its own
+    file, or start the agent with `--warm-workers 0` and run the tasks one after
+    the other.
 - DuckDB has no async API. Each call runs on a blocking thread, so a long
   query does not stop the other members of the agent.
 

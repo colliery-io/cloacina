@@ -327,7 +327,7 @@ Each `cargo run` example has, by default, its own `target` folder. Git ignores t
 
 The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time.
 
-All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The example `fs-grant-demo` compiles it with the WASM runtime and is in the other shard. The file `.angreal/harness/shards.py` has the rule.
+All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The examples `fs-grant-demo` and `provider-guide` compile it with the WASM runtime and are in the other shard. `provider-guide` tests the provider crate that the page [Author a Constructor Provider](../../how-to/constructors/author-a-provider/) shows. The file `.angreal/harness/shards.py` has the rule.
 
 ### Add a test lane
 
