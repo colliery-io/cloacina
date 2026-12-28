@@ -19,6 +19,7 @@
 use axum::{
     Extension, Json,
     extract::{Path, State},
+    http::StatusCode,
     response::IntoResponse,
 };
 use tracing::warn;
@@ -42,6 +43,7 @@ use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
 use crate::routes::executions::validate_declared_params;
+use crate::routes::instances::wake_cron_scheduler;
 use crate::routes::json_body::ApiJson;
 
 const DEFAULT_TRIGGERS_LIMIT: i64 = 100;
@@ -297,13 +299,13 @@ pub async fn pause_trigger(
 }
 
 /// POST /tenants/:tenant_id/triggers/:name/resume: resumes a paused schedule
-/// (CLOACINA-T-0749). The schedule starts again on its normal times. The
-/// scheduler does not run the fires that it missed (skip policy).
+/// (CLOACINA-T-0749). The schedule fires again. Its catch-up policy decides
+/// about the fires that it missed during the pause.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/resume",
     summary = "Resume a schedule",
-    description = "The schedule fires again on its normal times. Fires missed while it was paused are skipped.",
+    description = "The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with `skip` (the default) they start one run, with `run_all` each one starts its own.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -351,7 +353,7 @@ async fn set_trigger_paused(
             return ApiError::internal_logged("tenant database unavailable", &e).into_response();
         }
     };
-    let dal = cloacina::dal::DAL::new(tenant_db);
+    let dal = cloacina::dal::DAL::new(tenant_db.clone());
 
     let schedule = match find_schedule(&dal, &name).await {
         Ok(Some(s)) => s,
@@ -374,6 +376,11 @@ async fn set_trigger_paused(
     };
 
     if result.is_ok() {
+        if !pause {
+            // The schedule can be due: the cron loop does not count it during
+            // the pause, so it can sleep (CLOACINA-T-1712).
+            wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
+        }
         let action = if pause {
             audit_record::actions::TRIGGER_PAUSE
         } else {
@@ -411,12 +418,13 @@ async fn set_trigger_paused(
 /// each subscribed workflow (CLOACINA-T-0777). One operator action replaces a
 /// run of each workflow by hand. The server merges an optional `event` into
 /// the context of each fired workflow, with the trigger metadata. The started
-/// executions have the mark `manual` (CLOACINA-T-0776).
+/// executions have the mark `manual` (CLOACINA-T-0776). A paused workflow gets
+/// no run, and the answer names it (CLOACINA-T-1711).
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/triggers/{name}/fire",
     summary = "Fire a trigger",
-    description = "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.",
+    description = "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.",
     tag = "triggers",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -429,6 +437,7 @@ async fn set_trigger_paused(
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The role of the key lacks the permission. Codes: `tenant_access_denied`, `insufficient_permissions`.", body = cloacina_api_types::ErrorBody),
         (status = 404, description = "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "Every workflow of the trigger is paused. Codes: `workflow_paused`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
@@ -497,6 +506,20 @@ pub async fn fire_trigger(
         .into_response();
     }
 
+    let paused = paused_among(&tenant_db, &subscribers).await;
+    if paused.len() == subscribers.len() {
+        return ApiError::new(
+            StatusCode::CONFLICT,
+            "workflow_paused",
+            format!(
+                "every workflow of trigger '{}' is paused ({}); resume one before firing",
+                name,
+                paused.join(", ")
+            ),
+        )
+        .into_response();
+    }
+
     // CLOACINA-T-0777 P2: validate the pushed event against the trigger's effective
     // pass-through schema — the union of its subscribers' declared params. An
     // untyped trigger (no subscriber declares params) accepts a free-form event.
@@ -535,7 +558,7 @@ pub async fn fire_trigger(
 
     let triggered_at = chrono::Utc::now().to_rfc3339();
     let mut executions: Vec<FiredExecution> = Vec::with_capacity(subscribers.len());
-    for workflow_name in &subscribers {
+    for workflow_name in subscribers.iter().filter(|w| !paused.contains(w)) {
         // CLOACINA-T-1312: a subscriber this replica has not loaded yet is
         // loaded now, from its stored document, before its run is asked for.
         if !crate::package_load::workflow_loaded(&tenant_runner, workflow_name).await {
@@ -599,8 +622,26 @@ pub async fn fire_trigger(
         trigger: name,
         fired: executions.len() as u32,
         executions,
+        skipped_paused: paused,
     })
     .into_response()
+}
+
+/// The workflows of `workflows` that an operator paused (CLOACINA-T-1711). A
+/// lookup that fails gives none, as for the execute route.
+async fn paused_among(tenant_db: &cloacina::Database, workflows: &[String]) -> Vec<String> {
+    let dal = cloacina::dal::DAL::new(tenant_db.clone());
+    match dal.workflow_packages().paused_workflow_names().await {
+        Ok(paused) => workflows
+            .iter()
+            .filter(|w| paused.contains(w))
+            .cloned()
+            .collect(),
+        Err(e) => {
+            warn!("paused-check failed for a trigger fire: {}", e);
+            Vec::new()
+        }
+    }
 }
 
 /// The union of the declared params of the workflows that subscribe to a

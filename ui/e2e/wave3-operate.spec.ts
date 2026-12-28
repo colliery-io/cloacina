@@ -100,3 +100,30 @@ test("trigger fire from the UI runs the subscribed workflow", async ({ page }) =
   await expect(page.getByText(/Fired \d+ workflow/)).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "Done" }).click();
 });
+
+test("the fire modal names the paused workflows that did not start", async ({ page }) => {
+  const res = await page.request.get(`${SERVER_URL}/v1/tenants/${TENANT}/triggers`, {
+    headers: { Authorization: `Bearer ${API_KEY}` },
+  });
+  const items = (await res.json()).items as { trigger_name: string | null }[];
+  test.skip(!items.some((t) => t.trigger_name), "no named trigger seeded");
+
+  // No seeded trigger starts two workflows, so the answer is written here.
+  await page.route(/\/triggers\/[^/]+\/fire$/, (route) =>
+    route.fulfill({
+      json: {
+        tenant_id: TENANT,
+        trigger: "settlement_close",
+        fired: 1,
+        executions: [{ workflow_name: "settle_ledger", execution_id: "e-1" }],
+        skipped_paused: ["settle_audit"],
+      },
+    }),
+  );
+  await connect(page);
+  await page.goto("/triggers");
+  await page.getByRole("button", { name: "Fire trigger" }).first().click();
+  await page.getByRole("button", { name: "⚡ Fire", exact: true }).click();
+  await expect(page.getByText("Fired 1 workflow:")).toBeVisible();
+  await expect(page.getByText("Paused, not fired: settle_audit")).toBeVisible();
+});

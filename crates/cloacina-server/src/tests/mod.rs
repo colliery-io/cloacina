@@ -195,6 +195,8 @@ mod tenants_file_guard;
 mod tenants_file_members;
 /// Each schedule opens by its own id (CLOACINA-T-1570).
 mod trigger_by_id;
+/// A resume of a schedule wakes the cron loop (CLOACINA-T-1712).
+mod trigger_resume_wake;
 /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
 mod trusted_key_routes;
 /// Workflow secrets of the tenants file (CLOACINA-T-1518).

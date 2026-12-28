@@ -47,8 +47,8 @@ enum TriggerVerb {
     },
     /// Stop a trigger firing, without disabling or deleting it.
     ///
-    /// In-flight executions are unaffected — this only gates NEW ones. Missed
-    /// fires are not caught up on resume (skip policy).
+    /// In-flight executions are unaffected — this only gates NEW ones. After
+    /// the resume, the catch-up policy decides about the missed fires.
     Pause {
         /// Trigger name, or the workflow name it fires.
         name: String,
@@ -61,7 +61,9 @@ enum TriggerVerb {
     /// Fire a trigger by hand, fanning out to every subscribed workflow.
     ///
     /// The started executions are marked `manual` so they are distinguishable
-    /// from scheduled ones.
+    /// from scheduled ones. The server does not start a paused workflow:
+    /// `skipped_paused` names it. When every workflow has a pause, the server
+    /// refuses the fire.
     Fire {
         /// Trigger name.
         name: String,
