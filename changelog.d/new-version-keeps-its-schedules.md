@@ -12,6 +12,10 @@
     when the new version does not load and the server goes back to the old
     one. A cron trigger is the same one when its workflow, its expression and
     its timezone are the same; a poll trigger when its name is the same.
+  - A fire that the scheduler took just before the unload of its package goes
+    back to its schedule when its run cannot start, and runs after the load.
+    The scheduler closed such a fire with no run before. The same holds for
+    the intervals of a backfill.
   - **Changed behavior:** a trigger that an operator paused stays paused in
     the new version, and a poll trigger keeps its cursor. Before, the new
     version started with no pause and no cursor.

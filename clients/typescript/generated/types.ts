@@ -3006,15 +3006,16 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description The schedule that started an execution (CLOACINA-T-1568). The fields have
-         *     the names of the trigger list.
+         * @description The schedule that started an execution (CLOACINA-T-1568), as it was at
+         *     that time. It stays after a delete of the schedule (CLOACINA-T-1640). The
+         *     fields have the names of the trigger list.
          */
         ExecutionTrigger: {
             /** @description The cron expression of a `cron` schedule. */
             cron_expression?: string | null;
             /**
              * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
-             *     `name` for a `cron` or `trigger` schedule.
+             *     `name` for a `cron` or `trigger` schedule that exists.
              */
             id: string;
             /** @description `cron`, `trigger` or `backfill`. */
