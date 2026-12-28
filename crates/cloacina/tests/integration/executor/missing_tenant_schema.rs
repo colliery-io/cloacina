@@ -164,7 +164,10 @@ async fn a_runner_of_a_tenant_user_whose_schema_is_removed_names_the_schema() {
         .await
         .expect("create the tenant");
     let error = execute_after_the_schema_is_dropped(&creds.connection_string, &schema).await;
-    admin_sql(&format!("DROP ROLE {username}"));
+    admin
+        .remove_tenant(&schema, &username)
+        .await
+        .expect("remove the roles of the tenant");
 
     assert!(
         error.contains(&format!("search_path mismatch: expected '{schema}'")),
