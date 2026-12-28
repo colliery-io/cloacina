@@ -110,6 +110,38 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(id.0)
     }
 
+    /// The names of the workflows that an operator paused: those of the active
+    /// package versions with the paused flag (CLOACINA-T-1698). The scheduler
+    /// starts no run of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse.
+    pub(crate) async fn paused_workflow_names(&self) -> Result<Vec<String>, RegistryError> {
+        let rows: Vec<(String, String)> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::paused.eq(UniversalBool(true)))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select((workflow_packages::package_name, workflow_packages::metadata))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        rows.into_iter()
+            .map(|(package_name, metadata)| {
+                let metadata: PackageMetadata =
+                    serde_json::from_str(&metadata).map_err(RegistryError::Serialization)?;
+                Ok(if metadata.workflow_name.is_empty() {
+                    package_name
+                } else {
+                    metadata.workflow_name
+                })
+            })
+            .collect()
+    }
+
     /// Retrieve package metadata by UUID from the database.
     ///
     /// # Errors

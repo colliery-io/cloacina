@@ -746,7 +746,12 @@ command prints the `--cursor` value of the next page on stderr.
 [Flags](../cloacinactl-flags/#cloacinactl-trigger). `trigger list` gives the
 cron and custom-poll trigger schedules together. `<NAME>` is the trigger
 name, or the name of the workflow that it fires. A pause does not disable or
-delete the trigger. A resume does not catch up the fires that it missed.
+delete the trigger.
+
+After a resume, the catch-up policy of a cron trigger
+decides about the fires in between. With `skip` (the default) they start one
+execution. With `run_all` each one starts its own.
+
 `trigger fire` fires every workflow of the trigger, and the server marks the
 executions as `manual`.
 

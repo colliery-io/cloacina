@@ -312,6 +312,30 @@ impl CronRecoveryService {
             }
         }
 
+        // CLOACINA-T-1698: no run of a paused workflow starts. The next sweep
+        // looks again, and this pass uses up no attempt.
+        let schedule = self
+            .dal
+            .schedule()
+            .get_by_id(execution.schedule_id)
+            .await
+            .ok();
+        let paused = self
+            .dal
+            .workflow_packages()
+            .paused_workflow_names()
+            .await
+            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
+                message: format!("Failed to read the paused workflows: {}", e),
+            })?;
+        if schedule.is_some_and(|s| paused.contains(&s.workflow_name)) {
+            debug!(
+                "Execution {} is of a paused workflow; skipping recovery this pass",
+                execution.id
+            );
+            return Ok(());
+        }
+
         // Use scheduled_time if available; fall back to created_at
         let scheduled_time = execution
             .scheduled_time

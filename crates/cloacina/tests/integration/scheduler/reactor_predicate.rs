@@ -987,3 +987,69 @@ async fn test_failed_dispatch_holds_the_watermark_and_the_next_pass_retries() {
 
     runner.shutdown().await.unwrap();
 }
+
+/// CLOACINA-T-1698: the firings of a reactor wait while the workflow of the
+/// subscription is paused. The resume lets them through.
+#[tokio::test]
+#[serial]
+async fn the_firings_for_a_paused_workflow_wait_for_the_resume() {
+    use super::paused_workflow::{build, registry, upload};
+    const WORKFLOW: &str = "t1698_reactor_workflow";
+
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    fixture.reset_database().await;
+    let database = fixture.get_database();
+    let dal = fixture.get_dal();
+    let runner = DefaultRunner::with_config(
+        &fixture.get_database_url(),
+        DefaultRunnerConfig::builder()
+            .enable_cron_scheduling(false)
+            .build()
+            .unwrap(),
+    )
+    .await
+    .expect("runner");
+    let executor = Arc::new(RecordingExecutor::default());
+    executor.set_inner(runner.clone());
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let scheduler = Scheduler::new(
+        Arc::new(cloacina::dal::DAL::new(database)),
+        executor.clone(),
+        test_scheduler_config(),
+        shutdown_rx,
+        Arc::new(Runtime::empty()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+
+    let version = upload(&dal, WORKFLOW, "1.0.0").await;
+    build(&dal, version).await;
+    let registry = registry(&dal);
+    registry.set_workflow_paused(WORKFLOW, true).await.unwrap();
+    let tenant = format!("tenant-{}", Uuid::new_v4());
+    dal.reactor_subscriptions()
+        .subscribe("t1698_reactor", WORKFLOW, &tenant, None)
+        .await
+        .unwrap();
+    dal.reactor_subscriptions()
+        .insert_firing(
+            "t1698_reactor",
+            &tenant,
+            Some(build_firing_payload("value", serde_json::json!(7))),
+            aligned_now(),
+        )
+        .await
+        .unwrap();
+
+    scheduler.poll_reactor_subscriptions_once().await.unwrap();
+    assert_eq!(executor.snapshot(), vec![], "a paused workflow was fired");
+
+    registry.set_workflow_paused(WORKFLOW, false).await.unwrap();
+    scheduler.poll_reactor_subscriptions_once().await.unwrap();
+    assert_eq!(
+        executor.snapshot(),
+        vec![(WORKFLOW.to_string(), Some(serde_json::json!(7)))]
+    );
+    runner.shutdown().await.unwrap();
+}
