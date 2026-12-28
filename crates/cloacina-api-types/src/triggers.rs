@@ -160,6 +160,10 @@ pub struct FireTriggerResponse {
     pub fired: u32,
     /// The started executions: `(workflow_name, execution_id)`.
     pub executions: Vec<FiredExecution>,
+    /// The paused workflows of the trigger, which the server did not start. An
+    /// older server does not send the field.
+    #[serde(default)]
+    pub skipped_paused: Vec<String>,
 }
 
 /// One workflow that a manual trigger fire started.

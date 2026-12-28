@@ -1411,7 +1411,7 @@ export interface paths {
         put?: never;
         /**
          * Fire a trigger
-         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.
+         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.
          */
         post: operations["fire_trigger"];
         delete?: never;
@@ -3112,6 +3112,11 @@ export interface components {
              *     `on = ..` workflow of the trigger and its subscribers, each once.
              */
             fired: number;
+            /**
+             * @description The paused workflows of the trigger, which the server did not start. An
+             *     older server does not send the field.
+             */
+            skipped_paused?: string[];
             /** @description The tenant of the trigger. */
             tenant_id: string;
             /** @description The name of the trigger that the server fired. */
@@ -10790,6 +10795,15 @@ export interface operations {
             };
             /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Every workflow of the trigger is paused. Codes: `workflow_paused`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

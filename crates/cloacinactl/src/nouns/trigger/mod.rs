@@ -61,7 +61,9 @@ enum TriggerVerb {
     /// Fire a trigger by hand, fanning out to every subscribed workflow.
     ///
     /// The started executions are marked `manual` so they are distinguishable
-    /// from scheduled ones.
+    /// from scheduled ones. The server does not start a paused workflow:
+    /// `skipped_paused` names it. When every workflow has a pause, the server
+    /// refuses the fire.
     Fire {
         /// Trigger name.
         name: String,

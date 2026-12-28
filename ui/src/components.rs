@@ -622,6 +622,11 @@ pub fn TriggerFireModal(open: RwSignal<bool>, trigger: RwSignal<Option<String>>)
                                     })
                                     .collect_view()}
                             </div>
+                            {(!r.skipped_paused.is_empty()).then(|| view! {
+                                <div class="app-hint">
+                                    {format!("Paused, not fired: {}", r.skipped_paused.join(", "))}
+                                </div>
+                            })}
                         })}
                     </Show>
                 </div>

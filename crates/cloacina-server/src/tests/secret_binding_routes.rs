@@ -26,7 +26,7 @@ use diesel::RunQueryDsl;
 
 /// The Python fixture, packed again under a package name that no other run
 /// has.
-fn fixture_of_this_run() -> (Vec<u8>, String) {
+pub(super) fn fixture_of_this_run() -> (Vec<u8>, String) {
     use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
 
     let name = format!("t1134-pkg-{}", uuid::Uuid::new_v4().simple());
