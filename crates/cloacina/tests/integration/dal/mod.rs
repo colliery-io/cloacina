@@ -25,5 +25,6 @@ pub mod reconciler_e2e_load;
 pub mod sub_status;
 pub mod task_claiming;
 pub mod workflow_packages;
+pub mod workflow_pause_race;
 pub mod workflow_registry;
 pub mod workflow_registry_reconciler_integration;

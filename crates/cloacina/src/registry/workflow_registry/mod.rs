@@ -501,7 +501,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Pauses or resumes the workflow with the name `name` (CLOACINA-T-0749).
     /// It finds `name` in the list of active packages (by `workflow_name` or
     /// `package_name`) and sets its `paused` flag. Returns the ID of the
-    /// package, or `None` when no active workflow matches.
+    /// package, or `None` when no active workflow matches. The flag holds for
+    /// the versions that come after (CLOACINA-T-1698).
     ///
     /// # Errors
     ///
@@ -512,15 +513,20 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         name: &str,
         paused: bool,
     ) -> Result<Option<Uuid>, RegistryError> {
-        let workflows = self.list_workflows().await?;
-        let Some(target) = workflows
-            .into_iter()
-            .find(|w| w.workflow_name == name || w.package_name == name)
-        else {
-            return Ok(None);
-        };
-        self.set_package_paused(target.id, paused).await?;
-        Ok(Some(target.id))
+        // A new version can become active between the read and the write. The
+        // write then changes nothing, and the new version gets the flag.
+        loop {
+            let workflows = self.list_workflows().await?;
+            let Some(target) = workflows
+                .into_iter()
+                .find(|w| w.workflow_name == name || w.package_name == name)
+            else {
+                return Ok(None);
+            };
+            if self.set_package_paused(target.id, paused).await? {
+                return Ok(Some(target.id));
+            }
+        }
     }
 
     /// Gets a workflow package by its UUID.

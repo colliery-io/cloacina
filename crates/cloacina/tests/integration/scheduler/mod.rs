@@ -19,6 +19,7 @@ mod cron_basic;
 mod cron_recovery;
 // mod cron_scheduling; // Temporarily disabled - needs updating
 mod dependency_resolution;
+pub(crate) mod paused_workflow;
 #[cfg(feature = "postgres")]
 mod priority_dispatch;
 mod reactor_predicate;

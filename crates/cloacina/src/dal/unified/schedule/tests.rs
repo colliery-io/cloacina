@@ -1609,3 +1609,122 @@ async fn test_update_cron_expression_and_timezone() {
     assert_eq!(updated.cron_expression.as_deref(), Some("30 2 * * *"));
     assert_eq!(updated.timezone.as_deref(), Some("US/Eastern"));
 }
+
+/// CLOACINA-T-1698: during the pause of a workflow none of its schedules is due,
+/// and none sets the sleep of the scheduler or the lag gauge. The schedules
+/// of the other workflows do not change.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_schedules_of_a_paused_workflow_are_not_due() {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::models::backfill::NewBackfill;
+    use diesel::prelude::*;
+
+    let dal = unique_dal().await;
+    let now = Utc::now();
+    let past = |hours| UniversalTimestamp::from(now - chrono::Duration::hours(hours));
+    for (workflow, hours) in [("held_wf", 2), ("open_wf", 1)] {
+        let schedules = dal.schedule();
+        schedules
+            .create(NewSchedule::cron(workflow, "0 * * * *", past(hours)))
+            .await
+            .unwrap();
+        schedules
+            .create(NewSchedule::trigger(
+                &format!("poll_{workflow}"),
+                workflow,
+                std::time::Duration::from_secs(5),
+            ))
+            .await
+            .unwrap();
+        let backfill = NewBackfill::for_range(
+            workflow,
+            "0 * * * *",
+            "UTC",
+            now - chrono::Duration::hours(10 + hours),
+            now - chrono::Duration::hours(5),
+            None,
+            None,
+        )
+        .unwrap();
+        schedules.create_backfill(backfill).await.unwrap();
+    }
+    let metadata = serde_json::from_value(serde_json::json!({
+        "package_name": "held-package",
+        "workflow_name": "held_wf",
+        "version": "1.0.0",
+        "description": null,
+        "author": null,
+        "tasks": [],
+        "graph_data": null,
+        "architecture": "any",
+        "symbols": [],
+    }))
+    .unwrap();
+    dal.workflow_packages()
+        .store_package_metadata(
+            &uuid::Uuid::new_v4().to_string(),
+            &metadata,
+            crate::models::workflow_packages::StorageType::Database,
+            None,
+        )
+        .await
+        .unwrap();
+
+    for (paused, expected) in [(false, vec!["held_wf", "open_wf"]), (true, vec!["open_wf"])] {
+        crate::interact_on_backend!(&dal, |conn| {
+            diesel::update(workflow_packages::table)
+                .set((
+                    workflow_packages::build_status.eq("success"),
+                    workflow_packages::paused
+                        .eq(crate::database::universal_types::UniversalBool(paused)),
+                ))
+                .execute(conn)
+        })
+        .unwrap();
+
+        let schedules = dal.schedule();
+        let names = |rows: Vec<crate::models::schedule::Schedule>| {
+            let mut names: Vec<_> = rows.into_iter().map(|s| s.workflow_name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(schedules.get_due_cron_schedules(now).await.unwrap()),
+            expected
+        );
+        assert_eq!(
+            names(schedules.get_enabled_triggers().await.unwrap()),
+            expected
+        );
+        assert_eq!(
+            names(schedules.get_due_backfills(now).await.unwrap()),
+            expected
+        );
+        let earliest = past(if paused { 1 } else { 2 }).0.timestamp();
+        for next in [
+            schedules.next_cron_due_time().await.unwrap(),
+            schedules
+                .next_cron_due_time_excluding(vec![])
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(next.unwrap().timestamp(), earliest);
+        }
+        let first_due = schedules
+            .get_due_backfills(now)
+            .await
+            .unwrap()
+            .remove(0)
+            .next_run_at
+            .unwrap()
+            .0;
+        assert_eq!(
+            schedules
+                .next_backfill_due_time_excluding(vec![])
+                .await
+                .unwrap(),
+            Some(first_due)
+        );
+    }
+}

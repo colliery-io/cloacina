@@ -40,6 +40,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::instances::wake_cron_scheduler;
 
 /// POST /tenants/:tenant_id/workflows: a multipart upload of a `.cloacina`
 /// source package.
@@ -1179,7 +1180,7 @@ async fn set_workflow_paused(
         }
     };
     let storage = UnifiedRegistryStorage::new(tenant_db.clone());
-    let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
+    let registry = match WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
         Ok(r) => r,
         Err(e) => {
             return ApiError::internal_logged("set workflow paused failed", &e).into_response();
@@ -1188,6 +1189,11 @@ async fn set_workflow_paused(
 
     match registry.set_workflow_paused(&name, pause).await {
         Ok(Some(id)) => {
+            if !pause {
+                // The schedules of the workflow can be due: the cron loop
+                // does not count them during the pause, so it can sleep.
+                wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
+            }
             info!(
                 "{} workflow '{}' for tenant '{}'",
                 if pause { "Paused" } else { "Resumed" },

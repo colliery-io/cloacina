@@ -26,7 +26,6 @@ use std::time::Duration;
 use cloacina::dal::DAL;
 #[cfg(feature = "sqlite")]
 use cloacina::database::Database;
-use cloacina::database::schema::unified::workflow_executions;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use diesel::prelude::*;
@@ -34,7 +33,7 @@ use diesel::prelude::*;
 /// Runs `test` on a SQLite file and on PostgreSQL. The SQLite fixture of the
 /// other tests is in memory with a shared cache: there a second writer fails
 /// at once and does not wait.
-async fn on_each_database(test: impl AsyncFn(&'static str, DAL)) {
+pub(super) async fn on_each_database(test: impl AsyncFn(&'static str, DAL)) {
     #[cfg(feature = "sqlite")]
     {
         let folder = tempfile::tempdir().unwrap();
@@ -80,12 +79,11 @@ async fn events_of(dal: &DAL, id: UniversalUuid) -> Vec<String> {
         .collect()
 }
 
-/// Runs `late` while a transaction with `end` as the status of the execution
-/// is open, then commits that transaction. Returns the result of `late`.
-async fn while_the_end_is_written<T>(
+/// Runs `late` while a transaction that ran `statements` is open, then commits
+/// that transaction. Returns the result of `late`.
+pub(super) async fn while_held<T>(
     dal: &DAL,
-    id: UniversalUuid,
-    end: &'static str,
+    statements: &'static [&'static str],
     late: impl std::future::Future<Output = T>,
 ) -> T {
     let (written, is_written) = tokio::sync::oneshot::channel::<()>();
@@ -95,9 +93,9 @@ async fn while_the_end_is_written<T>(
         let held: Result<(), diesel::result::Error> =
             cloacina::interact_on_backend!(holder_dal, |conn| {
                 conn.transaction(|conn| {
-                    diesel::update(workflow_executions::table.find(id))
-                        .set(workflow_executions::status.eq(end))
-                        .execute(conn)?;
+                    for statement in statements {
+                        diesel::sql_query(*statement).execute(conn)?;
+                    }
                     written.send(()).unwrap();
                     may_commit.recv().unwrap();
                     Ok(())
@@ -116,13 +114,15 @@ async fn while_the_end_is_written<T>(
     result
 }
 
+const COMPLETE: &[&str] = &["UPDATE workflow_executions SET status = 'Completed'"];
+const CANCEL: &[&str] = &["UPDATE workflow_executions SET status = 'Cancelled'"];
+
 #[tokio::test]
 async fn a_pause_at_the_end_of_an_execution_is_refused() {
     on_each_database(async |backend, dal| {
         let id = execution(&dal, "Running").await;
         let executions = dal.workflow_execution();
-        let paused =
-            while_the_end_is_written(&dal, id, "Completed", executions.pause(id, None)).await;
+        let paused = while_held(&dal, COMPLETE, executions.pause(id, None)).await;
 
         assert_eq!(status_of(&dal, id).await, "Completed", "[{backend}]");
         let refusal = paused.expect_err("the pause is refused").to_string();
@@ -141,7 +141,7 @@ async fn a_resume_after_a_cancel_is_refused() {
     on_each_database(async |backend, dal| {
         let id = execution(&dal, "Paused").await;
         let executions = dal.workflow_execution();
-        let resumed = while_the_end_is_written(&dal, id, "Cancelled", executions.resume(id)).await;
+        let resumed = while_held(&dal, CANCEL, executions.resume(id)).await;
 
         assert_eq!(status_of(&dal, id).await, "Cancelled", "[{backend}]");
         let refusal = resumed.expect_err("the resume is refused").to_string();
@@ -160,7 +160,7 @@ async fn a_cancel_at_the_end_of_an_execution_names_the_end() {
     on_each_database(async |backend, dal| {
         let id = execution(&dal, "Running").await;
         let executions = dal.workflow_execution();
-        let outcome = while_the_end_is_written(&dal, id, "Completed", executions.cancel_run(id))
+        let outcome = while_held(&dal, COMPLETE, executions.cancel_run(id))
             .await
             .unwrap_or_else(|e| panic!("[{backend}] {e}"))
             .expect("the execution is there");
