@@ -16,7 +16,7 @@
 
 //! The autoscale step of the fleet control loop (CLOACINA-T-1029). It reads
 //! the pools, agents, placements and waiting work of each tenant. It decides
-//! the count of each pool with [`super::decide_pool`], writes the count, and
+//! the count of each pool with `decide_pool`, writes the count, and
 //! sets the pool gauges.
 //!
 //! It runs only on the fleet leader (CLOACINA-A-0008). The actuator reads the
@@ -49,7 +49,7 @@ const AGENT_DEFAULT_SLOTS: u32 = 4;
 /// reports. With no live agent, it comes from the settings of the pool. These
 /// are its totals, its memory less the default share of the agent, and its
 /// slots.
-pub fn pool_agent_size(settings: &AgentPoolSettings, live: &[&FleetAgent]) -> AgentSize {
+pub(crate) fn pool_agent_size(settings: &AgentPoolSettings, live: &[&FleetAgent]) -> AgentSize {
     if let Some(agent) = live.first() {
         return AgentSize {
             slots: agent.max_concurrency,
@@ -87,7 +87,7 @@ fn room_of(agent: &FleetAgent, load: &AgentLoad) -> Room {
 /// The state of one pool now: the inputs of [`decide_pool`] that come from its
 /// agents and its work, and the values of its gauges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PoolNow {
+pub(crate) struct PoolNow {
     pub live: u32,
     pub needed: u32,
     pub busy: bool,
@@ -110,7 +110,7 @@ pub struct PoolNow {
 /// that the pool can still get (`over_max`). The agent limit of the tenant
 /// limits the pool `default` (`tenant_agent_limit`). Its `max_agents` limits
 /// another pool (`pool_at_max`). `None`: the autoscaler holds nothing back. Pure.
-pub fn held_back_reason(
+pub(crate) fn held_back_reason(
     tenant: &str,
     pool: &str,
     max: u32,
@@ -154,7 +154,7 @@ impl PoolNow {
 ///
 /// `max_new`: how many agents the pool can still get (its max less its live
 /// agents).
-pub fn pool_now(
+pub(crate) fn pool_now(
     pool: &str,
     settings: &AgentPoolSettings,
     tenant_live: &[FleetAgent],
@@ -227,7 +227,10 @@ pub fn pool_now(
 /// The `[min, max]` and the stored count of a pool other than `default`. With
 /// no `min_agents`, the pool keeps its count at `max_agents`, as before the
 /// autoscaler.
-pub fn other_pool_bounds(settings: &AgentPoolSettings, stored: Option<u32>) -> (u32, u32, u32) {
+pub(crate) fn other_pool_bounds(
+    settings: &AgentPoolSettings,
+    stored: Option<u32>,
+) -> (u32, u32, u32) {
     let max = settings.max_agents.unwrap_or(0);
     let min = settings.min_agents.unwrap_or(max).min(max);
     (min, max, stored.unwrap_or(min).clamp(min, max))
@@ -235,11 +238,18 @@ pub fn other_pool_bounds(settings: &AgentPoolSettings, stored: Option<u32>) -> (
 
 /// What the step needs from the rest of the server.
 pub struct StepInputs<'a> {
+    /// The admin (public schema) database.
     pub admin: &'a Database,
+    /// The databases of the tenant schemas.
     pub tenants: &'a crate::tenant_databases::TenantDatabaseCache,
+    /// The live agents of all tenants.
     pub live: &'a [FleetAgent],
+    /// The tenants with a poll trigger or a reactor. See
+    /// [`crate::fleet_poll_dispatcher::tenants_with_polls`].
     pub poll_tenants: &'a HashSet<String>,
+    /// The agent limit of a tenant that has no limit of its own.
     pub default_max_agents: u32,
+    /// The settings of the autoscaler.
     pub cfg: &'a ScaleConfig,
     /// The spare timers of the pools (CLOACINA-T-1145), in the memory of this
     /// replica.
@@ -250,21 +260,21 @@ pub struct StepInputs<'a> {
 ///
 /// # Decisions
 ///
-/// For each pool, [`decide_pool`] gives one decision. The step does this for
+/// For each pool, `decide_pool` gives one decision. The step does this for
 /// each decision:
 ///
-/// - Scale up ([`PoolDecision::Up`]): the count is below the min of the pool,
+/// - Scale up (`PoolDecision::Up`): the count is below the min of the pool,
 ///   or waiting work needs more agents. The step writes the higher count. Work
 ///   must not wait when the pool can get an agent for it.
-/// - Hold ([`PoolDecision::Hold`]): the step writes no count. The max holds
+/// - Hold (`PoolDecision::Hold`): the step writes no count. The max holds
 ///   back more agents, or the pool has work and no spare agent, or the idle
 ///   time or the cooldown is not over.
-/// - Step down ([`PoolDecision::StepDown`]): the pool has work, and one agent
+/// - Step down (`PoolDecision::StepDown`): the pool has work, and one agent
 ///   was spare for the idle time. A spare agent costs resources and does no
 ///   work. Before the write, the step reads the placements and the waiting
 ///   work again. It lowers the count by one only when the same agent is still
 ///   idle and no waiting task needs it.
-/// - Scale down ([`PoolDecision::Down`]): the pool was idle for the idle time.
+/// - Scale down (`PoolDecision::Down`): the pool was idle for the idle time.
 ///   Before the write, the step reads the work again. A task that the fleet
 ///   placed since the first read keeps the count. Else the pool goes to its
 ///   min.
@@ -291,7 +301,7 @@ pub struct StepInputs<'a> {
 /// the floor ([`ScaleConfig::floor`]), and at least 1 for a tenant with poll
 /// triggers or reactors. The min holds also when the limit is below it.
 /// Another pool has its own `min_agents` and `max_agents`
-/// ([`other_pool_bounds`]).
+/// (`other_pool_bounds`).
 ///
 /// # Invariants
 ///

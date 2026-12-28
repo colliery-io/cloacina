@@ -72,7 +72,7 @@ use cloacina_service_dal::ServiceDal;
 /// `agent` has the permission to act as an agent and to get a WebSocket
 /// ticket, and nothing else (see `routes/authz.rs`). No other role can
 /// register an agent.
-pub(crate) const AGENT_KEY_ROLE: &str = "agent";
+pub const AGENT_KEY_ROLE: &str = "agent";
 
 /// The name prefix of a key that the actuator mints for `tenant_id`:
 /// `agent:<tenant>:<uuid>`. [`KeyMinter::revoke_others`] finds the keys of

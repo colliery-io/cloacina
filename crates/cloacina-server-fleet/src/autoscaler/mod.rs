@@ -40,7 +40,7 @@
 //!   an idle agent exists.
 //!
 //! A task counts for what it requests, or for the share of one slot of an
-//! agent with totals ([`crate::agent_registry::charge`]), as in the selection.
+//! agent with totals (`agent_registry::charge`), as in the selection.
 //! More agents cannot place a task that is larger than one agent of its pool.
 //! The step counts such a task as unplaceable, and it does not scale the pool.
 //!
@@ -118,7 +118,7 @@ fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
 /// - Less than `cooldown` after `last` → `false`.
 /// - At or after → `true`.
 /// - A negative elapsed time (clock skew between replicas) → `false`.
-pub fn should_act_at(
+pub(crate) fn should_act_at(
     last: Option<chrono::NaiveDateTime>,
     now: chrono::NaiveDateTime,
     cooldown: Duration,
@@ -136,7 +136,7 @@ pub fn should_act_at(
 /// `None`: the agent reports no total, and the step packs it by slots for that
 /// resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentSize {
+pub(crate) struct AgentSize {
     pub slots: u32,
     pub cpu_millis: Option<u64>,
     pub memory_bytes: Option<u64>,
@@ -144,7 +144,7 @@ pub struct AgentSize {
 
 /// The free room of one agent: what remains of an [`AgentSize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Room {
+pub(crate) struct Room {
     /// The size of the agent, to calculate the charge of a task.
     pub size: AgentSize,
     pub free_slots: u32,
@@ -193,21 +193,21 @@ impl Room {
 
 /// The requests of one task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaskSize {
+pub(crate) struct TaskSize {
     pub cpu_millis: Option<u64>,
     pub memory_bytes: Option<u64>,
 }
 
 /// Waiting tasks of one size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DemandGroup {
+pub(crate) struct DemandGroup {
     pub size: TaskSize,
     pub count: u64,
 }
 
 /// The result when the step packs the waiting work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Packing {
+pub(crate) struct Packing {
     /// The new agents of the size of the pool that the leftover needs. It is not
     /// more than the room below the max of the pool.
     pub agents_needed: u32,
@@ -226,7 +226,7 @@ pub struct Packing {
 /// room of the live agents of the pool. Then it packs into empty agents of
 /// `size`, not more than `max_new` of them. The largest task by memory goes first, then
 /// by CPU (first-fit decreasing).
-pub fn pack_waiting(
+pub(crate) fn pack_waiting(
     live: &[Room],
     size: AgentSize,
     demand: &[DemandGroup],
@@ -274,7 +274,7 @@ pub fn pack_waiting(
 
 /// What the autoscaler knows about one pool on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PoolView {
+pub(crate) struct PoolView {
     /// The stored count.
     pub desired: u32,
     /// The live agents of the pool (registered, with heartbeats).
@@ -298,7 +298,7 @@ pub struct PoolView {
 
 /// The change that the autoscaler makes to one pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PoolDecision {
+pub(crate) enum PoolDecision {
     /// Raise the count to this value (waiting work, or a min above the count).
     Up(u32),
     /// Lower the count to this value (idle for the idle cooldown, or a max below
@@ -311,7 +311,11 @@ pub enum PoolDecision {
 }
 
 /// Decides the count of one pool (CLOACINA-T-1029). Pure.
-pub fn decide_pool(view: &PoolView, now: chrono::NaiveDateTime, cfg: &ScaleConfig) -> PoolDecision {
+pub(crate) fn decide_pool(
+    view: &PoolView,
+    now: chrono::NaiveDateTime,
+    cfg: &ScaleConfig,
+) -> PoolDecision {
     let min = view.min.min(view.max);
     if view.desired < min {
         return PoolDecision::Up(min);
@@ -378,7 +382,7 @@ struct SpareTimer {
 impl SpareTimers {
     /// Records what this tick saw of a pool, and gives the time since which the
     /// pool is spare.
-    pub fn observe(
+    pub(crate) fn observe(
         &self,
         tenant: &str,
         pool: &str,

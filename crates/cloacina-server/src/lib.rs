@@ -76,34 +76,19 @@ pub fn install_default_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-pub mod actuator;
-pub(crate) mod agent_registry;
 pub mod alerts;
-pub(crate) mod autoscaler;
 pub(crate) mod db_wait;
-pub(crate) mod delivery_sink;
 pub mod execution_mode;
-pub(crate) mod fleet_coordinator;
-pub mod fleet_executor;
-pub mod fleet_poll_dispatcher;
-pub(crate) mod fleet_sweep;
 pub(crate) mod identity;
 pub(crate) mod oidc;
 pub mod openapi;
 pub(crate) mod ops_metrics;
 pub(crate) mod package_load;
-pub(crate) mod package_sources;
-pub(crate) mod placement_check;
 pub(crate) mod priority_authority;
-pub mod reactor_assigner;
 mod reactor_metrics;
 pub mod retention;
 pub mod routes;
-pub(crate) mod secrets;
-pub(crate) mod startup_migrations;
 pub mod task_logs;
-pub mod task_output;
-pub(crate) mod tenant_databases;
 pub(crate) mod tenant_provision;
 pub(crate) mod tenant_runner_cache;
 pub mod tenants_file;
@@ -111,7 +96,15 @@ pub mod upload_limit;
 
 mod boot;
 
-pub use tenant_databases::{TENANT_POOL_SIZE, TenantDatabaseCache};
+// The code of these modules is in the crate cloacina-server-fleet.
+pub use cloacina_server_fleet::tenant_databases::{TENANT_POOL_SIZE, TenantDatabaseCache};
+pub use cloacina_server_fleet::{
+    actuator, fleet_executor, fleet_poll_dispatcher, reactor_assigner, task_output,
+};
+pub(crate) use cloacina_server_fleet::{
+    agent_registry, autoscaler, delivery_sink, fleet_coordinator, fleet_sweep, package_sources,
+    placement_check, secrets, startup_migrations,
+};
 
 /// The CORS settings (CLOACINA-T-0643 / REQ-009). CORS is off until the
 /// operator sets at least one allowed origin. Browser clients (the TS SDK and

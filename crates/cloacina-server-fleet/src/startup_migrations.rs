@@ -53,8 +53,6 @@ pub enum TenantSchemas<'a> {
     All,
     /// These schemas only. For tests: the tests share the test database, and a
     /// test migrates the tenants that it made and no other.
-    // Only the tests build this variant: the server migrates all schemas.
-    #[cfg_attr(not(test), allow(dead_code))]
     Named(&'a [String]),
 }
 
@@ -70,7 +68,9 @@ pub struct Migrated {
 /// A tenant schema whose migration failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantFailure {
+    /// The name of the tenant.
     pub tenant: String,
+    /// The text of the error.
     pub error: String,
 }
 
@@ -83,13 +83,17 @@ pub enum StartMigrationError {
     ListTenants(String),
     /// Some tenant schemas failed, out of the `tenants` that the start tried.
     Tenants {
+        /// The number of tenant schemas that the start tried.
         tenants: usize,
+        /// The schemas that failed.
         failures: Vec<TenantFailure>,
     },
     /// The check of stored secrets failed in some schemas, out of the
     /// `schemas` that the start tried (CLOACINA-T-1139).
     Secrets {
+        /// The number of schemas that the check read.
         schemas: usize,
+        /// The schemas that failed.
         failures: Vec<TenantFailure>,
     },
 }
@@ -147,6 +151,11 @@ fn describe(failures: &[TenantFailure]) -> String {
 ///
 /// The function logs a failure with the name of the tenant and returns it.
 /// The schema does not change.
+///
+/// # Errors
+///
+/// Returns a text with the name of the tenant when a migration or a read of the
+/// schema fails.
 pub async fn migrate_tenant_on_first_open(
     admin_database: &Database,
     tenant: &str,
@@ -185,6 +194,11 @@ pub async fn migrate_tenant_on_first_open(
 }
 
 /// Migrates `public`, then each tenant schema of `tenants`.
+///
+/// # Errors
+///
+/// Returns a [`StartMigrationError`] when `public` or a tenant schema does not
+/// migrate, or the function cannot list the tenant schemas.
 // Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
@@ -267,6 +281,10 @@ pub async fn migrate_at_start(
 /// that a migration made. The function makes the role of `public` after the
 /// move, so the role never gets a grant on a global table. A failure stops
 /// the start.
+///
+/// # Errors
+///
+/// Returns [`StartMigrationError::Public`] when a move or the role fails.
 pub async fn split_global_at_start(
     database: &Database,
 ) -> Result<cloacina::database::GlobalSplit, StartMigrationError> {
@@ -317,6 +335,12 @@ pub struct SecretsChecked {
 /// - The check logs a database error in a schema and tries the other
 ///   schemas. Then the start fails, and names each schema that failed.
 /// - With no KEK, the check can read nothing: the caller skips this function.
+///
+/// # Errors
+///
+/// Returns [`StartMigrationError::Secrets`] with each schema that the function
+/// cannot read, or another [`StartMigrationError`] when it cannot list the
+/// schemas.
 pub async fn check_secrets_at_start(
     database: &Database,
     database_url: &str,

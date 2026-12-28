@@ -55,7 +55,7 @@ type Key = (String, Option<String>);
 /// Identifies one registered connection, so that a handler that exits removes
 /// its own entry and never the entry of a connection that replaced it
 /// (CLOACINA-T-0952).
-pub type ConnectionId = u64;
+pub(crate) type ConnectionId = u64;
 
 /// Recipients whose frames go to each subscriber with a connection
 /// (CLOACINA-T-0952, CLOACINA-T-1051). The rule for each recipient kind is
@@ -94,6 +94,7 @@ fn key(recipient: &str, tenant_id: Option<&str>) -> Key {
 }
 
 impl WsDeliverySink {
+    /// Makes a sink with no connection.
     pub fn new() -> Self {
         Self::default()
     }
@@ -199,7 +200,7 @@ impl WsDeliverySink {
     /// The agents with a connection on this replica (CLOACINA-T-1190): the agent
     /// ID of each `agent:<id>` recipient with a connection, and the tenant of its
     /// registration.
-    pub fn connected_agents(&self) -> Vec<(String, Option<String>)> {
+    pub(crate) fn connected_agents(&self) -> Vec<(String, Option<String>)> {
         self.by_key
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -235,6 +236,7 @@ impl WsDeliverySink {
             .sum()
     }
 
+    /// True when the sink has no connection.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

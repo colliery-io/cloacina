@@ -52,7 +52,7 @@ use crate::actuator::settings::{load_pools, pool_agent_totals};
 ///
 /// The error is one sentence for the publisher. It names the task, the pool
 /// and the numbers.
-pub fn check_tasks(
+pub(crate) fn check_tasks(
     tenant_id: &str,
     pools: &[(String, AgentPoolSettings)],
     tasks: &[PlacedTask],
@@ -138,6 +138,7 @@ pub struct PoolPlacementCheck {
 }
 
 impl PoolPlacementCheck {
+    /// Makes the check on the admin database.
     pub fn new(database: Database) -> Self {
         Self { database }
     }

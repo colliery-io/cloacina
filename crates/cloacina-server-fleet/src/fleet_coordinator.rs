@@ -35,7 +35,7 @@
 //!
 //! Each replica runs [`run_result_inbox`]. On a `NOTIFY` and on a slow tick,
 //! it takes the stored reports that its own waits accept
-//! ([`FleetCoordinator::collect_stored`]). It deletes the reports that no
+//! (`FleetCoordinator::collect_stored`). It deletes the reports that no
 //! replica took.
 //!
 //! The rules of CLOACINA-A-0016 and CLOACINA-A-0017 apply on both paths:
@@ -78,11 +78,11 @@ pub const RESULT_INBOX_CHANNEL: &str = "fleet_result_inbox";
 /// read is the backstop for a missed notification: the listener connects
 /// again after a connection loss. Thus it sets the longest delay of a stored
 /// report.
-pub const RESULT_INBOX_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) const RESULT_INBOX_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long the inbox keeps a stored report. The replica that waits takes a
 /// report within one check interval. Thus no wait exists for a row this old.
-pub const RESULT_INBOX_RETENTION: Duration = Duration::from_secs(15 * 60);
+pub(crate) const RESULT_INBOX_RETENTION: Duration = Duration::from_secs(15 * 60);
 
 /// How often a replica deletes the stored reports past the retention.
 const RESULT_INBOX_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -115,7 +115,9 @@ pub enum Accepted {
 /// without a check of the sender. No replica takes such a payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckedReport {
+    /// The tenant of the agent in the roster. `None`: an agent of no tenant.
     pub agent_tenant: Option<String>,
+    /// The report as the agent sent it.
     pub report: AgentResultRequest,
 }
 
@@ -161,6 +163,8 @@ enum Judged {
     Refuse(Refusal),
 }
 
+/// The executors of this replica that wait for an agent report. See the
+/// module documentation.
 #[derive(Default)]
 pub struct FleetCoordinator {
     pending: Mutex<HashMap<UniversalUuid, Pending>>,
@@ -168,6 +172,7 @@ pub struct FleetCoordinator {
 }
 
 impl FleetCoordinator {
+    /// Makes a coordinator with no wait.
     pub fn new() -> Self {
         Self::default()
     }
@@ -221,7 +226,7 @@ impl FleetCoordinator {
     /// The outbox row of the packet of the wait for `id`, after
     /// [`packet_enqueued`](Self::packet_enqueued) named it. `None` when this
     /// replica has no wait for `id`.
-    pub fn packet_row(&self, id: UniversalUuid) -> Option<i64> {
+    pub(crate) fn packet_row(&self, id: UniversalUuid) -> Option<i64> {
         let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         g.get(&id).and_then(|p| p.packet_row)
     }
@@ -230,7 +235,7 @@ impl FleetCoordinator {
     /// `dispatch_id` of `id` (CLOACINA-T-1349). A live wait has that dispatch id,
     /// and its receiver still exists. A wait whose executor dropped the receiver
     /// is not live.
-    pub fn is_waiting_for(&self, id: UniversalUuid, dispatch_id: &str) -> bool {
+    pub(crate) fn is_waiting_for(&self, id: UniversalUuid, dispatch_id: &str) -> bool {
         let g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         g.get(&id).is_some_and(|p| {
             p.target.dispatch_id.as_deref() == Some(dispatch_id) && !p.tx.is_closed()
@@ -320,7 +325,9 @@ impl FleetCoordinator {
     ///   the packet. The result is [`Accepted::Refused`]. The function logs it and
     ///   counts it in `cloacina_fleet_refused_results_total`.
     ///
-    /// `Err` means that the function did not give the report to a wait and did
+    /// # Errors
+    ///
+    /// Returns a text when the function did not give the report to a wait and did
     /// not store it. The caller must tell the agent, so that the agent sends it
     /// again.
     pub async fn accept(
@@ -386,7 +393,7 @@ impl FleetCoordinator {
     // Cognitive complexity 38 (limit 25), 10 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub async fn collect_stored(&self, inbox: &DAL) -> Result<usize, ValidationError> {
+    pub(crate) async fn collect_stored(&self, inbox: &DAL) -> Result<usize, ValidationError> {
         let ids = self.waiting_ids();
         let mut resolved = 0usize;
         for chunk in ids.chunks(RESULT_INBOX_READ_CHUNK) {
@@ -560,8 +567,11 @@ const UNDECODABLE_ERROR_MAX_CHARS: usize = 300;
 /// run. A poll ends with the error. The counter
 /// `cloacina_fleet_undecodable_packets_total` counts each one.
 ///
-/// `Err`: the function cannot read the row, or it did not give the report to a
-/// wait and did not store it. The agent sends the message again.
+/// # Errors
+///
+/// Returns a text when the function cannot read the row. It also returns one
+/// when it did not give the report to a wait and did not store it. The agent
+/// sends the message again.
 pub async fn fail_undecodable_packet(
     coordinator: &FleetCoordinator,
     db: &DAL,
@@ -650,6 +660,10 @@ pub async fn fail_undecodable_packet(
 /// that no wait took (CLOACINA-A-0017). The counter
 /// `cloacina_fleet_orphan_results_total` counts them. Returns the number of
 /// deleted reports.
+///
+/// # Errors
+///
+/// Returns the error of the database when it cannot delete the reports.
 pub async fn sweep_result_inbox(
     inbox: &DAL,
     retention: Duration,
@@ -670,10 +684,10 @@ pub async fn sweep_result_inbox(
 
 /// The loop of each replica over the fleet result inbox (CLOACINA-T-1015).
 ///
-/// It calls [`FleetCoordinator::collect_stored`] when `wake` fires. `wake` is
+/// It calls `FleetCoordinator::collect_stored` when `wake` fires. `wake` is
 /// the Postgres `NOTIFY` of an insert, which
 /// `cloacina::delivery::run_pg_listener` sends on [`RESULT_INBOX_CHANNEL`].
-/// It also calls it each [`RESULT_INBOX_CHECK_INTERVAL`]. It calls
+/// It also calls it each `RESULT_INBOX_CHECK_INTERVAL`. It calls
 /// [`sweep_result_inbox`] each minute. A read with no waits on this replica
 /// does not use the database. The loop runs until `shutdown` becomes `true`
 /// or its sender drops.
