@@ -34,6 +34,8 @@ let creds = admin.create_tenant(TenantConfig {
 let runner = DefaultRunner::with_schema(&creds.connection_string, &creds.schema_name).await?;
 ```
 
+`create_tenant` also makes the roles `<schema>$build` and `<schema>$server`. A PostgreSQL role belongs to the PostgreSQL server, not to one database. When two databases of one server have a tenant with the same schema name, they share these two roles. If you set a password on `<schema>$build`, that login opens the build tables of the schema in the two databases. Use a schema name in one database of a PostgreSQL server only, or give each database a PostgreSQL server of its own.
+
 The tenant user needs no right on the database: its schema exists before the runner starts.
 
 The tenant user does not own the tables, so it cannot run a migration. When a new version of the `cloacina` crate has migrations, run `admin.migrate_tenant_schema("tenant_secure")` as the admin user before you start the runner.
