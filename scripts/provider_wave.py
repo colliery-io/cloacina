@@ -408,10 +408,13 @@ def changed_providers(base: str):
     """Provider dirs whose src/ or Cargo.toml changed relative to `base`."""
     diff = subprocess.run(
         ["git", "diff", "--name-only", f"{base}...HEAD"],
-        cwd=REPO, capture_output=True, text=True, check=True,
-    ).stdout.splitlines()
+        cwd=REPO, capture_output=True, text=True, check=False,
+    )
+    if diff.returncode != 0:
+        sys.exit(f"pr-check: cannot compare HEAD with {base}: git finds no merge base. "
+                 f"The checkout needs the history of both.\n{diff.stderr.strip()}")
     hit = set()
-    for f in diff:
+    for f in diff.stdout.splitlines():
         m = re.match(r"providers/([^/]+)/(src/|Cargo\.toml)", f)
         if m and not f.startswith(f"providers/{m.group(1)}/certify/"):
             hit.add(m.group(1))
