@@ -29,7 +29,11 @@ pub(crate) fn run(dir: &Path, release: bool, vendor: &VendorArgs) -> Result<(), 
     // dependencies that pyproject.toml declares into requirements.lock, and
     // with --vendor installs them into vendor/<platform>/ (CLOACINA-T-1048,
     // CLOACINA-T-1073). `publish` calls this, so a publish locks too.
-    if manifest::read_language(dir)? == PackageLanguage::Python {
+    let meta = manifest::read_metadata(dir)?;
+    // CLOACINA-T-1662: the check of `validate`. A local build finds a path
+    // outside the package folder, and the build on the server does not.
+    manifest::check_paths(dir, &meta)?;
+    if manifest::language(&meta)? == PackageLanguage::Python {
         super::vendor::run(dir, vendor)?;
         println!(
             "built {} (python: nothing to compile; use `package pack` to archive it)",

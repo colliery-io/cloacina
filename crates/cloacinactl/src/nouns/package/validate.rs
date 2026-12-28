@@ -73,7 +73,9 @@ pub(crate) fn run(path: &Path, python_version: Option<&str>) -> Result<(), CliEr
         }
         PackageLanguage::Rust => manifest::validate_rust_layout(&dir)?,
     }
+    manifest::check_paths(&dir, &manifest.metadata)?;
     manifest::lint_footguns(&dir, lang, &manifest.metadata)?;
+    super::files::PackageFiles::read(&dir)?.check()?;
 
     let lang_str = match lang {
         PackageLanguage::Python => "python",
