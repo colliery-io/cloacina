@@ -436,7 +436,7 @@ standard format, with no upload. It checks these things:
 
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
-- Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
+- Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` or `ComputationGraphBuilder` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
 - The path dependencies of a Rust `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables of each `[target]`, and `[patch]`). A package is a source archive of one folder. The command refuses a relative `path` that leaves the package folder (exit 1), because the build on the server cannot find it. An absolute `path` gets a warning on stderr: the compiler reads it on its own machine.
 
 For a Python package, it also checks the Python environment:

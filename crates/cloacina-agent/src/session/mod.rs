@@ -17,6 +17,7 @@
 //! The session of the agent with the server: register, the delivery socket,
 //! the heartbeat and the one-time keys.
 //!
+//! - `api_key`: the API key of the agent, which can change while it runs.
 //! - [`connect`]: the reconnect loop, and one session (register, ticket,
 //!   socket).
 //! - [`heartbeat`]: the heartbeat of a session. It renews the lease of each
@@ -26,11 +27,14 @@
 //! - [`receive`]: the frames that the server sends on the socket.
 //! - [`push`]: the push ids in work and done (CLOACINA-A-0016 rule 3).
 
+mod api_key;
 pub(crate) mod connect;
 pub(crate) mod heartbeat;
 pub(crate) mod keys;
 pub(crate) mod push;
 pub(crate) mod receive;
+
+pub(crate) use api_key::ApiKey;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +49,8 @@ use crate::config::Config;
 pub(crate) struct Agent {
     /// The settings of the agent.
     pub(crate) config: Config,
+    /// The API key. It changes when the agent renews it (CLOACINA-T-1488).
+    pub(crate) api_key: ApiKey,
     /// The HTTP client, with the CA file of `--ca-file` when there is one.
     pub(crate) http: reqwest::Client,
     /// The TLS connector of the socket, with the same CA file.
@@ -73,8 +79,9 @@ pub(crate) struct Session {
     pub(crate) http: reqwest::Client,
     /// The base URL of the server.
     pub(crate) server: String,
-    /// The API key of the agent.
-    pub(crate) api_key: String,
+    /// The API key of the agent. Each request reads the current value: a task
+    /// can end long after the agent renewed the key (CLOACINA-T-1488).
+    pub(crate) api_key: ApiKey,
     /// The agent id that the server registered for this session.
     pub(crate) agent_id: String,
     /// The target triple of the agent.
@@ -95,7 +102,7 @@ impl Session {
         Self {
             http: agent.http.clone(),
             server: agent.server.clone(),
-            api_key: agent.config.api_key.clone(),
+            api_key: agent.api_key.clone(),
             agent_id: agent_id.to_string(),
             target_triple: agent.target_triple.clone(),
             max_concurrency: agent.config.max_concurrency,

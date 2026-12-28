@@ -34,10 +34,11 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use cloacina::security::ownership::{AgentOwner, Principal, Refusal};
 use cloacina_fleet_protocol::{
-    AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse,
-    AgentKeyReplenishRequest, AgentKeyReplenishResponse, AgentOutcome, AgentRegisterRequest,
-    AgentRegisterResponse, AgentResultRequest, AgentResultResponse, AgentUndecodableRequest,
-    AgentUndecodableResponse, EphemeralKeyEntry, MIN_AGENT_PROTOCOL_VERSION,
+    AGENT_PROTOCOL_VERSION, AgentHeartbeatRequest, AgentHeartbeatResponse, AgentKeyRenewRequest,
+    AgentKeyRenewResponse, AgentKeyReplenishRequest, AgentKeyReplenishResponse, AgentOutcome,
+    AgentRegisterRequest, AgentRegisterResponse, AgentResultRequest, AgentResultResponse,
+    AgentUndecodableRequest, AgentUndecodableResponse, EphemeralKeyEntry,
+    MIN_AGENT_PROTOCOL_VERSION,
 };
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -93,10 +94,12 @@ fn require_agent_release(agent_version: Option<&str>) -> Result<(), ApiError> {
 }
 
 /// The caller key as the ownership rules see it
-/// ([`cloacina::security::ownership`]).
+/// ([`cloacina::security::ownership`]). A renewed agent key counts as the first
+/// key of its line (CLOACINA-T-1488). Thus the agent keeps its id. A report
+/// under the old key and one under the new key are both from its holder.
 pub(crate) fn principal_of(auth: &AuthenticatedKey) -> Principal {
     Principal {
-        key_id: auth.key_id,
+        key_id: auth.renewed_from.unwrap_or(auth.key_id),
         tenant_id: auth.tenant_id.clone(),
         is_admin: auth.is_admin,
     }
@@ -353,11 +356,11 @@ fn retire_reason_label(reason: &str) -> &'static str {
     post,
     path = "/v1/agent/heartbeat",
     summary = "Agent heartbeat",
-    description = "Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys.",
+    description = "Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys, and for a renewal of the API key.",
     tag = "agents",
     request_body(content = Object, description = "An `AgentHeartbeatRequest`: `protocol_version`, `agent_id`, `in_flight`, `available_capacity`, `in_flight_push_ids`, `worker_counts`"),
     responses(
-        (status = 200, description = "Taken. An `AgentHeartbeatResponse`: `protocol_version`, and `replenish_keys`, the number of one-time keys the server asks the agent to add", body = Object),
+        (status = 200, description = "Taken. An `AgentHeartbeatResponse`: `protocol_version`, `replenish_keys`, the number of one-time keys the server asks the agent to add, and `renew_key`, true when the agent must renew its API key", body = Object),
         (status = 400, description = "The protocol version is not one the server supports. Codes: `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
         (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
         (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
@@ -434,6 +437,94 @@ pub async fn heartbeat_agent(
     Ok(Json(AgentHeartbeatResponse {
         protocol_version: AGENT_PROTOCOL_VERSION,
         replenish_keys,
+        renew_key: key_is_due(&auth),
+    }))
+}
+
+/// Whether the key of an agent call is due for its renewal (CLOACINA-T-1488).
+fn key_is_due(auth: &AuthenticatedKey) -> bool {
+    crate::actuator::docker::agent_key_renews(
+        &auth.name,
+        auth.tenant_id.as_deref(),
+        auth.expires_at,
+        crate::actuator::agent_key_expiry(),
+        chrono::Utc::now(),
+    )
+}
+
+/// `POST /v1/agent/key`: a new API key for the agent, with no restart
+/// (CLOACINA-T-1488).
+///
+/// The server asks for the call with `renew_key` in a heartbeat answer. Only
+/// a key that the Kubernetes actuator made, or one renewed from it, renews, and
+/// only inside its rotation window. The old key stays valid: the work that
+/// runs, and a call whose answer got lost, can still use it.
+///
+/// # Errors
+///
+/// Returns `ApiError` 400 when the server does not accept the protocol
+/// version. Returns 403 when another key holds the agent. Returns 404 when the
+/// roster has no such agent. Returns 409 when the key does not renew now.
+/// Returns 500 when a read or the write of the key fails.
+#[utoipa::path(
+    post,
+    path = "/v1/agent/key",
+    summary = "Renew the key of the agent",
+    description = "Gives the agent a new API key when its key is due for rotation. The heartbeat answer asks for the call with `renew_key`. The old key stays valid until it expires or a person revokes it.",
+    tag = "agents",
+    request_body(content = Object, description = "An `AgentKeyRenewRequest`: `protocol_version` and `agent_id`"),
+    responses(
+        (status = 200, description = "An `AgentKeyRenewResponse`: `protocol_version`, `api_key`, the new key, shown one time, and `key_expires_at`", body = Object),
+        (status = 400, description = "The protocol version is not one the server supports. Codes: `protocol_version_mismatch`.", body = cloacina_api_types::ErrorBody),
+        (status = 401, description = "No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`.", body = cloacina_api_types::ErrorBody),
+        (status = 403, description = "The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`.", body = cloacina_api_types::ErrorBody),
+        (status = 404, description = "The agent is not registered; register again. Codes: `agent_not_registered`.", body = cloacina_api_types::ErrorBody),
+        (status = 409, description = "The key is not due for rotation, or a person made it. Codes: `agent_key_not_due`.", body = cloacina_api_types::ErrorBody),
+        (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+    ),
+    security(("api_key" = []))
+)]
+pub async fn renew_key(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedKey>,
+    ApiJson(req): ApiJson<AgentKeyRenewRequest>,
+) -> Result<Json<AgentKeyRenewResponse>, ApiError> {
+    require_protocol_version(req.protocol_version)?;
+    require_agent_owner(&state, &auth, &req.agent_id).await?;
+    let refused = || {
+        ApiError::conflict(
+            "agent_key_not_due",
+            "this key is not due for rotation, or the server does not renew it",
+        )
+    };
+    if !key_is_due(&auth) {
+        return Err(refused());
+    }
+    // The key row, not the key cache: a key that a person revoked a moment ago
+    // renews no more.
+    let dal = cloacina::dal::DAL::new(state.database.clone());
+    let old = dal
+        .api_keys()
+        .get_key(auth.key_id)
+        .await
+        .map_err(|e| ApiError::internal_logged("agent key lookup failed", &e))?
+        .filter(|key| key.is_live(chrono::Utc::now()))
+        .ok_or_else(refused)?;
+    let renewed =
+        crate::actuator::docker::renew_agent_key(&dal, &old, crate::actuator::agent_key_expiry())
+            .await
+            .map_err(|e| ApiError::internal_logged("agent key renewal failed", &e))?;
+    info!(
+        agent_id = %req.agent_id,
+        old_key = %auth.name,
+        new_key_id = %renewed.id,
+        tenant = ?auth.tenant_id,
+        "agent key renewed; the agent goes on with no restart"
+    );
+    Ok(Json(AgentKeyRenewResponse {
+        protocol_version: AGENT_PROTOCOL_VERSION,
+        api_key: renewed.plaintext,
+        key_expires_at: renewed.expires_at.to_rfc3339(),
     }))
 }
 

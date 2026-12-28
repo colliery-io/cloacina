@@ -160,6 +160,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished runs on this version. The server removes nothing. Retry when the executions finish, or cancel them. |
 | `instance_exists` | `POST .../workflows/{name}/instances` | The workflow has an instance with this name. |
 | `backfill_has_no_failed_interval` | `POST .../backfills/{id}/retry` | The backfill has no failed interval. |
+| `agent_key_not_due` | `POST /v1/agent/key` | The key of the agent is not due for rotation, or a person made it. |
 | `agent_id_taken` | `POST /v1/agent/register` | Another tenant or another key holds this agent ID. |
 
 ### 413 Payload Too Large

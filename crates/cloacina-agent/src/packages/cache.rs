@@ -25,6 +25,7 @@ use super::fetch::{
     fetch_and_cache_artifact, fetch_source_archive, fetch_vendored_set, write_cache_file,
 };
 use super::providers::fetch_agent_providers;
+use crate::session::ApiKey;
 use crate::worker;
 
 // ────────────────────────────────────────────────────────────────────
@@ -65,7 +66,7 @@ pub(crate) async fn prepare_package(
     language: Option<&str>,
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     cache_dir: &std::path::Path,
 ) -> std::result::Result<worker::PreparedPackage, cloacina_fleet_protocol::AgentOutcome> {
     use cloacina_fleet_protocol::AgentOutcome::Refused;

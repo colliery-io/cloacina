@@ -322,6 +322,56 @@ pub struct AgentHeartbeatResponse {
     /// a POST of an [`AgentKeyReplenishRequest`].
     #[serde(default)]
     pub replenish_keys: u32,
+    /// CLOACINA-T-1488: the API key of the agent is due for its rotation. The
+    /// agent gets a new key with an [`AgentKeyRenewRequest`]. `false` is the
+    /// serde default: the key is not due, or the server is older. An older
+    /// agent ignores the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renew_key: bool,
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Renewal of the API key: POST /v1/agent/key (agent → server)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// The capability that an agent registers when it can renew its API key with
+/// no restart (CLOACINA-T-1488). The Kubernetes actuator rolls the pods of an
+/// agent that does not have it when the key is due.
+pub const RENEW_KEY_CAPABILITY: &str = "key:renew";
+
+/// The body of `POST /v1/agent/key` (CLOACINA-T-1488). The agent sends it when
+/// the server asks with [`AgentHeartbeatResponse::renew_key`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentKeyRenewRequest {
+    /// The fleet protocol version of the agent, `AGENT_PROTOCOL_VERSION` of its
+    /// release.
+    /// The server refuses a value outside
+    /// `MIN_AGENT_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION`.
+    pub protocol_version: u32,
+    /// The id of the agent, as the register response gave it.
+    /// The server checks that the API key of the call holds this agent.
+    pub agent_id: String,
+}
+
+/// The answer to `POST /v1/agent/key`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AgentKeyRenewResponse {
+    /// The fleet protocol version of the server: `AGENT_PROTOCOL_VERSION`.
+    pub protocol_version: u32,
+    /// The new key, in plaintext. The server stores only its hash. The old key
+    /// stays valid until it expires or a revoke.
+    pub api_key: String,
+    /// The time when the new key expires (RFC 3339).
+    pub key_expires_at: String,
+}
+
+impl std::fmt::Debug for AgentKeyRenewResponse {
+    /// Leaves the key out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentKeyRenewResponse")
+            .field("key_expires_at", &self.key_expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1113,6 +1163,16 @@ mod tests {
         assert_eq!(recipient, "agent:abc-123");
     }
 
+    /// CLOACINA-T-1488: an answer of an older server asks for no renewal, and
+    /// an answer that asks for none has the bytes of an older server.
+    #[test]
+    fn a_heartbeat_answer_of_an_older_server_asks_for_no_renewal() {
+        let old = r#"{"protocol_version":1,"replenish_keys":0}"#;
+        let answer: AgentHeartbeatResponse = serde_json::from_str(old).unwrap();
+        assert!(!answer.renew_key);
+        assert_eq!(serde_json::to_string(&answer).unwrap(), old);
+    }
+
     #[test]
     fn register_request_agent_id_defaults_to_none() {
         let json = r#"{"protocol_version":1,"max_concurrency":4,"target_triple":"x86_64-unknown-linux-gnu"}"#;
@@ -1167,6 +1227,10 @@ mod tests {
         same_bytes_after_a_round_trip::<AgentKeyReplenishRequest>(n, f);
         let (n, f) = fixture!("agent_key_replenish_response");
         same_bytes_after_a_round_trip::<AgentKeyReplenishResponse>(n, f);
+        let (n, f) = fixture!("agent_key_renew_request");
+        same_bytes_after_a_round_trip::<AgentKeyRenewRequest>(n, f);
+        let (n, f) = fixture!("agent_key_renew_response");
+        same_bytes_after_a_round_trip::<AgentKeyRenewResponse>(n, f);
         let (n, f) = fixture!("work_packet");
         same_bytes_after_a_round_trip::<WorkPacket>(n, f);
         let (n, f) = fixture!("cancel_packet");

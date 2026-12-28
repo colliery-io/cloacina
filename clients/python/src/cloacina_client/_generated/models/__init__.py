@@ -147,6 +147,8 @@ from .reactor_fire_timeseries import ReactorFireTimeseries
 from .reactor_status import ReactorStatus
 from .register_agent_body import RegisterAgentBody
 from .register_agent_response_200 import RegisterAgentResponse200
+from .renew_key_body import RenewKeyBody
+from .renew_key_response_200 import RenewKeyResponse200
 from .replenish_keys_body import ReplenishKeysBody
 from .replenish_keys_response_200 import ReplenishKeysResponse200
 from .report_result_body import ReportResultBody
@@ -358,6 +360,8 @@ __all__ = (
     "ReactorStatus",
     "RegisterAgentBody",
     "RegisterAgentResponse200",
+    "RenewKeyBody",
+    "RenewKeyResponse200",
     "ReplenishKeysBody",
     "ReplenishKeysResponse200",
     "ReportResultBody",

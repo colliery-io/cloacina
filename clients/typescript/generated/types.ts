@@ -115,9 +115,29 @@ export interface paths {
         put?: never;
         /**
          * Agent heartbeat
-         * @description Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys.
+         * @description Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys, and for a renewal of the API key.
          */
         post: operations["heartbeat_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew the key of the agent
+         * @description Gives the agent a new API key when its key is due for rotation. The heartbeat answer asks for the call with `renew_key`. The old key stays valid until it expires or a person revokes it.
+         */
+        post: operations["renew_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5931,7 +5951,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Taken. An `AgentHeartbeatResponse`: `protocol_version`, and `replenish_keys`, the number of one-time keys the server asks the agent to add */
+            /** @description Taken. An `AgentHeartbeatResponse`: `protocol_version`, `replenish_keys`, the number of one-time keys the server asks the agent to add, and `renew_key`, true when the agent must renew its API key */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5969,6 +5989,94 @@ export interface operations {
             };
             /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    renew_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentKeyRenewRequest`: `protocol_version` and `agent_id` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description An `AgentKeyRenewResponse`: `protocol_version`, `api_key`, the new key, shown one time, and `key_expires_at` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not one the server supports. Codes: `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not due for rotation, or a person made it. Codes: `agent_key_not_due`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
