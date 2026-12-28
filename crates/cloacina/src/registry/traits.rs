@@ -154,6 +154,34 @@ pub trait WorkflowRegistry: Send + Sync {
         version: &str,
     ) -> Result<Option<LoadedWorkflow>, RegistryError>;
 
+    /// Reads the package version of the row `package_id`, also when another
+    /// version replaced it (CLOACINA-T-1639). The reconciler loads the tasks
+    /// of an earlier version with it, for a run with a pin to that version.
+    ///
+    /// `None` when the registry has no such row, or its build did not succeed.
+    /// The default implementation returns `None`. It is for registries that
+    /// keep no retired version.
+    async fn get_workflow_version(
+        &self,
+        package_id: WorkflowPackageId,
+    ) -> Result<Option<LoadedWorkflow>, RegistryError> {
+        let _ = package_id;
+        Ok(None)
+    }
+
+    /// Of the package versions `package_ids`, returns those with a pinned
+    /// run that has not ended (CLOACINA-T-1639).
+    ///
+    /// The default implementation returns none. It is for registries with no
+    /// version pins.
+    async fn versions_with_open_runs(
+        &self,
+        package_ids: &[WorkflowPackageId],
+    ) -> Result<std::collections::HashSet<WorkflowPackageId>, RegistryError> {
+        let _ = package_ids;
+        Ok(std::collections::HashSet::new())
+    }
+
     /// Lists all registered workflows of the registry.
     ///
     /// Returns the metadata of each workflow, without the binary data.

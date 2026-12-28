@@ -395,10 +395,8 @@ rows to `skipped`. Their reason does not name the newer version.
 
 An execution runs all its tasks on the version that it started with. When an
 execution starts, the server pins it to the loaded version whose workflow made
-its task rows. With the agent fleet, each task gets the artifact of that
-version, also after a newer version becomes active. See
-[the agent fleet](../../explanation/service/execution-agent-fleet/)
-for the limits of this rule.
+its task rows. This stays so after another version becomes active. See
+[Executions that are open at a change](../../explanation/engine/workflow-versioning/#executions-that-are-open-at-a-change).
 
 The versions list takes the package name, not the workflow name. When no
 package has the name, the `404 workflow_not_found` error names the packages

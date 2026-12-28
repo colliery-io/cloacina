@@ -55,9 +55,9 @@ execution of the same workflow, the scheduler logs the change
 - **The code of a called function is not seen.** The fingerprint covers the task
   body. A change inside a helper function that the task calls does not change
   the version.
-- **No policy.** Cloacina does not block, migrate or keep apart executions of
-  two versions. For packages, which version runs is set by the package version,
-  not by this hash (see [Package](../../primitives/packaging/package/)).
+- **No policy.** This hash decides nothing: it does not block, migrate or keep
+  apart executions. For packages, the package version sets which code runs (see
+  [Package versions](#package-versions)).
 
 ## Package versions
 
@@ -69,6 +69,50 @@ the reason, which `cloacinactl package versions` shows. A first version
 whose load fails has nothing to go back to: no version is in service. The
 [reconciler pipeline](../../service/reconciler-pipeline/#failures) has the
 full rule.
+
+### Executions that are open at a change
+
+An execution ends on the package version that it started with. When another
+version comes into service, two versions are loaded for a time:
+
+| What | Version after the change |
+|---|---|
+| A later task of an open execution, and a retry of its task | the version that the execution started with |
+| A new execution: by hand, by a schedule, a trigger or a reactor | the new version |
+| Triggers, computation graphs and reactors | the new version |
+
+The edges, the trigger rules, the retry policy and the time limit of an open
+execution are those of its version too. A graph that a task invokes
+(`invokes=`) is part of the task, so it stays with the old version.
+
+The rule is the same for an execution that is paused or that waits for days,
+when more versions come into service, after a restart of the server, and when
+the load of the new version fails.
+
+On an agent fleet, an agent gets the code of the version of each task from the
+server, and each version has its own worker process. A server that runs tasks
+itself (`--single-trust`), and an embedded runner, keep the tasks of the old
+version in the process:
+
+- An old version is unloaded when no open execution uses it. The reconciler
+  looks at this in each pass.
+- The process keeps at most 16 old versions for each tenant. Over that limit,
+  the version that no task used for the longest time is unloaded. The limit is
+  on the memory, not on the executions: when a task needs an unloaded version,
+  the server loads it again from the registry, and the task waits for the load.
+  After a restart, an old version loads in the same way.
+- A process does not close a Rust library that it opened. So the libraries of
+  all versions that it loaded stay in its address space until a restart.
+- One Python interpreter holds one version of a module. A task of an old
+  version keeps the modules that its module imported at the top. An `import` of
+  a module of the package inside a function gets the module of the version in
+  service. A vendored library has one version for the process: the one that was
+  imported first.
+
+`cloacinactl daemon` keeps no record of the version of an execution. There, a
+later task runs the version that is loaded.
+
+### A pause at a change
 
 A pause of a workflow holds across versions. A new version of a paused
 workflow is paused when it comes into service, and so is the version that a

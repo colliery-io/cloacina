@@ -99,6 +99,10 @@ pub struct ThreadTaskExecutor {
     /// CLOACINA-T-1081: whether a task reads only the secrets that its package
     /// declares.
     secret_grants: crate::security::SecretGrantMode,
+    /// CLOACINA-T-1639: the reconciler of the runner. It gives the tasks of
+    /// the package version that an execution started on. The slot is empty
+    /// when the runner has no reconciler.
+    reconciler: crate::registry::reconciler::ReconcilerSlot,
 }
 
 impl ThreadTaskExecutor {
@@ -190,7 +194,17 @@ impl ThreadTaskExecutor {
             result_handler,
             secret_resolver: None,
             secret_grants: crate::security::SecretGrantMode::Unrestricted,
+            reconciler: Default::default(),
         }
+    }
+
+    /// Shares the slot of the reconciler of the runner (CLOACINA-T-1639).
+    pub(crate) fn with_reconciler_slot(
+        mut self,
+        slot: crate::registry::reconciler::ReconcilerSlot,
+    ) -> Self {
+        self.reconciler = slot;
+        self
     }
 
     /// Sets the runtime for this executor, replacing the default.
@@ -341,42 +355,73 @@ impl ThreadTaskExecutor {
         }
     }
 
-    /// Pins the execution to the package version of the loaded task, or
-    /// checks its current pin (CLOACINA-T-1137). The first task of an
-    /// execution writes the pin. A later task whose pin names a version other
-    /// than the loaded one gets an error that names both. A task from
+    /// Finds the code of the task in the package version that the execution
+    /// runs on (CLOACINA-T-1137, CLOACINA-T-1639).
+    ///
+    /// The planner pins an execution to a version at its start. An execution
+    /// with no pin gets the loaded version as its pin here. Each task of the
+    /// execution, and each retry, runs the code of that version. When the
+    /// runtime does not have that version, the reconciler gives the task. A task from
     /// no package (macros, embedded use) has no version and gets no pin.
-    async fn check_version_pin(
+    async fn find_task(
         &self,
         event: &TaskReadyEvent,
         namespace: &crate::task::TaskNamespace,
-    ) -> Result<(), String> {
-        let Some(loaded) = self.runtime.task_version(namespace) else {
-            return Ok(());
-        };
-        let pin = self
-            .dal
-            .workflow_packages()
-            .pin_execution_to_version(
-                event.workflow_execution_id,
-                &namespace.package_name,
-                UniversalUuid(loaded.package_id),
-                &loaded.version,
-            )
-            .await
-            .map_err(|e| {
-                format!(
-                    "Version pin of package `{}` failed: {}",
-                    namespace.package_name, e
+    ) -> Result<Arc<dyn Task>, String> {
+        let loaded = self.runtime.task_version(namespace);
+        let packages = self.dal.workflow_packages();
+        let pin = match (&loaded, self.reconciler.get()) {
+            (Some(loaded), _) => packages
+                .pin_execution_to_version(
+                    event.workflow_execution_id,
+                    &namespace.package_name,
+                    UniversalUuid(loaded.package_id),
+                    &loaded.version,
                 )
-            })?;
-        if pin.package_id.0 == loaded.package_id {
-            return Ok(());
+                .await
+                .map(Some),
+            (None, Some(_)) => {
+                packages
+                    .get_execution_pin(event.workflow_execution_id, &namespace.package_name)
+                    .await
+            }
+            (None, None) => Ok(None),
         }
+        .map_err(|e| {
+            format!(
+                "Version pin of package `{}` failed: {}",
+                namespace.package_name, e
+            )
+        })?;
+        let Some(pin) = pin else {
+            return self
+                .runtime
+                .get_task(namespace)
+                .ok_or_else(|| format!("Task not found: {}", event.task_name));
+        };
+        if let Some(constructor) = self
+            .runtime
+            .task_constructor_of_version(namespace, pin.package_id.0)
+        {
+            return Ok(constructor());
+        }
+        let reason = match (self.reconciler.get(), loaded) {
+            (Some(reconciler), _) => match reconciler
+                .task_of_version(pin.package_id.0, namespace)
+                .await
+            {
+                Ok(task) => return Ok(task),
+                Err(reason) => format!("the task did not load from that version: {reason}"),
+            },
+            (None, Some(loaded)) => format!(
+                "but version {} is loaded: the task does not run on another version",
+                loaded.version
+            ),
+            (None, None) => "but that version is not loaded".to_string(),
+        };
         Err(format!(
-            "Execution {} is pinned to version {} of package `{}`, but version {} is loaded: \
-             the task does not run on another version",
-            event.workflow_execution_id, pin.version, namespace.package_name, loaded.version
+            "Execution {} is pinned to version {} of package `{}`, {}",
+            event.workflow_execution_id, pin.version, namespace.package_name, reason
         ))
     }
 
@@ -407,6 +452,7 @@ impl Clone for ThreadTaskExecutor {
             result_handler: self.result_handler.clone(),
             secret_resolver: self.secret_resolver.clone(),
             secret_grants: self.secret_grants,
+            reconciler: self.reconciler.clone(),
         }
     }
 }
@@ -593,8 +639,8 @@ impl ThreadTaskExecutor {
         }
     }
 
-    /// Step 7: finds the task in the runtime, checks the version pin, and
-    /// builds the input context, in this order.
+    /// Step 7: finds the task in the version of the execution, and builds the
+    /// input context, in this order.
     ///
     /// Returns the task and its context, or the first failure.
     async fn prepare_task(
@@ -608,19 +654,10 @@ impl ThreadTaskExecutor {
             message: format!("Invalid namespace: {}", e),
         })?;
 
+        // CLOACINA-T-1137, CLOACINA-T-1639: an execution runs all its tasks on
+        // the package version it started with.
         let task = self
-            .runtime
-            .get_task(&namespace)
-            .ok_or_else(|| PreRunFailure {
-                reason: "task_not_found",
-                message: format!("Task not found: {}", claimed_task.task_name),
-            })?;
-
-        // CLOACINA-T-1137: an execution runs all its tasks on the package
-        // version its first task ran on. A task whose pinned version is not
-        // the one loaded now fails; it does not run the code of another
-        // version.
-        self.check_version_pin(event, &namespace)
+            .find_task(event, &namespace)
             .await
             .map_err(|message| PreRunFailure {
                 reason: "task_not_found",
@@ -880,7 +917,7 @@ impl TaskExecutor for ThreadTaskExecutor {
     /// 4. Set the workflow execution to Running.
     /// 5. When `enable_claiming` is true, start the heartbeat.
     /// 6. Stamp `started_at` of the task.
-    /// 7. Find the task, check the version pin, and build the input context
+    /// 7. Find the task in the version of the execution, and build the input context
     ///    (`ThreadTaskExecutor::prepare_task`). If one of these fails, stop
     ///    the heartbeat, mark the task Failed
     ///    (`ThreadTaskExecutor::fail_before_run`), release the claim, and

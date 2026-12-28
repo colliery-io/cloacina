@@ -708,6 +708,16 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         &self,
         package_id: Uuid,
     ) -> Result<Option<(String, WorkflowMetadata, Option<Vec<u8>>)>, RegistryError> {
+        self.get_built_version(package_id, false).await
+    }
+
+    /// Does the same as `get_package_metadata_by_id`. With `replaced` true, it
+    /// also reads a row that another version replaced (CLOACINA-T-1639).
+    pub(super) async fn get_built_version(
+        &self,
+        package_id: Uuid,
+        replaced: bool,
+    ) -> Result<Option<(String, WorkflowMetadata, Option<Vec<u8>>)>, RegistryError> {
         use crate::dal::unified::models::UnifiedWorkflowPackage;
         use crate::database::schema::unified::workflow_packages;
         use crate::database::universal_types::UniversalUuid;
@@ -718,15 +728,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             crate::interact_on_backend!(dal, |conn| {
                 workflow_packages::table
                     .filter(workflow_packages::id.eq(pkg_id))
-                    .filter(
-                        workflow_packages::superseded
-                            .eq(crate::database::universal_types::UniversalBool(false)),
-                    )
                     .filter(workflow_packages::build_status.eq("success"))
                     .first::<UnifiedWorkflowPackage>(conn)
                     .optional()
             })
-            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+            .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?
+            .filter(|row: &UnifiedWorkflowPackage| replaced || !row.superseded.is_true());
 
         if let Some(record) = package_record {
             let package_metadata: crate::registry::loader::package_loader::PackageMetadata =
