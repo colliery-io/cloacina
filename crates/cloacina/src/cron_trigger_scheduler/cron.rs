@@ -24,7 +24,7 @@
 use super::Scheduler;
 use crate::context::Context;
 use crate::cron_evaluator::CronEvaluator;
-use crate::dal::unified::schedule::{CronClaimOutcome, CronFireCandidate};
+use crate::dal::unified::schedule::{ClaimedCronFire, CronClaimOutcome, CronFireCandidate};
 use crate::database::universal_types::UniversalUuid;
 use crate::executor::WorkflowExecutionError;
 use crate::models::schedule::{CatchupPolicy, Schedule};
@@ -327,7 +327,7 @@ impl Scheduler {
                 schedule.id,
                 now,
                 expected_next_run,
-                candidates,
+                candidates.clone(),
                 self.max_active_runs(schedule),
             )
             .await
@@ -361,7 +361,7 @@ impl Scheduler {
             claimed.len()
         );
 
-        for fire in claimed {
+        for (index, fire) in claimed.iter().enumerate() {
             let audit_record_id = fire.schedule_execution_id;
             let scheduled_time = fire.scheduled_time;
 
@@ -410,6 +410,16 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
+                    // The unload of the package came between the claim and
+                    // the start of the run (CLOACINA-T-1697).
+                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                        && self
+                            .return_fires(schedule, &candidates, &claimed, index)
+                            .await
+                    {
+                        self.cron_held.lock().insert(schedule.id);
+                        return Ok(());
+                    }
                     error!(
                         "Failed to execute workflow {} for cron schedule {} (scheduled: {}): {}",
                         schedule.workflow_name, schedule.id, scheduled_time, e
@@ -434,6 +444,56 @@ impl Scheduler {
         }
 
         Ok(())
+    }
+
+    /// Gives the fires of a claim from `from` on back to the schedule
+    /// (CLOACINA-T-1697). It is for fires whose workflow this runner does not
+    /// know any more. The first of them is then due again. Returns `false` when it did not give them back, for
+    /// example because another claim moved the schedule.
+    pub(super) async fn return_fires(
+        &self,
+        schedule: &Schedule,
+        candidates: &[CronFireCandidate],
+        claimed: &[ClaimedCronFire],
+        from: usize,
+    ) -> bool {
+        let last_run = match from.checked_sub(1) {
+            Some(before) => Some(candidates[before].last_run_at),
+            None => schedule.last_run_at.map(|t| t.0),
+        };
+        let next_run = claimed[from].scheduled_time;
+        let returned = self
+            .dal
+            .schedule()
+            .return_cron_fires(
+                schedule.id,
+                claimed[from..]
+                    .iter()
+                    .map(|fire| fire.schedule_execution_id)
+                    .collect(),
+                candidates[claimed.len() - 1].next_run_at,
+                last_run,
+                next_run,
+            )
+            .await;
+        match returned {
+            Ok(true) => {
+                warn!(
+                    "Schedule {}: its workflow '{}' was unloaded before the run of {} started; \
+                     the schedule stays due",
+                    schedule.id, schedule.workflow_name, next_run
+                );
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                warn!(
+                    "Schedule {}: the fire {} was not given back: {}",
+                    schedule.id, next_run, e
+                );
+                false
+            }
+        }
     }
 
     /// Waits for a cron-fired workflow execution to reach a terminal state, and

@@ -184,8 +184,13 @@ impl WorkflowExecutor for DefaultRunner {
             )
         })
         .await
-        .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-            message: format!("Failed to schedule workflow: {}", e),
+        .map_err(|e| match e {
+            crate::ValidationError::WorkflowNotFound(workflow_name) => {
+                WorkflowExecutionError::WorkflowNotFound { workflow_name }
+            }
+            e => WorkflowExecutionError::ExecutionFailed {
+                message: format!("Failed to schedule workflow: {}", e),
+            },
         })?;
 
         Ok((
