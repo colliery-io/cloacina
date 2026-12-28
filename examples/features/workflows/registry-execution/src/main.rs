@@ -47,6 +47,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use cloacina::Context;
 use cloacina::database::Database;
 use cloacina::executor::WorkflowExecutor;
+use cloacina::registry::RegistryDal;
 use cloacina::registry::error::RegistryError;
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use std::time::Duration;

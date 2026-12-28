@@ -113,7 +113,7 @@ class TreeTest(unittest.TestCase):
             self.assertGreater(upgrade_plan.plugin_interface_version(handle.read()), 0)
 
     def test_the_newest_migration_of_the_tree(self):
-        folder = os.path.join(ROOT, "crates", "cloacina", "src", "database", "migrations", "postgres")
+        folder = os.path.join(ROOT, "crates", "cloacina-storage", "src", "database", "migrations", "postgres")
         newest = upgrade_plan.newest_migration(os.listdir(folder))
         self.assertTrue(newest.isdigit())
         self.assertEqual(upgrade_plan.newest_migration(["001_a", "089_b", "010_c", "README"]), "089")

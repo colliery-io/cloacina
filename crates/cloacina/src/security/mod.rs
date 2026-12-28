@@ -37,11 +37,11 @@ mod package_signer;
 pub mod secret_grant;
 mod secret_resolver;
 mod secret_store;
-mod tenant_org;
 mod verification;
 #[cfg(feature = "server-internal")]
 pub mod workflow_secret;
 
+pub use cloacina_storage::tenant_org::tenant_org_id;
 pub use db_key_manager::DbKeyManager;
 #[cfg(feature = "server-internal")]
 pub use fleet_secret::{
@@ -67,7 +67,6 @@ pub use secret_store::{
     DataKeyState, SecretError, SecretMetadata, SecretStore, dek_associated_data,
     secret_associated_data,
 };
-pub use tenant_org::tenant_org_id;
 pub use verification::{
     SecurityConfig, SignatureSource, VerificationError, VerificationResult,
     verify_detached_signature_for_orgs, verify_package, verify_package_bytes,

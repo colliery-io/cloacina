@@ -20,7 +20,7 @@ The base is the last `v*` tag that the head can reach. The gate compares each fi
 | Chart render | the release's `values.yaml` of each chart | `helm template` of the head chart with that file fails | the head chart refuses it with its own `fail` or `required` message |
 | Metrics | `docs/src/content/docs/reference/metrics-catalog.md` | a metric removed or renamed; a label removed; a kind changed | |
 | Version constants | `plugin_interface(version = …)`, `AGENT_PROTOCOL_VERSION`, `DELIVERY_PROTOCOL_VERSION`, `PACKAGE_DESCRIPTION_VERSION`, the `*_INTERFACE_VERSION` constants of `crates/cloacina-constructor-contract` | a number changed | |
-| Migrations | `crates/cloacina/src/database/migrations/{postgres,sqlite}/` | a folder added (an upgrade note) | |
+| Migrations | `crates/cloacina-storage/src/database/migrations/{postgres,sqlite}/` | a folder added (an upgrade note) | |
 | Server flags | `docs/flags/cloacina-server.json` (the output of `cloacina-server emit-flags`) and the server code. For a release that has no such file, the gate reads `crates/cloacina-server/src/main.rs` and compares a default only when the code writes it as a literal | a flag removed or renamed; its environment variable removed or renamed; an environment variable the code no longer names | a default changed |
 
 Some checks read the head only. They fail, and you cannot mark them:

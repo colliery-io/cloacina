@@ -114,6 +114,7 @@ jobs:
           filters: |
             rust:
               - 'crates/cloacina/**'
+              - 'crates/cloacina-storage/**'
               - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-computation-graph/**'
@@ -177,6 +178,7 @@ jobs:
               - 'crates/cloacina-server/src/lib.rs'
               - 'crates/cloacina-compiler/**'
               - 'crates/cloacina/src/registry/**'
+              - 'crates/cloacina-storage/src/registry/**'
               - 'deploy/docker/compiler.Dockerfile'
               - 'Dockerfile'
               - 'scripts/build_jobs_e2e.py'
@@ -274,6 +276,7 @@ jobs:
               - 'crates/cloacina-compiler/**'
               - 'crates/cloacina/src/packaging/**'
               - 'crates/cloacina/src/registry/**'
+              - 'crates/cloacina-storage/src/registry/**'
               - 'crates/cloacina-workflow-plugin/**'
               - 'crates/cloacina-python/**'
               - 'crates/cloacina-build/**'
@@ -292,8 +295,8 @@ jobs:
               - 'crates/cloacina/src/fleet/**'
               - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina/src/delivery/**'
-              - 'crates/cloacina/src/dal/unified/delivery_outbox.rs'
-              - 'crates/cloacina/src/dal/unified/task_execution/**'
+              - 'crates/cloacina-storage/src/dal/unified/delivery_outbox.rs'
+              - 'crates/cloacina-storage/src/dal/unified/task_execution/**'
               - 'crates/cloacina/src/executor/result_handler.rs'
               - 'examples/fixtures/compiler-happy-rust/**'
               - 'examples/fixtures/fleet-long-task-rust/**'
@@ -342,6 +345,7 @@ jobs:
               - '.github/workflows/cli-e2e.yml'
             signing:
               - 'crates/cloacina/src/security/**'
+              - 'crates/cloacina-storage/src/tenant_org.rs'
               - 'crates/cloacina/src/crypto/**'
               - 'crates/cloacina/src/registry/reconciler/**'
               - 'crates/cloacina-server/src/routes/workflows.rs'
@@ -407,6 +411,7 @@ jobs:
             crate-cloacina-agent:
               - 'crates/cloacina-agent/**'
               - 'crates/cloacina/**'
+              - 'crates/cloacina-storage/**'
               - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-python/**'
               - 'crates/cloacina-build/**'
@@ -457,6 +462,7 @@ jobs:
               - 'providers/cloacina-provider-slack/**'
               - 'providers/cloacina-provider-pagerduty/**'
               - 'crates/cloacina/**'
+              - 'crates/cloacina-storage/**'
               - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-build/**'
               - 'crates/cloacina-workflow/**'
@@ -486,6 +492,7 @@ jobs:
             crate-cloacina-service-dal:
               - 'crates/cloacina-service-dal/**'
               - 'crates/cloacina/**'
+              - 'crates/cloacina-storage/**'
               - 'crates/cloacina-fleet-protocol/**'
               - 'crates/cloacina-api-types/**'
               - 'crates/cloacina-workflow/**'

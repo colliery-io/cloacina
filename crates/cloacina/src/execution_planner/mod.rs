@@ -174,7 +174,11 @@ struct ResolvedPriority {
     /// The limit of what the code of the package declares, for the tasks.
     declared_limit: Option<u8>,
     /// The record whose last value this execution sets: kind, target, setter.
-    tracked: Option<(&'static str, String, crate::dal::unified::PrioritySetter)>,
+    tracked: Option<(
+        &'static str,
+        String,
+        crate::dal::unified::priority_grants::PrioritySetter,
+    )>,
 }
 
 /// The version pins of a new execution (CLOACINA-T-1192). It has one pin for each
@@ -713,7 +717,7 @@ impl TaskScheduler {
         };
         let grants = self.dal.priority_grants();
         let read = |result: Result<
-            Option<crate::dal::unified::PriorityGrantRow>,
+            Option<crate::dal::unified::priority_grants::PriorityGrantRow>,
             ValidationError,
         >| {
             result.unwrap_or_else(|e| {

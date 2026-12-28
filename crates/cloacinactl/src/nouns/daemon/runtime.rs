@@ -109,10 +109,10 @@ pub(crate) fn log_filter(
     if verbose {
         return Ok(EnvFilter::new("debug"));
     }
-    if let Some(filter) = rust_log.and_then(|v| EnvFilter::try_new(v).ok()) {
+    if let Some(filter) = rust_log.and_then(|v| cloacina::logging::env_filter(v).ok()) {
         return Ok(filter);
     }
-    EnvFilter::try_new(&daemon_cfg.log_level).with_context(|| {
+    cloacina::logging::env_filter(&daemon_cfg.log_level).with_context(|| {
         format!(
             "daemon.log_level = {:?} in config.toml is not a log level",
             daemon_cfg.log_level
@@ -934,6 +934,15 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "debug"
+        );
+        // A module of cloacina whose code is in cloacina-storage.
+        assert_eq!(
+            log_filter(false, Some("error,cloacina::dal=debug"), &daemon_cfg)
+                .unwrap()
+                .to_string(),
+            cloacina::logging::env_filter("error,cloacina::dal=debug")
+                .unwrap()
+                .to_string()
         );
         // No key: info.
         let defaults = daemon_section_from_file("");

@@ -165,7 +165,10 @@ jobs:
           publish cloacina-fleet-protocol
           sleep 30
 
-          # Tier 2: engine.
+          # Tier 2: engine. CLOACINA-T-1680: its storage layer first, cloacina
+          # depends on it.
+          publish cloacina-storage
+          sleep 30
           publish cloacina
           sleep 30
 

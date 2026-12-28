@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MIGRATIONS = ROOT / "crates" / "cloacina" / "src" / "database" / "migrations"
+MIGRATIONS = ROOT / "crates" / "cloacina-storage" / "src" / "database" / "migrations"
 # Migrations before this number are from before the rule.
 FIRST_LINTED = 72
 
