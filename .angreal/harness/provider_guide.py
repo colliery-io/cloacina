@@ -19,12 +19,15 @@ OUT_DIR = Path("target/provider-guide")
 # The folders of the page where a reader runs `cargo test`.
 CRATES = (".", "sandbox-test")
 
-# The crates of this checkout that the manifests of the page name.
+# The crates of this checkout that a manifest of a page can name (this page,
+# and the pages of `PROJECT_PAGES` in `tutorial_pages.py`).
 LOCAL_CRATES = (
     "cloacina",
     "cloacina-constructor-contract",
     "cloacina-macros",
+    "cloacina-testing",
     "cloacina-workflow",
+    "cloacina-workflow-plugin",
 )
 
 _TITLED_BLOCK = re.compile(r'^```\w+ title="([^"]+)"\n(.*?)^```', re.MULTILINE | re.DOTALL)

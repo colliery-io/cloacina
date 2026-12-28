@@ -48,6 +48,7 @@
 //! the counts. The loop is in `lib.rs`, behind [`leader`] (CLOACINA-A-0008).
 
 pub mod leader;
+pub mod limit;
 pub mod removal;
 pub mod step;
 
