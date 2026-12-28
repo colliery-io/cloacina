@@ -53,8 +53,16 @@ It drops the schema, the tenant user, the build role
 that you make again with the same name gets new roles, and nothing of the old
 tenant. The server refuses a package that an old trusted key signed.
 
+Roles belong to the PostgreSQL server, not to one database. `DROP DATABASE`
+does not remove them. Before you drop a Cloacina database, delete each of its
+tenants. If the database is already gone, see
+[Remove the roles of a dropped database](#remove-the-roles-of-a-dropped-database).
+
 These stay:
 
+- The build role and the server role of the `public` tenant
+  (`"public$build"`, `"public$server"`). Each Cloacina database of a
+  PostgreSQL server uses them.
 - The audit rows. A new tenant with the same name does not see them.
   `GET /v1/audit?tenant={name}` (platform admin) gives all of them.
 - The login throttle counters. They expire, and they give no access.
@@ -166,6 +174,33 @@ earlier steps stay done. Do these steps:
 3. **Last step**: drop the schema manually with `psql`. The caches of the
    server then keep old entries until the next restart. Thus, use the route
    when possible.
+
+## Remove the roles of a dropped database
+
+A database that you dropped leaves three roles for each tenant: `acme`,
+`"acme$build"` and `"acme$server"`. A server on a new database then refuses to
+create the tenant `acme`. The message tells that the database user exists and
+the tenant does not.
+
+On that server, delete the tenant. The delete drops the three roles, also when
+the tenant has no schema:
+
+```sh
+cloacinactl --profile prod tenant delete acme
+cloacinactl --profile prod tenant create acme
+```
+
+PostgreSQL refuses to drop a role that a different database uses. The delete
+then fails and changes no role.
+
+With no server, run this as the admin user of PostgreSQL:
+
+```sql
+DROP ROLE IF EXISTS acme, "acme$build", "acme$server";
+```
+
+When the PostgreSQL server holds no Cloacina database, drop
+`"public$build"` and `"public$server"` in the same way.
 
 ## Not in this guide
 

@@ -17,3 +17,4 @@
 pub mod connection;
 pub mod migrations;
 pub mod schema_connection;
+pub mod tenant_roles;
