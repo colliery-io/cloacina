@@ -27,8 +27,10 @@
 //! task-source modal (TaskCodeModal).
 //!
 //! Links (CLOACINA-T-1538, CLOACINA-T-1568): the meta card links the
-//! workflow, and says what started the execution: "manual", or a link to the
-//! trigger that the server names.
+//! workflow, and says what started the execution: "manual", or the trigger that
+//! the server names. An execution keeps the name of a trigger that is deleted
+//! (CLOACINA-T-1640), so the page links a trigger only while it exists
+//! (CLOACINA-T-1720).
 //!
 //! Task docs (CLOACINA-T-1546): a click on a task, in the task graph or on
 //! its name in the task table, opens the doc panel of the workflow page with
@@ -121,16 +123,18 @@ fn in_graph_order(
 enum StartedBy {
     /// The origin that the server recorded: "manual".
     Origin(String),
-    /// The schedule that the server names. `href` is its trigger page; a
-    /// schedule that is not a cron schedule or a trigger has no page.
+    /// The schedule that the server names. `href` is its trigger page. A
+    /// schedule that is deleted, or that is not a cron schedule or a trigger,
+    /// has no page.
     Trigger { label: String, href: Option<String> },
     /// The server names no origin and no schedule: an execution that code
-    /// started, a schedule that is gone, or a server from before the field.
+    /// started, or a server from before the field.
     Unknown,
 }
 
-/// What started the execution, from the execution detail alone.
-fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
+/// What started the execution. `deleted` is the id of a schedule that the
+/// server no longer has.
+fn started_by(detail: &ExecutionDetailBody, deleted: Option<&str>) -> StartedBy {
     let Some(trigger) = &detail.trigger else {
         return match &detail.trigger_origin {
             Some(origin) => StartedBy::Origin(origin.clone()),
@@ -151,7 +155,7 @@ fn started_by(detail: &ExecutionDetailBody) -> StartedBy {
             trigger.cron_expression.as_deref(),
             &trigger.workflow_name,
         ),
-        href: Some(trigger_href(&trigger.id)),
+        href: (deleted != Some(trigger.id.as_str())).then(|| trigger_href(&trigger.id)),
     }
 }
 
@@ -557,12 +561,29 @@ pub fn ExecutionView(
     // The package and the workflow, for the link to the workflow page. A
     // memo, so a poll that brings the same names draws nothing.
     let names = Memo::new(move |_| (pkg_name.get(), workflow_name.get()));
-    // What started the execution (CLOACINA-T-1568), from the detail.
+    // CLOACINA-T-1720: the detail names a deleted trigger too. The id of the
+    // schedule, when the server no longer has it.
+    let schedule_id = Memo::new(move |_| detail.get().and_then(|r| r.ok())?.trigger.map(|t| t.id));
+    let deleted_schedule = once_resource(move |c| {
+        let id = schedule_id.get();
+        async move {
+            let Some(id) = id else {
+                return Ok(None);
+            };
+            match c.get_trigger(&id, None).await {
+                Ok(_) => Ok(None),
+                Err(cloacina_client::ClientError::NotFound(_)) => Ok(Some(id)),
+                Err(e) => Err(e),
+            }
+        }
+    });
+    // What started the execution (CLOACINA-T-1568).
     let started = Memo::new(move |_| {
+        let deleted = deleted_schedule.get().and_then(|r| r.ok()).flatten();
         detail
             .get()
             .and_then(|r| r.ok())
-            .map(|d| started_by(&d))
+            .map(|d| started_by(&d, deleted.as_deref()))
             .unwrap_or(StartedBy::Unknown)
     });
 
@@ -1095,7 +1116,7 @@ mod tests {
     #[test]
     fn a_manual_execution_says_manual() {
         let d = detail(serde_json::json!({ "trigger_origin": "manual", "trigger": null }));
-        assert_eq!(started_by(&d), StartedBy::Origin("manual".into()));
+        assert_eq!(started_by(&d, None), StartedBy::Origin("manual".into()));
     }
 
     #[test]
@@ -1105,7 +1126,7 @@ mod tests {
             "trigger": trigger("trigger", Some("on file"), None),
         }));
         assert_eq!(
-            started_by(&named),
+            started_by(&named, None),
             StartedBy::Trigger {
                 label: "on file".into(),
                 href: Some("/triggers/s1".into()),
@@ -1116,9 +1137,31 @@ mod tests {
             "trigger": trigger("cron", None, Some("0 * * * *")),
         }));
         assert_eq!(
-            started_by(&cron),
+            started_by(&cron, None),
             StartedBy::Trigger {
                 label: "cron 0 * * * *".into(),
+                href: Some("/triggers/s1".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_deleted_trigger_keeps_its_name_and_has_no_link() {
+        let named = detail(serde_json::json!({
+            "trigger": trigger("trigger", Some("on file"), None),
+        }));
+        assert_eq!(
+            started_by(&named, Some("s1")),
+            StartedBy::Trigger {
+                label: "on file".into(),
+                href: None,
+            }
+        );
+        // The answer for the schedule of another execution takes no link away.
+        assert_eq!(
+            started_by(&named, Some("s2")),
+            StartedBy::Trigger {
+                label: "on file".into(),
                 href: Some("/triggers/s1".into()),
             }
         );
@@ -1130,7 +1173,7 @@ mod tests {
             "trigger": trigger("backfill", None, Some("0 * * * *")),
         }));
         assert_eq!(
-            started_by(&d),
+            started_by(&d, None),
             StartedBy::Trigger {
                 label: "backfill".into(),
                 href: None,
@@ -1142,11 +1185,11 @@ mod tests {
     fn started_by_is_unknown_when_the_server_names_nothing() {
         // A server from before the field sends neither.
         assert_eq!(
-            started_by(&detail(serde_json::json!({}))),
+            started_by(&detail(serde_json::json!({})), None),
             StartedBy::Unknown
         );
-        // The schedule is gone, or code started the execution.
-        let gone = detail(serde_json::json!({ "trigger_origin": null, "trigger": null }));
-        assert_eq!(started_by(&gone), StartedBy::Unknown);
+        // Code started the execution.
+        let code = detail(serde_json::json!({ "trigger_origin": null, "trigger": null }));
+        assert_eq!(started_by(&code, None), StartedBy::Unknown);
     }
 }
