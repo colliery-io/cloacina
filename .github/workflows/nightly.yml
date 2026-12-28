@@ -261,7 +261,7 @@ jobs:
         run: |
           mkdir -p target/coverage
           cargo llvm-cov \
-            -p cloacina \
+            -p cloacina -p cloacina-storage \
             --features postgres,sqlite,macros \
             --cobertura \
             --output-path target/coverage/cobertura.xml \

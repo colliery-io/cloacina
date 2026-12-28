@@ -878,7 +878,7 @@ CLAIMING_BLOCKED_REASON = (
     "`angreal test integration --backend postgres -- task_claiming`. The property is "
     "enforced in cloacina-core by the task_outbox claim 'DELETE ... FOR UPDATE SKIP "
     "LOCKED' + the claimed_by CAS "
-    "(crates/cloacina/src/dal/unified/task_execution/claiming.rs) and BOTH replicas "
+    "(crates/cloacina-storage/src/dal/unified/task_execution/claiming.rs) and BOTH replicas "
     "run the per-tenant scheduler unconditionally (services.rs: 'Always: per-runner "
     "task scheduler'; lib.rs:689 global runner per replica) — it is NOT leader-gated. "
     "To ALSO validate behaviourally full-stack: deploy a matching-ABI compiler Deployment "

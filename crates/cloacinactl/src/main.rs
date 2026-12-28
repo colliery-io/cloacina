@@ -372,7 +372,7 @@ async fn run() -> std::result::Result<(), CliError> {
             let filter = if cli.globals.verbose {
                 EnvFilter::new("debug")
             } else {
-                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+                cloacina::logging::env_filter_from_env()
             };
             tracing_subscriber::registry()
                 .with(fmt::layer())

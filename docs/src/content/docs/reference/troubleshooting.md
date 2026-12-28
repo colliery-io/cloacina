@@ -710,6 +710,6 @@ remove the key. The error lists the valid keys of the section; the
 
 For another error, turn on verbose logs
 (`RUST_LOG=cloacina=debug,cloacina::executor=trace`). Read the error types in
-`crates/cloacina/src/error.rs`, and search the issues of the repository. Problems of the development environment (pre-commit hooks,
+`crates/cloacina-storage/src/error.rs`, and search the issues of the repository. Problems of the development environment (pre-commit hooks,
 examples after an API change, a port in use) are in
 [Repository Structure](../../contributing/repository-structure/#development-problems).

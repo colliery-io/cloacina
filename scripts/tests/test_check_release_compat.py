@@ -66,6 +66,28 @@ def changes(findings):
     return [f.change for f in findings]
 
 
+class MigrationTests(FixtureCase):
+    """The base has the migrations in the folder of the crate `cloacina`, the
+    head in the folder of `cloacina-storage` (CLOACINA-T-1680)."""
+
+    def test_a_released_migration_in_the_new_folder_is_not_a_finding(self):
+        found = gate.compare_migrations(self.base, self.head)
+        self.assertEqual([f.kind for f in found], [gate.UPGRADE])
+        self.assertIn("002_add_thing_state", found[0].change)
+
+    def test_a_released_migration_that_changed_is_an_error(self):
+        self.write_head(f"{gate.MIGRATIONS}/postgres/001_create_things/up.sql", "SELECT 1;")
+        errors = [f for f in gate.compare_migrations(self.base, self.head) if f.kind == gate.ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("`001_create_things` changed", errors[0].change)
+
+    def test_a_released_migration_that_is_gone_is_an_error(self):
+        shutil.rmtree(os.path.join(self.head_root, gate.MIGRATIONS, "postgres", "001_create_things"))
+        errors = [f for f in gate.compare_migrations(self.base, self.head) if f.kind == gate.ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("`001_create_things` removed", errors[0].change)
+
+
 class OpenApiTests(FixtureCase):
     def findings(self):
         return gate.compare_openapi(self.base.read(gate.OPENAPI), self.head.read(gate.OPENAPI))

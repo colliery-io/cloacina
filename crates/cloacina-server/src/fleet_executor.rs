@@ -41,6 +41,7 @@
 //!   no agent is eligible, the task row records why, and the task waits. For
 //!   some plugin interface mismatches the task fails at once.
 
+use cloacina::registry::PackageTaskSettings;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

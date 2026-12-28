@@ -53,7 +53,7 @@ pub(crate) fn init_logging(
     let filter = if verbose {
         EnvFilter::new("debug")
     } else {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+        cloacina::logging::env_filter_from_env()
     };
 
     // Daily-rotated file appender with optional retention via

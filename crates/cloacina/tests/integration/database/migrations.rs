@@ -144,7 +144,7 @@ fn migration_060_merges_double_cron_schedules() {
     .expect("doubles");
 
     let up = include_str!(
-        "../../../src/database/migrations/postgres/060_unique_cron_schedule_identity/up.sql"
+        "../../../../cloacina-storage/src/database/migrations/postgres/060_unique_cron_schedule_identity/up.sql"
     );
     let migrated = conn.batch_execute(up);
 
@@ -195,7 +195,7 @@ fn migration_118_fills_in_the_schedule_of_the_runs() {
     let mut conn = connect_to(&schema);
     run_pending_postgres_migrations_locked(&mut conn).expect("migrations");
     let down = conn.batch_execute(include_str!(
-        "../../../src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/down.sql"
+        "../../../../cloacina-storage/src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/down.sql"
     ));
     conn.batch_execute(
         "INSERT INTO workflow_executions (id, workflow_name, workflow_version, status, started_at) VALUES
@@ -213,7 +213,7 @@ fn migration_118_fills_in_the_schedule_of_the_runs() {
     .expect("runs with links");
 
     let up = conn.batch_execute(include_str!(
-        "../../../src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/up.sql"
+        "../../../../cloacina-storage/src/database/migrations/postgres/118_cloacina_t_1640_execution_schedule_origin/up.sql"
     ));
     let by_cron = count(
         &mut conn,
