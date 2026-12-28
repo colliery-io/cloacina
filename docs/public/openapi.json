@@ -6752,7 +6752,7 @@
           "triggers"
         ],
         "summary": "Fire a trigger",
-        "description": "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.",
+        "description": "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.",
         "operationId": "fire_trigger",
         "parameters": [
           {
@@ -6827,6 +6827,16 @@
           },
           "404": {
             "description": "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Every workflow of the trigger is paused. Codes: `workflow_paused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11678,6 +11688,13 @@
             "format": "int32",
             "description": "How many workflows the server fired (the fan-out count). They are the\n`on = ..` workflow of the trigger and its subscribers, each once.",
             "minimum": 0
+          },
+          "skipped_paused": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The paused workflows of the trigger, which the server did not start. An\nolder server does not send the field."
           },
           "tenant_id": {
             "type": "string",

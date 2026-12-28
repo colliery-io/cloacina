@@ -154,7 +154,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `pool_has_agents` | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | The pool has agents. The message says why. |
 | `declared_in_tenants_file` | `POST /v1/tenants`, `DELETE /v1/tenants/{schema_name}`, `POST` and `DELETE /v1/tenants/{tenant_id}/limits`, `PATCH /v1/tenants/{tenant_id}/settings`, `PUT` and `DELETE /v1/tenants/{tenant_id}/pools/{pool}`, the writes of `/v1/tenants/{tenant_id}/secrets` | The [tenants file](../http-api/#the-tenants-file) declares the tenant, the pool or the secret. The message names it. Change it in the file. A platform admin key gets this refusal too: the file is the source of truth. |
 | `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
-| `workflow_paused` | `POST .../workflows/{name}/execute` | The workflow or its schedule is paused. Resume it before you execute it. |
+| `workflow_paused` | `POST .../workflows/{name}/execute`, `POST .../triggers/{name}/fire` | The workflow is paused. Resume it before you execute it. On `fire`: each workflow of the trigger is paused. |
 | `workflow_version_not_built` | `POST .../workflows/{name}/versions/{version}/activate` | The version has no successful build. |
 | `package_building` | `DELETE .../workflows/{name}/{version}` | The compiler builds the package version now. The server removes nothing. Delete it when the build ends. |
 | `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished runs on this version. The server removes nothing. Retry when the executions finish, or cancel them. |
