@@ -107,6 +107,11 @@ lock. At start, the server runs `ensure_build_role` for `public`
 (`public$build`), and makes `public$server` after it moves the global
 tables.
 
+The names do not hold the database, and a role belongs to the PostgreSQL
+server. Two databases of one server that have the same schema name share the
+two roles, their rights and the password. See
+[One PostgreSQL server for each deployment](../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
 `issue_build_password(schema)` sets a new random password on the build role
 and gives back a `BuildCredential` with the role and the password. The server
 calls it each time it starts the compiler of a tenant, and writes the
