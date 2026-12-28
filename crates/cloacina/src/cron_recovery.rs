@@ -44,6 +44,7 @@
 //!
 //! The service skips recovery when:
 //! - The schedule is off (its `enabled` flag is false)
+//! - The schedule or its workflow has a pause, until the resume
 //! - The schedule no longer exists
 //! - The execution has used all its recovery attempts
 //! - The execution is too old (beyond the recovery window)
@@ -312,8 +313,9 @@ impl CronRecoveryService {
             }
         }
 
-        // CLOACINA-T-1698: no run of a paused workflow starts. The next sweep
-        // looks again, and this pass uses up no attempt.
+        // CLOACINA-T-1698, CLOACINA-T-1712: no run of a paused schedule or of a
+        // paused workflow starts. The next sweep looks again, and this pass
+        // uses up no attempt.
         let schedule = self
             .dal
             .schedule()
@@ -328,9 +330,9 @@ impl CronRecoveryService {
             .map_err(|e| WorkflowExecutionError::ExecutionFailed {
                 message: format!("Failed to read the paused workflows: {}", e),
             })?;
-        if schedule.is_some_and(|s| paused.contains(&s.workflow_name)) {
+        if schedule.is_some_and(|s| s.paused.is_true() || paused.contains(&s.workflow_name)) {
             debug!(
-                "Execution {} is of a paused workflow; skipping recovery this pass",
+                "Execution {} is of a paused schedule or workflow; skipping recovery this pass",
                 execution.id
             );
             return Ok(());

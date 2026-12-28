@@ -68,6 +68,8 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
 
 - A row linked to an execution that still runs, or of a schedule that was
   deleted or disabled, is skipped.
+- A row of a paused schedule or a paused workflow waits for the resume and uses
+  up no attempt. The time of the pause counts for its age.
 - A row linked to an execution that ended is marked complete, not fired again.
 - A row older than `cron_max_recovery_age` (24 hours) since its claim, or with
   `cron_max_recovery_attempts` (3) spent, is given up and marked complete, so it
