@@ -403,7 +403,7 @@ impl TaskResultHandler {
                     })
                     .await
                     {
-                        Ok(()) => {
+                        Ok(true) => {
                             self.total_executed.fetch_add(1, Ordering::SeqCst);
                             record_task_outcome(&self.dal, &event.task_name, "retried", reason);
                             ExecutionResult::retry(
@@ -411,6 +411,19 @@ impl TaskResultHandler {
                                 error.to_string(),
                                 duration,
                             )
+                        }
+                        // CLOACINA-T-1710: the same outcome as an attempt that
+                        // the heartbeat stopped because of a lost claim.
+                        Ok(false) => {
+                            warn!(
+                                task_id = %event.task_execution_id,
+                                task_name = %event.task_name,
+                                "No retry scheduled: this runner lost the claim, or the task has ended"
+                            );
+                            self.total_failed.fetch_add(1, Ordering::SeqCst);
+                            let reason = failure_reason(&ExecutorError::ClaimLost);
+                            record_task_outcome(&self.dal, &event.task_name, "failed", reason);
+                            ExecutionResult::failure(event.task_execution_id, error_text, duration)
                         }
                         Err(sched_err) => {
                             warn!(
@@ -672,32 +685,37 @@ impl TaskResultHandler {
     /// Schedules a retry of a task through the DAL, `retry_delay` from now (see
     /// [`Self::retry_delay`]). `error_text` is the failure of the attempt
     /// that ends here. The DAL keeps it with that attempt (CLOACINA-T-1100).
+    /// Returns `false` when this runner lost the claim, or the task has ended.
     async fn schedule_task_retry(
         &self,
         claimed_task: &ClaimedTask,
         retry_delay: Duration,
         error_text: &str,
-    ) -> Result<(), ExecutorError> {
+    ) -> Result<bool, ExecutorError> {
         let retry_at = Utc::now() + retry_delay;
 
-        self.dal
+        let scheduled = self
+            .dal
             .task_execution()
-            .schedule_retry(
+            .schedule_retry_by(
                 claimed_task.task_execution_id,
                 crate::database::UniversalTimestamp(retry_at),
                 claimed_task.attempt + 1,
                 Some(error_text),
+                self.runner_id,
             )
             .await?;
 
-        info!(
-            "Scheduled retry for task {} in {:?} (attempt {})",
-            claimed_task.task_name,
-            retry_delay,
-            claimed_task.attempt + 1
-        );
+        if scheduled {
+            info!(
+                "Scheduled retry for task {} in {:?} (attempt {})",
+                claimed_task.task_name,
+                retry_delay,
+                claimed_task.attempt + 1
+            );
+        }
 
-        Ok(())
+        Ok(scheduled)
     }
 }
 

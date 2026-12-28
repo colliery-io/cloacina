@@ -170,38 +170,18 @@ impl StaleClaimSweeper {
         for claim in &stale_claims {
             let age = chrono::Utc::now() - claim.heartbeat_at;
 
-            // Release the claim. Only the stale runner's claim is released
-            // (CLOACINA-T-1349): if another runner took it since the read
-            // (a fleet takeover), the row is that runner's now.
-            match self
-                .dal
-                .task_execution()
-                .release_runner_claim(claim.task_id, claim.claimed_by)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    debug!(
-                        "Stale claim on task {} moved to another runner since the read — skipping",
-                        claim.task_id
-                    );
-                    continue;
-                }
-                Err(e) => {
-                    warn!(
-                        "Failed to release stale claim on task {}: {}",
-                        claim.task_id, e
-                    );
-                    continue;
-                }
-            }
+            // Each of the two writes below releases the claim in its own
+            // transaction (CLOACINA-T-1710), and only the claim that this
+            // sweep read. When another runner has it since the read (a fleet
+            // takeover, CLOACINA-T-1349), or its runner sent a heartbeat, the
+            // write changes nothing. When a write fails, the claim stays and
+            // the next sweep finds it again.
 
             // Recovery cap (CLOACINA-T-0914): a task that has already burned
-            // its recovery budget is abandoned — `abandon` writes the
+            // its recovery budget is abandoned — `abandon_stale_claim` writes the
             // terminal `Failed` status with an `ABANDONED:` error prefix and
             // a TaskAbandoned audit event in one transaction — instead of
-            // being re-Readied forever. Failures here warn-and-continue: the
-            // next sweep retries naturally.
+            // being re-Readied forever.
             if claim.recovery_attempts >= self.config.max_recovery_attempts {
                 let reason = format!(
                     "{} stale-claim recoveries exhausted (cap {}); last runner {}, heartbeat {}s stale",
@@ -213,12 +193,15 @@ impl StaleClaimSweeper {
                 match self
                     .dal
                     .task_execution()
-                    .abandon(claim.task_id, &reason)
+                    .abandon_stale_claim(claim, &reason)
                     .await
                 {
                     Ok(true) => {}
                     Ok(false) => {
-                        debug!("Task {} ended before its abandon", claim.task_id);
+                        debug!(
+                            "Task {} ended, or its claim is not stale now — not abandoned",
+                            claim.task_id
+                        );
                         continue;
                     }
                     Err(e) => {
@@ -231,24 +214,22 @@ impl StaleClaimSweeper {
                 continue;
             }
 
-            // Reset to Ready for re-execution. `reset_task_for_recovery`
+            // Reset to Ready for re-execution. `reset_stale_claim`
             // (not `mark_ready`) so the attempt is counted against the cap:
             // it re-Readies, clears started_at, increments recovery_attempts,
             // and stamps last_recovery_at.
-            match self
-                .dal
-                .task_execution()
-                .reset_task_for_recovery(claim.task_id)
-                .await
-            {
+            match self.dal.task_execution().reset_stale_claim(claim).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    debug!("Task {} ended before its recovery", claim.task_id);
+                    debug!(
+                        "Task {} ended, or its claim is not stale now — not recovered",
+                        claim.task_id
+                    );
                     continue;
                 }
                 Err(e) => {
                     warn!(
-                        "Failed to reset task {} to Ready after stale claim release: {}",
+                        "Failed to reset task {} with a stale claim to Ready: {}",
                         claim.task_id, e
                     );
                     continue;

@@ -16,8 +16,8 @@
 
 //! Recovery operations for orphaned and failed tasks.
 
-use super::state::CLAIMABLE_TASK_STATUSES;
-use super::{RetryStats, TaskExecutionDAL};
+use super::claiming::{no_claim, release_stale_claim};
+use super::{RetryStats, StaleClaim, TaskExecutionDAL};
 use crate::database::schema::unified::task_executions;
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
@@ -29,11 +29,14 @@ impl<'a> TaskExecutionDAL<'a> {
     // Running rows, claim-blind) was removed — it had no production callers
     // and misleadingly suggested a recovery path that doesn't exist. Orphan
     // recovery is the StaleClaimSweeper's job: heartbeat-based, claim-aware,
-    // and capped via `reset_task_for_recovery` / `mark_abandoned` below.
+    // and capped via `reset_stale_claim` / `abandon_stale_claim`.
 
-    /// Resets a `Ready` or `Running` task to the "Ready" state for recovery.
-    /// A task in another state stays as it is, and the call returns `false`
-    /// (CLOACINA-T-1704).
+    /// Releases a stale claim and sets its `Ready` or `Running` task back to
+    /// "Ready", in one transaction (CLOACINA-T-1710). No other runner can claim
+    /// the task in between, and a failure leaves the claim for the next sweep.
+    /// The call returns `false` and changes nothing when the task has ended
+    /// (CLOACINA-T-1704). It does the same when the claim changed since the
+    /// read: another runner has it, or its runner sent a heartbeat.
     ///
     /// It clears `started_at`, adds one to `recovery_attempts` and sets
     /// `last_recovery_at`. `waiting_since` (CLOACINA-T-1036): a task that is
@@ -43,39 +46,30 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
-    /// Also returns an error when the update of the transaction fails.
+    /// Returns an error when it cannot get a database connection, or when an
+    /// update of the transaction fails.
     #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
-    pub async fn reset_task_for_recovery(
-        &self,
-        task_id: UniversalUuid,
-    ) -> Result<bool, ValidationError> {
+    pub async fn reset_stale_claim(&self, claim: &StaleClaim) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
+        let claim = claim.clone();
         let now = UniversalTimestamp::now();
         let applied = crate::interact_on_backend!(self.dal, |conn| {
             conn.transaction::<bool, diesel::result::Error, _>(|conn| {
-                // A no-change update locks the row before the read.
-                let claimable = diesel::update(
-                    task_executions::table
-                        .find(task_id)
-                        .filter(task_executions::status.eq_any(CLAIMABLE_TASK_STATUSES.to_vec())),
-                )
-                .set(task_executions::status.eq(task_executions::status))
-                .execute(conn)?;
-                let (status, waiting_since): (String, Option<UniversalTimestamp>) =
-                    task_executions::table
-                        .find(task_id)
-                        .select((task_executions::status, task_executions::waiting_since))
-                        .first(conn)?;
-                if claimable == 0 {
+                // The release locks the row before the read.
+                if release_stale_claim!(conn, claim, now)? == 0 {
                     return Ok(false);
                 }
+                let (status, waiting_since): (String, Option<UniversalTimestamp>) =
+                    task_executions::table
+                        .find(claim.task_id)
+                        .select((task_executions::status, task_executions::waiting_since))
+                        .first(conn)?;
                 let waiting_since = match waiting_since {
                     Some(since) if status == "Ready" => since,
                     _ => now,
                 };
-                diesel::update(task_executions::table.find(task_id))
+                diesel::update(task_executions::table.find(claim.task_id))
                     .set((
                         task_executions::status.eq("Ready"),
                         task_executions::started_at.eq(None::<UniversalTimestamp>),
@@ -152,6 +146,7 @@ impl<'a> TaskExecutionDAL<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::RunnerClaimResult;
     use super::*;
     use crate::dal::DAL;
     use crate::database::Database;
@@ -211,54 +206,52 @@ mod tests {
             .id
     }
 
-    // ── reset_task_for_recovery ────────────────────────────────────
+    /// A claim of a new runner on a `Ready` task, as the sweeper reads it when
+    /// its heartbeat is stale.
+    async fn claimed(dal: &DAL, task_id: UniversalUuid) -> StaleClaim {
+        let runner = UniversalUuid::new_v4();
+        let te = dal.task_execution();
+        assert_eq!(
+            te.claim_for_runner(task_id, runner).await.unwrap(),
+            RunnerClaimResult::Claimed
+        );
+        let task = te.get_by_id(task_id).await.unwrap();
+        StaleClaim {
+            task_id,
+            claimed_by: runner,
+            heartbeat_at: task.heartbeat_at.unwrap().0,
+            recovery_attempts: task.recovery_attempts,
+        }
+    }
+
+    // ── reset_stale_claim ──────────────────────────────────────────
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    async fn test_reset_task_for_recovery() {
+    async fn a_reset_releases_the_claim_and_counts_the_recovery() {
         let dal = unique_dal().await;
         let workflow_id = create_workflow(&dal).await;
-        let task_id = create_task(&dal, workflow_id, "recover_me", "Running", 1, 3).await;
+        let te = dal.task_execution();
+        let task_id = create_task(&dal, workflow_id, "recover_me", "Ready", 1, 3).await;
 
-        dal.task_execution()
-            .reset_task_for_recovery(task_id)
-            .await
-            .unwrap();
+        for recovery in 1..=2 {
+            let claim = claimed(&dal, task_id).await;
+            te.mark_started(task_id).await.unwrap();
+            assert!(te.reset_stale_claim(&claim).await.unwrap());
 
-        let task = dal.task_execution().get_by_id(task_id).await.unwrap();
-        assert_eq!(task.status, "Ready");
-        assert!(task.started_at.is_none());
-        assert_eq!(task.recovery_attempts, 1);
-        assert!(task.last_recovery_at.is_some());
+            let task = te.get_by_id(task_id).await.unwrap();
+            assert_eq!(task.status, "Ready");
+            assert!(task.started_at.is_none());
+            assert!(task.claimed_by.is_none());
+            assert!(task.heartbeat_at.is_none());
+            assert_eq!(task.recovery_attempts, recovery);
+            assert!(task.last_recovery_at.is_some());
+        }
     }
 
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn test_reset_task_increments_recovery_attempts() {
-        let dal = unique_dal().await;
-        let workflow_id = create_workflow(&dal).await;
-        let task_id = create_task(&dal, workflow_id, "multi_recover", "Running", 1, 3).await;
-
-        // First recovery
-        dal.task_execution()
-            .reset_task_for_recovery(task_id)
-            .await
-            .unwrap();
-        let task = dal.task_execution().get_by_id(task_id).await.unwrap();
-        assert_eq!(task.recovery_attempts, 1);
-
-        // A second recovery, of a task that no runner has started yet.
-        dal.task_execution()
-            .reset_task_for_recovery(task_id)
-            .await
-            .unwrap();
-        let task = dal.task_execution().get_by_id(task_id).await.unwrap();
-        assert_eq!(task.recovery_attempts, 2);
-    }
-
-    /// CLOACINA-T-1704: the sweeper releases a stale claim in one statement
-    /// and writes the task in the next. The task can end in between, for
-    /// example by a cancel of its run. That end stays.
+    /// CLOACINA-T-1704: a task can end between the read of its stale claim and
+    /// the write of the sweeper. A cancel of its run is an example. That end
+    /// stays.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_late_write_leaves_the_end_of_a_task() {
@@ -266,9 +259,18 @@ mod tests {
         let workflow_id = create_workflow(&dal).await;
         let te = dal.task_execution();
         for end in ["Completed", "Failed", "Skipped", "Cancelled"] {
-            let task_id = create_task(&dal, workflow_id, end, end, 1, 3).await;
-            assert!(!te.reset_task_for_recovery(task_id).await.unwrap());
-            assert!(!te.abandon(task_id, "runner gone").await.unwrap());
+            let task_id = create_task(&dal, workflow_id, end, "Ready", 1, 3).await;
+            let claim = claimed(&dal, task_id).await;
+            let ended: Result<usize, diesel::result::Error> =
+                crate::interact_on_backend!(dal, |conn| {
+                    diesel::update(task_executions::table.find(task_id))
+                        .set(task_executions::status.eq(end))
+                        .execute(conn)
+                });
+            assert_eq!(ended.unwrap(), 1);
+            assert!(!te.reset_stale_claim(&claim).await.unwrap());
+            assert!(!te.abandon_stale_claim(&claim, "runner gone").await.unwrap());
+            te.mark_abandoned(task_id, "runner gone").await.unwrap();
             te.mark_ready(task_id).await.unwrap();
             te.mark_started(task_id).await.unwrap();
             te.mark_completed(task_id, None).await.unwrap();
