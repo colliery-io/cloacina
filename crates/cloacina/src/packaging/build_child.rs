@@ -130,41 +130,6 @@ pub struct ChildRlimits {
     pub procs: u64,
 }
 
-impl ChildRlimits {
-    /// The same limits, each lowered to the calling process's own hard limit
-    /// where that is lower. A process without privileges cannot give a child
-    /// a hard limit above its own: `setrlimit` fails and the child does not
-    /// start. `u64::MAX` in a field therefore means "the caller's own limit".
-    /// Not Linux: the limits stay as they are (no system other than Linux
-    /// applies them).
-    pub fn capped_at_own_limits(self) -> Self {
-        #[cfg(target_os = "linux")]
-        {
-            let cap = |resource: libc::__rlimit_resource_t, val: u64| -> u64 {
-                let mut own = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                // SAFETY: `getrlimit` writes one `rlimit` to the pointer.
-                if unsafe { libc::getrlimit(resource, &mut own) } != 0 {
-                    return val;
-                }
-                val.min(own.rlim_max)
-            };
-            Self {
-                cpu_s: cap(libc::RLIMIT_CPU, self.cpu_s),
-                mem_bytes: cap(libc::RLIMIT_AS, self.mem_bytes),
-                files: cap(libc::RLIMIT_NOFILE, self.files),
-                procs: cap(libc::RLIMIT_NPROC, self.procs),
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self
-        }
-    }
-}
-
 /// The limits of a build child. See the module docs.
 #[derive(Debug, Clone)]
 pub struct ChildPolicy {
@@ -252,6 +217,47 @@ impl ChildPolicy {
     pub fn limit_writable_memory(mut self) -> Self {
         self.limit_writable_memory = true;
         self
+    }
+
+    /// Lowers each resource limit to the hard limit of the calling process,
+    /// where that is lower. A process without privileges cannot give a child
+    /// a hard limit above its own: `setrlimit` fails and the child does not
+    /// start. `u64::MAX` in a limit therefore means "the caller's own limit".
+    ///
+    /// The log has one warning for each limit that this function lowers, for the
+    /// life of the process. Call it after
+    /// [`limit_writable_memory`](Self::limit_writable_memory), which decides
+    /// the kind of the memory limit.
+    ///
+    /// Not Linux: the limits stay as they are (no system other than Linux
+    /// applies them).
+    pub fn capped_at_own_limits(self) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let mut policy = self;
+            let memory = policy.memory_resource();
+            if let Some(limits) = &mut policy.rlimits {
+                limits.cpu_s = own_limit(libc::RLIMIT_CPU, "RLIMIT_CPU", limits.cpu_s);
+                limits.mem_bytes = own_limit(memory.0, memory.1, limits.mem_bytes);
+                limits.files = own_limit(libc::RLIMIT_NOFILE, "RLIMIT_NOFILE", limits.files);
+                limits.procs = own_limit(libc::RLIMIT_NPROC, "RLIMIT_NPROC", limits.procs);
+            }
+            policy
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self
+        }
+    }
+
+    /// The kernel resource of `ChildRlimits::mem_bytes`, and its name.
+    #[cfg(target_os = "linux")]
+    fn memory_resource(&self) -> (libc::__rlimit_resource_t, &'static str) {
+        if self.limit_writable_memory {
+            (libc::RLIMIT_DATA, "RLIMIT_DATA")
+        } else {
+            (libc::RLIMIT_AS, "RLIMIT_AS")
+        }
     }
 
     /// A dev stack only: build a provider of the package against the crates
@@ -391,9 +397,41 @@ pub fn build_child_command(program: &str, policy: &ChildPolicy, step: ChildStep)
         cmd.env(key, val);
     }
     if let Some(rlimits) = &policy.rlimits {
-        apply_rlimits(&mut cmd, rlimits, policy.limit_writable_memory);
+        #[cfg(target_os = "linux")]
+        apply_rlimits(&mut cmd, rlimits, policy.memory_resource().0);
+        // The server and the compiler run on Linux; other systems are
+        // development hosts, where the policy holds the limits only.
+        #[cfg(not(target_os = "linux"))]
+        let _ = rlimits;
     }
     cmd
+}
+
+/// `asked`, or the hard limit of this process for `resource` when that is
+/// lower. The first time that it lowers a limit, the log says so.
+#[cfg(target_os = "linux")]
+fn own_limit(resource: libc::__rlimit_resource_t, name: &'static str, asked: u64) -> u64 {
+    static SAID: parking_lot::Mutex<Vec<&'static str>> = parking_lot::Mutex::new(Vec::new());
+    let mut own = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` to the pointer.
+    if unsafe { libc::getrlimit(resource, &mut own) } != 0 || asked <= own.rlim_max {
+        return asked;
+    }
+    let mut said = SAID.lock();
+    if asked != u64::MAX && !said.contains(&name) {
+        said.push(name);
+        tracing::warn!(
+            limit = name,
+            asked,
+            hard_limit = own.rlim_max,
+            "the child processes get {name}={} and not {asked}: it is the hard limit of this process",
+            own.rlim_max
+        );
+    }
+    own.rlim_max
 }
 
 /// Install a `pre_exec` hook that calls `setrlimit` for each limit. The kernel
@@ -403,7 +441,7 @@ pub fn build_child_command(program: &str, policy: &ChildPolicy, step: ChildStep)
 /// which is async-signal-safe; it does not allocate. On failure the spawn
 /// fails.
 #[cfg(target_os = "linux")]
-fn apply_rlimits(cmd: &mut Command, rlimits: &ChildRlimits, limit_writable_memory: bool) {
+fn apply_rlimits(cmd: &mut Command, rlimits: &ChildRlimits, memory: libc::__rlimit_resource_t) {
     use std::os::unix::process::CommandExt;
 
     let ChildRlimits {
@@ -412,12 +450,6 @@ fn apply_rlimits(cmd: &mut Command, rlimits: &ChildRlimits, limit_writable_memor
         files,
         procs,
     } = *rlimits;
-    let memory = if limit_writable_memory {
-        libc::RLIMIT_DATA
-    } else {
-        libc::RLIMIT_AS
-    };
-
     // SAFETY: the closure runs post-fork, pre-exec. It calls only
     // `libc::setrlimit`, async-signal-safe per POSIX. No allocation, no
     // locks, no Rust-side panic paths.
@@ -442,12 +474,6 @@ fn apply_rlimits(cmd: &mut Command, rlimits: &ChildRlimits, limit_writable_memor
         });
     }
 }
-
-/// Not Linux: the policy holds the limits, but this function does not apply
-/// them. The server and the compiler run on Linux; other systems are
-/// development hosts.
-#[cfg(not(target_os = "linux"))]
-fn apply_rlimits(_cmd: &mut Command, _rlimits: &ChildRlimits, _limit_writable_memory: bool) {}
 
 /// SIGKILL the process group of a child. `pid` is the child's pid, which is
 /// also its group id ([`build_child_command`] makes it a group leader). Call
@@ -747,7 +773,7 @@ mod tests {
     fn worker_child_keeps_the_environment_and_leads_its_own_group() {
         // SAFETY: serial test; no other thread of this test reads the env.
         unsafe { std::env::set_var("CLOACINA_T_1028_MARKER", "from-the-agent") };
-        let policy = ChildPolicy::worker(test_rlimits().capped_at_own_limits());
+        let policy = ChildPolicy::worker(test_rlimits()).capped_at_own_limits();
         let printed = child_env(&policy, ChildStep::Build);
         // SAFETY: as above.
         unsafe { std::env::remove_var("CLOACINA_T_1028_MARKER") };
@@ -797,12 +823,19 @@ mod tests {
             files: u64::MAX,
             procs: u64::MAX,
         };
-        let capped = asked.capped_at_own_limits();
-        let policy = ChildPolicy::worker(capped);
-        let cmd = build_child_command("true", &policy, ChildStep::Build);
-        let out = run_build_child(cmd, &policy, true).expect("the child starts");
-        assert!(out.status.success());
-        let small = test_rlimits().capped_at_own_limits();
+        for policy in [
+            ChildPolicy::worker(asked),
+            ChildPolicy::worker(asked).limit_writable_memory(),
+        ] {
+            let policy = policy.capped_at_own_limits();
+            let cmd = build_child_command("true", &policy, ChildStep::Build);
+            let out = run_build_child(cmd, &policy, true).expect("the child starts");
+            assert!(out.status.success());
+        }
+        let small = ChildPolicy::worker(test_rlimits())
+            .capped_at_own_limits()
+            .rlimits
+            .expect("the limits");
         assert!(small.files <= 4096 && small.procs <= 4096);
     }
 

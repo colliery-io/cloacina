@@ -302,6 +302,10 @@ pub struct CompilerSettings {
     /// `--dev-workspace`: a path in the image
     /// (`CLOACINA_TENANT_COMPILER_DEV_WORKSPACE`). Development only.
     pub dev_workspace: Option<String>,
+    /// `--allow-local-path`: the folders of the compiler image from which a
+    /// package can use a provider or a crate by an absolute path. Empty by
+    /// default: the build refuses an absolute path (CLOACINA-T-1728).
+    pub allow_local_paths: Vec<String>,
     /// `--vendor-dir`: a path in the image
     /// (`CLOACINA_TENANT_COMPILER_VENDOR_DIR`).
     pub vendor_dir: Option<String>,
@@ -691,6 +695,7 @@ impl std::fmt::Debug for CompilerSettings {
             .field("database_url", &"<redacted>")
             .field("cargo_flags", &self.cargo_flags)
             .field("dev_workspace", &self.dev_workspace)
+            .field("allow_local_paths", &self.allow_local_paths)
             .field("vendor_dir", &self.vendor_dir)
             .field("target_dir", &self.target_dir)
             .field("build_timeout_s", &self.build_timeout_s)
@@ -720,6 +725,7 @@ impl CompilerSettings {
             database_url: database_url.to_string(),
             cargo_flags: Vec::new(),
             dev_workspace: None,
+            allow_local_paths: Vec::new(),
             vendor_dir: None,
             target_dir: "/workspace/target".to_string(),
             build_timeout_s: None,
@@ -1030,6 +1036,13 @@ impl CompilerSettings {
         if let Some(dir) = &self.dev_workspace {
             env.push(("CLOACINA_COMPILER_DEV_WORKSPACE".to_string(), dir.clone()));
         }
+        // CLOACINA-T-1728: the fetch container of a build Job gets it too.
+        if !self.allow_local_paths.is_empty() {
+            env.push((
+                "CLOACINA_COMPILER_ALLOW_LOCAL_PATH".to_string(),
+                self.allow_local_paths.join(","),
+            ));
+        }
         if let Some(dir) = &self.vendor_dir {
             env.push(("CLOACINA_COMPILER_VENDOR_DIR".to_string(), dir.clone()));
         }
@@ -1240,6 +1253,7 @@ type ApplySetting = fn(&mut CompilerSettings, &SettingValues<'_>, &str) -> Resul
 /// | `IMAGE` | `cloacina-compiler:latest` | Each value |
 /// | `CARGO_FLAGS` | The flags of the compiler | Each value, with spaces between the flags |
 /// | `DEV_WORKSPACE` | No value | Each value |
+/// | `ALLOW_LOCAL_PATH` | No folder | Absolute paths, with commas between them |
 /// | `VENDOR_DIR` | No value | Each value |
 /// | `TARGET_DIR` | `/workspace/target` | An absolute path |
 /// | `BUILD_TIMEOUT_S` | The timeout of the compiler | A whole number |
@@ -1291,6 +1305,16 @@ const TENANT_COMPILER_SETTINGS: &[(&str, ApplySetting)] = &[
     }),
     ("CLOACINA_TENANT_COMPILER_DEV_WORKSPACE", |s, v, key| {
         s.dev_workspace = v.get(key);
+        Ok(())
+    }),
+    ("CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH", |s, v, key| {
+        let value = v.get(key).unwrap_or_default();
+        for folder in value.split(',').map(str::trim).filter(|f| !f.is_empty()) {
+            if !folder.starts_with('/') {
+                return Err(format!("{key}: '{folder}' is not an absolute path"));
+            }
+            s.allow_local_paths.push(folder.to_string());
+        }
         Ok(())
     }),
     ("CLOACINA_TENANT_COMPILER_VENDOR_DIR", |s, v, key| {

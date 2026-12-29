@@ -150,6 +150,17 @@ pub(crate) struct CompilerSettingArgs {
     #[arg(long, env = "CLOACINA_COMPILER_DEV_WORKSPACE", value_name = "DIR")]
     pub(crate) dev_workspace: Option<String>,
 
+    /// A folder of this machine from which a package can use a provider or a
+    /// crate by an absolute path. Repeat it, or give a comma-separated list.
+    /// Overrides `[compiler].allow_local_paths`.
+    #[arg(
+        long,
+        env = "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+        value_name = "DIR",
+        value_delimiter = ','
+    )]
+    pub(crate) allow_local_path: Vec<String>,
+
     /// `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides
     /// `[compiler].build_rlimit_cpu`.
     #[arg(
@@ -212,6 +223,9 @@ pub(crate) fn forwarded_compiler_settings(
         }
     };
     let cargo_flags = list(&cli.cargo_flag, &config.cargo_flags);
+    let mut allow_local_paths = list(&cli.allow_local_path, &config.allow_local_paths);
+    // An empty variable gives one empty path.
+    allow_local_paths.retain(|folder| !folder.trim().is_empty());
     let cargo_flags_replace = list(&cli.cargo_flags_replace, &config.cargo_flags_replace);
     if !cargo_flags.is_empty() && !cargo_flags_replace.is_empty() {
         bail!(
@@ -286,6 +300,10 @@ pub(crate) fn forwarded_compiler_settings(
     arg(
         "--dev-workspace",
         text(&cli.dev_workspace, &config.dev_workspace),
+    );
+    arg(
+        "--allow-local-path",
+        (!allow_local_paths.is_empty()).then(|| allow_local_paths.join(",")),
     );
     arg(
         "--build-rlimit-cpu",
@@ -575,6 +593,7 @@ cargo_flags = ["--features", "fast"]
 cargo_target_dir = "/var/cache/cargo-target"
 vendor_dir = "/opt/cargo-home"
 dev_workspace = "/src/cloacina"
+allow_local_paths = ["/srv/providers", "/srv/crates"]
 build_rlimit_cpu = 900
 build_rlimit_mem = "8G"
 build_rlimit_files = 2048
@@ -605,6 +624,8 @@ extra_ca_bundle = "/etc/cloacina/extra-ca/ca-bundle.pem"
                 "/opt/cargo-home",
                 "--dev-workspace",
                 "/src/cloacina",
+                "--allow-local-path",
+                "/srv/providers,/srv/crates",
                 "--build-rlimit-cpu",
                 "900",
                 "--build-rlimit-mem",

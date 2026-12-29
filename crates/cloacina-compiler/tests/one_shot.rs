@@ -110,6 +110,7 @@ fn test_config(home: &Path) -> CompilerConfig {
         build_timeout: Duration::from_secs(1200),
         vendor_dir: None,
         dev_workspace: None,
+        allow_local_paths: vec![workspace_root(), home.to_path_buf()],
         build_rlimits: BuildRlimits {
             cpu_s: 1200,
             mem_bytes: 16 * 1024 * 1024 * 1024,

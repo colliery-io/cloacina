@@ -2371,7 +2371,8 @@ fn a_worker_ends_when_its_agent_is_gone() {
         files: u64::MAX,
         procs: u64::MAX,
     };
-    let mut policy = ChildPolicy::worker(no_limits.capped_at_own_limits())
+    let mut policy = ChildPolicy::worker(no_limits)
+        .capped_at_own_limits()
         .env(RESULT_FD_ENV, result_fd.to_string());
     for (key, value) in &settings.env {
         policy = policy.env(key, value);

@@ -1561,8 +1561,8 @@ mod spawn {
         if key.is_some() || info.long_lived {
             rlimits.cpu_s = u64::MAX;
         }
-        let rlimits = rlimits.capped_at_own_limits();
         let mut policy = ChildPolicy::worker(rlimits)
+            .capped_at_own_limits()
             .env(RESULT_FD_ENV, result_fd.to_string())
             .env("TMPDIR", &tmp_dir)
             // CLOACINA-T-1091: a Python task's lines reach the pipe as it

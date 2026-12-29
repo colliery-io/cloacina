@@ -208,13 +208,14 @@ pub(crate) fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
 /// the same check. An absolute path gets a warning: the compiler reads it on
 /// its own machine.
 pub(crate) fn check_paths(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
-    let absolute =
-        cloacina_workflow_plugin::package_paths::check_package_paths(dir, &meta.language)
-            .map_err(CliError::UserError)?;
+    use cloacina_workflow_plugin::package_paths::{ALLOW_LOCAL_PATH, check_package_paths};
+
+    let absolute = check_package_paths(dir, &meta.language).map_err(CliError::UserError)?;
     for found in absolute {
         eprintln!(
             "warning: {} has the absolute path \"{}\". The package archive does not hold it. \
-             The build reads this path on the machine of the compiler.",
+             The build reads this path on the machine of the compiler, and only in a folder that \
+             its operator allows with {ALLOW_LOCAL_PATH}.",
             found.place, found.path
         );
     }
