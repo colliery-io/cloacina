@@ -26,7 +26,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cloacina::Runtime;
+use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
+use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::registry::{PackageLoadMode, ReconcilerConfig, RegistryReconciler};
 
@@ -94,6 +96,14 @@ impl Tenant {
             runtime,
             tmp: tempfile::TempDir::new().unwrap(),
             _stop: stop,
+        }
+    }
+
+    /// The tenant runs its graphs in `scheduler`.
+    fn with_graphs(self, scheduler: &Arc<ComputationGraphScheduler>) -> Self {
+        Self {
+            reconciler: self.reconciler.with_graph_scheduler(scheduler.clone()),
+            ..self
         }
     }
 
@@ -376,4 +386,63 @@ with cloaca.ComputationGraphBuilder("t1731_graph", reactor=TickReactor, graph={
     tenant.delete(id).await;
     assert_eq!(tenant.tasks(), Vec::<String>::new());
     assert_eq!(tenant.runtime.workflow_names(), Vec::<String>::new());
+}
+
+/// CLOACINA-T-1738: two tenants of one process have a graph package of the
+/// same name, with a graph, a reactor and an accumulator of the same names.
+/// Both load, and each graph runs the code of its own tenant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn two_tenants_have_a_graph_of_the_same_name() {
+    let shared = Runtime::empty();
+    let endpoints = EndpointRegistry::new();
+    let scheduler = Arc::new(ComputationGraphScheduler::new(endpoints.clone()));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut tenants = Vec::new();
+    for name in ["acme", "globex"] {
+        let written = tmp.path().join(name);
+        let module = format!(
+            r#"
+@cloaca.passthrough_accumulator
+def ticks(event):
+    return event
+
+@cloaca.reactor(name="t1738_reactor", accumulators=["ticks"], mode="when_any")
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder("t1738_graph", reactor=TickReactor, graph={{
+    "entry": {{"inputs": ["ticks"]}},
+}}) as graph:
+
+    @cloaca.node
+    def entry(ticks):
+        with open(r"{}", "w") as out:
+            out.write("{name}")
+        return {{"seen": True}}
+"#,
+            written.display()
+        );
+        let mut tenant = Tenant::new(name, &shared).await.with_graphs(&scheduler);
+        let subject = "graph_name = \"t1738_graph\"";
+        tenant.load("t1738-graph", subject, &module, "").await;
+        tenants.push((name, tenant, written));
+    }
+
+    for (name, _, written) in &tenants {
+        endpoints
+            .send_to_accumulator(
+                "ticks",
+                EndpointScope::of(Some(name)),
+                br#"{"n": 1}"#.to_vec(),
+            )
+            .await
+            .expect("send an event");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !written.exists() || std::fs::read(written).unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no fire for {name}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(written).unwrap(), *name);
+    }
 }
