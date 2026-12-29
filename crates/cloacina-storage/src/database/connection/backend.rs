@@ -274,7 +274,7 @@ macro_rules! dispatch_backend {
 ///
 /// On SQLite, a plain transaction that reads first holds a snapshot. When
 /// another connection commits after that read, the first write of the
-/// transaction fails at once with "database is locked". `busy_timeout` does
+/// transaction fails at once with `SQLITE_BUSY`. `busy_timeout` does
 /// not help there: a wait cannot make the snapshot current.
 ///
 /// Do not nest it: SQLite has no immediate transaction in a transaction.

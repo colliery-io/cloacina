@@ -988,7 +988,7 @@ impl Database {
     /// The Database keeps it in an `Arc` on `Self`, so all clones share it.
     /// The folder goes away only when the last clone drops. It holds the
     /// `-wal` and `-shm` files of SQLite too. A connection that closes after
-    /// the database file is gone does not delete them (CLOACINA-T-1369).
+    /// the delete of the database file leaves them (CLOACINA-T-1369).
     ///
     /// Returns `(url, Some(handle))` for `:memory:`. Otherwise it returns
     /// `(url, None)`, and the file path stays the same.
