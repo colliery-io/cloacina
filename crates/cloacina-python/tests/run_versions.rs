@@ -315,6 +315,53 @@ async fn a_run_in_flight_ends_on_its_version_when_a_new_one_loads() {
     server.runner.shutdown().await.expect("shutdown");
 }
 
+/// CLOACINA-T-1724: a task imports its own package when it runs. The run in
+/// flight gets the modules of its version, also in a retry, and also from a
+/// version that loads again after a restart. A new run gets the new ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_in_a_task_of_a_run_in_flight_gets_its_version() {
+    let mut server = Server::start("t1724_flight").await;
+    let late = |version: &str| {
+        module(version)
+            .replace(
+                "context.set(\"first\", VERSION)",
+                "from t1724_flight import tasks\n    context.set(\"first\", tasks.VERSION)",
+            )
+            .replace(
+                "context.set(\"second\", VERSION)",
+                "from .tasks import VERSION as late\n    context.set(\"second\", late)",
+            )
+    };
+    server.publish("0.1.0", &late("0.1.0")).await;
+    server.loaded("0.1.0").await;
+    let old = server.run_in_flight().await;
+    let paused = server.run().await;
+    server
+        .runner
+        .pause_execution(paused, None)
+        .await
+        .expect("pause");
+
+    server.publish("0.2.0", &late("0.2.0")).await;
+    server.loaded("0.2.0").await;
+    server.open(old);
+    assert_eq!(server.ends_with(old, WRITTEN).await, each_of("0.1.0"));
+    let new = server.run().await;
+    server.open(new);
+    assert_eq!(server.ends_with(new, WRITTEN).await, each_of("0.2.0"));
+
+    server.restart().await;
+    server.loaded("0.2.0").await;
+    server.open(paused);
+    server
+        .runner
+        .resume_execution(paused)
+        .await
+        .expect("resume");
+    assert_eq!(server.ends_with(paused, WRITTEN).await, each_of("0.1.0"));
+    server.runner.shutdown().await.expect("shutdown");
+}
+
 /// The new version has other tasks and other edges. The run in flight has the
 /// tasks and the edges of its version, and a rule on a context value reads the
 /// context of the dependencies in that version.

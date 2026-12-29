@@ -29,7 +29,7 @@ use cloacina::computation_graph::scheduler::ComputationGraphDeclaration;
 use cloacina::python_runtime::{LoadedPythonWorkflow, PythonRuntime, register_python_runtime};
 use cloacina::runtime::Runtime;
 
-use crate::registration_scope::{ImportedPackage, RegistrationScope};
+use crate::registration_scope::{ImportedPackage, RegistrationScope, ScopedRegistration};
 
 /// A runtime with no state. Each method is a thin wrapper of a helper of
 /// this crate.
@@ -98,12 +98,13 @@ impl PythonRuntime for CloacinaPythonRuntime {
         // CLOACINA-T-0921: the packaged loader knows tenant + package at import
         // time; the Python package identity is the entry module's top-level name.
         let package_name = entry_module.split('.').next().unwrap_or(entry_module);
+        let scope = RegistrationScope::new(Some(tenant_id), Some(package_name));
         crate::loader::GraphImport {
             workflow_dir: extracted.workflow_dir,
             vendor_dir: extracted.vendor_dir,
             entry_module: entry_module.to_string(),
             graph_name: graph_name.to_string(),
-            registration_scope: RegistrationScope::new(Some(tenant_id), Some(package_name)),
+            registration_scope: scope.clone(),
             package: Some(ImportedPackage {
                 tenant_id: tenant_id.to_string(),
                 package: extracted.package_name,
@@ -113,6 +114,9 @@ impl PythonRuntime for CloacinaPythonRuntime {
         .start(runtime.clone())
         .map_err(|e| format!("Python CG import failed: {}", e))?;
 
+        // CLOACINA-T-1738: the graph of this import. With no scope, the graph
+        // of the same name in another tenant makes the name ambiguous.
+        let _scope = ScopedRegistration::new(scope);
         Ok(crate::computation_graph::build_python_graph_declaration(
             graph_name,
             Some(tenant_id.to_string()),
