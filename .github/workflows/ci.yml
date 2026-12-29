@@ -331,6 +331,7 @@ jobs:
               - 'examples/fixtures/tenant-code-polling-rust/**'
               - 'examples/fixtures/tenant-code-member-rust/**'
               - 'examples/fixtures/tenant-code-stream-py/**'
+              - 'examples/fixtures/firing-subscriber-py/**'
               - 'examples/constructor-contract/native-reactive-provider-fixture/**'
               - 'examples/fixtures/demo-kafka-stream-rust/**'
               - '.angreal/harness/**'

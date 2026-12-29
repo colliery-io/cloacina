@@ -609,11 +609,10 @@ enum PredicateStep {
 
 /// The context of the execution of one reactor firing.
 ///
-/// The payload of a firing is a bincode map from boundary source name to
-/// bytes. Each source becomes a key of the context. Bytes that are JSON go in
-/// as JSON; other bytes go in as a hex string. The workflow author knows the
-/// source schema and can decode them again. A payload that does not decode
-/// gives no source keys. The context also gets `reactor_name`,
+/// Each source of the payload becomes a key of the context, as
+/// [`firing_payload::decode`](crate::reactor::firing_payload::decode) reads
+/// it: a JSON value, or a hex string for bytes that are not JSON. A payload
+/// that does not decode gives no source keys. The context also gets `reactor_name`,
 /// `reactor_firing_id` and `reactor_fired_at`.
 fn reactor_firing_context(
     reactor_name: &str,
@@ -622,14 +621,9 @@ fn reactor_firing_context(
     let mut context = Context::<serde_json::Value>::new();
 
     if let Some(payload) = &firing.payload {
-        match bincode::deserialize::<std::collections::HashMap<String, Vec<u8>>>(payload.as_slice())
-        {
-            Ok(entries) => {
-                for (source, bytes) in entries {
-                    let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        Ok(v) => v,
-                        Err(_) => serde_json::json!(hex::encode(&bytes)),
-                    };
+        match crate::reactor::firing_payload::decode(payload.as_slice()) {
+            Ok(sources) => {
+                for (source, value) in sources {
                     if let Err(e) = context.insert(&source, value) {
                         warn!(
                             "reactor firing {}: failed to insert source '{}' into context: {}",

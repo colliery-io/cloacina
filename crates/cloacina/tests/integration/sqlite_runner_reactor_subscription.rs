@@ -21,26 +21,33 @@
 //! and tenant, so its reactors write `reactor_firings` rows, and the
 //! runner's reactor poll starts the subscribed workflow.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cloacina::accumulator::{
     AccumulatorContext, AccumulatorRuntimeConfig, BoundarySender, accumulator_runtime,
 };
+use cloacina::computation_graph::packaging_bridge::{
+    PollClosure, declaration_with_graph_fn, register_polling_accumulator_builder,
+};
 use cloacina::computation_graph::scheduler::{
     AccumulatorDeclaration, AccumulatorFactory, AccumulatorSpawnConfig, ComputationGraphScheduler,
 };
-use cloacina::computation_graph::types::SourceName;
+use cloacina::computation_graph::types::{GraphResult, SourceName};
 use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::reactor::runtime::{InputStrategy, ManualCommand, ReactionMode};
 use cloacina::runner::DefaultRunner;
 use cloacina::*;
-use serde_json::Value;
+use cloacina_workflow_plugin::{AccumulatorDeclarationEntry, GraphPackageMetadata};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 static RUNS: AtomicU32 = AtomicU32::new(0);
+/// The context of each run of `reactor_reader_wf`.
+static READ: Mutex<Vec<HashMap<String, Value>>> = Mutex::new(Vec::new());
 
 const WORKFLOW: &str = "reactor_subscriber_wf";
 const TASK: &str = "count_firing";
@@ -63,6 +70,53 @@ impl Task for CountTask {
     fn dependencies(&self) -> &[TaskNamespace] {
         &self.dependencies
     }
+}
+
+const READER: &str = "reactor_reader_wf";
+const READ_TASK: &str = "read_firing";
+
+#[derive(Debug)]
+struct ReadTask;
+
+#[async_trait::async_trait]
+impl Task for ReadTask {
+    async fn execute(&self, context: Context<Value>) -> Result<Context<Value>, TaskError> {
+        READ.lock().unwrap().push(context.data().clone());
+        Ok(context)
+    }
+    fn id(&self) -> &str {
+        READ_TASK
+    }
+    fn dependencies(&self) -> &[TaskNamespace] {
+        &[]
+    }
+}
+
+/// A runner on a SQLite database in `dir`, with one workflow of one task.
+async fn runner_with(
+    dir: &tempfile::TempDir,
+    workflow: &str,
+    task: &str,
+    make: fn() -> Arc<dyn Task>,
+) -> DefaultRunner {
+    let url = format!("sqlite://{}", dir.path().join("runner.db").display());
+    let built = Workflow::builder(workflow)
+        .add_task(make())
+        .unwrap()
+        .build()
+        .unwrap();
+    let runtime = cloacina::Runtime::empty();
+    runtime.register_task(
+        TaskNamespace::new(built.tenant(), built.package(), built.name(), task),
+        make,
+    );
+    runtime.register_workflow(workflow.to_string(), move || built.clone());
+    DefaultRunner::builder()
+        .database_url(&url)
+        .runtime(runtime)
+        .build()
+        .await
+        .expect("runner")
 }
 
 struct Passthrough;
@@ -107,35 +161,12 @@ impl AccumulatorFactory for PassthroughFactory {
 async fn a_live_reactor_firing_starts_the_subscribed_workflow() {
     RUNS.store(0, Ordering::SeqCst);
     let dir = tempfile::TempDir::new().unwrap();
-    let url = format!("sqlite://{}", dir.path().join("runner.db").display());
-
-    let workflow = Workflow::builder(WORKFLOW)
-        .add_task(Arc::new(CountTask {
+    let runner = runner_with(&dir, WORKFLOW, TASK, || {
+        Arc::new(CountTask {
             dependencies: Vec::new(),
-        }))
-        .unwrap()
-        .build()
-        .unwrap();
-    let runtime = cloacina::Runtime::empty();
-    runtime.register_task(
-        TaskNamespace::new(workflow.tenant(), workflow.package(), workflow.name(), TASK),
-        || {
-            Arc::new(CountTask {
-                dependencies: Vec::new(),
-            }) as Arc<dyn Task>
-        },
-    );
-    runtime.register_workflow(WORKFLOW.to_string(), {
-        let workflow = workflow.clone();
-        move || workflow.clone()
-    });
-
-    let runner = DefaultRunner::builder()
-        .database_url(&url)
-        .runtime(runtime)
-        .build()
-        .await
-        .expect("runner");
+        })
+    })
+    .await;
 
     let registry = EndpointRegistry::new();
     let scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
@@ -181,4 +212,93 @@ async fn a_live_reactor_firing_starts_the_subscribed_workflow() {
         runs >= 1,
         "the subscribed workflow should run after the reactor fires; runs: {runs}"
     );
+}
+
+/// CLOACINA-T-1727: a workflow reads the value of each kind of packaged
+/// accumulator as JSON, in its `when` and in its context.
+#[tokio::test]
+async fn a_subscribed_workflow_reads_each_packaged_source_as_json() {
+    register_polling_accumulator_builder(Box::new(|name| {
+        (name == "rate").then(|| -> PollClosure { Arc::new(|| Some(br#"{"n": 7}"#.to_vec())) })
+    }));
+    let dir = tempfile::TempDir::new().unwrap();
+    let runner = runner_with(&dir, READER, READ_TASK, || Arc::new(ReadTask)).await;
+    let registry = EndpointRegistry::new();
+    let scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
+    runner.set_graph_scheduler(scheduler.clone()).await;
+
+    let accumulator =
+        |name: &str, kind: &str, config: &[(&str, &str)]| AccumulatorDeclarationEntry {
+            name: name.to_string(),
+            accumulator_type: kind.to_string(),
+            config: config
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        };
+    let package = GraphPackageMetadata {
+        graph_name: "pricing_graph".to_string(),
+        package_name: "pricing".to_string(),
+        reaction_mode: "when_all".to_string(),
+        input_strategy: "latest".to_string(),
+        accumulators: vec![
+            accumulator("quote", "passthrough", &[]),
+            accumulator("window", "state", &[("capacity", "3")]),
+            accumulator("lots", "batch", &[("max_buffer_size", "2")]),
+            accumulator("rate", "polling", &[("interval", "1s")]),
+        ],
+        trigger_reactor: Some("pricing_reactor".to_string()),
+        graph_data_json: None,
+    };
+    let graph = declaration_with_graph_fn(
+        &package,
+        Arc::new(|_| Box::pin(async { GraphResult::completed(vec![]) })),
+        None,
+    )
+    .expect("declaration");
+
+    runner
+        .subscribe_workflow_to_reactor(
+            "pricing_reactor",
+            READER,
+            None,
+            Some(
+                "payload.quote.price > 100 && payload.quote.region == 'us-east' \
+                 && payload.window[0].v == 1 && size(payload.lots) == 2 && payload.rate.n == 7",
+            ),
+        )
+        .await
+        .expect("subscribe");
+    scheduler.load_graph(graph).await.expect("load graph");
+
+    let quote = json!({"price": 150, "region": "us-east"});
+    for (source, event) in [
+        ("window", json!({"v": 1})),
+        ("lots", json!({"v": 1})),
+        ("lots", json!({"v": 2})),
+        ("quote", quote.clone()),
+    ] {
+        registry
+            .send_to_accumulator(
+                source,
+                EndpointScope::of(None),
+                serde_json::to_vec(&event).unwrap(),
+            )
+            .await
+            .expect("event");
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while READ.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    scheduler.shutdown_all().await;
+    runner.shutdown().await.expect("runner shutdown");
+
+    let read = READ.lock().unwrap();
+    let context = read.first().expect("the firing starts the workflow");
+    assert_eq!(context["quote"], quote);
+    assert_eq!(context["window"], json!([{"v": 1}]));
+    assert_eq!(context["lots"], json!([{"v": 1}, {"v": 2}]));
+    assert_eq!(context["rate"], json!({"n": 7}));
 }
