@@ -26,8 +26,6 @@ use crate::models::schedule::NewSchedule;
 use crate::models::task_execution::NewTaskExecution;
 use crate::models::workflow_execution::NewWorkflowExecution;
 use diesel::prelude::*;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A database file in a folder of its own, so that a test can open a second
 /// connection to it.
@@ -174,12 +172,13 @@ async fn the_cancel_of_the_runs_of_a_package_waits_for_another_writer() {
     assert_eq!(runs.get_by_id(run_id).await.unwrap().status, "Cancelled");
 }
 
-/// The delete of a schedule lets other writers in: it deletes the links to the
-/// older runs in pages. Before, one statement deleted all of them, and it held
-/// the only writer for its full time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_delete_of_a_schedule_with_many_runs_lets_other_writers_in() {
-    const LINKS: usize = 5_500;
+/// The delete of a schedule deletes the links to its runs in pages, and each
+/// page commits on its own. So another writer waits for one page at most. The
+/// test refuses the delete of the schedule row, which comes last: only the links
+/// of the last page are left. The next delete does the rest.
+#[tokio::test]
+async fn the_delete_of_a_schedule_commits_each_page_of_links() {
+    const LINKS: i64 = 2_500;
     let (_dir, dal) = file_database().await;
     let schedule = dal
         .schedule()
@@ -189,58 +188,45 @@ async fn the_delete_of_a_schedule_with_many_runs_lets_other_writers_in() {
             UniversalTimestamp::now(),
         ))
         .await
-        .unwrap();
+        .unwrap()
+        .id;
     let conn = dal.database.get_sqlite_connection().await.unwrap();
-    let schedule_id = schedule.id;
     conn.interact(move |conn| {
         diesel::sql_query(format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {LINKS}) \
              INSERT INTO schedule_executions \
                  (id, schedule_id, scheduled_time, started_at, created_at, updated_at) \
              SELECT randomblob(16), $1, t, t, t, t FROM ( \
-                 SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', '2026-01-01', '+' || i || ' seconds') \
+                 SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01', '+' || i || ' seconds') \
                  AS t FROM n)"
         ))
-        .bind::<crate::database::universal_types::DbUuid, _>(schedule_id)
+        .bind::<crate::database::universal_types::DbUuid, _>(schedule)
+        .execute(conn)?;
+        diesel::sql_query(
+            "CREATE TRIGGER refuse BEFORE DELETE ON schedules \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
         .execute(conn)
     })
     .await
     .unwrap()
     .unwrap();
-
-    // The links that another connection sees between its own writes.
-    let stop = Arc::new(AtomicBool::new(false));
-    let watcher = {
-        let (dal, stop) = (dal.clone(), stop.clone());
-        tokio::spawn(async move {
-            let mut seen = std::collections::BTreeSet::new();
-            while !stop.load(Ordering::SeqCst) {
-                let left: i64 = conn
-                    .interact(|conn| {
-                        diesel::sql_query("UPDATE workflow_executions SET updated_at = updated_at")
-                            .execute(conn)?;
-                        schedule_executions::table.count().get_result(conn)
-                    })
-                    .await
-                    .unwrap()
-                    .expect("the write of the other connection");
-                seen.insert(left);
-            }
-            drop(dal);
-            seen
-        })
+    let links = async || -> i64 {
+        conn.interact(|conn| schedule_executions::table.count().get_result(conn))
+            .await
+            .unwrap()
+            .unwrap()
     };
-    dal.schedule().delete(schedule.id).await.unwrap();
-    stop.store(true, Ordering::SeqCst);
-    let seen = watcher.await.unwrap();
 
-    let between = seen
-        .iter()
-        .filter(|left| **left > 0 && **left < LINKS as i64)
-        .count();
-    assert!(
-        between > 0,
-        "no write came in while the delete ran; the links left at each write: {seen:?}"
-    );
-    assert!(dal.schedule().get_by_id(schedule.id).await.is_err());
+    let refused = dal.schedule().delete(schedule).await.unwrap_err();
+    assert!(refused.to_string().contains("refused"), "{refused}");
+    assert_eq!(links().await, 500, "the two full pages are gone");
+
+    conn.interact(|conn| diesel::sql_query("DROP TRIGGER refuse").execute(conn))
+        .await
+        .unwrap()
+        .unwrap();
+    dal.schedule().delete(schedule).await.unwrap();
+    assert_eq!(links().await, 0);
+    assert!(dal.schedule().get_by_id(schedule).await.is_err());
 }

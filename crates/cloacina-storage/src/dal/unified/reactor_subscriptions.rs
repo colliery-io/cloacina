@@ -794,10 +794,6 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         let declared_names: Vec<String> = declared.iter().map(|d| d.reactor.clone()).collect();
         let written = crate::interact_on_backend!(self.dal, |conn| {
             conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
-                // A write first: on SQLite the transaction then takes the
-                // write lock at its start (with the busy wait), not on an
-                // upgrade from a read, which fails at once when another
-                // connection writes.
                 diesel::delete(
                     reactor_trigger_subscriptions::table
                         .filter(reactor_trigger_subscriptions::workflow_name.eq(&workflow))

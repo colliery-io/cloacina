@@ -527,21 +527,22 @@ mod tests {
             max_lock: ChronoDuration::minutes(1),
             ..fast_policy()
         };
-        let (a, b, c, ()) = tokio::join!(
+        let (a, b, c, d, ()) = tokio::join!(
+            t.record_failure(&key, SCOPE_USERNAME, policy),
             t.record_failure(&key, SCOPE_USERNAME, policy),
             t.record_failure(&key, SCOPE_USERNAME, policy),
             t.record_failure(&key, SCOPE_USERNAME, policy),
             free
         );
-        let mut counts: Vec<i32> = [a, b, c]
+        let mut counts: Vec<i32> = [a, b, c, d]
             .into_iter()
             .map(|state| state.expect("the failure counts").failure_count)
             .collect();
         counts.sort_unstable();
-        assert_eq!(counts, [1, 2, 3]);
+        assert_eq!(counts, [1, 2, 3, 4]);
         assert!(
             t.locked_until(&key).await.unwrap().is_some(),
-            "the third failure starts the lockout"
+            "the failure over the threshold starts the lockout"
         );
     }
 }
