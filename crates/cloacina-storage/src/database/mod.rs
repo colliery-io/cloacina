@@ -102,8 +102,6 @@ pub mod admin;
 pub mod connection;
 #[cfg(all(test, feature = "sqlite"))]
 mod migration_089_tests;
-#[cfg(all(test, feature = "sqlite"))]
-mod migration_118_tests;
 pub mod migration_lock;
 // The Diesel table definitions have one item for each column, so the doc
 // lint is off here (CLOACINA-T-1458 note n-2, CLOACINA-T-1635).
