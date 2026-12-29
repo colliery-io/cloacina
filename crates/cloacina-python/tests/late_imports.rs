@@ -162,14 +162,16 @@ def waits(context):
 
 fn version(name: &str, version: &str) -> Version {
     let loaded = format!("VERSION = '{version}'\n");
-    let unloaded = format!(
-        "from .loaded import VERSION\n\n\
-         COUNT = globals().get('COUNT', 0) + 1\n\n\
+    // `COUNT` is the number of times that this version ran the module.
+    let unloaded = "from . import loaded\n\
+         from .loaded import VERSION\n\n\
+         loaded.RUNS = getattr(loaded, 'RUNS', 0) + 1\n\
+         COUNT = loaded.RUNS\n\n\
          class Thing:\n    pass\n\n\
          def again():\n    \
              from . import loaded\n    \
              return loaded.VERSION\n"
-    );
+        .to_string();
     let mut modules = vec![
         ("tasks", tasks(name, version)),
         ("loaded", loaded),
