@@ -23,7 +23,6 @@
 //! time. The last given value of the row tells whether that limit changed.
 
 use super::DAL;
-use crate::database::WriteTransaction;
 use crate::database::schema::unified::priority_grants;
 use crate::error::ValidationError;
 use diesel::prelude::*;
@@ -108,6 +107,8 @@ impl<'a> PriorityGrantDAL<'a> {
         setter: &PrioritySetter,
         asked: Option<u8>,
     ) -> Result<(), ValidationError> {
+        use crate::database::WriteTransaction;
+
         let row = NewRow {
             kind: kind.to_string(),
             target: target.to_string(),
