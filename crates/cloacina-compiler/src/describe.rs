@@ -319,13 +319,13 @@ pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
     }
 }
 
-/// Refuses a new version of a Python package whose import made the workflow
-/// builders `builders` (CLOACINA-T-1731). `described` is the result of the
+/// Refuses a new version of a Python package whose import made a
+/// `WorkflowBuilder` for each name of `builders` (CLOACINA-T-1731). `described` is the result of the
 /// import: when it failed too, the reason has both.
 ///
 /// A package has one workflow, that of its manifest. The document of the
-/// package, the server and the agents know no other one. A version that is in
-/// service already is not refused: its runs must go on.
+/// package, the server and the agents know no other one. The compiler does
+/// not refuse a version that is in service already: its runs must go on.
 fn refuse_workflow_builders<T>(
     builders: &[String],
     described: Result<T, String>,

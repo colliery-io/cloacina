@@ -54,11 +54,11 @@ fn constructor_running() -> bool {
     CONSTRUCTORS_RUNNING.with(|n| n.get() > 0)
 }
 
-/// The names of the workflow builders that the import of a package made
+/// The name of each `WorkflowBuilder` that the import of a package made
 /// (CLOACINA-T-1731). The loader clears the list before each import.
 static PACKAGE_BUILDERS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
-/// Takes the names of the workflow builders that the last import of a package
+/// Takes the name of each `WorkflowBuilder` that the last import of a package
 /// made. The compiler refuses a new version of a package that has one.
 pub fn take_package_builders() -> Vec<String> {
     std::mem::take(&mut *PACKAGE_BUILDERS.lock())
@@ -68,12 +68,12 @@ pub fn take_package_builders() -> Vec<String> {
 /// (CLOACINA-T-1731).
 ///
 /// The tenant and the package are those of the import, not the arguments of
-/// the builder. With the arguments, a package could replace the code of
+/// the `WorkflowBuilder`. With the arguments, a package could replace the code of
 /// another package or of another tenant.
 ///
 /// The workflow of the manifest has the bare `@cloaca.task` functions of the
-/// module. The tasks of a builder with the same name do not go into it, so
-/// they get a workflow ID of their own.
+/// module. The tasks of a `WorkflowBuilder` with the same name do not go into
+/// it, so they get a workflow ID of their own.
 fn context_in_package(asked: &PyWorkflowContext, package: &ImportedPackage) -> PyWorkflowContext {
     let (_, _, workflow) = asked.as_components();
     if package.workflow.as_deref() == Some(workflow) {
@@ -86,9 +86,9 @@ fn context_in_package(asked: &PyWorkflowContext, package: &ImportedPackage) -> P
 /// Registers a workflow that Python code built, as `name`.
 ///
 /// During the import of a package, the workflow belongs to that package
-/// (CLOACINA-T-1731). A name that the manifest of the package has, or that
-/// another package has, stays with its workflow: the function gives a warning
-/// and registers nothing.
+/// (CLOACINA-T-1731). The manifest of the package, or another package, can have
+/// a workflow with this name. Then the function gives a warning and registers
+/// nothing.
 fn register_built_workflow(rt: &cloacina::Runtime, name: String, workflow: cloacina::Workflow) {
     let mut workflow = workflow;
     if let Some(package) = imported_package() {
@@ -358,7 +358,7 @@ impl PyWorkflowBuilder {
 }
 
 impl PyWorkflowBuilder {
-    /// The namespace of this builder: that of its arguments, or that of the
+    /// The namespace of this `WorkflowBuilder`: that of its arguments, or that of the
     /// package that this thread imports now.
     fn context(&self) -> PyWorkflowContext {
         match imported_package() {
@@ -367,7 +367,7 @@ impl PyWorkflowBuilder {
         }
     }
 
-    /// Makes the workflow of this builder with the tasks `namespaces`, checks
+    /// Makes the workflow of this `WorkflowBuilder` with the tasks `namespaces`, checks
     /// it and finalizes it.
     fn assemble(&self, namespaces: &[cloacina::TaskNamespace]) -> PyResult<cloacina::Workflow> {
         let context = self.context();

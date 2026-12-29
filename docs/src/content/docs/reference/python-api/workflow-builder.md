@@ -65,8 +65,8 @@ module makes with a `WorkflowBuilder`, on a daemon and on a server with
   and `package` have no effect, and the log has a warning.
 - It goes when the package goes.
 - The name of a workflow that a `package.toml` declares, or that another
-  package has, stays with that workflow. The builder registers nothing under
-  that name, and the log has a warning.
+  package has, stays with that workflow. The `WorkflowBuilder` registers nothing
+  under that name, and the log has a warning.
 - `workflow list` does not show it. A trigger can start it.
 
 ## Methods

@@ -720,8 +720,8 @@ impl RegistryReconciler {
     }
 
     /// Adds to `parts` what a `WorkflowBuilder` in the Python module of the
-    /// package registered (CLOACINA-T-1731): each other task of the package,
-    /// and each workflow of the package that is not in `before`. So the unload
+    /// package registered (CLOACINA-T-1731). These are the other tasks of the
+    /// package, and its workflows that are not in `before`. So the unload
     /// takes them out, and a run of them has a pin to the package version.
     fn add_builder_parts(
         &self,

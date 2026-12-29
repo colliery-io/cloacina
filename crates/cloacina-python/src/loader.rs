@@ -513,9 +513,9 @@ fn prepare_module_import(
     append_package_paths(&path, workflow_dir, vendor_dir)
 }
 
-/// Drops the triggers (CLOACINA-T-1642), the reactor subscriptions
-/// (CLOACINA-T-1224) and the names of the workflow builders
-/// (CLOACINA-T-1731) that an earlier import left in the lists of the process.
+/// Drops the declarations that an earlier import left in the lists of the
+/// process. These are the triggers (CLOACINA-T-1642), the reactor subscriptions
+/// (CLOACINA-T-1224) and the uses of `WorkflowBuilder` (CLOACINA-T-1731).
 /// That import failed, or was outside a load. Without this, they go to the
 /// package that loads now.
 fn forget_declarations() {
