@@ -28,11 +28,50 @@ use diesel::prelude::*;
 
 use super::DAL;
 use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
-use crate::database::schema::unified::schedules;
-use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+use crate::database::schema::unified::{schedule_executions, schedules};
+use crate::database::universal_types::{
+    DbTimestamp, DbUuid, UniversalBool, UniversalTimestamp, UniversalUuid,
+};
 use crate::error::ValidationError;
 use crate::models::schedule::{CatchupPolicy, CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
+
+/// The end of the last page: 9999-12-31, later than each link. SQLite compares
+/// times as text, and this one sorts last there too.
+const NO_END: UniversalTimestamp = UniversalTimestamp(
+    chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
+        .unwrap()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc(),
+);
+
+/// The links that one transaction of [`ScheduleDAL::delete`] copies.
+const ORIGIN_PAGE: i64 = 1000;
+
+/// Writes schedule `$1` into its runs that have no schedule in their row
+/// (CLOACINA-T-1722). It takes the links that started after `$2` and not after
+/// `$3`. Both ends are plain comparisons, so SQLite also reads only the links
+/// of the page from the index. The newest link of a run counts, as in
+/// `run_alerts::schedules_of_runs`.
+const COPY_ORIGIN: &str = "\
+    UPDATE workflow_executions \
+    SET schedule_id = s.id, \
+        schedule_type = s.schedule_type, \
+        schedule_workflow_name = s.workflow_name, \
+        schedule_trigger_name = s.trigger_name, \
+        schedule_cron_expression = s.cron_expression, \
+        schedule_time = link.scheduled_time \
+    FROM schedule_executions link \
+    JOIN schedules s ON s.id = link.schedule_id \
+    WHERE link.schedule_id = $1 \
+      AND link.started_at > $2 \
+      AND link.started_at <= $3 \
+      AND workflow_executions.id = link.workflow_execution_id \
+      AND workflow_executions.schedule_id IS NULL \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM schedule_executions newer \
+          WHERE newer.workflow_execution_id = link.workflow_execution_id \
+            AND newer.created_at > link.created_at)";
 
 /// One fire time that a claim of a cron schedule can take (CLOACINA-T-1020).
 /// It also holds the values that the schedule row gets when this fire is the
@@ -305,14 +344,63 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Deletes a schedule from the database.
     ///
+    /// The delete also deletes the links to the runs that the schedule
+    /// started. So a run with only the link first gets the schedule in its own
+    /// row (CLOACINA-T-1722). The copy goes in pages, oldest link first. Each
+    /// page is a transaction of its own, so a run in flight waits for one page
+    /// at most. The last page and the delete are one transaction. A stop
+    /// in the middle leaves the schedule and correct copies, and the next
+    /// delete does the rest.
+    ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when the delete fails.
+    /// Returns an error when it cannot get a database connection, or when the copy or the delete fails.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ValidationError> {
-        crate::interact_on_backend!(self.dal, |conn| diesel::delete(schedules::table.find(id))
-            .execute(conn))?;
+        let mut after = UniversalTimestamp(DateTime::UNIX_EPOCH);
+        while let Some(end) = self.copy_origin_page(id, after).await? {
+            after = end;
+        }
+        crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                diesel::sql_query(COPY_ORIGIN)
+                    .bind::<DbUuid, _>(id)
+                    .bind::<DbTimestamp, _>(after)
+                    .bind::<DbTimestamp, _>(NO_END)
+                    .execute(conn)?;
+                diesel::delete(schedules::table.find(id)).execute(conn)
+            })
+        })?;
 
         Ok(())
+    }
+
+    /// Copies the schedule to the runs of the next full page of links that
+    /// started after `after`. Returns the start time of the last link of the
+    /// page. `None`: there is no full page, and the call copies nothing.
+    async fn copy_origin_page(
+        &self,
+        id: UniversalUuid,
+        after: UniversalTimestamp,
+    ) -> Result<Option<UniversalTimestamp>, ValidationError> {
+        let end = crate::interact_on_backend!(self.dal, |conn| {
+            let end: Option<UniversalTimestamp> = schedule_executions::table
+                .filter(schedule_executions::schedule_id.eq(id))
+                .filter(schedule_executions::started_at.gt(after))
+                .order(schedule_executions::started_at.asc())
+                .select(schedule_executions::started_at)
+                .offset(ORIGIN_PAGE - 1)
+                .first(conn)
+                .optional()?;
+            if let Some(end) = end {
+                diesel::sql_query(COPY_ORIGIN)
+                    .bind::<DbUuid, _>(id)
+                    .bind::<DbTimestamp, _>(after)
+                    .bind::<DbTimestamp, _>(end)
+                    .execute(conn)?;
+            }
+            Ok::<_, diesel::result::Error>(end)
+        })?;
+        Ok(end)
     }
 
     /// The workflows that an operator paused. A schedule of one of them does

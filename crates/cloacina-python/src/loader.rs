@@ -335,13 +335,9 @@ impl WorkflowImport {
         supervise_import(&supervise_label, handle, ident, timeout)
     }
 
-    /// The first part of the entry module: the root of the modules of the
-    /// package.
+    /// The root of the modules of the package.
     fn top_level(&self) -> &str {
-        self.entry_module
-            .split('.')
-            .next()
-            .unwrap_or(self.entry_module.as_str())
+        top_level_of(&self.entry_module)
     }
 
     /// Runs the import on the import thread.
@@ -406,23 +402,12 @@ impl WorkflowImport {
             )?;
         }
 
-        let sys = py.import("sys")?;
-        let path = sys.getattr("path")?;
-        let top_level = self.top_level();
-        evict_cached_modules(&sys, top_level)?;
-        prune_stale_path_roots(&path, top_level, &self.workflow_dir, &self.vendor_dir)?;
-        append_package_paths(&path, &self.workflow_dir, &self.vendor_dir)?;
+        prepare_module_import(py, self.top_level(), &self.workflow_dir, &self.vendor_dir)?;
 
         // Push the workflow context for the @task decorators.
         let context =
             PyWorkflowContext::new(&self.tenant_id, &self.package_name, &self.workflow_name);
-        // CLOACINA-T-1224: drop subscriptions an earlier import left
-        // (one that failed, or a module imported outside a load).
-        let _ = crate::workflow::drain_workflow_reactor_subscriptions();
-        // CLOACINA-T-1642: the same for triggers. Without this, a trigger
-        // of an import that raised, or of a computation graph module, would
-        // become a trigger of this package.
-        drop(crate::trigger::drain_python_triggers());
+        forget_declarations();
         push_workflow_context(context.clone());
         let import_result = py.import(self.entry_module.as_str());
         pop_workflow_context();
@@ -499,6 +484,35 @@ impl WorkflowImport {
 
         Ok(namespaces)
     }
+}
+
+/// The first part of an entry module: the root of the modules of its package.
+fn top_level_of(entry_module: &str) -> &str {
+    entry_module.split('.').next().unwrap_or(entry_module)
+}
+
+/// Prepares `sys.modules` and `sys.path` for the import of a package. The
+/// import then runs the code of this version and not of an earlier one.
+fn prepare_module_import(
+    py: Python<'_>,
+    top_level: &str,
+    workflow_dir: &Path,
+    vendor_dir: &Path,
+) -> Result<(), PythonLoaderError> {
+    let sys = py.import("sys")?;
+    let path = sys.getattr("path")?;
+    evict_cached_modules(&sys, top_level)?;
+    prune_stale_path_roots(&path, top_level, workflow_dir, vendor_dir)?;
+    append_package_paths(&path, workflow_dir, vendor_dir)
+}
+
+/// Drops the triggers (CLOACINA-T-1642) and the reactor subscriptions
+/// (CLOACINA-T-1224) that an earlier import left in the lists of the process.
+/// That import failed, or was outside a load. Without this, they go to the
+/// package that loads now.
+fn forget_declarations() {
+    let _ = crate::workflow::drain_workflow_reactor_subscriptions();
+    drop(crate::trigger::drain_python_triggers());
 }
 
 /// Removes the cached modules of the package `top_level` from `sys.modules`
@@ -717,6 +731,9 @@ fn register_workflow(
 /// occurs. It gives the registered graph name. The reconciler then gets the
 /// executor and wraps it.
 ///
+/// The triggers that the module declares with `@cloaca.trigger` go into
+/// `runtime`, as those of a workflow module do (CLOACINA-T-1645).
+///
 /// # Errors
 ///
 /// Returns `PythonLoaderError::RuntimeError` when the interpreter has a wedge, or when the import
@@ -725,6 +742,8 @@ fn register_workflow(
 /// the import fails.
 /// Returns `PythonLoaderError::RegistrationError` when the import registers no graph with the name
 /// `graph_name`.
+/// Returns `PythonLoaderError::ValidationError` when the module subscribes a workflow to a reactor:
+/// a graph module has no workflow.
 pub fn import_python_computation_graph(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -761,8 +780,6 @@ pub fn import_python_computation_graph(
     // CLOACINA-T-0925: carry the caller's provider scope onto the import thread.
     let provider_scope = provider_scope_of_caller();
 
-    // A graph module can hold `@cloaca.trigger`, which writes to the list
-    // that a workflow import clears and takes.
     let _one_import = one_import_at_a_time();
     let handle = std::thread::spawn(move || -> Result<String, PythonLoaderError> {
         let _scope =
@@ -778,8 +795,9 @@ pub fn import_python_computation_graph(
                 crate::vendor_conflicts::check_and_register(py, &vendor_owner, &vendor_dir)?;
             }
 
-            let path = py.import("sys")?.getattr("path")?;
-            append_package_paths(&path, &workflow_dir, &vendor_dir)?;
+            prepare_module_import(py, top_level_of(&entry_module), &workflow_dir, &vendor_dir)?;
+            forget_declarations();
+            crate::computation_graph::forget_graph_executor(&graph_name);
 
             // Import the module — ComputationGraphBuilder.__exit__ registers the executor
             py.import(entry_module.as_str()).map_err(|e| {
@@ -799,6 +817,9 @@ pub fn import_python_computation_graph(
                 )));
             }
 
+            refuse_subscriptions_of_graph(&graph_name, &entry_module)?;
+            register_python_triggers(&runtime);
+
             tracing::info!("Python computation graph imported: '{}'", graph_name);
 
             Ok(graph_name)
@@ -806,6 +827,28 @@ pub fn import_python_computation_graph(
     });
 
     supervise_import(&supervise_label, handle, ident, timeout)
+}
+
+/// Refuses a graph module that calls `cloaca.workflow(triggers=[...])`. The
+/// call subscribes the workflow of a package to a reactor, and a graph package
+/// loads no workflow (CLOACINA-T-1645).
+fn refuse_subscriptions_of_graph(
+    graph_name: &str,
+    entry_module: &str,
+) -> Result<(), PythonLoaderError> {
+    let subscriptions = crate::workflow::drain_workflow_reactor_subscriptions()
+        .map_err(PythonLoaderError::ValidationError)?;
+    let Some(first) = subscriptions.first() else {
+        return Ok(());
+    };
+    Err(PythonLoaderError::ValidationError(format!(
+        "'{entry_module}' subscribes a workflow to reactor '{}' with \
+         cloaca.workflow(triggers=[...]), but the package loads the computation graph \
+         '{graph_name}' and no workflow. Put the call and the tasks of the workflow in a \
+         package of their own, with workflow_name and no graph_name in package.toml. To run \
+         this graph from the reactor, give the reactor to ComputationGraphBuilder(reactor=...)",
+        first.reactor
+    )))
 }
 
 /// The Python binding `cloaca.var(name)`. It reads the environment variable

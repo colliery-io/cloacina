@@ -697,8 +697,7 @@ impl RegistryReconciler {
             .await?;
         // --- Step 7: the computation graph of the manifest ---
         if parts.graph_name.is_none() {
-            parts.graph_name = self
-                .load_graph_of_manifest(input, created_schedule_ids)
+            self.load_graph_of_manifest(input, &mut parts, created_schedule_ids)
                 .await?;
         }
         self.record_loaded_package(
@@ -1400,21 +1399,23 @@ impl RegistryReconciler {
     ///
     /// The Rust steps load the graph of a Rust package
     /// (`step_load_reactor_bound_cgs`, CLOACINA-T-0554). This step loads only
-    /// a Python graph, through the `PythonRuntime`.
+    /// a Python graph, through the `PythonRuntime`. It puts the name of the
+    /// graph and of each trigger of its module into `parts`.
     async fn load_graph_of_manifest(
         &self,
         input: &LoadInput<'_>,
+        parts: &mut LoadedParts,
         created_schedule_ids: &mut Vec<String>,
-    ) -> Result<Option<String>, RegistryError> {
+    ) -> Result<(), RegistryError> {
         let manifest = input.manifest;
         if !manifest.has_computation_graph() {
-            return Ok(None);
+            return Ok(());
         }
         if manifest.language != "python" {
             // A Rust package whose `graph_name` names a trigger-less
             // graph: step 4 loaded it, and it has no reactor-bound graph.
             debug!("No reactor-bound computation graph in a Rust package");
-            return Ok(None);
+            return Ok(());
         }
         let (Some(graph_name), Some(entry_module)) = (&manifest.graph_name, &manifest.entry_module)
         else {
@@ -1427,13 +1428,15 @@ impl RegistryReconciler {
                 )
                 .await);
         };
-        self.load_python_graph(input, graph_name, entry_module, created_schedule_ids)
+        parts.trigger_names = self
+            .load_python_graph(input, graph_name, entry_module, created_schedule_ids)
             .await?;
         info!(
             "Python computation graph '{}' imported from '{}'",
             graph_name, entry_module
         );
-        Ok(Some(graph_name.clone()))
+        parts.graph_name = Some(graph_name.clone());
+        Ok(())
     }
 
     /// Loads a Python computation graph package. The import runs through the
@@ -1442,14 +1445,14 @@ impl RegistryReconciler {
     ///
     /// The Python view goes through the same step helpers as a Rust package
     /// (CLOACINA-T-0554). These steps run before the scheduler gets the
-    /// declaration.
+    /// declaration. Returns the name of each trigger that the module declares.
     async fn load_python_graph(
         &self,
         input: &LoadInput<'_>,
         graph_name: &str,
         entry_module: &str,
         created_schedule_ids: &mut Vec<String>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<Vec<String>, RegistryError> {
         let metadata = input.metadata;
         // CLOACINA-T-0554 Phase 2: pre-snapshot scoped runtime so the
         // post-load view can drive cross-package contract validation.
@@ -1517,7 +1520,10 @@ impl RegistryReconciler {
             cg_provider_root.as_deref(),
             &cg_reactors,
         )
-        .await
+        .await?;
+        // The import put each trigger into the runtime, a cron trigger too;
+        // the unload takes out each one, as for a workflow package.
+        Ok(cg_view.triggers.into_iter().map(|t| t.name).collect())
     }
 
     /// Imports the module of a Python graph package. Returns the declaration
