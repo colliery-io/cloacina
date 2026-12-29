@@ -127,7 +127,7 @@ pub use trigger_rules::{TriggerCondition, TriggerRule, ValueOperator};
 use std::sync::Arc;
 use std::time::Duration;
 
-use diesel::Connection;
+use crate::database::WriteTransaction;
 use diesel::prelude::*;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -792,7 +792,7 @@ impl TaskScheduler {
 
         let unpinned = conn
             .interact(move |conn| {
-                conn.transaction(|conn| {
+                conn.write_transaction(|conn| {
                     // CLOACINA-T-1307: the trigger's cursor, with the run.
                     if let Some(save) = cursor {
                         diesel::update(schedules::table.find(save.schedule_id))
@@ -902,7 +902,7 @@ impl TaskScheduler {
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
         conn.interact(move |conn| {
-            conn.transaction(|conn| {
+            conn.write_transaction(|conn| {
                 // CLOACINA-T-1307: the trigger's cursor, with the run.
                 if let Some(save) = cursor {
                     diesel::update(schedules::table.find(save.schedule_id))

@@ -29,6 +29,7 @@
 //! for schema parity and tests.
 
 use super::DAL;
+use cloacina::database::WriteTransaction;
 use cloacina::database::schema::unified::fleet_agent_keys;
 use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::error::ValidationError;
@@ -81,7 +82,7 @@ impl<'a> FleetAgentKeyDAL<'a> {
     ) -> Result<usize, ValidationError> {
         let agent = agent_id.to_string();
         let added: usize = cloacina::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 diesel::delete(
                     fleet_agent_keys::table.filter(fleet_agent_keys::agent_id.eq(&agent)),
                 )

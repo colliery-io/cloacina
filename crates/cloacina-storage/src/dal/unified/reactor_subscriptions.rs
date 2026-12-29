@@ -32,6 +32,7 @@
 //! cron-triggered workflows.
 
 use super::DAL;
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{reactor_firings, reactor_trigger_subscriptions};
 use crate::database::universal_types::{
     UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
@@ -792,7 +793,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         let now = UniversalTimestamp::now();
         let declared_names: Vec<String> = declared.iter().map(|d| d.reactor.clone()).collect();
         let written = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 // A write first: on SQLite the transaction then takes the
                 // write lock at its start (with the busy wait), not on an
                 // upgrade from a read, which fails at once when another

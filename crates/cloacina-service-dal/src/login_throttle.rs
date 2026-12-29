@@ -63,6 +63,7 @@
 use super::DAL;
 use super::models::{NewUnifiedLoginThrottle, UnifiedLoginThrottle};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use cloacina::database::WriteTransaction;
 use cloacina::database::schema::unified::login_throttle;
 use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::error::ValidationError;
@@ -207,7 +208,7 @@ impl<'a> LoginThrottleDAL<'a> {
         let now = UniversalTimestamp::now();
 
         let state: ThrottleState = cloacina::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<ThrottleState, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<ThrottleState, diesel::result::Error, _>(|conn| {
                 let existing: Option<UnifiedLoginThrottle> = login_throttle::table
                     .filter(login_throttle::throttle_key.eq(&key))
                     .first::<UnifiedLoginThrottle>(conn)
@@ -504,5 +505,43 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    /// CLOACINA-T-1705: each failure counts on a SQLite file, also when many
+    /// come at once. Before, a call that read the count while another call
+    /// committed failed with "database is locked", and the login route went on
+    /// with no count.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn failures_at_the_same_time_all_count() {
+        const FAILURES: i32 = 60;
+        let dir = tempfile::tempdir().unwrap();
+        let dal = dal_for(&format!("sqlite://{}", dir.path().join("t.db").display())).await;
+        let calls: Vec<_> = (0..FAILURES)
+            .map(|_| {
+                let dal = dal.clone();
+                tokio::spawn(async move {
+                    dal.login_throttle()
+                        .record_failure("u:acme/robin", "username", fast_policy())
+                        .await
+                })
+            })
+            .collect();
+        let mut counts = Vec::new();
+        let mut errors = Vec::new();
+        for call in calls {
+            match call.await.unwrap() {
+                Ok(state) => counts.push(state.failure_count),
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        assert!(
+            errors.is_empty(),
+            "{} of {FAILURES} failures did not count: {}",
+            errors.len(),
+            errors[0]
+        );
+        counts.sort_unstable();
+        assert_eq!(counts, (1..=FAILURES).collect::<Vec<_>>());
     }
 }

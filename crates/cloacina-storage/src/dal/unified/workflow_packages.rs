@@ -22,6 +22,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedWorkflowPackage, UnifiedWorkflowPackage};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{workflow_packages, workflow_registry};
 use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 #[cfg(any(test, feature = "test-support"))]
@@ -192,7 +193,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
 
         let lock = row_locks(self.dal);
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let present = if lock {
                     // `FOR SHARE` cannot go with an aggregate: lock the row,
                     // then count what was locked.
@@ -251,7 +252,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         let (pn, ver) = (package_name.to_string(), version.to_string());
         let lock = row_locks(self.dal);
         let in_use: i64 = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 // CLOACINA-T-1130: lock the version's row before the count. A
                 // pin write takes a share lock on it first, so a pin is either
                 // committed before this count or written after the delete,
@@ -576,7 +577,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         );
         let tid = tenant_id.map(|s| s.to_string());
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let mut del = diesel::delete(package_artifacts::table)
                     .filter(package_artifacts::package_name.eq(&pn))
                     .filter(package_artifacts::version.eq(&ver))
@@ -634,7 +635,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         let (pn, ver) = (package_name.to_string(), version.to_string());
         let pattern = format!("{VENDOR_ARTIFACT_PREFIX}%");
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 diesel::delete(package_artifacts::table)
                     .filter(package_artifacts::package_name.eq(&pn))
                     .filter(package_artifacts::version.eq(&ver))
@@ -796,7 +797,7 @@ impl<'a> WorkflowPackagesDAL<'a> {
         let tid = tenant_id.map(|s| s.to_string());
         let tt = target_triple.map(|s| s.to_string());
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 // CLOACINA-T-0908: the delete-filter is TRIPLE-scoped so the
                 // primary (NULL) row and per-arch rows COEXIST — previously a
                 // second-arch per-target compile clobbered the primary build.

@@ -113,7 +113,7 @@ pub mod universal_types;
 use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 
 // Re-export connection types from the connection module
-pub use connection::{AnyConnection, AnyPool, BackendType, Database};
+pub use connection::{AnyConnection, AnyPool, BackendType, Database, WriteTransaction};
 
 // Legacy type aliases - only available when exactly one backend is enabled
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]

@@ -3,3 +3,9 @@
 # The lint `clippy::cognitive_complexity` is on in [workspace.lints.clippy]
 # of Cargo.toml and in each provider that CI lints.
 cognitive-complexity-threshold = 25
+# CLOACINA-T-1705: on SQLite, a plain transaction that reads and then writes can
+# fail at once with "database is locked". `write_transaction` is a plain
+# transaction on PostgreSQL and an immediate one on SQLite.
+disallowed-methods = [
+    { path = "diesel::connection::Connection::transaction", reason = "use `cloacina::database::WriteTransaction::write_transaction`", allow-invalid = true },
+]

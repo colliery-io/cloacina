@@ -25,10 +25,9 @@ pub use postgres_impl::*;
 
 mod postgres_impl {
     use crate::database::connection::{
-        Database, SchemaError, UsernameError, escape_password, schema_exists, validate_schema_name,
-        validate_username,
+        Database, SchemaError, UsernameError, WriteTransaction, escape_password, schema_exists,
+        validate_schema_name, validate_username,
     };
-    use diesel::connection::Connection;
     use diesel::prelude::*;
     use rand::RngExt;
 
@@ -288,7 +287,7 @@ mod postgres_impl {
                     // longer fails on the schema the first one made.
                     take_session_migration_lock(conn)?;
                     let result =
-                        conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
+                        conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                             // 0. Refuse a tenant that exists (CLOACINA-T-1035).
                             // The tenant's role is the mark: the schema is
                             // made with IF NOT EXISTS, the role is not.
@@ -466,58 +465,63 @@ mod postgres_impl {
 
             let txn_result = conn
                 .interact(move |conn| {
-                    conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
-                        let sql = format!(
-                            "SET LOCAL lock_timeout = '{}ms'",
-                            REMOVE_LOCK_TIMEOUT.as_millis()
-                        );
-                        diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                            AdminError::SqlExecution {
-                                message: format!("Failed to set the lock timeout: {}", e),
-                            }
-                        })?;
-
-                        // 0. The tenant's rows in the admin schema
-                        // (CLOACINA-T-1095), and the audit boundary.
-                        remove_tenant_rows(conn, &schema_name, org_id)?;
-
-                        // 1. Drop schema (with CASCADE to remove all objects).
-                        // The schema goes first: its grants and the default
-                        // privileges that `create_tenant` gave the user go
-                        // with it. While they are there, Postgres refuses to
-                        // drop the user.
-                        let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema_name);
-                        diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                            AdminError::SqlExecution {
-                                message: format!("Failed to drop schema '{}': {}", schema_name, e),
-                            }
-                        })?;
-
-                        // 2. Drop user
-                        let sql = format!("DROP USER IF EXISTS {}", username);
-                        diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                            AdminError::SqlExecution {
-                                message: format!("Failed to drop user '{}': {}", username, e),
-                            }
-                        })?;
-
-                        // 3. Drop the build role (CLOACINA-T-1063) and the
-                        // server role (CLOACINA-T-1080). Their grants went
-                        // with the schema.
-                        for role in [
-                            build_role_name(&schema_name),
-                            server_role_name(&schema_name),
-                        ] {
-                            let sql = format!("DROP ROLE IF EXISTS \"{}\"", role);
+                    conn.write_transaction::<(), AdminError, _>(
+                        |conn: &mut diesel::PgConnection| {
+                            let sql = format!(
+                                "SET LOCAL lock_timeout = '{}ms'",
+                                REMOVE_LOCK_TIMEOUT.as_millis()
+                            );
                             diesel::sql_query(&sql).execute(conn).map_err(|e| {
                                 AdminError::SqlExecution {
-                                    message: format!("Failed to drop role '{}': {}", role, e),
+                                    message: format!("Failed to set the lock timeout: {}", e),
                                 }
                             })?;
-                        }
 
-                        Ok(())
-                    })
+                            // 0. The tenant's rows in the admin schema
+                            // (CLOACINA-T-1095), and the audit boundary.
+                            remove_tenant_rows(conn, &schema_name, org_id)?;
+
+                            // 1. Drop schema (with CASCADE to remove all objects).
+                            // The schema goes first: its grants and the default
+                            // privileges that `create_tenant` gave the user go
+                            // with it. While they are there, Postgres refuses to
+                            // drop the user.
+                            let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema_name);
+                            diesel::sql_query(&sql).execute(conn).map_err(|e| {
+                                AdminError::SqlExecution {
+                                    message: format!(
+                                        "Failed to drop schema '{}': {}",
+                                        schema_name, e
+                                    ),
+                                }
+                            })?;
+
+                            // 2. Drop user
+                            let sql = format!("DROP USER IF EXISTS {}", username);
+                            diesel::sql_query(&sql).execute(conn).map_err(|e| {
+                                AdminError::SqlExecution {
+                                    message: format!("Failed to drop user '{}': {}", username, e),
+                                }
+                            })?;
+
+                            // 3. Drop the build role (CLOACINA-T-1063) and the
+                            // server role (CLOACINA-T-1080). Their grants went
+                            // with the schema.
+                            for role in [
+                                build_role_name(&schema_name),
+                                server_role_name(&schema_name),
+                            ] {
+                                let sql = format!("DROP ROLE IF EXISTS \"{}\"", role);
+                                diesel::sql_query(&sql).execute(conn).map_err(|e| {
+                                    AdminError::SqlExecution {
+                                        message: format!("Failed to drop role '{}': {}", role, e),
+                                    }
+                                })?;
+                            }
+
+                            Ok(())
+                        },
+                    )
                 })
                 .await
                 .map_err(|e| AdminError::SqlExecution {
@@ -706,8 +710,8 @@ mod postgres_impl {
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
 
             conn.interact(move |conn| {
-                let result =
-                    conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
+                let result = conn.write_transaction::<usize, AdminError, _>(
+                    |conn: &mut diesel::PgConnection| {
                         let set_path_sql =
                             format!("SET LOCAL search_path TO {}, public", schema_name);
                         diesel::sql_query(&set_path_sql)
@@ -727,7 +731,8 @@ mod postgres_impl {
                         // made before it gets it here, at the next start.
                         ensure_server_role_in(conn, &schema_name)?;
                         Ok(ran)
-                    });
+                    },
+                );
                 // As in `create_tenant`: a pooled admin connection never
                 // leaves with a tenant search_path.
                 let _ = diesel::sql_query("SET search_path TO public").execute(conn);
@@ -1486,7 +1491,7 @@ mod postgres_impl {
                 // transaction that starts after the lock reads the catalog
                 // afresh.
                 take_session_migration_lock(conn)?;
-                let split = conn.transaction::<GlobalSplit, AdminError, _>(|conn| {
+                let split = conn.write_transaction::<GlobalSplit, AdminError, _>(|conn| {
                     split_global_schema_in(conn, crate::database::schema_release::RELEASE)
                 });
                 let released = release_session_migration_lock(conn);
@@ -1518,7 +1523,7 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(|conn| {
-                conn.transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
+                conn.write_transaction::<usize, AdminError, _>(|conn: &mut diesel::PgConnection| {
                     run_sql(
                         conn,
                         &format!("SET LOCAL search_path TO public, {GLOBAL_SCHEMA}"),
@@ -1556,7 +1561,7 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(move |conn| {
-                conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
+                conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                     take_migration_lock(conn)?;
                     ensure_server_role_in(conn, &schema_name)
                 })
@@ -1588,7 +1593,7 @@ mod postgres_impl {
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             conn.interact(move |conn| {
-                conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
+                conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                     take_migration_lock(conn)?;
                     ensure_build_role_in(conn, &schema_name)
                 })
@@ -1630,7 +1635,7 @@ mod postgres_impl {
                 escape_password(&password)
             );
             conn.interact(move |conn| {
-                conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
+                conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                     take_migration_lock(conn)?;
                     ensure_build_role_in(conn, &schema_name)?;
                     // The statement holds the password: its error text is
@@ -1764,7 +1769,7 @@ mod postgres_impl {
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
             let tenant = schema_name.to_string();
             conn.interact(move |conn| {
-                conn.transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
+                conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                     delete_rows(conn, &tenant, "", TENANT_FLEET_ROWS)
                 })
             })

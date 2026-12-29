@@ -263,6 +263,61 @@ macro_rules! dispatch_backend {
 }
 
 // =============================================================================
+// WriteTransaction — the one way to open a transaction that writes
+// =============================================================================
+
+/// Opens a transaction that writes (CLOACINA-T-1705). Each query body of the
+/// crates that writes in a transaction uses it.
+///
+/// - PostgreSQL: a plain transaction.
+/// - SQLite: an immediate transaction. It takes the write lock at its start,
+///   and waits for another writer as long as `busy_timeout` says.
+///
+/// On SQLite, a plain transaction that reads first holds a snapshot. When
+/// another connection commits after that read, the first write of the
+/// transaction fails at once with "database is locked". `busy_timeout` does
+/// not help there: a wait cannot make the snapshot current.
+///
+/// Clippy refuses a direct call of `Connection::transaction` (`clippy.toml`).
+/// Do not nest it: SQLite has no immediate transaction in a transaction.
+pub trait WriteTransaction: diesel::connection::Connection {
+    /// Runs `body` in one transaction. The transaction commits when `body`
+    /// gives `Ok`, and rolls back when it gives `Err`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `body`.
+    /// Also returns an error when the transaction does not start or does not commit.
+    fn write_transaction<T, E, F>(&mut self, body: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>,
+        E: From<diesel::result::Error>;
+}
+
+#[cfg(feature = "postgres")]
+impl WriteTransaction for diesel::PgConnection {
+    #[allow(clippy::disallowed_methods)] // This is the helper.
+    fn write_transaction<T, E, F>(&mut self, body: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>,
+        E: From<diesel::result::Error>,
+    {
+        diesel::connection::Connection::transaction(self, body)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl WriteTransaction for diesel::SqliteConnection {
+    fn write_transaction<T, E, F>(&mut self, body: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut Self) -> Result<T, E>,
+        E: From<diesel::result::Error>,
+    {
+        self.immediate_transaction(body)
+    }
+}
+
+// =============================================================================
 // interact_on_backend! — write the Diesel query body ONCE (COLLIERY-I-0134)
 // =============================================================================
 // The DAL grabs CONCRETE pooled connections from two separate deadpool pools:

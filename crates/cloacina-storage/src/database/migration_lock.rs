@@ -130,6 +130,7 @@ pub(crate) fn run_pending_locked_as<T: LockedMigrationTarget>(
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::LockedMigrationTarget;
+    use crate::database::WriteTransaction;
     use diesel::pg::PgConnection;
     use diesel::prelude::*;
     use diesel_migrations::MigrationHarness;
@@ -149,7 +150,7 @@ mod postgres {
             &mut self,
             body: impl FnOnce(&mut Self) -> Result<T, String>,
         ) -> Result<T, String> {
-            self.transaction::<T, Failed, _>(|conn| body(conn).map_err(Failed))
+            self.write_transaction::<T, Failed, _>(|conn| body(conn).map_err(Failed))
                 .map_err(|Failed(message)| message)
         }
 

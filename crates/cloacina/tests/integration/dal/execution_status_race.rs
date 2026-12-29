@@ -92,7 +92,7 @@ pub(super) async fn while_held<T>(
     let holder = tokio::spawn(async move {
         let held: Result<(), diesel::result::Error> =
             cloacina::interact_on_backend!(holder_dal, |conn| {
-                conn.transaction(|conn| {
+                conn.write_transaction(|conn| {
                     for statement in statements {
                         diesel::sql_query(*statement).execute(conn)?;
                     }

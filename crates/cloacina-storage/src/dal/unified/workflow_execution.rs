@@ -301,10 +301,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
         &self,
         new_execution: NewWorkflowExecution,
     ) -> Result<WorkflowExecutionRecord, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let execution: UnifiedWorkflowExecution = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let id = UniversalUuid::new_v4();
                 let now = UniversalTimestamp::now();
 
@@ -497,11 +497,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         notice: bool,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let tenant = self.dal.database.schema().map(str::to_string);
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Only a run that has not ended — prevents duplicate
@@ -602,12 +602,12 @@ impl<'a> WorkflowExecutionDAL<'a> {
         reason: &str,
         notice: bool,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.to_string();
         let tenant = self.dal.database.schema().map(str::to_string);
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Only a run that has not ended — prevents duplicate
@@ -709,13 +709,13 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         notice: bool,
     ) -> Result<Option<RunCancel>, ValidationError> {
+        use crate::database::WriteTransaction;
         use crate::database::schema::unified::task_executions;
-        use diesel::connection::Connection;
 
         let now = UniversalTimestamp::now();
         let tenant = self.dal.database.schema().map(str::to_string);
         let outcome = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<RunCancel>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Option<RunCancel>, diesel::result::Error, _>(|conn| {
                 // CLOACINA-T-1704: a no-change update locks the row before
                 // the read. The end of the run can not come between the read
                 // and the write.
@@ -853,14 +853,14 @@ impl<'a> WorkflowExecutionDAL<'a> {
         workflow_name: Option<&str>,
         reason: &str,
     ) -> Result<usize, ValidationError> {
+        use crate::database::WriteTransaction;
         use crate::database::schema::unified::workflow_execution_package_pins as pins;
-        use diesel::connection::Connection;
 
         let (name, ver) = (package_name.to_string(), version.to_string());
         let workflow = workflow_name.map(str::to_string);
         let reason = reason.to_string();
         let cancelled = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 let mut ids: Vec<UniversalUuid> = pins::table
                     .filter(pins::package_name.eq(&name))
                     .filter(pins::version.eq(&ver))
@@ -932,11 +932,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         reason: Option<&str>,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.map(|r| r.to_string());
         let refused_in = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // CLOACINA-T-1704: the condition is in the write, so an end
@@ -1006,10 +1006,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// Returns an error when it cannot get a database connection, or when no workflow execution has this id.
     /// Also returns an error when a statement of the transaction fails.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let refused_in = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // CLOACINA-T-1704: the condition is in the write, so a cancel

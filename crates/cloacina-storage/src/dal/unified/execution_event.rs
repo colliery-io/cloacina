@@ -25,6 +25,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedDeliveryOutbox, NewUnifiedExecutionEvent, UnifiedExecutionEvent};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{delivery_outbox, execution_events};
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
@@ -135,7 +136,7 @@ impl<'a> ExecutionEventDAL<'a> {
         };
         let result: UnifiedExecutionEvent = conn
             .interact(move |conn| {
-                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                     let event: UnifiedExecutionEvent = diesel::insert_into(execution_events::table)
                         .values(&new_unified)
                         .get_result(conn)?;
@@ -189,7 +190,7 @@ impl<'a> ExecutionEventDAL<'a> {
         // row by id after the txn commits — sequence_num is auto-assigned.
         let result: UnifiedExecutionEvent = conn
             .interact(move |conn| {
-                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                     diesel::insert_into(execution_events::table)
                         .values(&new_unified)
                         .execute(conn)?;

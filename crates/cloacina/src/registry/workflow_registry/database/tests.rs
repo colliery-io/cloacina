@@ -1670,6 +1670,75 @@ async fn test_claim_next_build_returns_pending_row() {
     assert!(registry.claim_next_build().await.unwrap().is_none());
 }
 
+/// A connection that writes to the package rows until the flag is set, as the
+/// services of a runner write to their tables.
+#[cfg(feature = "sqlite")]
+fn write_without_a_pause(
+    db: &Database,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
+    use diesel::RunQueryDsl;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (db, stop) = (db.clone(), stop.clone());
+        tokio::spawn(async move {
+            let conn = db.get_sqlite_connection().await.unwrap();
+            let mut round = 0u64;
+            while !stop.load(Ordering::SeqCst) {
+                round += 1;
+                conn.interact(move |conn| {
+                    diesel::sql_query(format!(
+                        "UPDATE workflow_packages SET build_error = 'round {round}' \
+                         WHERE build_status = 'building'"
+                    ))
+                    .execute(conn)
+                })
+                .await
+                .unwrap()
+                .expect("the write of the other connection");
+            }
+        })
+    };
+    (stop, writer)
+}
+
+/// CLOACINA-T-1705: a change of the version in service waits for another
+/// writer on SQLite, and does not fail.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_activation_on_sqlite_waits_for_another_writer() {
+    const ROUNDS: usize = 100;
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("activate.db").display());
+    let db = Database::new(&url, "", 5);
+    db.run_migrations().await.expect("migrations");
+    let registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+    upload_and_build(&registry, "pkg-busy", "1", "hash-1").await;
+    upload_and_build(&registry, "pkg-busy", "2", "hash-2").await;
+
+    let (stop, writer) = write_without_a_pause(&db);
+    let mut failures = Vec::new();
+    for round in 0..ROUNDS {
+        let version = if round % 2 == 0 { "1" } else { "2" };
+        if let Err(e) = registry.activate_package_version("pkg-busy", version).await {
+            failures.push(e.to_string());
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    writer.await.unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} of {ROUNDS} activations failed: {}",
+        failures.len(),
+        failures[0]
+    );
+}
+
 /// CLOACINA-T-1633: a claim on SQLite waits for another writer. A second
 /// connection writes to the table without a stop, as the services of a
 /// runner write to their tables. Each of 200 claims gets its row. Before the
@@ -1678,8 +1747,7 @@ async fn test_claim_next_build_returns_pending_row() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_claim_on_sqlite_waits_for_another_writer() {
-    use diesel::RunQueryDsl;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
     const CLAIMS: usize = 200;
     // A database file, as a runner has it: the connections of a database in
@@ -1704,28 +1772,7 @@ async fn a_claim_on_sqlite_waits_for_another_writer() {
             .unwrap();
     }
 
-    let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let writer = {
-        let db = db.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            let conn = db.get_sqlite_connection().await.unwrap();
-            let mut round = 0u64;
-            while !stop.load(Ordering::SeqCst) {
-                round += 1;
-                conn.interact(move |conn| {
-                    diesel::sql_query(format!(
-                        "UPDATE workflow_packages SET build_error = 'round {round}' \
-                         WHERE build_status = 'building'"
-                    ))
-                    .execute(conn)
-                })
-                .await
-                .unwrap()
-                .expect("the write of the other connection");
-            }
-        })
-    };
+    let (stop, writer) = write_without_a_pause(&db);
 
     let mut failures = Vec::new();
     for _ in 0..CLAIMS {

@@ -52,7 +52,7 @@ mod backend;
 mod schema_validation;
 
 // Re-export all public types
-pub use backend::{AnyConnection, AnyPool, BackendType};
+pub use backend::{AnyConnection, AnyPool, BackendType, WriteTransaction};
 pub use schema_validation::{
     SchemaError, UsernameError, escape_password, validate_schema_name, validate_username,
 };

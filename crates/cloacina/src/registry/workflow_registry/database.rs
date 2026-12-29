@@ -16,6 +16,7 @@
 
 //! The database operations that store the metadata of the workflow registry.
 
+use crate::database::WriteTransaction;
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -674,7 +675,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .await
                     .map_err(|e| RegistryError::Database(e.to_string()))?;
                 conn.interact(move |conn| {
-                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         let rows: Vec<Row> = workflow_packages::table
                             .filter(workflow_packages::package_name.eq(&package_name))
                             .filter(workflow_packages::version.eq(&version))
@@ -702,7 +703,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .await
                     .map_err(|e| RegistryError::Database(e.to_string()))?;
                 conn.interact(move |conn| {
-                    conn.immediate_transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         let rows: Vec<Row> = workflow_packages::table
                             .filter(workflow_packages::package_name.eq(&package_name))
                             .filter(workflow_packages::version.eq(&version))
@@ -859,7 +860,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let reason = skipped_before_build(active_version, true);
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let skipped = skip_pending!(tx, &name, &reason, now)?;
                 let rest = diesel::update(
                     workflow_packages::table
@@ -964,7 +965,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let live = workflow_packages::table
                     .filter(workflow_packages::package_name.eq(&name_in_tx))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)));
@@ -1259,7 +1260,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let skip_reason = skipped_before_build(version, true);
         let dal = self.dal();
         let outcome: Outcome = crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let target: Option<(UniversalUuid, String, UniversalBool)> =
                     workflow_packages::table
                         .filter(workflow_packages::package_name.eq(&name))
@@ -1376,7 +1377,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let now = UniversalTimestamp::now();
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let live: Option<String> = workflow_packages::table
                     .filter(workflow_packages::id.eq(failed))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)))
@@ -1818,10 +1819,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
             use crate::database::universal_types::UniversalBool;
             use diesel::prelude::*;
-            let swap = conn.transaction::<usize, diesel::result::Error, _>(|tx| {
-                // A no-change write first: on SQLite a transaction that reads
-                // and then writes fails when another connection wrote in
-                // between, for example a resume (CLOACINA-T-1698).
+            let swap = conn.write_transaction::<usize, diesel::result::Error, _>(|tx| {
+                // A no-change write first: on PostgreSQL it locks the row before
+                // the read, so a resume cannot come in between (CLOACINA-T-1698).
                 diesel::update(workflow_packages::table.find(pid))
                     .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
                     .execute(tx)?;
@@ -3719,7 +3719,7 @@ pub async fn claim_next_build(
                 .map_err(|e| RegistryError::Database(e.to_string()))?;
             let claimed: Option<UnifiedWorkflowPackage> = conn
                 .interact(move |conn| {
-                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         use diesel::prelude::*;
                         // FOR UPDATE SKIP LOCKED so concurrent compiler
                         // instances don't block on each other's claims.
@@ -3767,7 +3767,7 @@ pub async fn claim_next_build(
                     // connection commits before its update, SQLite fails
                     // the update at once with "database is locked" and
                     // does not wait.
-                    conn.immediate_transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         use diesel::prelude::*;
                         let candidate: Option<UnifiedWorkflowPackage> = workflow_packages::table
                             .filter(workflow_packages::build_status.eq("pending"))

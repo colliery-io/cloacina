@@ -27,6 +27,7 @@ use super::DAL;
 use super::models::NewUnifiedReactorOwnerAddress;
 #[cfg(feature = "server-internal")]
 use super::models::UnifiedReactorOwnerAddress;
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::reactor_owner_addresses;
 use crate::database::universal_types::UniversalTimestamp;
 use crate::error::ValidationError;
@@ -63,7 +64,7 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
         };
         let name_owned = reactor_name.to_string();
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction(|conn| {
+            conn.write_transaction(|conn| {
                 match &tenant_owned {
                     Some(t) => diesel::delete(
                         reactor_owner_addresses::table
