@@ -232,6 +232,11 @@ pub(super) struct PackageState {
     /// The workflow name that the reconciler registered for this package.
     pub(super) workflow_name: Option<String>,
 
+    /// The workflows that a `WorkflowBuilder` in the Python module of this
+    /// package made, next to the workflow of the manifest (CLOACINA-T-1731).
+    /// Their tasks are in `task_namespaces`.
+    pub(super) builder_workflows: Vec<String>,
+
     /// The trigger names that the reconciler registered for this package.
     pub(super) trigger_names: Vec<String>,
 

@@ -109,6 +109,50 @@ impl Drop for ScopedRegistration {
     }
 }
 
+/// The package whose module this thread imports now (CLOACINA-T-1731).
+///
+/// It decides who owns what a `WorkflowBuilder` registers. The package name is
+/// the name of the manifest. A [`RegistrationScope`] is different: for a
+/// graph package it has the name of the module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportedPackage {
+    /// The tenant of the import.
+    pub(crate) tenant_id: String,
+    /// The name of the package.
+    pub(crate) package: String,
+    /// The workflow that the manifest names. `None` for a graph package.
+    pub(crate) workflow: Option<String>,
+}
+
+thread_local! {
+    static IMPORTED_PACKAGE: RefCell<Option<ImportedPackage>> = const { RefCell::new(None) };
+}
+
+/// Gives the package that this thread imports now. `None` in embedded use.
+pub(crate) fn imported_package() -> Option<ImportedPackage> {
+    IMPORTED_PACKAGE.with(|slot| slot.borrow().clone())
+}
+
+/// An RAII guard that installs the [`ImportedPackage`] of this thread for the
+/// time of an import. It puts the previous one back on drop.
+pub(crate) struct ScopedPackage {
+    previous: Option<ImportedPackage>,
+}
+
+impl ScopedPackage {
+    pub(crate) fn new(package: Option<ImportedPackage>) -> Self {
+        let previous = IMPORTED_PACKAGE.with(|slot| slot.replace(package));
+        Self { previous }
+    }
+}
+
+impl Drop for ScopedPackage {
+    fn drop(&mut self) {
+        let restore = self.previous.take();
+        IMPORTED_PACKAGE.with(|slot| *slot.borrow_mut() = restore);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
