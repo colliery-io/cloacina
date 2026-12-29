@@ -217,6 +217,10 @@ build timeout), `--build-rlimit-mem` (memory, default `8G`),
 `--build-rlimit-files` (default `1024`) and `--build-rlimit-procs` (default
 `32768`).
 
+If the hard limit of the compiler process is lower than one of these, each
+build process gets the hard limit. The log of the compiler has one warning for
+each such limit. In a container, `docker run --ulimit` sets the hard limits.
+
 If a known good package fails, and the audit log shows `exit_signal`
 `SIGKILL` or `SIGSEGV`, raise `-mem` first. There is no "off" value: give a
 large value, for example `u64::MAX`.
