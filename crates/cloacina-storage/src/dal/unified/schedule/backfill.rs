@@ -322,20 +322,12 @@ mod tests {
     use super::*;
     use crate::dal::DAL;
     use crate::dal::unified::schedule::{CronClaimOutcome, CronFireCandidate};
-    use crate::database::Database;
     use crate::models::backfill::BackfillSpec;
     use crate::models::schedule::NewSchedule;
     use chrono::TimeZone;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:backfill_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

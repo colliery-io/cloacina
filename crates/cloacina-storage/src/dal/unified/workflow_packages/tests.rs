@@ -18,20 +18,11 @@
 
 use super::*;
 #[cfg(feature = "sqlite")]
-use crate::database::Database;
-#[cfg(feature = "sqlite")]
 use crate::registry::package_metadata::{PackageMetadata, TaskMetadata};
 
 #[cfg(feature = "sqlite")]
 async fn unique_dal() -> DAL {
-    let url = format!(
-        "file:wfpkg_test_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    let db = Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     DAL::new(db)
 }
 

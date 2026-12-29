@@ -43,12 +43,7 @@ fn add_sale(event: Sale, state: &mut Total) -> Total {
 }
 
 async fn test_dal() -> cloacina::dal::unified::DAL {
-    let url = format!(
-        "file:stream_state_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    let db = cloacina::database::Database::new(&url, "", 5);
-    db.run_migrations().await.expect("migrations");
+    let db = cloacina::database::test_database().await;
     cloacina::dal::unified::DAL::new(db)
 }
 

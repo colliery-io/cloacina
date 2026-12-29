@@ -925,7 +925,6 @@ impl ReactorHost for ReactorAssigner {
 mod tests {
     use super::*;
     use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
-    use cloacina::database::Database;
     use cloacina::models::delivery_outbox::DeliveryOutbox;
     use cloacina_fleet_protocol::{CANCEL_PACKET_KIND, CancelPacket};
     use cloacina_service_dal::FleetAgentRegistration;
@@ -963,12 +962,7 @@ mod tests {
     /// A server with no agents. `liveness`: an agent with no heartbeat for this
     /// long is dead.
     async fn fixture(liveness: Duration) -> Fixture {
-        let url = format!(
-            "file:reactor_assigner_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4().simple()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let dal = DAL::new(db.clone());
         let registry = Arc::new(AgentRegistry::new(db, liveness));
         let assigner = ReactorAssigner::with_builds(

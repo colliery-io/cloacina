@@ -202,20 +202,12 @@ async fn workflow_result_from_dal(
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     #[tokio::test]
     async fn a_cancelled_run_reports_its_open_tasks_as_cancelled() {
-        let url = format!(
-            "file:workflow_result_test_{}?mode=memory&cache=shared",
-            Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let run = dal
             .workflow_execution()
@@ -269,14 +261,7 @@ mod tests {
     /// (a constructor task) must keep its message in the result.
     #[tokio::test]
     async fn a_failed_task_reports_its_error_message() {
-        let url = format!(
-            "file:workflow_result_failed_{}?mode=memory&cache=shared",
-            Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let run = dal
             .workflow_execution()

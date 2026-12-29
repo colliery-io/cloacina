@@ -1013,21 +1013,9 @@ mod tests {
     mod by_org {
         use super::*;
         use crate::dal::unified::DAL;
-        use crate::database::Database;
+        use crate::database::test_database;
         use crate::security::PackageSigner;
         use crate::security::tenant_org_id;
-
-        async fn new_database() -> Database {
-            let url = format!(
-                "file:verify_by_org_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations()
-                .await
-                .expect("migrations should succeed");
-            db
-        }
 
         const BYTES: &[u8] = b"the bytes of a package";
 
@@ -1039,7 +1027,7 @@ mod tests {
         /// result names the owner that trusted the key.
         #[tokio::test]
         async fn test_detached_signature_is_checked_against_the_orgs_in_order() {
-            let km = DbKeyManager::new(DAL::new(new_database().await));
+            let km = DbKeyManager::new(DAL::new(test_database().await));
             let tenant_org = tenant_org_id("acme");
             let server_org = UniversalUuid::new_v4();
             let orgs = [tenant_org, server_org];
@@ -1087,7 +1075,7 @@ mod tests {
         /// Each signature that must not pass has its own error.
         #[tokio::test]
         async fn test_each_bad_detached_signature_has_its_own_error() {
-            let km = DbKeyManager::new(DAL::new(new_database().await));
+            let km = DbKeyManager::new(DAL::new(test_database().await));
             let tenant_org = tenant_org_id("acme");
             let other_tenant_org = tenant_org_id("globex");
             let server_org = UniversalUuid::new_v4();
@@ -1164,7 +1152,7 @@ mod tests {
         /// revoked, and that the verification org holds live, still passes.
         #[tokio::test]
         async fn test_a_revoked_signer_is_told_apart_and_the_server_org_can_still_trust_it() {
-            let km = DbKeyManager::new(DAL::new(new_database().await));
+            let km = DbKeyManager::new(DAL::new(test_database().await));
             let tenant_org = tenant_org_id("acme");
             let server_org = UniversalUuid::new_v4();
             let orgs = [tenant_org, server_org];
@@ -1214,7 +1202,7 @@ mod tests {
         /// It keeps one row for a hash and a key: a second store replaces the first.
         #[tokio::test]
         async fn test_signature_rows_carry_the_org_and_are_read_by_org() {
-            let signer = DbPackageSigner::new(DAL::new(new_database().await));
+            let signer = DbPackageSigner::new(DAL::new(test_database().await));
             let org_a = tenant_org_id("acme");
             let org_b = tenant_org_id("globex");
             let keypair = generate_signing_keypair();
@@ -1278,8 +1266,8 @@ mod tests {
         /// the trusted keys are in a different one (the admin schema).
         #[tokio::test]
         async fn test_stored_signature_is_verified_with_keys_of_another_database() {
-            let tenant_db = new_database().await;
-            let admin_db = new_database().await;
+            let tenant_db = test_database().await;
+            let admin_db = test_database().await;
             let signer = DbPackageSigner::new(DAL::new(tenant_db.clone()));
             let km = DbKeyManager::new(DAL::new(admin_db));
             let tenant_org = tenant_org_id("acme");
@@ -1356,7 +1344,7 @@ mod tests {
         /// the owner that signs. Thus the load check of that owner finds it.
         #[tokio::test]
         async fn test_a_signature_stored_by_the_library_passes_the_load_check_of_its_org() {
-            let dal = DAL::new(new_database().await);
+            let dal = DAL::new(test_database().await);
             let km = DbKeyManager::new(dal.clone());
             let signer = DbPackageSigner::new(dal);
             let org = UniversalUuid::new_v4();

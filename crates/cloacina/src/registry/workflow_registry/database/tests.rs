@@ -23,14 +23,7 @@ use crate::registry::loader::package_loader::{PackageMetadata, TaskMetadata};
 
 #[cfg(feature = "sqlite")]
 async fn create_test_registry() -> WorkflowRegistryImpl<UnifiedRegistryStorage> {
-    let url = format!(
-        "file:wfreg_test_{}?mode=memory&cache=shared",
-        Uuid::new_v4()
-    );
-    let db = Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     let storage = UnifiedRegistryStorage::new(db.clone());
     WorkflowRegistryImpl::new(storage, db).unwrap()
 }
@@ -76,14 +69,7 @@ fn sample_metadata(name: &str, version: &str) -> PackageMetadata {
 async fn test_get_compiled_data_for_target_is_version_and_triple_scoped() {
     use crate::registry::traits::WorkflowRegistry as _;
 
-    let url = format!(
-        "file:wfreg_target_test_{}?mode=memory&cache=shared",
-        Uuid::new_v4()
-    );
-    let db = Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     let storage = UnifiedRegistryStorage::new(db.clone());
     let registry = WorkflowRegistryImpl::new(storage, db.clone()).unwrap();
 

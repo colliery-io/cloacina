@@ -379,20 +379,12 @@ async fn listen_once(
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::delivery_outbox::NewDeliveryOutbox;
     use std::sync::Mutex;
     use std::time::Duration;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:delivery_relay_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

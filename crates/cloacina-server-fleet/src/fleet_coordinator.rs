@@ -870,19 +870,12 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the wait is not resolved");
     }
 
-    // Two replicas are two coordinators over one database. SQLite in memory
+    // Two replicas are two coordinators over one database. A SQLite file
     // stands in for the shared Postgres: no NOTIFY, so the tests call
     // `collect_stored` as the tick of `run_result_inbox` does.
     #[cfg(feature = "sqlite")]
     async fn shared_db() -> DAL {
-        let url = format!(
-            "file:fleet_coordinator_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1409,7 +1402,6 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
-    #[ignore = "flaky: \"database table is locked\" on the shared SQLite test database; CLOACINA-T-1369"]
     async fn two_replicas_that_wait_for_one_id_get_one_report_between_them() {
         // Not a state the server makes (one executor holds the claim), but the
         // delete must still hand a row to one caller.

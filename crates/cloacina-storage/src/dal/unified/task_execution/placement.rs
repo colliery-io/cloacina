@@ -530,14 +530,7 @@ mod tests {
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:fleet_placement_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -708,10 +701,7 @@ mod tests {
     /// each other. Each replica reads the same sum for an agent.
     #[tokio::test]
     async fn placements_are_visible_across_dal_handles() {
-        let url = format!(
-            "file:fleet_placement_shared_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
+        let (_dir, url) = crate::database::test_database_file();
         let db = Database::new(&url, "", 5);
         db.run_migrations().await.unwrap();
         let replica_a = DAL::new(db);

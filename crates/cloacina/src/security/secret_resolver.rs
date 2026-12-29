@@ -296,16 +296,10 @@ impl SecretResolver for SecretStoreResolver {
 mod tests {
     use super::*;
     use crate::dal::unified::DAL;
-    use crate::database::Database;
     use cloacina_workflow::Context;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:secret_resolver_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

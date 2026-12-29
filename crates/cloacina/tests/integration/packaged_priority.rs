@@ -85,8 +85,6 @@ async fn sqlite_a_packaged_workflow_runs_at_the_priority_it_declares() {
     let dylib = std::fs::read(fixture_library()).expect("read the library");
     let archive = fixture_archive();
 
-    // A file, not memory: the pool may close every connection while the
-    // run waits, and a shared in-memory database ends with its last one.
     let db_dir = tempfile::TempDir::new().expect("tempdir");
     let url = format!("sqlite://{}", db_dir.path().join("priority.db").display());
     let db = Database::new(&url, "", 5);

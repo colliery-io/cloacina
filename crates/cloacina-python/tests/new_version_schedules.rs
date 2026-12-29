@@ -207,12 +207,7 @@ impl Server {
         cloacina::python_runtime::register_python_runtime(Arc::new(
             cloacina_python::CloacinaPythonRuntime,
         ));
-        let url = format!(
-            "file:t1631_py_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let runtime = Arc::new(cloacina::Runtime::empty());
         let schedules = Arc::new(Schedules::default());
         let (reconciler, stop) = reconciler(&db, runtime.clone(), schedules.clone());
