@@ -312,12 +312,12 @@ impl<'a> TaskExecutionDAL<'a> {
         not_before: UniversalTimestamp,
         reason: Option<&TaskWaitReason>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let now = UniversalTimestamp::now();
         let reason = reason.cloned();
         let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 let current: Option<Option<String>> = task_executions::table
                     .find(task_id)
                     .select(task_executions::wait_reason)
@@ -1146,6 +1146,64 @@ mod defer_dispatch_after_start_tests {
             .unwrap();
         te.mark_failed(other, "gave up", None).await.unwrap();
         assert_eq!(reason_of(&row(&dal, other).await), (None, None));
+    }
+
+    /// The claim heartbeat writes the same row on another connection. A put-off
+    /// waits for it and keeps its reason (CLOACINA-T-1369). In a plain SQLite
+    /// transaction, a heartbeat between the read and the write of the put-off
+    /// fails the write at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_put_off_waits_for_the_claim_heartbeat() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dal = unique_dal().await;
+        let task_id = ready_task(&dal).await;
+        let runner = UniversalUuid::new_v4();
+        dal.task_execution()
+            .claim_for_runner(task_id, runner)
+            .await
+            .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (started, first_beat) = tokio::sync::oneshot::channel();
+        let heartbeats = tokio::spawn({
+            let (dal, stop) = (dal.clone(), stop.clone());
+            async move {
+                let mut started = Some(started);
+                while !stop.load(Ordering::SeqCst) {
+                    dal.task_execution()
+                        .heartbeat(task_id, runner)
+                        .await
+                        .expect("the heartbeat");
+                    if let Some(started) = started.take() {
+                        let _ = started.send(());
+                    }
+                }
+            }
+        });
+        first_beat.await.unwrap();
+
+        let mut errors = Vec::new();
+        for _ in 0..200 {
+            if let Err(e) = dal
+                .task_execution()
+                .defer_dispatch_because(task_id, in_seconds(2), Some(&reason("no_agent")))
+                .await
+            {
+                errors.push(e.to_string());
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        heartbeats.await.unwrap();
+
+        assert!(
+            errors.is_empty(),
+            "{} of 200 put-offs failed: {}",
+            errors.len(),
+            errors[0]
+        );
+        assert_eq!(reason_of(&row(&dal, task_id).await).0, Some("no_agent"));
     }
 
     #[tokio::test]

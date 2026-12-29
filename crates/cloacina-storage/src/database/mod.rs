@@ -115,6 +115,7 @@ pub mod universal_types;
 use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 
 // Re-export connection types from the connection module
+pub(crate) use connection::WriteTransaction;
 pub use connection::{AnyConnection, AnyPool, BackendType, Database};
 #[cfg(feature = "test-support")]
 pub use test_database::{test_database, test_database_file};

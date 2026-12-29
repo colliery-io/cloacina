@@ -52,6 +52,7 @@ mod backend;
 mod schema_validation;
 
 // Re-export all public types
+pub(crate) use backend::WriteTransaction;
 pub use backend::{AnyConnection, AnyPool, BackendType};
 pub use schema_validation::{
     SchemaError, UsernameError, escape_password, validate_schema_name, validate_username,
