@@ -154,6 +154,16 @@ class PlanTests(ScriptCase):
             plan = self.plan(EVENT=event, REF=ref, CHANGED='["address-pages", "workflows"]')
             self.assertEqual(plan["outside_addresses"], "false", event)
 
+    def test_a_run_with_the_aws_emulator_builds_the_images_it_uses(self):
+        """CLOACINA-T-1719: its job for the standing fixture takes `deps`."""
+        missing = {"CAN_PUSH": "true", "IMAGES_MISSING": '["deps", "duckdb", "aws-emulator"]'}
+        plan = self.plan(BASE_REF="main", EVENT_LABELS='["full-ci"]', CHANGED='["aws"]',
+                         CRATES="[]", **missing)
+        self.assertEqual(plan["aws_emulator"], "true")
+        self.assertEqual(plan["provider_tests"], "false")
+        self.assertEqual(json.loads(plan["images_compiled"]), ["deps"])
+        self.assertEqual(plan["image_aws_emulator"], "true")
+
     def test_another_label_changes_nothing(self):
         self.assertEqual(
             self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS='["bug"]'),

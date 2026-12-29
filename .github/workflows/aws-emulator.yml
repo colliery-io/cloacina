@@ -17,6 +17,11 @@
 #
 # CLOACINA-T-1396: then the AWS fixture of the behaviour suite's standing
 # workload, which uses the four providers in one workflow.
+#
+# CLOACINA-T-1719: the steps ran one after the other in one job, 45 minutes.
+# Now four jobs run beside each other, each one with its own emulator. A step
+# that belongs to one job names it in its `if`. A new step needs that `if`
+# too, or it runs four times.
 name: AWS Emulator
 
 # CLOACINA-T-1373: the job `AWS Emulator` of ci.yml calls this workflow on a
@@ -36,16 +41,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
-  smoke:
-    name: AWS Emulator smoke test
+  emulator:
+    name: AWS Emulator (${{ matrix.part }})
     # CLOACINA-T-1374: `!cancelled()`, because the job of ci.yml that calls
     # this workflow can have a skipped job (`CI images`) in its `needs`, and
     # a job with no status check in its `if` does not run after a skipped job.
     if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `s3` also runs the smoke test and the check of sccache.
+        part: [s3, athena-glue, iceberg, standing]
     runs-on: ubuntu-latest
-    # CLOACINA-T-1396: 75, not 60. The two steps of the standing AWS fixture
-    # add about 8 minutes to a job that took 50 to 55.
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -60,13 +68,21 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.100.0
 
-      # CLOACINA-T-1374: the four certify harnesses build cloacina. Each one
-      # had its own target folder, so the job built cloacina four times
-      # (4 minutes each). Now they build in the root `target`
-      # (CARGO_TARGET_DIR on the step, as in `Provider Tests`). No build
-      # cache and no image of compiled dependencies: the harnesses have
-      # their own lock files, and the dependencies of the root workspace
-      # gave them nothing (266 crates compile with them too).
+      # CLOACINA-T-1374: the certify harnesses build cloacina in the root
+      # `target` (CARGO_TARGET_DIR on the step, as in `Provider Tests`), so a
+      # job with two of them builds it one time. The harness jobs take no
+      # image of compiled dependencies: the harnesses have their own lock
+      # files, and the dependencies of the root workspace gave them nothing
+      # (266 crates compile with them too). The test of the standing fixture
+      # is in the root workspace, so its job takes the image.
+      - uses: ./.github/actions/free-disk-space
+        if: matrix.part == 'standing'
+
+      - name: Prebuilt dependencies (CI image)
+        if: matrix.part == 'standing'
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
 
       # The certify harness builds cloacina core, which links libpq.
       - name: Install PostgreSQL dev libraries
@@ -86,6 +102,7 @@ jobs:
         run: angreal aws-emulator up
 
       - name: Smoke test
+        if: matrix.part == 's3'
         env:
           # In CI an emulator that does not answer is a failure, not a skip.
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
@@ -97,6 +114,7 @@ jobs:
       # take its objects from the bucket. The release and its SHA-256 are
       # those of the compiler images.
       - name: sccache cache hits
+        if: matrix.part == 's3'
         env:
           SCCACHE_VERSION: "0.20.1"
           SCCACHE_SHA256: c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
@@ -134,6 +152,7 @@ jobs:
             s3 ls --recursive s3://sccache-check/cloacina/public/
 
       - name: S3 provider tests
+        if: matrix.part == 's3'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: |
@@ -141,6 +160,7 @@ jobs:
           cargo test --manifest-path providers/cloacina-provider-s3/Cargo.toml
 
       - name: S3 provider certify harness
+        if: matrix.part == 's3'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -148,6 +168,7 @@ jobs:
           cargo run --manifest-path providers/cloacina-provider-s3/certify/Cargo.toml
 
       - name: Athena provider tests
+        if: matrix.part == 'athena-glue'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: |
@@ -155,6 +176,7 @@ jobs:
           cargo test --manifest-path providers/cloacina-provider-athena/Cargo.toml
 
       - name: Athena provider certify harness
+        if: matrix.part == 'athena-glue'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -162,6 +184,7 @@ jobs:
           cargo run --manifest-path providers/cloacina-provider-athena/certify/Cargo.toml
 
       - name: Glue provider tests
+        if: matrix.part == 'athena-glue'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: |
@@ -169,6 +192,7 @@ jobs:
           cargo test --manifest-path providers/cloacina-provider-glue/Cargo.toml
 
       - name: Glue provider certify harness
+        if: matrix.part == 'athena-glue'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -176,6 +200,7 @@ jobs:
           cargo run --manifest-path providers/cloacina-provider-glue/certify/Cargo.toml
 
       - name: Iceberg provider tests
+        if: matrix.part == 'iceberg'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
         run: |
@@ -183,6 +208,7 @@ jobs:
           cargo test --manifest-path providers/cloacina-provider-iceberg/Cargo.toml --features fixture
 
       - name: Iceberg provider certify harness
+        if: matrix.part == 'iceberg'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -195,10 +221,11 @@ jobs:
       # sequence against the emulator, three times. The agent and
       # cloacina-python embed the interpreter: the build links libpython.
       - name: Standing AWS fixture
+        if: matrix.part == 'standing'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
           # The test packages each provider with a release build. In the
-          # root `target` it finds the build of the certify harnesses.
+          # root `target` the four builds share their dependencies.
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           eval "$(angreal aws-emulator env)"
@@ -209,6 +236,7 @@ jobs:
       # over TLS; it also makes the bucket. Its health route answers 200
       # when the emulator has the bucket.
       - name: Standing AWS fixture, through the relay
+        if: matrix.part == 'standing'
         env:
           CLOACINA_AWS_EMULATOR_REQUIRED: "1"
           STANDING_AWS_FIXTURE_TENANT: t1396r
