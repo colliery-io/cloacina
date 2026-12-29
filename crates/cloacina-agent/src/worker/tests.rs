@@ -2039,6 +2039,71 @@ async fn a_python_poll_runs_in_a_worker_and_answers_as_before() {
     );
 }
 
+/// CLOACINA-T-1645: a poll trigger in the module of a computation graph runs
+/// in a worker, as one of a workflow module does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_poll_trigger_of_a_python_graph_module_runs_in_a_worker() {
+    let settings = test_settings("py-graph-poll", fast_watchdog(AgentMemory::Unknown));
+    std::fs::create_dir_all(&settings.work_root).unwrap();
+    let source = settings.work_root.join("t1645-py");
+    std::fs::create_dir_all(source.join("workflow/t1645_py")).unwrap();
+    std::fs::write(
+        source.join("package.toml"),
+        "[package]\nname = \"t1645-py\"\nversion = \"0.1.0\"\n\
+         interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+         extension = \"cloacina\"\n\n[metadata]\ngraph_name = \"t1645_graph\"\n\
+         language = \"python\"\ndescription = \"worker test\"\n\
+         entry_module = \"t1645_py.graph\"\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("workflow/t1645_py/__init__.py"), "").unwrap();
+    std::fs::write(
+        source.join("workflow/t1645_py/graph.py"),
+        r#"import cloaca
+
+@cloaca.passthrough_accumulator
+def ticks(event):
+    return event
+
+@cloaca.reactor(name="t1645_reactor", accumulators=["ticks"])
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder(
+    "t1645_graph", reactor=TickReactor, graph={"entry": {"inputs": ["ticks"]}}
+):
+
+    @cloaca.node
+    def entry(ticks):
+        return {"seen": True}
+
+@cloaca.trigger(on="report", poll_interval="5s")
+def t1645_fire():
+    return cloaca.TriggerResult.fire(cloaca.Context({"from": "graph"}))
+"#,
+    )
+    .unwrap();
+    let archive = settings.work_root.join("t1645-py.cloacina");
+    fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
+    let package = PreparedPackage {
+        digest: format!("t1645-py-{}", std::process::id()),
+        library: None,
+        source_archive: Some(archive),
+        vendored_set: None,
+        providers: Providers::None,
+    };
+    let mut job = python_poll_job("py_graph_poll", &package, "t1645_fire");
+    job.packet.package_name = "t1645-py".into();
+    job.packet.workflow_name = "report".into();
+
+    let fired = poll_answer(run_poll_in_worker(job, &settings).await);
+    let ctx = fired
+        .into_context()
+        .expect("fire with the trigger's context");
+    assert_eq!(ctx.get("from"), Some(&serde_json::json!("graph")));
+}
+
 /// A second poll of one build uses the warm worker again, under a key of
 /// kind `poll`. A task of the same build does not take it, and a poll of
 /// another tenant does not take it.

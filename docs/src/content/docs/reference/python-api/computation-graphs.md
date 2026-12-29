@@ -132,6 +132,17 @@ reactor and puts its output into the input cache. The reactor checks its
 mode at each cache update, and fires the graph when the criterion is met.
 See the [Packaging tutorial](../../../tutorials/service/04-packaging/).
 
+## Triggers in a graph module
+
+The module of a graph package can declare triggers with
+[`@cloaca.trigger`](../trigger/). A trigger fires the workflow of another
+package, which `on` names. To fire the graph, use its reactor.
+
+A graph package has no workflow. If its module calls
+`cloaca.workflow(triggers=[...])`, the build of the package fails, and the
+message names the reactor. Put the subscription and its tasks in a workflow
+package.
+
 ## Topology Dict
 
 The `graph` argument maps each node name to a node spec:

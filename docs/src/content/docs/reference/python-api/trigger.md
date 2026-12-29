@@ -55,6 +55,11 @@ gets no schedule from that runner. If the runner cannot register the
 schedule (for example, cron scheduling is off in its configuration), it logs
 a warning and starts without it.
 
+In a package, the trigger can be in the module of a workflow or in the module
+of a computation graph. A trigger fires a workflow, never a graph. Thus a
+trigger in a graph module names the workflow of another package in `on`. Its
+schedule starts when the package loads, and stops when the package unloads.
+
 There are two ways to put a workflow on a cron schedule:
 
 - A cron trigger, when the schedule is part of the workflow. The declaration
