@@ -499,10 +499,10 @@
           ]
         },
         {
-          "default": "4G",
+          "default": "8G",
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_MEM",
           "global": false,
-          "help": "`RLIMIT_AS` (virtual address space) for the cargo subprocess. Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`, `G`). Default 4 GiB",
+          "help": "The memory limit of each process of a build: `RLIMIT_AS` (virtual address space). For the describe step it is `RLIMIT_DATA` (writable memory). Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`, `G`). Default 8 GiB",
           "hidden": false,
           "id": "build_rlimit_mem",
           "long": "build-rlimit-mem",
