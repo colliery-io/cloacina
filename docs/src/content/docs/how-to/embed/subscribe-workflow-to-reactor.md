@@ -18,7 +18,7 @@ A **reactor** publishes firings. It does not know its subscribers. Each subscrib
 | **In-process path** | `#[computation_graph(trigger = reactor("name"))]` | The subscriber is a computation graph, and you want the lowest latency. |
 | **Subscription in the database** (this recipe) | `runner.subscribe_workflow_to_reactor(...)` | The subscriber is a workflow, and you want durability. |
 
-The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. The row holds the boundary cache that the graph used, encoded with bincode. A poll loop of the runner reads these rows and starts the subscribed workflows. Then it moves the watermark (`last_seen_fired_at`) of each subscription forward.
+The in-process path runs the graph inside the loop of the reactor. For the database path, the reactor writes one row to `reactor_firings` for each firing. The row holds the value of each source that the graph used. A poll loop of the runner reads these rows and starts the subscribed workflows. Then it moves the watermark (`last_seen_fired_at`) of each subscription forward.
 
 A reactor writes rows to `reactor_firings` only if it has a database and a tenant:
 
@@ -63,10 +63,38 @@ The runner gives the workflow a context with these keys:
 
 | Key | Value |
 |---|---|
-| one key for each source | The boundary of that source in the firing. If the bytes are JSON, the value is the JSON value. If not, the value is a hex string. |
+| one key for each source | The value of that source in the firing. [The value of a source](#the-value-of-a-source) gives its form. |
 | `reactor_name` | The name of the reactor. |
 | `reactor_firing_id` | The UUID of the firing. |
 | `reactor_fired_at` | The time of the firing, in RFC 3339 format. |
+
+#### The value of a source
+
+The workflow and the `when` predicate get the same value:
+
+| Accumulator | Value |
+|---|---|
+| `passthrough` and `stream`, in a package | The event, as JSON. |
+| `polling`, in a package | The value that the poll function returned, as JSON. |
+| `batch`, in a package | A JSON list of the events of the batch. |
+| `state`, in a package | A JSON list of the events that the buffer holds, the oldest first. |
+| An accumulator with a factory of your own, in embedded use | A hex string of the boundary in bincode. It is JSON if `boundary_is_json` of the factory gives `true`. |
+
+The form of a packaged source is the same for Rust and Python, and for a reactor in the server and on an agent. An event that you inject through the API, and the `inputs` of a manual fire, give the same form.
+
+In embedded use, implement `boundary_is_json` on your `AccumulatorFactory` when the `Output` of the accumulator is a `Vec<u8>` with JSON text:
+
+```rust
+impl AccumulatorFactory for QuoteFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
+    // fn spawn(...)
+}
+```
+
+The factories in `cloacina::computation_graph::packaging_bridge`, for example `PassthroughAccumulatorFactory`, do this already.
 
 ### 2. Subscribe the workflow
 
@@ -154,7 +182,7 @@ runner.subscribe_workflow_to_reactor(
 
 The predicate can use these variables:
 
-- `payload`: a map with one key for each source of the firing. The values are the boundary values, decoded from JSON. For a `quote` source, use `payload.quote.price`.
+- `payload`: a map with one key for each source of the firing. The values are those that the workflow gets ([The value of a source](#the-value-of-a-source)). For a `quote` source, use `payload.quote.price`.
 - `reactor`: the name of the reactor, as a string.
 - `tenant`: the tenant of the subscription, as a string.
 

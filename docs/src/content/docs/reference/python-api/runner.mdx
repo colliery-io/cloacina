@@ -150,7 +150,9 @@ replaces the first one.
 
 `when` (keyword-only) is a CEL filter on the firing. The runner starts the
 workflow only when the filter is true. The filter can use `payload` (a dict,
-keyed by boundary source name), `reactor` and `tenant`. If `when` is not
+keyed by source name, with the
+[value of each source](../../../how-to/embed/subscribe-workflow-to-reactor/#the-value-of-a-source)),
+`reactor` and `tenant`. If `when` is not
 valid CEL, the method raises `ValueError` and writes no subscription.
 
 ```python

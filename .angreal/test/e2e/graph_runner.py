@@ -55,6 +55,10 @@ MEMBER_REACTOR = "tenant_code_member_rx"
 MEMBER_MARK = "NATIVE_REACTOR_MEMBER_MARK"
 STREAM_REACTOR = "tenant_code_stream_rx"
 STREAM_MARK = "NATIVE_STREAM_SOURCE_MARK"
+# CLOACINA-T-1727: a workflow that subscribes to each reactor above but the
+# member's, with a `when` on the payload.
+SUBSCRIBER = "firing-subscriber-py"
+SUBSCRIBER_WORKFLOW = "firing_subscriber"
 
 
 def _events(stack: FleetStack) -> dict[str, int]:
@@ -548,6 +552,55 @@ def python_stream_on_a_native_member(lane: GraphLane) -> None:
     )
 
 
+def _contexts_of_runs(stack: FleetStack) -> dict[str, dict]:
+    """reactor name -> the context of a completed run of the subscriber that
+    it started."""
+    runs = stack.api("GET", f"/v1/tenants/public/executions?workflow={SUBSCRIBER_WORKFLOW}&limit=100")["items"]
+    found: dict[str, dict] = {}
+    for run in runs:
+        if run["status"] == "Completed":
+            context = stack.api("GET", f"/v1/tenants/public/executions/{run['id']}/context")["context"]["value"]
+            found.setdefault(context["reactor_name"], context)
+    return found
+
+
+def firings_start_a_workflow(lane: GraphLane) -> None:
+    """A workflow reads the payload of each kind of source as JSON, in its
+    `when` and in its context (CLOACINA-T-1727)."""
+    stack = lane.stack
+    print(f"  publishing {SUBSCRIBER}")
+    stack.compile_fixture(SUBSCRIBER, timeout_s=900.0)
+    wait_for(
+        "the subscriptions of the workflow",
+        lambda: stack.database.rows(
+            f"select count(*) from reactor_trigger_subscriptions where workflow_name = '{SUBSCRIBER_WORKFLOW}'"
+        )[0][0] == "5",
+        timeout_s=60.0,
+    )
+    # The polling accumulators fire by themselves. The stream source has given
+    # its values, and the failover step counts the events of `REACTOR`: these
+    # two fire on the values they hold.
+    assert _inject(stack, "py_alpha", {"bid": 100.0, "ask": 100.5}) == 1
+    for reactor in (REACTOR, STREAM_REACTOR):
+        stack.api("POST", f"/v1/health/reactors/{reactor}/fire", {"mode": "force_fire"})
+
+    reactors = {REACTOR, PY_REACTOR, POLL_REACTOR, RUST_POLL_REACTOR, STREAM_REACTOR}
+    contexts = wait_for(
+        "a run of the workflow from each reactor",
+        lambda: (seen := _contexts_of_runs(stack)).keys() >= reactors and seen,
+        timeout_s=120.0,
+    )
+    assert contexts[REACTOR]["pricing"] == PRICING, contexts[REACTOR]
+    assert contexts[PY_REACTOR]["py_alpha"] == {"bid": 100.0, "ask": 100.5}, contexts[PY_REACTOR]
+    assert contexts[POLL_REACTOR]["tc_poll"] == {"polled": True}, contexts[POLL_REACTOR]
+    assert contexts[RUST_POLL_REACTOR]["tc_rate"]["source"] == "tc_rate", contexts[RUST_POLL_REACTOR]
+    assert contexts[STREAM_REACTOR]["tc_ticks"]["tick"] >= 1, contexts[STREAM_REACTOR]
+    # The polling reactors would start runs for the rest of the lane.
+    stack.api("POST", f"/v1/tenants/public/workflows/{SUBSCRIBER}/pause", {})
+    lane.fired = _firings(stack)
+    print(f"  ok: {len(contexts)} reactors started the workflow, and it read each payload as JSON")
+
+
 def server_has_no_provider_library(lane: GraphLane) -> None:
     """The maps of the server do not have the provider library; those of a worker do."""
     stack = lane.stack
@@ -633,6 +686,7 @@ STEPS = (
     rust_polling_accumulators,
     native_reactor_member,
     python_stream_on_a_native_member,
+    firings_start_a_workflow,
     server_has_no_provider_library,
     failover_to_the_second_agent,
     polling_accumulators_after_the_failover,
