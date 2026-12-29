@@ -22,7 +22,7 @@
 //! tokio tasks, adds endpoints to the registry, and restarts a task that
 //! panics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -117,6 +117,24 @@ pub trait AccumulatorFactory: Send + Sync {
     fn commit_mode(&self) -> Option<String> {
         None
     }
+
+    /// Whether each boundary of the accumulator is JSON: a `Vec<u8>` with JSON
+    /// text, sent with [`BoundarySender::send`](crate::accumulator::BoundarySender::send)
+    /// (CLOACINA-T-1727). Each accumulator of a package is one. A workflow that
+    /// subscribes to the reactor then gets the JSON value of the source. With
+    /// `false`, it gets the bytes of the boundary as a hex string.
+    fn boundary_is_json(&self) -> bool {
+        false
+    }
+}
+
+/// The accumulators whose boundaries are JSON.
+fn json_sources(accumulators: &[AccumulatorDeclaration]) -> HashSet<SourceName> {
+    accumulators
+        .iter()
+        .filter(|a| a.factory.boundary_is_json())
+        .map(|a| SourceName::new(&a.name))
+        .collect()
 }
 
 /// The commit mode of a stream source that commits by itself, with no word
@@ -1310,6 +1328,7 @@ impl ComputationGraphScheduler {
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
         .with_criteria_sources(criteria_sources.clone())
+        .with_json_sources(json_sources(&accumulators))
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
@@ -2665,6 +2684,7 @@ impl ComputationGraphScheduler {
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
         .with_criteria_sources(running.criteria_sources.clone())
+        .with_json_sources(json_sources(&running.declaration.accumulators))
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))

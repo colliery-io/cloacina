@@ -35,6 +35,7 @@
 //! the `#[reactor]` macro implements is [`crate::Reactor`].
 
 pub mod endpoints;
+pub(crate) mod firing_payload;
 pub mod host;
 pub mod limits;
 pub mod lock_key;
