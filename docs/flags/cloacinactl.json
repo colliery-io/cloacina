@@ -1734,6 +1734,25 @@
         },
         {
           "default": null,
+          "env": "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+          "global": false,
+          "help": "A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Overrides `[compiler].allow_local_paths`",
+          "hidden": false,
+          "id": "allow_local_path",
+          "long": "allow-local-path",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_CPU",
           "global": false,
           "help": "`RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu`",

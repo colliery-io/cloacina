@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-//! The check of the paths that a package names (CLOACINA-T-1662).
+//! The checks of the paths that a package names (CLOACINA-T-1662,
+//! CLOACINA-T-1728).
 //!
 //! A package is a source archive of one folder. A path that leaves the folder
 //! names a file of the machine that builds the package. The compiler builds
@@ -23,14 +24,20 @@
 //! leaves the folder, before cargo runs. `cloacinactl` makes the same check
 //! before the upload, to tell the author.
 //!
-//! The function accepts an absolute path: a provider or a crate can be on the disk
-//! of the compiler. The function gives it back, and `cloacinactl` warns.
+//! The function gives back each absolute path: a provider or a crate can be on
+//! the disk of the compiler. `cloacinactl` cannot know that disk, so it warns.
+//! The compiler calls [`refuse_paths_outside`] with the folders that its
+//! operator allows.
 
 use std::path::{Component, Path, PathBuf};
 
 /// The dependency tables. Cargo also takes the old spelling with `_`.
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "build-dependencies", "build_dependencies"];
 const DEV_DEPENDENCY_TABLES: [&str; 2] = ["dev-dependencies", "dev_dependencies"];
+
+/// The flag and the variable of the compiler with the folders that it allows.
+/// The messages name them.
+pub const ALLOW_LOCAL_PATH: &str = "--allow-local-path (CLOACINA_COMPILER_ALLOW_LOCAL_PATH)";
 
 /// An absolute path that a package names. The archive does not hold it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +57,11 @@ pub struct AbsolutePath {
 /// - `Cargo.toml` of a Rust package, and of each crate in the folder that it
 ///   uses by `path`. A path must not leave the package folder. A key with
 ///   `workspace = true` needs a `[workspace]` in the package folder.
+/// - `.cargo/config.toml` of a Rust package, and each file that it includes:
+///   the same rule for a path.
+///
+/// A `file:` URL of a git dependency or of a registry index is an absolute
+/// path.
 ///
 /// The check reads the text of each path. It does not follow symbolic links.
 /// It skips a file that it cannot read or parse: the build reports that.
@@ -65,6 +77,9 @@ pub fn check_package_paths(dir: &Path, language: &str) -> Result<Vec<AbsolutePat
     check_providers(dir, &mut absolute)?;
     // The compiler runs cargo for each language that is not Python.
     if language != "python" {
+        for file in [".cargo/config.toml", ".cargo/config"] {
+            check_cargo_config(dir, Path::new(file), &mut absolute)?;
+        }
         let root = read_toml(&dir.join("Cargo.toml"));
         let workspace = root.is_some_and(|cargo| cargo.contains_key("workspace"));
         let mut crates = vec![PathBuf::new()];
@@ -81,6 +96,68 @@ pub fn check_package_paths(dir: &Path, language: &str) -> Result<Vec<AbsolutePat
     Ok(absolute)
 }
 
+/// Refuse the first of `paths` that is in no folder of `allowed`, the folders
+/// of this machine that the operator allows (CLOACINA-T-1728).
+///
+/// The check follows symbolic links, for the path and for the `Cargo.toml` in
+/// it. So a link in an allowed folder does not lead out of it. It refuses a path
+/// with `..`, because cargo and the file system can read it as two different
+/// paths. It trusts the files of an allowed folder: it does not read the paths
+/// in the `Cargo.toml` there.
+///
+/// # Errors
+///
+/// Returns a message with the path and the setting. It is the same message
+/// whether the path exists or not, and it has nothing of the file.
+pub fn refuse_paths_outside(allowed: &[PathBuf], paths: &[AbsolutePath]) -> Result<(), String> {
+    match paths
+        .iter()
+        .find(|found| !is_in_allowed_folder(allowed, Path::new(&found.path)))
+    {
+        None => Ok(()),
+        Some(AbsolutePath { place, path }) => Err(format!(
+            "{place} has the path \"{path}\" on the machine of the compiler. The path is in no \
+             folder that this compiler allows, or it does not exist there. Use a version or a \
+             git dependency, or ask the operator of the compiler to allow the folder with \
+             {ALLOW_LOCAL_PATH}."
+        )),
+    }
+}
+
+fn is_in_allowed_folder(allowed: &[PathBuf], path: &Path) -> bool {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return false;
+    }
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    let manifest = real.join("Cargo.toml");
+    let manifest = match manifest.symlink_metadata() {
+        Ok(_) => manifest.canonicalize().ok(),
+        Err(_) => Some(manifest),
+    };
+    allowed.iter().any(|folder| {
+        folder.canonicalize().is_ok_and(|folder| {
+            real.starts_with(&folder) && manifest.as_ref().is_some_and(|m| m.starts_with(&folder))
+        })
+    })
+}
+
+/// The path of a `file:` URL. `None` for another URL.
+fn path_of_file_url(url: &str) -> Option<String> {
+    let scheme = url.get(..5)?;
+    if !scheme.eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let rest = &url[5..];
+    let path = match rest.strip_prefix("//") {
+        // `file://<host>/<path>`: the host is empty for a local file.
+        Some(after) => after.find('/').map_or("", |at| &after[at..]),
+        None => rest,
+    };
+    Some(format!("/{}", path.trim_start_matches('/')))
+}
+
 fn read_toml(path: &Path) -> Option<toml::Table> {
     std::fs::read_to_string(path).ok()?.parse().ok()
 }
@@ -94,10 +171,14 @@ fn check_providers(dir: &Path, absolute: &mut Vec<AbsolutePath>) -> Result<(), S
         return Ok(());
     };
     for (name, spec) in providers {
+        let place = format!("package.toml: the provider `{name}`");
+        absolute.extend(file_urls(spec).map(|path| AbsolutePath {
+            place: place.clone(),
+            path,
+        }));
         let Some(path) = spec.get("path").and_then(|p| p.as_str()) else {
             continue;
         };
-        let place = format!("package.toml: the provider `{name}`");
         if !Path::new(path).is_absolute() {
             return Err(format!(
                 "{place} has the relative path \"{path}\". The compiler does not resolve a \
@@ -111,6 +192,122 @@ fn check_providers(dir: &Path, absolute: &mut Vec<AbsolutePath>) -> Result<(), S
         });
     }
     Ok(())
+}
+
+/// The local paths of the `file:` URLs in the spec of a dependency.
+fn file_urls(spec: &toml::Value) -> impl Iterator<Item = String> + '_ {
+    ["git", "registry-index"]
+        .into_iter()
+        .filter_map(|key| path_of_file_url(spec.get(key)?.as_str()?))
+}
+
+/// Check the cargo configuration `file`, a path from the package folder, and
+/// each file that it includes (CLOACINA-T-1728). Cargo quotes a file that it
+/// cannot read from here too.
+fn check_cargo_config(
+    dir: &Path,
+    file: &Path,
+    absolute: &mut Vec<AbsolutePath>,
+) -> Result<(), String> {
+    let mut files = vec![file.to_path_buf()];
+    let mut next = 0;
+    while let Some(file) = files.get(next).cloned() {
+        next += 1;
+        let Some(config) = read_toml(&dir.join(&file)) else {
+            continue;
+        };
+        for (what, path, included) in config_paths(&config) {
+            let place = format!("{}: {what}", file.display());
+            if Path::new(&path).is_absolute() {
+                absolute.push(AbsolutePath { place, path });
+                continue;
+            }
+            // Cargo resolves an included file from the folder of the file that
+            // includes it, and another path from the package folder.
+            let from = match (included, file.parent()) {
+                (true, Some(parent)) => parent,
+                _ => Path::new(""),
+            };
+            let Some(inside) = join_inside(from, Path::new(&path)) else {
+                return Err(format!(
+                    "{place} has the path \"{path}\", which is outside the package folder. A \
+                     package archive holds the package folder only."
+                ));
+            };
+            if included && !files.contains(&inside) {
+                files.push(inside);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each path of a cargo configuration that cargo reads for a fetch or a
+/// build. The items are what it is, the path, and whether cargo includes the file.
+fn config_paths(config: &toml::Table) -> Vec<(String, String, bool)> {
+    let mut out = Vec::new();
+    let mut add = |what: String, value: Option<&toml::Value>, included: bool| {
+        if let Some(path) = value.and_then(|v| v.as_str()) {
+            out.push((what, path.to_string(), included));
+        }
+    };
+    match config.get("include") {
+        Some(toml::Value::Array(files)) => {
+            for file in files {
+                add(
+                    "`include`".into(),
+                    Some(file.get("path").unwrap_or(file)),
+                    true,
+                );
+            }
+        }
+        file => add("`include`".into(), file, true),
+    }
+    for path in config
+        .get("paths")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+    {
+        add("`paths`".into(), Some(path), false);
+    }
+    let tables = |key: &str| {
+        config
+            .get(key)
+            .and_then(|t| t.as_table())
+            .into_iter()
+            .flatten()
+    };
+    for (name, source) in tables("source") {
+        for key in ["directory", "local-registry"] {
+            add(format!("`source.{name}.{key}`"), source.get(key), false);
+        }
+    }
+    let patches = tables("patch").flat_map(|(_, patch)| patch.as_table().into_iter().flatten());
+    for (name, spec) in patches {
+        add(format!("the patch of `{name}`"), spec.get("path"), false);
+    }
+    let mut urls = Vec::new();
+    for (name, source) in tables("source") {
+        for key in ["git", "registry"] {
+            urls.push((format!("`source.{name}.{key}`"), source.get(key)));
+        }
+    }
+    for (name, registry) in tables("registries") {
+        urls.push((format!("`registries.{name}.index`"), registry.get("index")));
+    }
+    for (what, url) in urls {
+        if let Some(path) = url.and_then(|u| u.as_str()).and_then(path_of_file_url) {
+            out.push((what, path, false));
+        }
+    }
+    for (_, patch) in tables("patch") {
+        for (name, spec) in patch.as_table().into_iter().flatten() {
+            let what = format!("the patch of `{name}`");
+            out.extend(file_urls(spec).map(|path| (what.clone(), path, false)));
+        }
+    }
+    out
 }
 
 /// Check the `Cargo.toml` in `folder`, a path from the package folder. It
@@ -238,8 +435,10 @@ fn crate_paths(cargo: &toml::Table, is_root: bool, dev: bool) -> Vec<(String, St
     let mut out = Vec::new();
     for table in tables {
         for (name, spec) in table {
+            let what = format!("the dependency `{name}`");
+            out.extend(file_urls(spec).map(|path| (what.clone(), path, false)));
             if let Some(path) = spec.get("path").and_then(|p| p.as_str()) {
-                out.push((format!("the dependency `{name}`"), path.to_string(), true));
+                out.push((what, path.to_string(), true));
             }
         }
     }
@@ -314,6 +513,164 @@ mod tests {
             &format!("[metadata.providers]\njobs = {spec}\n"),
         );
         check_package_paths(tmp.path(), language)
+    }
+
+    fn paths(found: &[AbsolutePath]) -> Vec<&str> {
+        found.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    /// CLOACINA-T-1728: with no allowed folder, the check refuses each absolute
+    /// path. With one, it accepts a path in it, and refuses a path outside it. The
+    /// message has the path and the setting, and it does not tell if the path
+    /// exists.
+    #[test]
+    fn an_absolute_path_is_allowed_in_an_allowed_folder_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "providers/jobs/Cargo.toml",
+            "[package]\nname = \"jobs\"",
+        );
+        write(root, "providers-private/Cargo.toml", "password = hunter2");
+        let allowed = [root.join("providers")];
+        let check = |allowed: &[PathBuf], path: &Path| {
+            let path = path.display().to_string();
+            let place = "package.toml: the provider `jobs`".to_string();
+            refuse_paths_outside(allowed, &[AbsolutePath { place, path }])
+        };
+        check(&allowed, &root.join("providers/jobs")).unwrap();
+        check(&allowed, &root.join("providers/jobs/Cargo.toml")).unwrap();
+        check(&allowed, &root.join("providers")).unwrap();
+        check(&[], &root.join("providers/jobs")).unwrap_err();
+
+        let there = check(&allowed, &root.join("providers-private")).unwrap_err();
+        assert!(there.contains("--allow-local-path"), "{there}");
+        assert!(
+            there.contains("CLOACINA_COMPILER_ALLOW_LOCAL_PATH"),
+            "{there}"
+        );
+        assert!(there.contains("providers-private\""), "{there}");
+        assert!(!there.contains("hunter2"), "{there}");
+        let missing = check(&allowed, &root.join("providers-missing")).unwrap_err();
+        assert_eq!(missing.replace("missing", "private"), there);
+        check(&allowed, &root.join("providers/missing")).unwrap_err();
+        check(
+            &allowed,
+            &root.join("providers/jobs/../../providers-private"),
+        )
+        .unwrap_err();
+        check(&allowed, &root.join("providers/jobs/../jobs")).unwrap_err();
+    }
+
+    /// CLOACINA-T-1728: a link in an allowed folder does not lead out of it.
+    /// The allowed folder can be a link itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_lead_out_of_an_allowed_folder() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "private/Cargo.toml", "password = hunter2");
+        write(
+            root,
+            "providers/jobs/Cargo.toml",
+            "[package]\nname = \"jobs\"",
+        );
+        symlink(root.join("private"), root.join("providers/out")).unwrap();
+        symlink(root.join("providers/jobs"), root.join("providers/in")).unwrap();
+        symlink(root.join("providers"), root.join("link")).unwrap();
+        std::fs::create_dir(root.join("providers/manifest")).unwrap();
+        symlink(
+            root.join("private/Cargo.toml"),
+            root.join("providers/manifest/Cargo.toml"),
+        )
+        .unwrap();
+        for folder in ["providers", "link"] {
+            let allowed = [root.join(folder)];
+            for (path, accepted) in [
+                ("providers/jobs", true),
+                ("providers/in", true),
+                ("link/jobs", true),
+                ("providers/out", false),
+                ("providers/manifest", false),
+                ("private", false),
+            ] {
+                let path = root.join(path).display().to_string();
+                let place = String::new();
+                let found = [AbsolutePath { place, path }];
+                let checked = refuse_paths_outside(&allowed, &found);
+                assert_eq!(checked.is_ok(), accepted, "{folder}: {found:?}");
+            }
+        }
+    }
+
+    /// CLOACINA-T-1728: a `file:` URL names a path of the compiler too.
+    #[test]
+    fn a_file_url_is_an_absolute_path() {
+        for (url, path) in [
+            ("file:///srv/jobs", "/srv/jobs"),
+            ("FILE://localhost/srv/jobs", "/srv/jobs"),
+            ("file:/srv/jobs", "/srv/jobs"),
+        ] {
+            let found = check_cargo(&format!("[dependencies]\njobs = {{ git = \"{url}\" }}"));
+            assert_eq!(paths(&found.unwrap()), [path], "{url}");
+            let found = check_provider(&format!("{{ git = \"{url}\" }}"), "python");
+            assert_eq!(paths(&found.unwrap()), [path], "{url}");
+        }
+        for url in [
+            "https://git.example.com/jobs",
+            "ssh://git@git.example.com/file:/jobs",
+        ] {
+            let cargo = format!("[dependencies]\njobs = {{ git = \"{url}\" }}");
+            assert_eq!(check_cargo(&cargo).unwrap(), vec![], "{url}");
+        }
+    }
+
+    /// CLOACINA-T-1728: cargo reads the paths of `.cargo/config.toml` too, and
+    /// those of each file that it includes.
+    #[test]
+    fn the_paths_of_the_cargo_configuration_are_checked() {
+        let check = |config: &str, more: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), "Cargo.toml", "[package]\nname = \"p\"");
+            write(tmp.path(), ".cargo/config.toml", config);
+            write(tmp.path(), "more/cargo.toml", more);
+            check_package_paths(tmp.path(), "rust")
+        };
+        for config in [
+            "paths = [\"/srv/jobs\"]",
+            "include = \"/srv/jobs\"",
+            "include = [\"/srv/jobs\"]",
+            "include = [{ path = \"/srv/jobs\", optional = true }]",
+            "[patch.crates-io]\nserde = { path = \"/srv/jobs\" }",
+            "[patch.crates-io]\nserde = { git = \"file:///srv/jobs\" }",
+            "[source.v]\ndirectory = \"/srv/jobs\"",
+            "[source.v]\nlocal-registry = \"/srv/jobs\"",
+            "[source.v]\nregistry = \"file:///srv/jobs\"",
+            "[registries.v]\nindex = \"file:///srv/jobs\"",
+        ] {
+            assert_eq!(
+                paths(&check(config, "").unwrap()),
+                ["/srv/jobs"],
+                "{config}"
+            );
+            let found = check("include = [\"../more/cargo.toml\"]", config).unwrap();
+            assert_eq!(paths(&found), ["/srv/jobs"], "included: {config}");
+        }
+        for config in [
+            "paths = [\"../jobs\"]",
+            "include = [\"../../jobs.toml\"]",
+            "[patch.crates-io]\nserde = { path = \"../jobs\" }",
+            "[source.v]\ndirectory = \"../jobs\"",
+        ] {
+            let err = check(config, "").expect_err(config);
+            assert!(err.contains("outside the package folder"), "{err}");
+        }
+        let vendored = "[source.crates-io]\nreplace-with = \"v\"\n\
+                        [source.v]\ndirectory = \"vendor\"\n\
+                        [registries.corp]\nindex = \"sparse+https://cargo.example.com/\"";
+        assert_eq!(check(vendored, "").unwrap(), vec![]);
     }
 
     /// The check refuses a relative provider path, for each language: the

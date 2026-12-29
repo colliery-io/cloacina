@@ -61,6 +61,10 @@ spec:
             # compiled dependencies are reused (CLOACINA-T-1188).
             - "--cargo-target-dir"
             - "/workspace/target"
+            {{- range .Values.compiler.allowLocalPaths }}
+            - "--allow-local-path"
+            - {{ . | quote }}
+            {{- end }}
             {{- with .Values.compiler.python }}
             {{- range .platforms }}
             - "--python-platform"

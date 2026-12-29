@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cloacina::packaging::build_child::{
-    ChildError, ChildPolicy, ChildRlimits, ChildStep, build_child_command, run_build_child,
+    ChildError, ChildPolicy, ChildStep, build_child_command, run_build_child,
 };
 use cloacina::registry::loader::extra_ca;
 use cloacina::registry::package_description::PackageDescription;
@@ -90,14 +90,12 @@ pub(crate) enum DescribeInput<'a> {
 /// the default. The other is the path of the file of extra CA certificates,
 /// when the compiler has one (CLOACINA-T-1398).
 pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
-    let rlimits = ChildRlimits {
-        cpu_s: config.build_rlimits.cpu_s,
-        mem_bytes: config.build_rlimits.mem_bytes,
-        files: config.build_rlimits.files,
-        procs: config.build_rlimits.procs,
-    };
+    // CLOACINA-T-1733: no limit above the compiler's own hard limit, as for the
+    // other children of a build.
     let mut policy =
-        ChildPolicy::confined(config.describe_timeout, rlimits).limit_writable_memory();
+        ChildPolicy::confined(config.describe_timeout, config.build_rlimits.of_child())
+            .limit_writable_memory()
+            .capped_at_own_limits();
     if let Some(limit) = cloacina_workflow_plugin::unpack_limit::child_env_value() {
         policy = policy.env(
             cloacina_workflow_plugin::unpack_limit::MAX_UNPACKED_BYTES_ENV,

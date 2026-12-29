@@ -299,6 +299,44 @@ The vendor folder is the list of crates that packages can resolve under
 To add an internal crate, run `cargo vendor` again on the union of the two
 source trees. Then replace the vendor folder and restart the compiler.
 
+### 6. Allow a local folder
+
+A package can use a provider or a crate that is on the disk of the compiler, by
+its absolute path. By default the compiler refuses such a package before it
+runs `cargo`. If the compiler reads a file at such a path, the build error can
+show text of the file to the author of the package.
+
+To allow a folder, start the compiler with `--allow-local-path`. Repeat the
+flag, or give a comma-separated list:
+
+```bash
+cloacina-compiler --allow-local-path /workspace/providers --database-url "$DATABASE_URL"
+```
+
+| Compiler | Setting |
+|----------|---------|
+| `cloacina-compiler` and `cloacinactl compiler start` | `--allow-local-path` or `CLOACINA_COMPILER_ALLOW_LOCAL_PATH` |
+| `cloacinactl compiler start`, in `config.toml` | `[compiler] allow_local_paths = ["/workspace/providers"]` |
+| A build that the server starts | `CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH` on the server, for the image of the compiler |
+| The chart, builds that the server starts | `fleet.compiler.allowLocalPaths` |
+| The chart, its own compiler | `compiler.allowLocalPaths` |
+
+- The check follows symbolic links. A link in an allowed folder does not lead
+  out of it.
+- The compiler refuses a path with `..`.
+- A `file:` URL of a git dependency or of a registry index is an absolute path
+  too.
+- The check reads the paths in `.cargo/config.toml` of the package too.
+- The compiler trusts the files in the folder. It does not check the paths in
+  a `Cargo.toml` there.
+- `--dev-workspace` allows its folder.
+- In a build that the server starts, the fetch container and the build
+  container get the same setting.
+
+Allow only a folder whose files each author of a package can read. This setting
+is not a sandbox: the code of a package that builds can read each file that the
+compiler can read.
+
 ## The schema check at start
 
 The compiler runs no migration. Only the server migrates. At start the
