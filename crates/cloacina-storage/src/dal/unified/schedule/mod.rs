@@ -28,11 +28,11 @@ use diesel::prelude::*;
 
 use super::DAL;
 use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{schedule_executions, schedules};
 use crate::database::universal_types::{
     DbTimestamp, DbUuid, UniversalBool, UniversalTimestamp, UniversalUuid,
 };
-use crate::database::{BackendType, WriteTransaction};
 use crate::error::ValidationError;
 use crate::models::schedule::{CatchupPolicy, CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
@@ -388,7 +388,7 @@ impl<'a> ScheduleDAL<'a> {
         id: UniversalUuid,
         after: UniversalTimestamp,
     ) -> Result<Option<UniversalTimestamp>, ValidationError> {
-        let one_writer = matches!(self.dal.backend(), BackendType::Sqlite);
+        let one_writer = !super::workflow_packages::row_locks(self.dal);
         let end = crate::interact_on_backend!(self.dal, |conn| {
             let end: Option<UniversalTimestamp> = schedule_executions::table
                 .filter(schedule_executions::schedule_id.eq(id))

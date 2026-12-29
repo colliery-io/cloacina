@@ -1762,7 +1762,7 @@ pub fn select_provider_rows_for_target(
 
 /// `true` when the backend takes row locks (`FOR UPDATE`, `FOR SHARE`):
 /// PostgreSQL. SQLite runs one writer at a time and has no row locks.
-fn row_locks(dal: &DAL) -> bool {
+pub(super) fn row_locks(dal: &DAL) -> bool {
     #[cfg(feature = "postgres")]
     {
         matches!(dal.backend(), crate::database::BackendType::Postgres)
