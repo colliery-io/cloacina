@@ -213,7 +213,7 @@ you raise the limit, find out why a package needs more than 600 s.
 ### 4. Set `--build-rlimit-*`
 
 On Linux, the kernel enforces four limits: `--build-rlimit-cpu` (default: the
-build timeout), `--build-rlimit-mem` (virtual address space, default `4G`),
+build timeout), `--build-rlimit-mem` (memory, default `8G`),
 `--build-rlimit-files` (default `1024`) and `--build-rlimit-procs` (default
 `32768`).
 
@@ -241,7 +241,8 @@ The limit of one build is the pids limit of its container:
   it.
 
 `--build-rlimit-mem` limits the address space of each process of a build. It
-does not limit the memory that the build uses. `rustc` maps the library file
+does not limit the memory that the build uses. If a process gets no more
+memory, the build error of the package names the limit and the flag. `rustc` maps the library file
 of each dependency into its address space. When one `rustc` needs more than
 the limit, the build fails with this error, and with no signal:
 
@@ -250,13 +251,19 @@ error[E0786]: found invalid metadata files for crate `tokio_util`
   = note: failed to mmap file '.../libtokio_util-....rlib': Cannot allocate memory (os error 12)
 ```
 
-Raise `--build-rlimit-mem` when a build fails in this way. A package with a
-provider that has many large dependencies needs more than the default of
-`4G`. The providers `cloacina-provider-glue` and `cloacina-provider-iceberg`
-are examples: each one compiles the crate `aws-sdk-glue`. In a release build
-on macOS (arm64), the `rustc` of that crate had 3.8 GiB of resident memory at
-its peak. A process needs more address space than resident memory. For such
-a package, set `8G`.
+Raise `--build-rlimit-mem` when a build fails in this way. The default is for
+a package with a provider that has many large dependencies. The providers
+`cloacina-provider-glue` and `cloacina-provider-iceberg` are examples: each
+one compiles the crate `aws-sdk-glue`. In a release build on macOS (arm64),
+the `rustc` of that crate had 3.8 GiB of resident memory at its peak. A
+process needs more address space than resident memory, so `4G` is too small.
+
+The describe step reads the metadata of a built package. For this step, the
+same value limits the writable memory of the process, and not its address
+space. The step imports the module of a Python package, and the import can
+start WASM members of providers. The WASM engine reserves more than 4 GiB of
+address space for each one and uses little of it. The kernel does not count
+shared memory in this limit. The memory limit of the container does.
 
 The compiler of a tenant gets the limit from
 `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` of the server (the chart value

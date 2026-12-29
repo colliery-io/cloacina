@@ -257,7 +257,9 @@ pub(crate) async fn try_describe_pass(
     let count = packages.len();
     let mut first_error = None;
     for package in packages {
-        let described = crate::build::describe_existing(registry, package.id, config).await;
+        let described = crate::build::describe_existing(registry, package.id, config)
+            .await
+            .map_err(|reason| crate::build::name_memory_limit(reason, config));
         let stored = match &described {
             Ok(document) => {
                 info!(

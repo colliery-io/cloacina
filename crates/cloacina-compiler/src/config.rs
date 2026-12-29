@@ -32,7 +32,9 @@ pub struct BuildRlimits {
     /// `CompilerConfig::build_timeout` holds the wall-clock limit
     /// (CLOACINA-T-0573).
     pub cpu_s: u64,
-    /// `RLIMIT_AS`: the total virtual address space, in bytes.
+    /// The memory limit, in bytes. `RLIMIT_AS`: the total virtual address
+    /// space. For the describe step it is `RLIMIT_DATA`: the writable memory
+    /// (CLOACINA-T-1625).
     pub mem_bytes: u64,
     /// `RLIMIT_NOFILE`: the maximum number of open file descriptors.
     pub files: u64,
@@ -42,6 +44,12 @@ pub struct BuildRlimits {
     /// bombs for the whole uid, not a limit of one build.
     pub procs: u64,
 }
+
+/// The default of `--build-rlimit-mem` (CLOACINA-T-1625). The server gives its
+/// tenant compilers the same value, and so does the Helm chart. With the old
+/// default of `4G`, the `rustc` of the crate `aws-sdk-glue` gets too little
+/// address space. The providers for AWS Glue and Iceberg then do not build.
+pub const DEFAULT_BUILD_RLIMIT_MEM: &str = "8G";
 
 /// The default of `--build-rlimit-procs` (CLOACINA-T-1498). `RLIMIT_NPROC`
 /// counts every task of the uid on the node: the agents, the servers and the

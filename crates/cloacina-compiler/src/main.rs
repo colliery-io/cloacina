@@ -30,8 +30,8 @@ use anyhow::Result;
 use clap::Parser;
 
 use cloacina_compiler::{
-    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly, OneShot,
-    PythonVendorConfig, WheelSource, run, run_one_shot,
+    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_MEM, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly,
+    OneShot, PythonVendorConfig, WheelSource, run, run_one_shot,
 };
 
 /// cloacina-compiler — DB-queue-driven build service.
@@ -233,13 +233,14 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_CPU")]
     build_rlimit_cpu: Option<u64>,
 
-    /// `RLIMIT_AS` (virtual address space) for the cargo subprocess.
-    /// Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`,
-    /// `G`). Default 4 GiB.
+    /// The memory limit of each process of a build: `RLIMIT_AS` (virtual
+    /// address space). For the describe step it is `RLIMIT_DATA` (writable
+    /// memory). Linux-only. Accepts plain bytes or human-readable suffixes
+    /// (`K`, `M`, `G`). Default 8 GiB.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_MEM",
-        default_value = "4G",
+        default_value = DEFAULT_BUILD_RLIMIT_MEM,
         value_parser = parse_size
     )]
     build_rlimit_mem: u64,
@@ -591,6 +592,24 @@ mod tests {
         unsafe { std::env::remove_var("CLOACINA_HOME") };
         assert_eq!(from_env.home, PathBuf::from("/var/lib/cloacina"));
         assert_eq!(from_flag.home, PathBuf::from("/srv/cloacina"));
+    }
+
+    /// CLOACINA-T-1625: the compiler, the Helm chart and the released compose
+    /// file state one memory limit.
+    #[test]
+    fn the_default_memory_limit_is_the_one_of_the_chart_and_the_compose_file() {
+        let cli =
+            Cli::try_parse_from(["cloacina-compiler", "--database-url", "postgres://h/d"]).unwrap();
+        assert_eq!(cli.build_rlimit_mem, 8 * 1024 * 1024 * 1024);
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        let default = super::DEFAULT_BUILD_RLIMIT_MEM;
+        let chart = read("charts/cloacina-server/values.yaml");
+        assert!(chart.contains(&format!("    buildRlimitMem: {default}\n")));
+        let compose = read("deploy/docker-compose/cloacina.yml");
+        assert!(compose.contains(&format!(
+            "- \"--build-rlimit-mem\"\n      - \"{default}\"\n"
+        )));
     }
 
     /// CLOACINA-T-1612: a cargo flag that starts with `--` is a value of
