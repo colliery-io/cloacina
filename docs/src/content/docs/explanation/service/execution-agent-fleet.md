@@ -741,6 +741,13 @@ leads each tick through a Postgres advisory lock, so two replicas never
 scale one tenant at once. The settings are in
 [Environment Variables](../../../reference/environment-variables/#fleet-actuator--autoscaler).
 
+Each step of a tick, for example the reconcile of one tenant, has a limit of
+5 minutes, and an answer of the Kubernetes API has 60 s. When a step gets no
+answer, the server logs `a step got no answer in its limit` with the step and
+the tenant, and the tick goes on with the next tenant. The next tick starts
+the step again, after the other tenants. A replica that does not get the lock
+for 10 minutes logs the database session that holds it.
+
 ### Stopping an agent
 
 On `SIGTERM` (a scale-down, a roll, a node drain) an agent:

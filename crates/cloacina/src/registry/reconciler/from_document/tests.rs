@@ -198,6 +198,45 @@ async fn the_check_after_a_revoke_refuses_only_a_revoked_signer() {
     assert_eq!(*registry.rechecks.lock().unwrap(), 4);
 }
 
+/// CLOACINA-T-1639: the check after a revoke also refuses an earlier version
+/// that a run still uses, and drops its tasks.
+#[tokio::test]
+async fn the_check_after_a_revoke_refuses_an_earlier_version() {
+    use crate::registry::traits::{LoadSignature, SignerRevokeMarker};
+
+    let registry = Arc::new(DocumentRegistry::default());
+    let mut reconciler = reconciler("acme", registry.clone(), Arc::new(Schedules::default()));
+    let meta = metadata("pkg");
+    *registry.stored.lock().unwrap() = Some(stored(document("rust", vec![task("only", &[])])));
+    load(&reconciler, &meta, "rust").await.expect("loads");
+    reconciler.config.require_signatures = true;
+    reconciler.config.package_load_mode = crate::registry::PackageLoadMode::InProcess;
+    reconciler.loaded_signatures.write().await.insert(
+        meta.id,
+        LoadSignature {
+            package_hash: "hash-1".to_string(),
+            signer_fingerprint: "fp-old".to_string(),
+            trusted_by: crate::UniversalUuid::new_v4(),
+        },
+    );
+    let tasks = reconciler.loaded_packages.read().await[&meta.id]
+        .task_namespaces
+        .clone();
+    reconciler.keep_tasks_for_runs(&meta, &tasks).await;
+    reconciler.unload_package(meta.id).await.expect("unloads");
+    assert_eq!(reconciler.earlier_version_names().len(), 1);
+
+    *registry.revoke_marker.lock().unwrap() = Some(SignerRevokeMarker {
+        revoked_keys: 1,
+        revoked_trust_acls: 0,
+        last_revoked_at: None,
+    });
+    *registry.recheck.lock().unwrap() = Some("revoked_signer");
+    assert_eq!(reconciler.recheck_after_revoke().await, vec![meta.id]);
+    assert!(reconciler.earlier_version_names().is_empty());
+    assert_eq!(registry.refused.lock().unwrap()[0].0, meta.id);
+}
+
 /// A poll row in the form that the registrar gets: trigger, workflow,
 /// interval in milliseconds, allow concurrent.
 type PollRow = (String, String, i32, bool);

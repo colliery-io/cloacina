@@ -51,6 +51,11 @@ the `schedule_executions` row to the workflow execution it got back. A fire
 whose handoff failed, or whose process stopped between the two steps, is a row
 with no workflow execution. That gap is what recovery looks for.
 
+When the package of the workflow is unloaded between the two steps, the
+scheduler gives the fires back: it moves the schedule back to the first of them
+and deletes their `schedule_executions` rows. The schedule is then due, and the
+fires run when the workflow is loaded again.
+
 The row lock and the compare on `next_run_at` are the only coordination, so
 server replicas share one database with no leader: two cannot take the same
 fire or both start a run past the limit.
@@ -63,6 +68,8 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
 
 - A row linked to an execution that still runs, or of a schedule that was
   deleted or disabled, is skipped.
+- A row of a paused schedule or a paused workflow waits for the resume and uses
+  up no attempt. The time of the pause counts for its age.
 - A row linked to an execution that ended is marked complete, not fired again.
 - A row older than `cron_max_recovery_age` (24 hours) since its claim, or with
   `cron_max_recovery_attempts` (3) spent, is given up and marked complete, so it
@@ -91,7 +98,8 @@ The policy is declared with the schedule (see
 [`#[trigger]`](../../../reference/macros/#trigger) and the
 [CLI](../../../reference/cli/#instance)); another value is an error. A packaged
 trigger that declares no policy does not change the policy of a schedule that
-exists, so a policy an operator set survives a reload of the package.
+exists, so a policy an operator set survives a reload of the same version of
+the package. A new version sets the policy it declares, or `skip`.
 
 ### After a restart, with packaged workflows
 
@@ -103,6 +111,10 @@ looks again each second and when the reconciler registers a schedule. The reload
 follow the catch-up policy, in every tenant. A schedule whose workflow is never
 loaded stays due, and `cloacina_schedule_lag_seconds` grows for it. Unloading a
 package removes its schedule rows.
+
+A new version of a package is loaded in the same way: a schedule that both
+versions declare stays due while no version is loaded, and the fire times missed
+in that time follow the catch-up policy.
 
 ### How `run_all` works through a backlog
 

@@ -172,8 +172,8 @@ fn render_list(items: &[Value], format: OutputFormat) -> Result<(), CliError> {
                 return Ok(());
             }
             println!(
-                "{:<12} {:<30} {:<10} {:<20}",
-                "ID", "NAME", "VERSION", "CREATED"
+                "{:<12} {:<30} {:<10} {:<11} {:<20}",
+                "ID", "NAME", "VERSION", "LOAD", "CREATED"
             );
             for item in items {
                 let id = item
@@ -190,7 +190,15 @@ fn render_list(items: &[Value], format: OutputFormat) -> Result<(), CliError> {
                     .get("created_at")
                     .and_then(|v| v.as_str())
                     .unwrap_or("?");
-                println!("{:<12} {:<30} {:<10} {:<20}", id, name, version, created);
+                // CLOACINA-T-1665: an older server does not send it.
+                let load = item
+                    .get("load_status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("-");
+                println!(
+                    "{:<12} {:<30} {:<10} {:<11} {:<20}",
+                    id, name, version, load, created
+                );
             }
         }
     }

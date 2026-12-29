@@ -105,8 +105,14 @@ fn state_of(item: &Value) -> &'static str {
         .get("build_status")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let load = item.get("load_status").and_then(|v| v.as_str());
     if flag("active") {
-        "active"
+        // CLOACINA-T-1665: a built version that no server has loaded.
+        match load {
+            Some("failed") => "not loaded",
+            Some("waiting") => "loading",
+            _ => "active",
+        }
     } else if flag("superseded") {
         match status {
             "success" => "superseded",
@@ -164,12 +170,15 @@ fn table_lines(items: &[Value]) -> Vec<String> {
         ));
         // CLOACINA-T-1153: the reason of a failed build, or of a version the
         // server refused at load, under its row.
-        if let Some(reason) = item
-            .get("build_error")
-            .and_then(|v| v.as_str())
-            .filter(|r| !r.is_empty())
-        {
-            lines.push(format!("  reason: {reason}"));
+        // CLOACINA-T-1665: the reason of a failed load, in the same way.
+        for key in ["build_error", "load_error"] {
+            if let Some(reason) = item
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|r| !r.is_empty())
+            {
+                lines.push(format!("  reason: {reason}"));
+            }
         }
     }
     lines
@@ -196,6 +205,17 @@ mod tests {
     fn state_names_each_row_of_the_lifecycle() {
         let row = |active: bool, superseded: bool, status: &str| json!({"active": active, "superseded": superseded, "build_status": status});
         assert_eq!(state_of(&row(true, false, "success")), "active");
+        // CLOACINA-T-1665: the version in service, by its last load.
+        for (load, state) in [
+            ("loaded", "active"),
+            ("waiting", "loading"),
+            ("failed", "not loaded"),
+            ("later-value", "active"),
+        ] {
+            let mut item = row(true, false, "success");
+            item["load_status"] = json!(load);
+            assert_eq!(state_of(&item), state, "{load}");
+        }
         assert_eq!(state_of(&row(false, true, "success")), "superseded");
         assert_eq!(state_of(&row(false, true, "failed")), "abandoned");
         assert_eq!(state_of(&row(false, true, "pending")), "abandoned");

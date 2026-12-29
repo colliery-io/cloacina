@@ -47,8 +47,13 @@ these steps in one transaction. It takes the lock before the transaction
 starts. Two creates of one tenant at once then run one after the other: the
 first makes the tenant, the second gets `AdminError::TenantExists`.
 
-1. **Refuse a tenant that exists.** If a role with the username exists, the
-   call returns `AdminError::TenantExists`.
+1. **Refuse a user that exists.** If a role with the username exists and the
+   schema exists, the call returns `AdminError::TenantExists`. If the role
+   exists and the schema does not, the call returns
+   `AdminError::InvalidConfig`. The user is then left from a dropped database,
+   or a different database of the PostgreSQL server uses it. The text tells
+   which, and the call does not take over the user. See
+   [A tenant create fails and the tenant does not exist](../troubleshooting/#a-tenant-create-fails-and-the-tenant-does-not-exist).
 2. **Make the schema**: `CREATE SCHEMA IF NOT EXISTS tenant_xyz`.
 3. **Make the user**: `CREATE USER xyz_user WITH PASSWORD '...'`.
 4. **Give the grants.**
@@ -101,6 +106,11 @@ next server start. `ensure_build_role(schema)` and
 lock. At start, the server runs `ensure_build_role` for `public`
 (`public$build`), and makes `public$server` after it moves the global
 tables.
+
+The names do not hold the database, and a role belongs to the PostgreSQL
+server. Two databases of one server that have the same schema name share the
+two roles, their rights and the password. See
+[One PostgreSQL server for each deployment](../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 
 `issue_build_password(schema)` sets a new random password on the build role
 and gives back a `BuildCredential` with the role and the password. The server

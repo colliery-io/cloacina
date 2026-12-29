@@ -35,6 +35,13 @@ class TenantListResponseWorkflowSummaryItemsItem:
             older server, where each row is in service.
         description (None | str | Unset): The description of the package, from its metadata. `null` when the
             package has none.
+        load_error (None | str | Unset): Why the last load failed. Absent when `load_status` is not `failed`.
+        load_status (None | str | Unset): What the last load of a built package gave. `loaded`: it passed.
+            `waiting`: no server has loaded the package yet. `failed`: the last try
+            of a server failed, and that server tries again.
+
+            A `failed` package still runs on a server that loaded it. Absent for a row
+            with no build, and in an answer from an older server.
         needs_new_build (NeedsNewBuild | None | Unset):
         paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
             new executions until an operator resumes it.
@@ -54,6 +61,8 @@ class TenantListResponseWorkflowSummaryItemsItem:
     workflow_name: str
     build_status: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
+    load_error: None | str | Unset = UNSET
+    load_status: None | str | Unset = UNSET
     needs_new_build: NeedsNewBuild | None | Unset = UNSET
     paused: bool | Unset = UNSET
     plugin_interface_version: int | None | Unset = UNSET
@@ -86,6 +95,18 @@ class TenantListResponseWorkflowSummaryItemsItem:
             description = UNSET
         else:
             description = self.description
+
+        load_error: None | str | Unset
+        if isinstance(self.load_error, Unset):
+            load_error = UNSET
+        else:
+            load_error = self.load_error
+
+        load_status: None | str | Unset
+        if isinstance(self.load_status, Unset):
+            load_status = UNSET
+        else:
+            load_status = self.load_status
 
         needs_new_build: dict[str, Any] | None | Unset
         if isinstance(self.needs_new_build, Unset):
@@ -125,6 +146,10 @@ class TenantListResponseWorkflowSummaryItemsItem:
             field_dict["build_status"] = build_status
         if description is not UNSET:
             field_dict["description"] = description
+        if load_error is not UNSET:
+            field_dict["load_error"] = load_error
+        if load_status is not UNSET:
+            field_dict["load_status"] = load_status
         if needs_new_build is not UNSET:
             field_dict["needs_new_build"] = needs_new_build
         if paused is not UNSET:
@@ -170,6 +195,24 @@ class TenantListResponseWorkflowSummaryItemsItem:
             return cast(None | str | Unset, data)
 
         description = _parse_description(d.pop("description", UNSET))
+
+        def _parse_load_error(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_error = _parse_load_error(d.pop("load_error", UNSET))
+
+        def _parse_load_status(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        load_status = _parse_load_status(d.pop("load_status", UNSET))
 
         def _parse_needs_new_build(data: object) -> NeedsNewBuild | None | Unset:
             if data is None:
@@ -219,6 +262,8 @@ class TenantListResponseWorkflowSummaryItemsItem:
             workflow_name=workflow_name,
             build_status=build_status,
             description=description,
+            load_error=load_error,
+            load_status=load_status,
             needs_new_build=needs_new_build,
             paused=paused,
             plugin_interface_version=plugin_interface_version,

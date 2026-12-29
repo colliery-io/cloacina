@@ -159,6 +159,10 @@ jobs:
               - 'docs/src/content/docs/tutorials/embed/**'
               # CLOACINA-T-1621: and the `build.rs` of this page.
               - 'docs/src/content/docs/reference/cloacina-build.md'
+              # CLOACINA-T-1606: this lane runs the tests of this page.
+              - 'docs/src/content/docs/how-to/embed/testing-workflows.md'
+              # CLOACINA-T-1610: `provider-guide` tests the crate of this page.
+              - 'docs/src/content/docs/how-to/constructors/author-a-provider.md'
             charts:
               - 'charts/**'
               # Dockerfile is the basis for the helm e2e image — touch it,
@@ -624,7 +628,9 @@ jobs:
 
       # CLOACINA-T-1345: the provider wave script (matrix, ship form, notes).
       - name: Provider wave script tests
-        run: python3 -I scripts/tests/test_provider_wave.py
+        run: |
+          python3 -I scripts/tests/test_provider_wave.py
+          python3 -I scripts/tests/test_provider_guard_step.py
 
       # The rules of the behaviour suite (the standing deployment's checker)
       # have unit tests against recorded snapshots. No other job ran them, so
@@ -738,6 +744,13 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_package_license.py
           python3 scripts/check_package_license.py
+
+      # CLOACINA-T-1690: each published crate states the fields of its
+      # crates.io page.
+      - name: Crate metadata check and tests
+        run: |
+          python3 -I scripts/tests/test_check_crate_metadata.py
+          python3 scripts/check_crate_metadata.py
 
       # CLOACINA-T-1649: no manifest names an author email.
       - name: Package authors check and tests
@@ -1526,7 +1539,9 @@ jobs:
 
       # --- Provider guard ---
       # The base is the base branch of the pull request, or the parent
-      # commit of the merge group.
+      # commit of the merge group. The checkout has both with their history.
+      # No fetch here: the base branch can move while the job runs, and a
+      # fetch of depth 1 cuts the history to the merge base (CLOACINA-T-1707).
       - name: "Provider guard: version bump + changelog"
         if: ${{ !cancelled() && env.PROVIDER_GUARD == 'true' }}
         env:
@@ -1537,7 +1552,6 @@ jobs:
           if [ -n "$QUEUE_BASE_SHA" ]; then
             base="$QUEUE_BASE_SHA"
           else
-            git fetch origin "$BASE_REF" --depth=1
             base="origin/$BASE_REF"
           fi
           python3 scripts/provider_wave.py pr-check --base "$base"

@@ -15,8 +15,9 @@
  */
 
 //! PostgreSQL checks of CLOACINA-T-1042: migrations under the advisory lock,
-//! migration 060 on a schema that has doubles, and concurrent registrations
-//! of one cron schedule. Each test works in a schema of its own and drops it.
+//! migration 060 on a schema that has doubles, concurrent registrations of one
+//! cron schedule, and the delete of a schedule that has runs. Each test works
+//! in a schema of its own and drops it.
 
 #![cfg(feature = "postgres")]
 
@@ -183,6 +184,65 @@ fn migration_060_merges_double_cron_schedules() {
     assert_eq!(kept_row_of_the_double_fire, 1);
     assert_eq!(executions, 6, "one row of the double fire is removed");
     assert!(second_insert.is_err(), "the index refuses a double");
+}
+
+/// CLOACINA-T-1722: the delete of a schedule on PostgreSQL gives the schedule
+/// to each run that has only the link, as the runs from before migration 118.
+/// A run that a newer link ties to another schedule is not changed. A run with
+/// no link gets none.
+#[tokio::test]
+#[serial]
+async fn the_delete_of_a_schedule_gives_it_to_the_runs_with_only_the_link() {
+    let schema = new_schema_name("schedule_origin");
+    let database = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
+    database.setup_schema(&schema).await.expect("schema");
+    let mut conn = connect_to(&schema);
+    // 1500 runs: more than one page. Run 1 also has a newer link to the other
+    // schedule, and run 1501 has no link.
+    conn.batch_execute(
+        "INSERT INTO workflow_executions (id, workflow_name, workflow_version, status, started_at)
+           SELECT ('20000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid, 'wf', '1', 'Completed',
+                  timestamp '2026-01-01' + i * interval '1 second'
+           FROM generate_series(1, 1501) i;
+         INSERT INTO schedules (id, schedule_type, workflow_name, cron_expression, trigger_name) VALUES
+           ('00000000-0000-0000-0000-00000000000a', 'cron', 'wf', '0 * * * *', 'hourly'),
+           ('00000000-0000-0000-0000-00000000000b', 'trigger', 'wf', NULL, 'watch');
+         INSERT INTO schedule_executions
+             (schedule_id, workflow_execution_id, scheduled_time, started_at, created_at)
+           SELECT '00000000-0000-0000-0000-00000000000a'::uuid, id, started_at, started_at, started_at
+           FROM workflow_executions WHERE id < '20000000-0000-0000-0000-000000001501'
+           UNION ALL
+           SELECT '00000000-0000-0000-0000-00000000000b'::uuid, id, NULL, started_at, '2026-02-01'
+           FROM workflow_executions WHERE id = '20000000-0000-0000-0000-000000000001';",
+    )
+    .expect("runs with links");
+
+    let id = uuid::Uuid::parse_str("00000000-0000-0000-0000-00000000000a").unwrap();
+    let deleted = DAL::new(database.clone())
+        .schedule()
+        .delete(id.into())
+        .await;
+
+    let copied = count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM workflow_executions \
+         WHERE schedule_id = '00000000-0000-0000-0000-00000000000a' \
+           AND schedule_type = 'cron' AND schedule_workflow_name = 'wf' \
+           AND schedule_trigger_name = 'hourly' AND schedule_cron_expression = '0 * * * *' \
+           AND schedule_time = started_at",
+    );
+    let with_none = count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM workflow_executions WHERE schedule_id IS NULL \
+           AND id IN ('20000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000001501')",
+    );
+    let schedules = count(&mut conn, "SELECT COUNT(*) AS count FROM schedules");
+    drop(conn);
+    database.close();
+    drop_schema(&schema);
+
+    deleted.expect("delete");
+    assert_eq!((copied, with_none, schedules), (1499, 2, 1));
 }
 
 /// Registrations of one cron schedule at the same moment, as two replicas

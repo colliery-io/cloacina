@@ -23,6 +23,9 @@
 //! reconciler unloads the old version and loads the new one, as after an
 //! upload.
 //!
+//! CLOACINA-T-1697: a cron fire while the new version loads runs after the
+//! load.
+//!
 //! CLOACINA-T-1664: when the load of a new version fails, the same pass goes
 //! back to the version before it.
 
@@ -99,14 +102,18 @@ description = "Primitive-only fixture: triggers only"
 #[derive(Default)]
 struct Schedules {
     live: Mutex<BTreeMap<String, String>>,
-    /// The schedules whose fires since an unload are kept.
-    kept_since_unload: Mutex<Vec<String>>,
 }
 
 impl Schedules {
+    /// The id of the schedule that fires `what`, a new one when there is none:
+    /// a registration is an upsert.
     fn add(&self, what: String) -> String {
+        let mut live = self.live.lock().unwrap();
+        if let Some((id, _)) = live.iter().find(|(_, fires)| **fires == what) {
+            return id.clone();
+        }
         let id = uuid::Uuid::new_v4().to_string();
-        self.live.lock().unwrap().insert(id.clone(), what);
+        live.insert(id.clone(), what);
         id
     }
 
@@ -150,16 +157,6 @@ impl CronWorkflowRegistrar for Schedules {
         _allow_concurrent: bool,
     ) -> Result<String, String> {
         Ok(self.add(format!("poll {workflow_name} {trigger_name}")))
-    }
-
-    async fn keep_fires_since(
-        &self,
-        schedule_id: &str,
-        _since: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), String> {
-        let what = self.live.lock().unwrap().get(schedule_id).cloned();
-        self.kept_since_unload.lock().unwrap().extend(what);
-        Ok(())
     }
 }
 
@@ -238,7 +235,7 @@ impl Server {
                 } else {
                     "live"
                 };
-                (v.version, state, v.build_error)
+                (v.version, state, v.load.load_error)
             })
             .collect()
     }
@@ -292,7 +289,7 @@ async fn sqlite_a_new_version_of_a_rust_package_keeps_its_schedules() {
     let (runtime, schedules) = (&server.runtime, &server.schedules);
 
     let expected = fixture_schedules();
-    let mut ids_of_last_version = Vec::new();
+    let mut ids_of_first_version = None;
     for version in ["0.1.0", "0.2.0", "0.3.0"] {
         let package_id = server.publish(version, dylib.clone()).await;
 
@@ -309,13 +306,13 @@ async fn sqlite_a_new_version_of_a_rust_package_keeps_its_schedules() {
             "the schedules of version {version}"
         );
 
-        // The schedules are new ones: the unload removed those of the version before.
+        // CLOACINA-T-1697: the schedules are those of the version before.
         let ids = schedules.ids();
-        assert!(
-            ids.iter().all(|id| !ids_of_last_version.contains(id)),
-            "version {version} has a schedule of the version before"
+        assert_eq!(
+            *ids_of_first_version.get_or_insert_with(|| ids.clone()),
+            ids,
+            "version {version}"
         );
-        ids_of_last_version = ids;
 
         // The runtime polls the library of this version.
         for name in ["trigger_only_count", "trigger_only_custom"] {
@@ -339,6 +336,7 @@ async fn sqlite_a_rust_version_that_fails_to_load_goes_back_to_the_earlier_one()
     let first = server.publish("0.1.0", dylib.clone()).await;
     let pass = server.reconciler.reconcile().await.expect("reconcile");
     assert_eq!(pass.packages_loaded, vec![first]);
+    let ids = server.schedules.ids();
 
     // The library of 0.2.0 is not a library: the load fails at its first step.
     let broken = server.publish("0.2.0", b"not a library".to_vec()).await;
@@ -371,14 +369,7 @@ async fn sqlite_a_rust_version_that_fails_to_load_goes_back_to_the_earlier_one()
         "{reason}"
     );
     assert_eq!(versions[0].2, None);
-    // The registrar is asked for each schedule; it moves the cron ones.
-    let mut kept = server.schedules.kept_since_unload.lock().unwrap().clone();
-    kept.sort();
-    assert_eq!(
-        kept,
-        fixture_schedules(),
-        "each schedule of 0.1.0 keeps its fires since the unload"
-    );
+    assert_eq!(server.schedules.ids(), ids, "0.1.0 has its schedules again");
 
     // A pass with no new version changes nothing: 0.2.0 is not tried again.
     let pass = server.reconciler.reconcile().await.expect("reconcile");
@@ -445,8 +436,282 @@ async fn sqlite_a_first_rust_version_that_fails_to_load_has_nothing_to_go_back_t
     assert!(pass.packages_loaded.is_empty());
     assert_eq!(server.loaded().await, Vec::<String>::new());
     assert_eq!(server.schedules.now(), Vec::<String>::new());
+    // CLOACINA-T-1665: the row has the reason.
+    let versions = server.versions().await;
+    assert_eq!((versions[0].0.as_str(), versions[0].1), ("0.1.0", "active"));
+    let reason = versions[0].2.as_deref().expect("the reason on 0.1.0");
+    assert!(
+        reason.contains("loading trigger-only-rust v0.1.0"),
+        "{reason}"
+    );
+}
+
+/// The workflow package of the test below: one cron trigger for each
+/// catch-up policy, each 3 s.
+const WINDOW_SOURCE: &str = r#"
+use cloacina_macros::{task, trigger, workflow};
+use cloacina_workflow::{Context, TaskError};
+
+cloacina_workflow_plugin::package!();
+
+#[trigger(on = "t1697_wf", cron = "*/3 * * * * *")]
+pub async fn t1697_skip() {}
+
+#[trigger(on = "t1697_wf", cron = "1-59/3 * * * * *", catchup = "run_all")]
+pub async fn t1697_run_all() {}
+
+#[workflow(name = "t1697_wf", description = "runs on two schedules")]
+pub mod t1697_wf {
+    use super::*;
+
+    #[task]
+    pub async fn step(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        Ok(())
+    }
+}
+"#;
+
+/// Writes the source of the package at this version, and gives its folder.
+/// The manifest of the fixture `demo-poll-rust` is a template for it.
+fn window_source(version: &str) -> PathBuf {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace path");
+    let fixture = workspace.join("examples/fixtures/demo-poll-rust");
+    let source = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("t1697-window-rust");
+    std::fs::create_dir_all(source.join("src")).expect("source folder");
+    let manifest = std::fs::read_to_string(fixture.join("Cargo.toml")).expect("manifest");
+    std::fs::write(
+        source.join("Cargo.toml"),
+        manifest
+            .replace("__WORKSPACE__", &workspace.display().to_string())
+            .replace("demo-poll-rust", "t1697-window-rust"),
+    )
+    .expect("write the manifest");
+    std::fs::write(source.join("src/lib.rs"), WINDOW_SOURCE).expect("write the source");
+    std::fs::write(
+        source.join("package.toml"),
+        format!(
+            r#"[package]
+name = "t1697-window-rust"
+version = "{version}"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "t1697_wf"
+language = "rust"
+description = "runs on two schedules"
+"#
+        ),
+    )
+    .expect("package.toml");
+    source
+}
+
+/// The registrar of a runner, which waits before each cron registration. So a
+/// load takes some seconds, as the load of a large package.
+struct SlowRegistrar {
+    inner: Arc<dyn CronWorkflowRegistrar>,
+    wait: Mutex<std::time::Duration>,
+}
+
+#[async_trait::async_trait]
+impl CronWorkflowRegistrar for SlowRegistrar {
+    async fn register_cron_workflow(
+        &self,
+        workflow_name: &str,
+        cron_expression: &str,
+        timezone: &str,
+    ) -> Result<String, String> {
+        self.inner
+            .register_cron_workflow(workflow_name, cron_expression, timezone)
+            .await
+    }
+
+    async fn register_cron_workflow_with_options(
+        &self,
+        workflow_name: &str,
+        cron_expression: &str,
+        timezone: &str,
+        options: &cloacina::models::schedule::CronScheduleOptions,
+    ) -> Result<String, String> {
+        let wait = *self.wait.lock().unwrap();
+        tokio::time::sleep(wait).await;
+        self.inner
+            .register_cron_workflow_with_options(workflow_name, cron_expression, timezone, options)
+            .await
+    }
+
+    async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String> {
+        self.inner.unregister_cron_workflow(schedule_id).await
+    }
+
+    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
+        self.inner.existing_schedule_ids().await
+    }
+}
+
+/// The fire time and the start of each run of the schedule with this cron
+/// expression, by fire time.
+async fn cron_runs(
+    dal: &cloacina::dal::DAL,
+    expression: &str,
+) -> Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+    let mut runs = Vec::new();
+    for run in dal
+        .workflow_execution()
+        .list_recent(1000)
+        .await
+        .expect("list the runs")
+    {
+        let context = dal
+            .context()
+            .read::<serde_json::Value>(run.context_id.expect("the context of a cron run"))
+            .await
+            .expect("read the context");
+        if context.get("schedule_expression") == Some(&expression.into()) {
+            let fire = context
+                .get("scheduled_time")
+                .and_then(|time| time.as_str())
+                .expect("the fire time of a cron run");
+            runs.push((fire.parse().expect("a time"), run.created_at.0));
+        }
+    }
+    runs.sort();
+    runs
+}
+
+/// Waits until each schedule has a run for a fire after `time`.
+async fn wait_for_fires_after(dal: &cloacina::dal::DAL, time: chrono::DateTime<chrono::Utc>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    for expression in ["*/3 * * * * *", "1-59/3 * * * * *"] {
+        while !cron_runs(dal, expression)
+            .await
+            .iter()
+            .any(|(fire, _)| *fire > time)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no run of '{expression}' for a fire after {time}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+}
+
+/// CLOACINA-T-1697: a cron fire between the unload of the old version of a
+/// Rust package and the load of the new one runs after the load, by the
+/// catch-up policy of its trigger. No fire runs twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_a_cron_fire_while_a_new_rust_version_loads_runs_after_the_load() {
+    use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
+
+    let source = window_source("0.1.0");
+    let target = source.join("target");
+    let status = std::process::Command::new(env!("CARGO"))
+        .arg("build")
+        .current_dir(&source)
+        .env("CARGO_TARGET_DIR", &target)
+        .status()
+        .expect("start cargo build of the package");
+    assert!(status.success(), "the package builds");
+    let library = std::fs::read(target.join("debug").join(format!(
+        "{}t1697_window_rust{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )))
+    .expect("read the library");
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let runtime = Arc::new(Runtime::empty());
+    let runner = DefaultRunner::builder()
+        .database_url(&format!(
+            "sqlite://{}",
+            dir.path().join("window.db").display()
+        ))
+        .with_config(
+            DefaultRunnerConfig::builder()
+                .enable_registry_reconciler(false)
+                .build()
+                .expect("config"),
+        )
+        .runtime_arc(runtime.clone())
+        .build()
+        .await
+        .expect("runner");
+    let db = runner.database().clone();
+    let dal = cloacina::dal::DAL::new(db.clone());
+    let registrar = Arc::new(SlowRegistrar {
+        inner: runner.cron_registrar(),
+        wait: Mutex::new(std::time::Duration::ZERO),
+    });
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let reconciler = RegistryReconciler::new(
+        Arc::new(registry(&db)),
+        ReconcilerConfig::default(),
+        stopped,
+    )
+    .expect("reconciler")
+    .with_runtime(runtime)
+    .with_cron_registrar(registrar.clone());
+    let upload = async |version: &str| {
+        let archive = dir.path().join(format!("{version}.cloacina"));
+        let staged = dir.path().join(version);
+        window_source(version);
+        std::fs::create_dir_all(staged.join("src")).expect("source folder");
+        for file in ["Cargo.toml", "package.toml", "src/lib.rs"] {
+            std::fs::copy(source.join(file), staged.join(file)).expect("copy");
+        }
+        fidius_core::package::pack_package(&staged, Some(&archive)).expect("pack");
+        let mut writer = registry(&db);
+        let id = writer
+            .register_workflow_package(std::fs::read(&archive).expect("read the archive"))
+            .await
+            .expect("register the package");
+        writer.claim_next_build().await.expect("claim the build");
+        writer
+            .mark_build_success(id, library.clone())
+            .await
+            .expect("mark the package built");
+        let pass = reconciler.reconcile().await.expect("reconcile");
+        assert_eq!(pass.packages_loaded, vec![id], "{:?}", pass.packages_failed);
+    };
+
+    let start = chrono::Utc::now();
+    upload("0.1.0").await;
+    wait_for_fires_after(&dal, start).await;
+
+    // Two cron triggers: the load takes 8 s or more.
+    *registrar.wait.lock().unwrap() = std::time::Duration::from_secs(4);
+    upload("0.2.0").await;
+    let loaded = chrono::Utc::now();
+    wait_for_fires_after(&dal, loaded).await;
+    let skip = cron_runs(&dal, "*/3 * * * * *").await;
+    let run_all = cron_runs(&dal, "1-59/3 * * * * *").await;
+    runner.shutdown().await.expect("shutdown");
+
+    assert!(
+        skip.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "a fire of the skip schedule ran twice: {skip:?}"
+    );
+    // `skip`: one run for the fires that were due while no version was
+    // loaded. 2 s before the end of the load, no version was.
+    let waiting = loaded - chrono::Duration::seconds(2);
     assert_eq!(
-        server.versions().await,
-        vec![("0.1.0".to_string(), "active", None)]
+        skip.iter()
+            .filter(|(fire, started)| *fire < waiting && *started >= waiting)
+            .count(),
+        1,
+        "{skip:?}"
+    );
+    // `run_all`: each fire, 3 s from one to the next.
+    assert!(
+        run_all
+            .windows(2)
+            .all(|pair| pair[1].0 - pair[0].0 == chrono::Duration::seconds(3)),
+        "{run_all:?}"
     );
 }

@@ -33,7 +33,11 @@
 
 mod earlier_version;
 mod from_document;
+mod load_state;
 mod loading;
+mod run_versions;
+
+pub(crate) use run_versions::ReconcilerSlot;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -320,25 +324,53 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         Ok(std::collections::HashSet::new())
     }
 
-    /// Keeps the fires of a cron schedule since `since` (CLOACINA-T-1664).
-    /// When the first fire after `since` is before the next fire of the
-    /// schedule, the schedule gets that time as its next fire. The scheduler
-    /// then takes it as a missed fire, by the catch-up policy of the
-    /// schedule.
+    /// Makes the trigger names of a new version free (CLOACINA-T-1697).
+    /// `replaced` has the schedules of the version before it. They exist until
+    /// the end of the pass, and a trigger name is unique. The reconciler calls
+    /// this function before it registers the triggers of the new version.
     ///
-    /// The reconciler calls it for a version that it loaded again after the
-    /// load of a new version failed. `since` is the time of the unload. The
-    /// schedule of the reloaded version is a new row, and its next fire
-    /// counts from the load. The default does nothing, so an older
-    /// registrar still compiles. `DalCronRegistrar` moves the row. It leaves
-    /// a schedule that is not a cron schedule.
-    async fn keep_fires_since(
+    /// A cron schedule of `replaced` with a name in `trigger_names` loses the
+    /// name. When `cron` is true, the names are those of cron triggers. Then
+    /// the function deletes a poll schedule of `replaced` with such a name,
+    /// because a poll schedule cannot exist with no name.
+    ///
+    /// The default does nothing, so an older registrar still compiles.
+    async fn release_trigger_names(
+        &self,
+        replaced: &[String],
+        trigger_names: &[String],
+        cron: bool,
+    ) -> Result<(), String> {
+        let _ = (replaced, trigger_names, cron);
+        Ok(())
+    }
+
+    /// Gives a cron schedule that a new version took from the version before
+    /// it the options of the new version (CLOACINA-T-1697). An option that the
+    /// new version does not declare gets its default. The registration alone
+    /// keeps the old value.
+    ///
+    /// The default does nothing, so an older registrar still compiles.
+    async fn replace_cron_options(
         &self,
         schedule_id: &str,
-        since: chrono::DateTime<chrono::Utc>,
+        options: &crate::models::schedule::CronScheduleOptions,
     ) -> Result<(), String> {
-        let _ = (schedule_id, since);
+        let _ = (schedule_id, options);
         Ok(())
+    }
+
+    /// Returns the ids of the schedules of the package triggers `trigger_names`
+    /// (CLOACINA-T-1665), cron and poll. The reconciler calls this function for
+    /// a version that another version replaced before a restart.
+    ///
+    /// The default returns none, so an older registrar still compiles.
+    async fn schedule_ids_of_triggers(
+        &self,
+        trigger_names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let _ = trigger_names;
+        Ok(Vec::new())
     }
 
     /// Makes a `trigger`-type schedule row for a custom-poll (non-cron)
@@ -451,10 +483,10 @@ pub struct RegistryReconciler {
     /// [`Self::reconcile_now`] never run at the same time (CLOACINA-T-1312).
     pass_lock: tokio::sync::Mutex<()>,
 
-    /// The packages whose load failed in the last pass (CLOACINA-T-1312).
-    /// [`Self::reconcile_now`] does not run a pass for them alone. The timer
-    /// pass tries them again.
-    last_failed: tokio::sync::RwLock<HashSet<WorkflowPackageId>>,
+    /// The packages whose last load failed (CLOACINA-T-1312), with the time of
+    /// the next try (CLOACINA-T-1665). [`Self::reconcile_now`] does not run a
+    /// pass for them alone. The timer pass tries them again.
+    failed_loads: tokio::sync::RwLock<HashMap<WorkflowPackageId, load_state::FailedLoad>>,
 
     /// The optional graph scheduler for computation graph packages.
     /// It is a shared slot, so the runner can set it after construction.
@@ -476,6 +508,18 @@ pub struct RegistryReconciler {
     /// unload of one version and the load of the next in the same pass) keeps
     /// its rows and their watermark.
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
+
+    /// CLOACINA-T-1697: the schedules of the versions that this pass replaces
+    /// with another version of their package. Their rows stay while the new
+    /// version loads, and a trigger that it declares takes its row. At the end
+    /// of the pass, the reconciler deletes each one that no loaded package
+    /// holds.
+    pub(super) replaced_schedule_ids: tokio::sync::Mutex<Vec<String>>,
+
+    /// CLOACINA-T-1639: the tasks of the versions that another version
+    /// replaced, for the runs that started on them. It is the last lock that a
+    /// thread takes, as a registry of the runtime is.
+    earlier_versions: parking_lot::Mutex<run_versions::EarlierVersions>,
 
     /// CLOACINA-T-1027: the check of the task placements of a package (agent
     /// pool, CPU and memory requests) at load. `None` loads every package.
@@ -549,11 +593,13 @@ impl RegistryReconciler {
             task_registrar,
             shutdown_rx,
             pass_lock: tokio::sync::Mutex::new(()),
-            last_failed: tokio::sync::RwLock::new(HashSet::new()),
+            failed_loads: tokio::sync::RwLock::new(HashMap::new()),
             graph_scheduler: Arc::new(tokio::sync::RwLock::new(None)),
             cron_registrar: None,
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
+            replaced_schedule_ids: tokio::sync::Mutex::new(Vec::new()),
+            earlier_versions: parking_lot::Mutex::new(HashMap::new()),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
@@ -696,11 +742,10 @@ impl RegistryReconciler {
                                 debug!("Reconciliation completed with no changes");
                             }
 
+                            // Each failure has its own line in the log: see
+                            // `record_failed_load`.
                             if result.has_failures() {
-                                warn!("Reconciliation had {} failures", result.packages_failed.len());
-                                for (package_id, error) in &result.packages_failed {
-                                    warn!("Package {} failed: {}", package_id, error);
-                                }
+                                debug!("Reconciliation had {} failures", result.packages_failed.len());
                             }
                         }
                         Err(e) => {
@@ -796,16 +841,18 @@ impl RegistryReconciler {
 
     /// Returns the number of packages in service in the registry that this
     /// reconciler has not loaded. The count does not include the packages that
-    /// this host refused, or whose load failed in the last pass.
+    /// this host refused, or whose last load failed.
     async fn packages_not_loaded(&self) -> Result<usize, RegistryError> {
         let db_packages = self.registry.list_workflows().await?;
         let loaded = self.loaded_packages.read().await;
         let refused = self.host_refused.read().await;
-        let failed = self.last_failed.read().await;
+        let failed = self.failed_loads.read().await;
         Ok(db_packages
             .iter()
             .filter(|p| {
-                !loaded.contains_key(&p.id) && !refused.contains(&p.id) && !failed.contains(&p.id)
+                !loaded.contains_key(&p.id)
+                    && !refused.contains(&p.id)
+                    && !failed.contains_key(&p.id)
             })
             .count())
     }
@@ -813,10 +860,10 @@ impl RegistryReconciler {
     /// Runs one pass. The caller holds `pass_lock`.
     async fn reconcile_pass(&self) -> Result<ReconcileResult, RegistryError> {
         let result = self.reconcile_inner().await;
-        if let Ok(result) = &result {
-            *self.last_failed.write().await =
-                result.packages_failed.iter().map(|(id, _)| *id).collect();
-        }
+        // CLOACINA-T-1697: also after an error, so no schedule stays for a
+        // version that this pass did not load.
+        self.delete_replaced_schedules().await;
+        self.drop_finished_versions().await;
         result
     }
 
@@ -864,6 +911,8 @@ impl RegistryReconciler {
             .filter(|id| !host_refused.contains(id))
             .cloned()
             .collect();
+        self.keep_due_loads(&mut packages_to_load, &db_package_ids)
+            .await;
         packages_to_load.sort_by_key(|id| {
             db_packages
                 .iter()
@@ -896,7 +945,7 @@ impl RegistryReconciler {
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
             .map(|p| p.package_name.as_str())
             .collect();
-        let mut replaced: HashMap<String, earlier_version::ReplacedVersion> = HashMap::new();
+        let mut replaced: HashMap<String, WorkflowMetadata> = HashMap::new();
 
         debug!(
             "Reconciliation: {} packages to load, {} to unload",
@@ -914,22 +963,13 @@ impl RegistryReconciler {
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {
-            let earlier = self
-                .loaded_packages
-                .read()
-                .await
-                .get(&package_id)
-                .filter(|state| names_to_load.contains(state.metadata.package_name.as_str()))
-                .map(|state| earlier_version::ReplacedVersion {
-                    metadata: state.metadata.clone(),
-                    unloaded_at: chrono::Utc::now(),
-                });
+            let earlier = self.replace_version(package_id, &names_to_load).await;
             match self.unload_package(package_id).await {
                 Ok(()) => {
                     result.packages_unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
                     if let Some(earlier) = earlier {
-                        replaced.insert(earlier.metadata.package_name.clone(), earlier);
+                        replaced.insert(earlier.package_name.clone(), earlier);
                     }
                 }
                 Err(e) => {
@@ -963,8 +1003,14 @@ impl RegistryReconciler {
                     "Reconciler: loading {} v{} (id={})",
                     package_metadata.package_name, package_metadata.version, package_id
                 );
+                if !replaced.contains_key(&package_metadata.package_name)
+                    && let Some(earlier) = self.version_before_restart(package_metadata).await
+                {
+                    replaced.insert(earlier.package_name.clone(), earlier);
+                }
                 match self.load_package(package_metadata.clone()).await {
                     Ok(()) => {
+                        self.record_loaded(package_metadata).await;
                         result.packages_loaded.push(*package_id);
                         info!(
                             "Loaded package: {} v{}",
@@ -976,11 +1022,10 @@ impl RegistryReconciler {
                             "Failed to load package {} ({}:{}): {}",
                             package_id, package_metadata.package_name, package_metadata.version, e
                         );
-                        error!("{}", error_msg);
 
-                        // CLOACINA-T-1664: the pass unloaded another version
-                        // of this package for this one. That version goes
-                        // back into service.
+                        // CLOACINA-T-1664: another version of this package was
+                        // in service before this one. That version goes back
+                        // into service.
                         let went_back = match replaced.remove(&package_metadata.package_name) {
                             Some(earlier) => {
                                 self.return_to_earlier_version(
@@ -1037,6 +1082,12 @@ impl RegistryReconciler {
                             }
                         }
 
+                        if went_back {
+                            error!("{}", error_msg);
+                        } else {
+                            self.record_failed_load(package_metadata, &e.to_string())
+                                .await;
+                        }
                         result.packages_failed.push((*package_id, error_msg));
 
                         if !self.config.continue_on_package_error {
@@ -1160,6 +1211,18 @@ impl RegistryReconciler {
         )> = {
             let signatures = self.loaded_signatures.read().await;
             let loaded = self.loaded_packages.read().await;
+            // CLOACINA-T-1639: also the earlier versions that a run still
+            // uses. Their entry has no workflow name: a run of the workflow
+            // with no pin is not theirs.
+            let earlier: Vec<_> = self
+                .earlier_versions
+                .lock()
+                .iter()
+                .filter_map(|(id, version)| {
+                    let signature = version.signature.clone()?;
+                    Some((*id, version.metadata.clone(), None, signature))
+                })
+                .collect();
             loaded
                 .iter()
                 .filter_map(|(id, state)| {
@@ -1172,6 +1235,7 @@ impl RegistryReconciler {
                         )
                     })
                 })
+                .chain(earlier)
                 .collect()
         };
 
@@ -1286,7 +1350,9 @@ impl RegistryReconciler {
             }
         };
 
-        if let Err(e) = self.unload_package(id).await {
+        if !self.drop_earlier_version(id)
+            && let Err(e) = self.unload_package(id).await
+        {
             warn!(
                 package_name = %metadata.package_name,
                 package_version = %metadata.version,

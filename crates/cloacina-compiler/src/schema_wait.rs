@@ -164,11 +164,41 @@ where
     }
 }
 
+/// For a compiler that runs, after a database call failed
+/// (CLOACINA-T-1686). A tenant schema that no longer exists means that an
+/// operator removed the tenant. Then `on_gone` runs, and the function waits
+/// as [`wait_until_exists`] does, with one log line each
+/// `settings.log_every`. It returns `true` when it waited. It returns
+/// `false` at once when the schema exists or the database does not say: the
+/// failure has a different cause.
+pub async fn wait_while_gone<F, Fut>(
+    schema: &str,
+    settings: &WaitSettings,
+    on_gone: impl FnOnce(),
+    mut exists: F,
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<bool, String>>,
+{
+    if exists().await != Ok(false) {
+        return false;
+    }
+    on_gone();
+    // The wait ends with an error only when the database gives no answer for
+    // the whole limit. The caller then goes on, and its next database call
+    // says what is wrong.
+    if let Err(e) = wait_until_exists(schema, MissingSchema::Wait, settings, || {}, exists).await {
+        warn!(tenant_schema = %schema, "the wait for the tenant schema ended: {e}");
+    }
+    true
+}
+
 fn log_schema_exists_now(schema: &str, waited: Duration) {
     info!(
         tenant_schema = %schema,
         waited_s = waited.as_secs(),
-        "the tenant schema exists now; the compiler goes on with its start"
+        "the tenant schema exists now; the compiler goes on"
     );
 }
 
@@ -372,6 +402,51 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(reads.load(Ordering::SeqCst), 4);
         assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    /// CLOACINA-T-1686: an operator removes the tenant of a compiler that
+    /// runs. The compiler says so one time, waits, and goes on when the schema is back.
+    #[tokio::test]
+    async fn a_running_compiler_waits_while_its_tenant_schema_is_gone() {
+        let reads = AtomicUsize::new(0);
+        let told = AtomicUsize::new(0);
+        let waited = wait_while_gone(
+            "acme",
+            &quick(),
+            || {
+                told.fetch_add(1, Ordering::SeqCst);
+            },
+            || {
+                let n = reads.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(n >= 3) }
+            },
+        )
+        .await;
+        assert!(waited);
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    /// A failed database call with the schema in place, or with a database
+    /// that does not say, is not a removed tenant: no wait.
+    #[tokio::test]
+    async fn a_running_compiler_does_not_wait_when_its_schema_is_not_gone() {
+        for answer in [Ok(true), Err("no connection".to_string())] {
+            let reads = AtomicUsize::new(0);
+            let waited = wait_while_gone(
+                "acme",
+                &quick(),
+                || panic!("the schema is not gone"),
+                || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    let answer = answer.clone();
+                    async move { answer }
+                },
+            )
+            .await;
+            assert!(!waited);
+            assert_eq!(reads.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// The wait for a missing tenant schema has no time limit: the compiler

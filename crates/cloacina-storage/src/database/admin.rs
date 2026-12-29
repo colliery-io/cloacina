@@ -25,7 +25,7 @@ pub use postgres_impl::*;
 
 mod postgres_impl {
     use crate::database::connection::{
-        Database, SchemaError, UsernameError, escape_password, validate_schema_name,
+        Database, SchemaError, UsernameError, escape_password, schema_exists, validate_schema_name,
         validate_username,
     };
     use diesel::connection::Connection;
@@ -127,6 +127,55 @@ mod postgres_impl {
         }
     }
 
+    /// The refusal to make a tenant whose database user exists
+    /// (CLOACINA-T-1035, CLOACINA-T-1663). When this database holds the
+    /// schema, the tenant exists. When it does not, the user comes from a
+    /// different place: a role belongs to the PostgreSQL server, and a
+    /// dropped database leaves it. The function takes over no such role,
+    /// because a different database can use it.
+    fn existing_user_error(
+        conn: &mut diesel::PgConnection,
+        schema_name: &str,
+        username: &str,
+    ) -> Result<AdminError, AdminError> {
+        let sql_error = |e: diesel::result::Error| AdminError::SqlExecution {
+            message: format!("Failed to look up the use of user '{username}': {e}"),
+        };
+        if schema_exists(conn, schema_name).map_err(sql_error)? {
+            return Ok(AdminError::TenantExists {
+                name: username.to_string(),
+            });
+        }
+        // PostgreSQL records the rights and the objects of a role in each
+        // database of the server here. A dropped database takes its rows
+        // with it. A role membership is no use by a database.
+        let uses = diesel::sql_query(
+            "SELECT COUNT(*) AS n FROM pg_catalog.pg_shdepend s \
+             JOIN pg_catalog.pg_roles r ON r.oid = s.refobjid \
+             WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass \
+               AND s.classid <> 'pg_catalog.pg_auth_members'::regclass \
+               AND r.rolname = $1",
+        )
+        .bind::<diesel::sql_types::Text, _>(username.to_ascii_lowercase())
+        .get_result::<RoleCount>(conn)
+        .map_err(sql_error)?
+        .n;
+        let what = format!(
+            "this database has no tenant '{schema_name}', but the database user '{username}' \
+             exists on the PostgreSQL server, and all databases of a server share its users"
+        );
+        let message = if uses > 0 {
+            format!("{what}. A database of the server uses it: choose a different name")
+        } else {
+            format!(
+                "{what}. No database uses it. If it is left from a database that was dropped, \
+                 remove the tenant '{schema_name}' to drop its roles, then create it again. \
+                 If not, choose a different name"
+            )
+        };
+        Ok(AdminError::InvalidConfig { message })
+    }
+
     impl From<deadpool::managed::PoolError<deadpool_diesel::postgres::Manager>> for AdminError {
         fn from(err: deadpool::managed::PoolError<deadpool_diesel::postgres::Manager>) -> Self {
             AdminError::Pool(format!("{:?}", err))
@@ -186,7 +235,9 @@ mod postgres_impl {
         ///
         /// Returns `AdminError::InvalidSchema`, `AdminError::InvalidConfig` or `AdminError::InvalidUsername` when a name is not valid.
         /// Returns `AdminError::Pool` when it cannot get a database connection.
-        /// Returns `AdminError::TenantExists` when the database user of the tenant exists.
+        /// Returns `AdminError::TenantExists` when the database user and the schema of the tenant exist.
+        /// Returns `AdminError::InvalidConfig` when the user exists and the schema does not. A dropped
+        /// database left the user, or a different database of the server uses it: the text tells which.
         /// Returns `AdminError::SqlExecution` when the migration lock, a statement or the transaction fails.
         pub async fn create_tenant(
             &self,
@@ -244,15 +295,13 @@ mod postgres_impl {
                             let existing = diesel::sql_query(
                                 "SELECT COUNT(*) AS n FROM pg_roles WHERE rolname = $1",
                             )
-                            .bind::<diesel::sql_types::Text, _>(&username)
+                            .bind::<diesel::sql_types::Text, _>(username.to_ascii_lowercase())
                             .get_result::<RoleCount>(conn)
                             .map_err(|e| AdminError::SqlExecution {
                                 message: format!("Failed to check for user '{}': {}", username, e),
                             })?;
                             if existing.n > 0 {
-                                return Err(AdminError::TenantExists {
-                                    name: username.clone(),
-                                });
+                                return Err(existing_user_error(conn, &schema_name, &username)?);
                             }
 
                             // 1. Create schema

@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 
 import angreal  # type: ignore
+from harness import provider_guide
 from harness.api import request_json
 from harness.binaries import binary, build_binaries
-from harness.shards import shard_examples
+from harness.shards import WASM_DEMOS, shard_examples
 from harness.cloacinactl import (
     cloacinactl,
     last_line,
@@ -101,14 +102,14 @@ def matrix(shards=None):
     the CI matrix, so a new example directory automatically joins CI — no
     hand-maintained list to drift. Three sources: embedded `cargo run` examples
     (dirs without a package.toml), packaged gold-path examples (dirs WITH a
-    package.toml), and the one bespoke wheel demo (python-workflow).
+    package.toml), and the bespoke ones (python-workflow, the WASM demos).
 
     With --shards N the same set is dealt into N groups for a sharded CI
     matrix (one runner per shard, examples run in sequence inside it). Inside
     a shard the shared target dirs make every example after the first
     incremental; `harness/shards.py` has the rule."""
     embedded = sorted(name.replace("_", "-") for name in _rust_feature_commands)
-    packaged = sorted(list(_packaged_commands) + ["python-workflow", "fs-grant-demo"])
+    packaged = sorted(list(_packaged_commands) + ["python-workflow", *WASM_DEMOS])
     if not shards:
         print(json.dumps(sorted(embedded + packaged)))
         return 0
@@ -153,6 +154,21 @@ def fs_grant_demo():
         "examples/constructor-contract/fs-grant-demo",
         "Constructor FS-Grant Demo",
     )
+
+
+@demos()
+@features()
+@angreal.command(
+    name="provider-guide",
+    about="write the provider crate of the author guide page and run its tests, the sandbox test included",
+    when_to_use=[
+        "after a change of the page author-a-provider.md",
+        "after a change of the constructor macros or the provider packaging",
+    ],
+    when_not_to_use=["running a provider of the repository (use fs-grant-demo)"],
+)
+def provider_guide_page():
+    return provider_guide.check(REPO_ROOT)
 
 
 # --- bespoke Python-workflow feature demo -----------------------------------

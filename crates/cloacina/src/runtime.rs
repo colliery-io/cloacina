@@ -537,10 +537,41 @@ impl Runtime {
         self.inner.task_versions.read().get(namespace).cloned()
     }
 
+    /// The constructor of the task `namespace` of the package version
+    /// `package_id`. `None` when the runtime holds no such task, or holds it
+    /// from another version (CLOACINA-T-1639).
+    pub(crate) fn task_constructor_of_version(
+        &self,
+        namespace: &TaskNamespace,
+        package_id: uuid::Uuid,
+    ) -> Option<TaskConstructorFn> {
+        let holds_version = || {
+            self.inner
+                .task_versions
+                .read()
+                .get(namespace)
+                .is_some_and(|loaded| loaded.package_id == package_id)
+        };
+        if !holds_version() {
+            return None;
+        }
+        let constructor = self.inner.tasks.read().get(namespace).cloned()?;
+        // A new version can replace the task between the two reads. An unload
+        // removes the version record before the task, and a load writes it
+        // after the task. So the record is still there only when the
+        // constructor is of this version.
+        holds_version().then_some(constructor)
+    }
+
+    /// The constructor of the task `namespace`, of any version.
+    pub(crate) fn task_constructor(&self, namespace: &TaskNamespace) -> Option<TaskConstructorFn> {
+        self.inner.tasks.read().get(namespace).cloned()
+    }
+
     /// Look up and instantiate a task by namespace. The constructor runs after
     /// the lookup releases the registry: see "Lock order" in the module docs.
     pub fn get_task(&self, namespace: &TaskNamespace) -> Option<Arc<dyn Task>> {
-        let constructor = self.inner.tasks.read().get(namespace).cloned()?;
+        let constructor = self.task_constructor(namespace)?;
         Some(constructor())
     }
 

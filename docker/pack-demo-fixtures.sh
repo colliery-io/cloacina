@@ -127,12 +127,8 @@ pack_rust_ws demo-kafka-stream-rust
 #     levels — the marquee "complex workflow" for the Workflows DAG view. ---
 pack_rust_example complex-dag-example features/workflows/complex-dag
 
-# --- Routing computation graph (Rust): `market_maker` — a richer CG for the
-#     Graphs view, fed by the producer's orderbook/pricing stream. ---
-pack_rust_example packaged-graph-example features/computation-graphs/packaged-graph
-
 # --- Fan-in pipeline CG (Rust): `market_pipeline` — two sources fan in
-#     (when_any) → 3-node pipeline, also fed by the producer. ---
+#     (when_any) → 3-node pipeline, fed by the producer. ---
 pack_rust_ws demo-pipeline-rust
 
 # --- Python: a task workflow + a reactor-bound computation graph ---

@@ -42,7 +42,7 @@ A request of these checks that fails gets more tries: `scripts/fetch_retry.py` h
 
 A step that downloads a tool with `curl` writes to a file and tries again: `curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o <file> <address>`. A `curl` that writes to a pipe has `--retry 5 --retry-connrefused` only. With `--retry-all-errors`, a new try after the first bytes writes those bytes to the pipe a second time.
 
-`scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action and each CI script. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none. A download from Python in an angreal task uses `fetch_retry.fetch`.
+`scripts/check_download_retries.py` (Quick Checks) reads each workflow, each action, each CI script and each Dockerfile. It fails on a `curl` of an outside address that has no `--retry`. A `curl` of a server that the job started needs none, and a package named `curl` in an install list is not a download. A download from Python in an angreal task uses `fetch_retry.fetch`.
 
 Unit Tests and Crate Tests each use two runners. The unit tests of `cloacinactl` have one, because they compile the crate `cloacina` with other features. The tests of `cloacina-python` have one, because they take about as long as the tests of the other crates together.
 
@@ -195,6 +195,12 @@ In CI the stage `deps` is a prebuilt image (`server-deps`, `agent-deps`, `compil
 
 A build with no `DEPS_IMAGE` argument makes the stage itself. A release build, an arm64 build and a build on your machine do this. The result is the same image.
 
+### The demo stack and the development compiler image
+
+No job of `ci.yml` builds `docker/Dockerfile.demo` or `docker/Dockerfile.compiler`. The workflow `.github/workflows/demo-stack.yml` builds the two each Sunday. Each build compiles the root crates in release mode, which takes long. So the workflow does not run on a pull request, in the merge queue or before a release.
+
+The workflow builds the demo images and starts the stack with `angreal ui up`. Then it checks the result of the seed runs, and that each demo package builds. When you change one of these files, start the workflow by hand on your branch: `gh workflow run demo-stack.yml --ref <branch>`.
+
 ### Build Jobs e2e
 
 Build Jobs e2e runs `scripts/build_jobs_e2e.py` on a kind cluster with two workers (`.github/kind/build-jobs-e2e.yaml`). The server builds the packages of each tenant as Kubernetes Jobs. The script checks the cap of 4 builds per tenant, the cluster cap and a build at its memory limit. It also checks a Job deleted by hand, the removal of the compiler Deployment of an older server, and the cache `volume` with `ReadWriteOnce`. It holds Jobs before they start with `kubectl cordon` on the workers, so it can count them. The job runs when the build code, the chart, the compiler or a workflow changes.
@@ -321,7 +327,7 @@ Each `cargo run` example has, by default, its own `target` folder. Git ignores t
 
 The job `Build Cache` builds the root crates one time and uploads the `target` folder as the artifact `examples-build`. The tutorials job and the shards unpack it with the step `./.github/actions/examples-build`. The shards set `CARGO_TARGET_DIR` to this root `target` folder. Thus the examples of one shard compile their dependencies one time.
 
-All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The example `fs-grant-demo` compiles it with the WASM runtime and is in the other shard. The file `.angreal/harness/shards.py` has the rule.
+All `cargo run` examples are in one shard, because they compile the same crate `cloacina`. The examples `fs-grant-demo` and `provider-guide` compile it with the WASM runtime and are in the other shard. `provider-guide` tests the provider crate that the page [Author a Constructor Provider](../../how-to/constructors/author-a-provider/) shows. The file `.angreal/harness/shards.py` has the rule.
 
 ### Add a test lane
 

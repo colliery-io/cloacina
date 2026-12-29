@@ -8,6 +8,7 @@ sidebar:
 The `cloacina-testing` crate gives a small test runner that runs in your test
 process. It runs tasks in dependency order, with no database, no scheduler
 and no background threads. Use it for unit tests of task logic.
+[Testing Workflows](../../how-to/embed/testing-workflows/) shows how to use it.
 
 ```toml
 [dev-dependencies]

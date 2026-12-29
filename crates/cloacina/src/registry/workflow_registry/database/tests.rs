@@ -696,6 +696,86 @@ async fn build_error_of(
         .build_error
 }
 
+/// Test helper: `load_error` of a row, read with no filter.
+#[cfg(feature = "sqlite")]
+async fn load_error_of(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    name: &str,
+    id: Uuid,
+) -> Option<String> {
+    registry
+        .list_package_versions(name)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.id == id)
+        .expect("row exists")
+        .load
+        .load_error
+}
+
+/// CLOACINA-T-1665: the stored state of the load, and the version that was in
+/// service before a version that no server has loaded.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_load_state_tells_never_loaded_from_failed() {
+    let registry = create_test_registry().await;
+    let id_v1 = upload_and_build(&registry, "pkg-l", "1", "hash-v1").await;
+    let status = async |id: Uuid| {
+        registry
+            .load_states()
+            .await
+            .unwrap()
+            .get(&id)
+            .and_then(|state| state.status(true))
+    };
+    assert_eq!(status(id_v1).await, Some("waiting"));
+
+    registry
+        .record_package_load(id_v1, Some("no such secret"))
+        .await
+        .unwrap();
+    assert_eq!(status(id_v1).await, Some("failed"));
+    assert_eq!(
+        registry.load_error_of_workflow("pkg-l").await.unwrap(),
+        Some("no such secret".to_string())
+    );
+    // An activation of the version in service removes the reason.
+    registry
+        .activate_package_version("pkg-l", "1")
+        .await
+        .unwrap();
+    assert_eq!(status(id_v1).await, Some("waiting"));
+    registry.record_package_load(id_v1, None).await.unwrap();
+    assert_eq!(status(id_v1).await, Some("loaded"));
+
+    // Version 1 was in service before version 2, until a server loads 2.
+    let id_v2 = upload_and_build(&registry, "pkg-l", "2", "hash-v2").await;
+    let before = async |id: Uuid| {
+        registry
+            .version_loaded_before(id)
+            .await
+            .unwrap()
+            .map(|metadata| metadata.id)
+    };
+    assert_eq!(before(id_v2).await, Some(id_v1));
+    registry
+        .record_package_load(id_v2, Some("no"))
+        .await
+        .unwrap();
+    assert_eq!(before(id_v2).await, Some(id_v1));
+    registry.record_package_load(id_v2, None).await.unwrap();
+    assert_eq!(before(id_v2).await, None);
+
+    // Version 1 has no state in the versions list: no server loads it.
+    let versions = registry.list_package_versions("pkg-l").await.unwrap();
+    let states: Vec<_> = versions
+        .iter()
+        .map(|v| (v.version.as_str(), v.load.status(v.active)))
+        .collect();
+    assert_eq!(states, [("2", Some("loaded")), ("1", None)]);
+}
+
 /// CLOACINA-T-1173: a version that a newer publish supersedes before its
 /// build ends `skipped`, with the newer version in its reason. The
 /// compiler never claims it. Before this task, it stayed `pending`.
@@ -1456,14 +1536,14 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
     let list = registry.list_all_packages().await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, id_v1, "version 1 is active again");
-    assert!(list[0].paused, "version 1 is paused, as it was before");
+    assert!(list[0].paused, "the workflow is still paused");
     assert_eq!(
         row_state(&registry, "pkg-b", id_v2).await,
         (true, "success".into()),
         "the failed version is retired and keeps its build"
     );
     assert_eq!(
-        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        load_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
         Some(reason)
     );
     assert_eq!(
@@ -1480,7 +1560,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
             .unwrap()
     );
     assert_eq!(
-        build_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
+        load_error_of(&registry, "pkg-b", id_v2).await.as_deref(),
         Some(reason)
     );
 
@@ -1490,7 +1570,7 @@ async fn a_return_to_the_earlier_version_retires_the_failed_one_with_its_reason(
         .activate_package_version("pkg-b", "2")
         .await
         .unwrap();
-    assert_eq!(build_error_of(&registry, "pkg-b", id_v2).await, None);
+    assert_eq!(load_error_of(&registry, "pkg-b", id_v2).await, None);
 }
 
 /// CLOACINA-T-1664: the registry does not go back when the earlier version
@@ -1588,6 +1668,81 @@ async fn test_claim_next_build_returns_pending_row() {
 
     // Second claim sees nothing — it's `building` now.
     assert!(registry.claim_next_build().await.unwrap().is_none());
+}
+
+/// CLOACINA-T-1633: a claim on SQLite waits for another writer. A second
+/// connection writes to the table without a stop, as the services of a
+/// runner write to their tables. Each of 200 claims gets its row. Before the
+/// fix a claim failed with the SQLite lock error when the other connection
+/// committed between the read and the update of the claim.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_claim_on_sqlite_waits_for_another_writer() {
+    use diesel::RunQueryDsl;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const CLAIMS: usize = 200;
+    // A database file, as a runner has it: the connections of a database in
+    // memory share one cache and lock by table.
+    let dir = tempfile::TempDir::new().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("claims.db").display());
+    let db = Database::new(&url, "", 5);
+    db.run_migrations().await.expect("migrations");
+    let registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+    let reg_id = Uuid::new_v4().to_string();
+    for n in 0..CLAIMS {
+        registry
+            .insert_candidate(
+                &reg_id,
+                &sample_metadata(&format!("busy-{n}"), "1"),
+                &format!("hash-busy-{n}"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let db = db.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            let conn = db.get_sqlite_connection().await.unwrap();
+            let mut round = 0u64;
+            while !stop.load(Ordering::SeqCst) {
+                round += 1;
+                conn.interact(move |conn| {
+                    diesel::sql_query(format!(
+                        "UPDATE workflow_packages SET build_error = 'round {round}' \
+                         WHERE build_status = 'building'"
+                    ))
+                    .execute(conn)
+                })
+                .await
+                .unwrap()
+                .expect("the write of the other connection");
+            }
+        })
+    };
+
+    let mut failures = Vec::new();
+    for _ in 0..CLAIMS {
+        match claim_next_build(&db).await {
+            Ok(Some(_)) => {}
+            Ok(None) => failures.push("no row".to_string()),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    writer.await.unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} claims failed: {:?}",
+        failures.len(),
+        failures.first()
+    );
 }
 
 /// CLOACINA-T-1409: the server claims a row and lists the `building`
@@ -2329,4 +2484,107 @@ async fn test_undescribed_packages_are_listed_until_described_or_marked() {
         .unwrap()
         .unwrap();
     assert!(rebuilt.document.is_none() && rebuilt.version.is_none());
+}
+
+/// CLOACINA-T-1698: an operator pauses a workflow, not one version of it. A
+/// new version takes the flag that the workflow has when it comes into
+/// service.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_new_version_takes_the_pause_of_the_workflow() {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::database::universal_types::UniversalUuid;
+
+    let registry = create_test_registry().await;
+    let candidate = |version: &'static str, prebuilt: Option<Vec<u8>>| {
+        let registry = &registry;
+        async move {
+            registry
+                .insert_candidate(
+                    &Uuid::new_v4().to_string(),
+                    &sample_metadata("pkg-p", version),
+                    &format!("hash-{version}"),
+                    prebuilt,
+                    None,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let set = |paused: bool| {
+        let registry = &registry;
+        async move {
+            registry
+                .set_workflow_paused("pkg-p", paused)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let build = |id: Uuid| {
+        let registry = &registry;
+        async move {
+            assert_eq!(registry.claim_next_build().await.unwrap().unwrap().id, id);
+            registry.mark_build_success(id, Vec::new()).await.unwrap();
+        }
+    };
+
+    upload_and_build(&registry, "pkg-p", "1", "hash-1").await;
+    set(true).await;
+    let id_v2 = upload_and_build(&registry, "pkg-p", "2", "hash-2").await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list.len(), list[0].id), (1, id_v2));
+    assert!(list[0].paused, "the new version of a paused workflow");
+    let versions = registry.list_package_versions("pkg-p").await.unwrap();
+    assert_eq!(versions.len(), 2);
+
+    // The resume works on the new version, and holds for the next one.
+    assert_eq!(set(false).await, id_v2);
+    upload_and_build(&registry, "pkg-p", "3", "hash-3").await;
+    assert!(!registry.is_workflow_paused("pkg-p").await.unwrap());
+
+    // A pause and a resume during the build count.
+    let id_v4 = candidate("4", None).await;
+    set(true).await;
+    build(id_v4).await;
+    assert!(registry.is_workflow_paused("pkg-p").await.unwrap());
+    let id_v5 = candidate("5", None).await;
+    set(false).await;
+    build(id_v5).await;
+    assert!(
+        !registry.is_workflow_paused("pkg-p").await.unwrap(),
+        "resumed while version 5 was built"
+    );
+
+    // A version that needs no build comes into service at the upload.
+    set(true).await;
+    let id_v6 = candidate("6", Some(vec![1])).await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v6, true));
+
+    // Version 6 does not load. The operator resumed the workflow before the
+    // server went back.
+    set(false).await;
+    assert!(
+        registry
+            .return_to_package_version(id_v6, id_v5, "no")
+            .await
+            .unwrap()
+    );
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v5, false));
+
+    // Version 5 is paused and waits for a rebuild when version 7 arrives.
+    set(true).await;
+    let dal = registry.dal();
+    crate::interact_on_backend!(dal, |conn| {
+        diesel::update(workflow_packages::table.find(UniversalUuid(id_v5)))
+            .set(workflow_packages::build_status.eq("pending"))
+            .execute(conn)
+    })
+    .unwrap();
+    let id_v7 = candidate("7", None).await;
+    build(id_v7).await;
+    let list = registry.list_all_packages().await.unwrap();
+    assert_eq!((list[0].id, list[0].paused), (id_v7, true));
 }

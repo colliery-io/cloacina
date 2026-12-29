@@ -64,6 +64,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = ErrorBody.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 413:
         response_413 = ErrorBody.from_dict(response.json())
 
@@ -101,7 +106,8 @@ def sync_detailed(
     """Fire a trigger
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
-    each run, with the trigger metadata. The runs are marked `manual`.
+    each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
+    `skipped_paused` names it. When every workflow is paused, the fire is refused.
 
     Args:
         tenant_id (str):
@@ -141,7 +147,8 @@ def sync(
     """Fire a trigger
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
-    each run, with the trigger metadata. The runs are marked `manual`.
+    each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
+    `skipped_paused` names it. When every workflow is paused, the fire is refused.
 
     Args:
         tenant_id (str):
@@ -176,7 +183,8 @@ async def asyncio_detailed(
     """Fire a trigger
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
-    each run, with the trigger metadata. The runs are marked `manual`.
+    each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
+    `skipped_paused` names it. When every workflow is paused, the fire is refused.
 
     Args:
         tenant_id (str):
@@ -214,7 +222,8 @@ async def asyncio(
     """Fire a trigger
 
      Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of
-    each run, with the trigger metadata. The runs are marked `manual`.
+    each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run:
+    `skipped_paused` names it. When every workflow is paused, the fire is refused.
 
     Args:
         tenant_id (str):

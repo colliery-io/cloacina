@@ -44,7 +44,7 @@ RUN set -eu; \
         *) echo "no sccache release for this architecture" >&2; exit 1 ;; \
     esac; \
     name="sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl"; \
-    curl -fsSL -o /tmp/sccache.tar.gz \
+    curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o /tmp/sccache.tar.gz \
         "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${name}.tar.gz"; \
     echo "${sum}  /tmp/sccache.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/sccache.tar.gz -C /tmp; \
@@ -56,16 +56,11 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-bookworm AS toolchain
 
-# Same build chain as the cloacina-server builder stage.
+# The same packages as the builder stage of the cloacina-server image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
         libpq-dev \
-        libsasl2-dev \
-        libssl-dev \
         pkg-config \
-        git \
         ca-certificates \
         python3 \
         python3-dev \

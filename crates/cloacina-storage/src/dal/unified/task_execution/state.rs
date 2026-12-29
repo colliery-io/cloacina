@@ -19,7 +19,8 @@
 //! Each state transition that writes an execution event is transactional. The
 //! status update and the execution event commit together, or neither commits.
 
-use super::TaskExecutionDAL;
+use super::claiming::{no_claim, release_stale_claim};
+use super::{StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
@@ -29,9 +30,13 @@ use crate::error::ValidationError;
 use crate::models::execution_event::ExecutionEventType;
 use diesel::prelude::*;
 
-/// The status of a task of a cancelled run (CLOACINA-T-1166). No later write
-/// moves a task out of it.
-pub(crate) const CANCELLED: &str = "Cancelled";
+/// The statuses of a task that has ended. No later write moves a task out of
+/// them (CLOACINA-T-1166, CLOACINA-T-1704).
+pub(crate) const ENDED_TASK_STATUSES: [&str; 4] = ["Completed", "Failed", "Skipped", "Cancelled"];
+
+/// The statuses in which a runner can hold a task: the recovery of a stale
+/// claim writes over these only (CLOACINA-T-1704).
+pub(super) const CLAIMABLE_TASK_STATUSES: [&str; 2] = ["Ready", "Running"];
 
 impl<'a> TaskExecutionDAL<'a> {
     /// Marks a task execution as completed.
@@ -41,7 +46,7 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// When `runner_id` is `Some`, a `WHERE claimed_by = runner_id` filter
     /// guards the update. Returns `false` if this runner lost the claim
-    /// (another runner owns the task), or if the task is `Cancelled`. When
+    /// (another runner owns the task), or if the task has ended. When
     /// `runner_id` is `None`, the update has no claim guard (for callers that
     /// do not claim).
     ///
@@ -73,13 +78,13 @@ impl<'a> TaskExecutionDAL<'a> {
                     task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
                 );
-                // CLOACINA-T-1166: the result of a task of a cancelled run
-                // changes nothing.
+                // The result of a task that has ended, for example with a
+                // cancelled run (CLOACINA-T-1166), changes nothing.
                 let rows = if let Some(rid) = runner_id {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
-                            .filter(task_executions::status.ne(CANCELLED))
+                            .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec()))
                             .filter(task_executions::claimed_by.eq(Some(rid))),
                     )
                     .set(set_clause)
@@ -88,7 +93,7 @@ impl<'a> TaskExecutionDAL<'a> {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
-                            .filter(task_executions::status.ne(CANCELLED)),
+                            .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
                     )
                     .set(set_clause)
                     .execute(conn)?
@@ -127,7 +132,7 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// When `runner_id` is `Some`, a `WHERE claimed_by = runner_id` filter
     /// guards the update. Returns `false` if this runner lost the claim
-    /// (another runner owns the task), or if the task is `Cancelled`. When
+    /// (another runner owns the task), or if the task has ended. When
     /// `runner_id` is `None`, the update has no claim guard (for callers that
     /// do not claim).
     ///
@@ -172,13 +177,13 @@ impl<'a> TaskExecutionDAL<'a> {
                     task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
                 );
-                // CLOACINA-T-1166: the failure of a task of a cancelled run
-                // changes nothing.
+                // The failure of a task that has ended, for example with a
+                // cancelled run (CLOACINA-T-1166), changes nothing.
                 let rows = if let Some(rid) = runner_id {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
-                            .filter(task_executions::status.ne(CANCELLED))
+                            .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec()))
                             .filter(task_executions::claimed_by.eq(Some(rid))),
                     )
                     .set(set_clause)
@@ -187,7 +192,7 @@ impl<'a> TaskExecutionDAL<'a> {
                     diesel::update(
                         task_executions::table
                             .find(task_id)
-                            .filter(task_executions::status.ne(CANCELLED)),
+                            .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
                     )
                     .set(set_clause)
                     .execute(conn)?
@@ -316,7 +321,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// `claim_for_runner` does not stamp `started_at`. Without this call,
     /// `started_at` stays NULL and the per-task timeline (the Gantt view) has
     /// no real start offset. The `started_at IS NULL` guard makes the call a
-    /// no-op when `started_at` already has a value. A `Cancelled` task does not
+    /// no-op when `started_at` already has a value. A task that has ended does not
     /// start. Best effort: the callers log a failure, and the execution
     /// continues.
     ///
@@ -333,8 +338,7 @@ impl<'a> TaskExecutionDAL<'a> {
                 task_executions::table
                     .filter(task_executions::id.eq(task_id))
                     .filter(task_executions::started_at.is_null())
-                    // CLOACINA-T-1166: a cancelled task does not start.
-                    .filter(task_executions::status.ne(CANCELLED)),
+                    .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
             )
             .set((
                 task_executions::status.eq("Running"),
@@ -354,7 +358,7 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Marks a task as skipped with a provided reason.
     ///
     /// This operation is transactional: the status update and the execution
-    /// event commit together. A task of a cancelled run stays cancelled.
+    /// event commit together. A task that has ended stays as it is.
     ///
     /// # Errors
     ///
@@ -377,12 +381,11 @@ impl<'a> TaskExecutionDAL<'a> {
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
 
-                // Update task status. CLOACINA-T-1166: a task of a cancelled
-                // run stays cancelled.
+                // Update task status
                 let rows = diesel::update(
                     task_executions::table
                         .find(task_id)
-                        .filter(task_executions::status.ne(CANCELLED)),
+                        .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
                 )
                 .set((
                     task_executions::status.eq("Skipped"),
@@ -425,7 +428,7 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Marks a task as permanently abandoned after too many recovery attempts.
     /// The status becomes `Failed`, and `error_details` starts with
-    /// `ABANDONED:`.
+    /// `ABANDONED:`. A task that is not `Ready` or `Running` stays as it is.
     ///
     /// This operation is transactional: the status update and the execution
     /// event commit together.
@@ -439,29 +442,69 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         reason: &str,
     ) -> Result<(), ValidationError> {
+        self.abandon(task_id, reason, None).await.map(|_| ())
+    }
+
+    /// [`mark_abandoned`](Self::mark_abandoned) of the task of a stale claim.
+    /// The release of the claim and the status update are one transaction
+    /// (CLOACINA-T-1710). Returns `false` when the claim is not stale any more
+    /// or the task has ended: the call then changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`mark_abandoned`](Self::mark_abandoned).
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn abandon_stale_claim(
+        &self,
+        claim: &StaleClaim,
+        reason: &str,
+    ) -> Result<bool, ValidationError> {
+        self.abandon(claim.task_id, reason, Some(claim.clone()))
+            .await
+    }
+
+    /// Writes the abandon of a task. With a `claim`, only when it can release
+    /// that stale claim. Returns whether the call changed the task.
+    async fn abandon(
+        &self,
+        task_id: UniversalUuid,
+        reason: &str,
+        claim: Option<StaleClaim>,
+    ) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
         let reason = reason.to_string();
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let applied = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
+                if let Some(claim) = &claim
+                    && release_stale_claim!(conn, claim, now)? == 0
+                {
+                    return Ok(false);
+                }
+
+                let rows = diesel::update(
+                    task_executions::table
+                        .find(task_id)
+                        .filter(task_executions::status.eq_any(CLAIMABLE_TASK_STATUSES.to_vec())),
+                )
+                .set((
+                    task_executions::status.eq("Failed"),
+                    task_executions::completed_at.eq(Some(now)),
+                    task_executions::error_details.eq(format!("ABANDONED: {}", reason)),
+                    task_executions::waiting_since.eq(None::<UniversalTimestamp>),
+                    task_executions::wait_reason.eq(None::<String>),
+                    task_executions::wait_message.eq(None::<String>),
+                    task_executions::updated_at.eq(now),
+                ))
+                .execute(conn)?;
 
                 // Get task info for event
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
-
-                // Update task status
-                diesel::update(task_executions::table.find(task_id))
-                    .set((
-                        task_executions::status.eq("Failed"),
-                        task_executions::completed_at.eq(Some(now)),
-                        task_executions::error_details.eq(format!("ABANDONED: {}", reason)),
-                        task_executions::waiting_since.eq(None::<UniversalTimestamp>),
-                        task_executions::wait_reason.eq(None::<String>),
-                        task_executions::wait_message.eq(None::<String>),
-                        task_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
+                if rows == 0 {
+                    return Ok(false);
+                }
 
                 // Insert execution event with abandonment reason
                 let event_data = serde_json::json!({ "reason": reason }).to_string();
@@ -481,11 +524,11 @@ impl<'a> TaskExecutionDAL<'a> {
                     .values(&event)
                     .execute(conn)?;
 
-                Ok(())
+                Ok(true)
             })
         })?;
 
-        Ok(())
+        Ok(applied)
     }
 
     /// Updates the sub_status of a running task execution.

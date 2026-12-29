@@ -177,7 +177,7 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
     ));
 
     let on_missing = status.clone();
-    let (registry, db_for_target) =
+    let (registry, database) =
         open_registry(&config, schema_wait::MissingSchema::Wait, move || {
             on_missing.schema_missing()
         })
@@ -194,10 +194,11 @@ pub async fn run(config: CompilerConfig) -> Result<()> {
 
     // Main loop: per-target scan-and-fill (CLOACINA-T-0780) when --build-target is
     // set, else the primary claim → build → mark queue + sweeper loop.
+    let schema_watch = loopp::SchemaWatch { database, status };
     if config.build_target.is_some() {
-        loopp::run_per_target(registry, db_for_target, config, shutdown.clone()).await?;
+        loopp::run_per_target(registry, schema_watch, config, shutdown.clone()).await?;
     } else {
-        loopp::run(registry, config, shutdown.clone()).await?;
+        loopp::run(registry, schema_watch, config, shutdown.clone()).await?;
     }
 
     shutdown.cancel();
@@ -237,11 +238,11 @@ async fn open_registry(
         Some(schema) => {
             info!(tenant_schema = %schema, "compiler scoped to tenant schema (build isolation)");
             // CLOACINA-T-1626: a `search_path` that names a schema that does
-            // not exist resolves each table in `public`. The strict check
-            // makes each checkout fail then, so this compiler never claims
-            // the packages of `public`: not at start, and not when its
-            // tenant is removed while it runs.
-            cloacina::database::connection::set_strict_search_path(true);
+            // not exist resolves each table in `public`. The strict check of
+            // the pool (on in each process, CLOACINA-T-1686) makes each
+            // checkout fail then, so this compiler never claims the packages
+            // of `public`: not at start, and not when its tenant is removed
+            // while it runs.
             let database = Database::try_new_with_schema(&config.database_url, "", 5, Some(schema))
                 .map_err(|e| anyhow::anyhow!("failed to open schema for tenant '{schema}': {e}"))?;
             schema_wait::wait_for_tenant_schema(

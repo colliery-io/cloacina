@@ -1071,6 +1071,8 @@ dependencies = [
  "cloacina-api-types",
  "cloacina-fleet-protocol",
  "cloacina-service-dal",
+ "deadpool",
+ "deadpool-diesel",
  "diesel",
  "k8s-openapi",
  "kube",

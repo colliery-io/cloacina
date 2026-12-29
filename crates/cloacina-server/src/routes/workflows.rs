@@ -40,6 +40,7 @@ use crate::AppState;
 use crate::routes::audit::{self as audit_record, AuditEvent};
 use crate::routes::auth::AuthenticatedKey;
 use crate::routes::error::ApiError;
+use crate::routes::instances::wake_cron_scheduler;
 
 /// POST /tenants/:tenant_id/workflows: a multipart upload of a `.cloacina`
 /// source package.
@@ -371,6 +372,55 @@ fn upload_error(e: &cloacina::registry::error::RegistryError) -> ApiError {
     }
 }
 
+/// The row of one package in the workflow list, with no uploader.
+fn workflow_summary(
+    w: cloacina::registry::types::WorkflowMetadata,
+    build_status: String,
+    interface: Option<&cloacina::registry::workflow_registry::InterfaceStatus>,
+    load: Option<&cloacina::registry::workflow_registry::LoadState>,
+) -> WorkflowSummary {
+    let (plugin_interface_version, needs_new_build) = interface_fields(interface);
+    WorkflowSummary {
+        plugin_interface_version,
+        needs_new_build,
+        build_status: Some(build_status),
+        load_status: load.and_then(|load| load.status(true)).map(str::to_string),
+        load_error: load.and_then(|load| load.load_error.clone()),
+        uploaded_by: None,
+        id: w.id.to_string(),
+        package_name: w.package_name,
+        workflow_name: w.workflow_name,
+        version: w.version,
+        description: w.description,
+        tasks: w.tasks,
+        created_at: w.created_at.to_rfc3339(),
+        paused: w.paused,
+    }
+}
+
+/// The plugin interface of each build. Empty when the read fails.
+async fn interface_statuses(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    tenant_id: &str,
+) -> std::collections::HashMap<uuid::Uuid, cloacina::registry::workflow_registry::InterfaceStatus> {
+    registry.interface_statuses().await.unwrap_or_else(|e| {
+        warn!(tenant = %tenant_id, error = %e, "could not read the package interfaces");
+        Default::default()
+    })
+}
+
+/// What the last load of each version in service gave (CLOACINA-T-1665). Empty
+/// when the read fails: the list then has no load status.
+async fn load_states(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    tenant_id: &str,
+) -> std::collections::HashMap<uuid::Uuid, cloacina::registry::workflow_registry::LoadState> {
+    registry.load_states().await.unwrap_or_else(|e| {
+        warn!(tenant = %tenant_id, error = %e, "could not read the load states");
+        Default::default()
+    })
+}
+
 /// GET /tenants/:tenant_id/workflows: lists the registered workflows.
 #[utoipa::path(
     get,
@@ -431,31 +481,15 @@ pub async fn list_workflows(
             let ids = workflows.iter().map(|(w, _)| w.id.to_string()).collect();
             let uploaders = audit_record::package_uploaders(&state, &tenant_id, ids).await;
             // CLOACINA-T-1085: the plugin interface of each build.
-            let interfaces = match registry.interface_statuses().await {
-                Ok(statuses) => statuses,
-                Err(e) => {
-                    warn!(tenant = %tenant_id, error = %e, "could not read the package interfaces");
-                    Default::default()
-                }
-            };
+            let interfaces = interface_statuses(&registry, &tenant_id).await;
+            let loads = load_states(&registry, &tenant_id).await;
             let items: Vec<WorkflowSummary> = workflows
                 .into_iter()
                 .map(|(w, build_status)| {
-                    let (plugin_interface_version, needs_new_build) =
-                        interface_fields(interfaces.get(&w.id));
+                    let id = w.id;
                     WorkflowSummary {
-                        plugin_interface_version,
-                        needs_new_build,
-                        build_status: Some(build_status),
-                        uploaded_by: uploaders.get(&w.id.to_string()).cloned(),
-                        id: w.id.to_string(),
-                        package_name: w.package_name,
-                        workflow_name: w.workflow_name,
-                        version: w.version,
-                        description: w.description,
-                        tasks: w.tasks,
-                        created_at: w.created_at.to_rfc3339(),
-                        paused: w.paused,
+                        uploaded_by: uploaders.get(&id.to_string()).cloned(),
+                        ..workflow_summary(w, build_status, interfaces.get(&id), loads.get(&id))
                     }
                 })
                 .collect();
@@ -754,6 +788,8 @@ async fn workflow_detail_of(
         (None, None)
     };
     let waited_s = (chrono::Utc::now() - ins.metadata.created_at).num_seconds();
+    let in_service = ins.build_status == "success" && !ins.superseded;
+    let load_status = ins.load.status(in_service).map(str::to_string);
     WorkflowDetail {
         plugin_interface_version,
         needs_new_build,
@@ -766,7 +802,11 @@ async fn workflow_detail_of(
             waited_s,
             state.build_policy.is_some(),
         ),
-        not_loaded_reason: not_loaded_reason(state, registry, id, &ins.build_status).await,
+        not_loaded_reason: not_loaded_reason(state, registry, id, &ins.build_status)
+            .await
+            .or_else(|| ins.load.load_error.clone()),
+        load_status,
+        load_error: ins.load.load_error,
         uploaded_by: audit_record::package_uploader(state, &tenant_id, id.to_string()).await,
         tenant_id,
         id: id.to_string(),
@@ -1168,6 +1208,11 @@ async fn set_workflow_paused(
     name: String,
     pause: bool,
 ) -> axum::response::Response {
+    let (verb, status, action) = if pause {
+        ("pause", "paused", audit_record::actions::WORKFLOW_PAUSE)
+    } else {
+        ("resume", "resumed", audit_record::actions::WORKFLOW_RESUME)
+    };
     let tenant_db: cloacina::database::Database = match state
         .tenant_databases
         .resolve(&tenant_id, &state.database)
@@ -1179,7 +1224,7 @@ async fn set_workflow_paused(
         }
     };
     let storage = UnifiedRegistryStorage::new(tenant_db.clone());
-    let registry = match WorkflowRegistryImpl::new(storage, tenant_db) {
+    let registry = match WorkflowRegistryImpl::new(storage, tenant_db.clone()) {
         Ok(r) => r,
         Err(e) => {
             return ApiError::internal_logged("set workflow paused failed", &e).into_response();
@@ -1188,17 +1233,15 @@ async fn set_workflow_paused(
 
     match registry.set_workflow_paused(&name, pause).await {
         Ok(Some(id)) => {
+            if !pause {
+                // The schedules of the workflow can be due: the cron loop
+                // does not count them during the pause, so it can sleep.
+                wake_cron_scheduler(&state, &tenant_id, tenant_db).await;
+            }
             info!(
-                "{} workflow '{}' for tenant '{}'",
-                if pause { "Paused" } else { "Resumed" },
-                name,
-                tenant_id
+                "workflow '{}' of tenant '{}' is {}",
+                name, tenant_id, status
             );
-            let action = if pause {
-                audit_record::actions::WORKFLOW_PAUSE
-            } else {
-                audit_record::actions::WORKFLOW_RESUME
-            };
             audit_record::note(
                 Some(&tenant_id),
                 AuditEvent::ok(action, name.as_str())
@@ -1208,7 +1251,7 @@ async fn set_workflow_paused(
                 tenant_id,
                 id: id.to_string(),
                 name,
-                status: if pause { "paused" } else { "resumed" }.to_string(),
+                status: status.to_string(),
                 paused: pause,
             })
             .into_response()
@@ -1221,10 +1264,7 @@ async fn set_workflow_paused(
         Err(e) => {
             warn!(
                 "Failed to {} workflow '{}' for tenant '{}': {}",
-                if pause { "pause" } else { "resume" },
-                name,
-                tenant_id,
-                e
+                verb, name, tenant_id, e
             );
             ApiError::internal_logged("set workflow paused failed", &e).into_response()
         }
@@ -1302,6 +1342,8 @@ pub async fn list_workflow_versions(
             let items: Vec<WorkflowVersionSummary> = versions
                 .into_iter()
                 .map(|v| WorkflowVersionSummary {
+                    load_status: v.load.status(v.active).map(str::to_string),
+                    load_error: v.load.load_error,
                     id: v.id.to_string(),
                     package_name: v.package_name,
                     version: v.version,

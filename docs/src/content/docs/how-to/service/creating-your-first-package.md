@@ -43,6 +43,56 @@ The cron scheduler fires the `on` workflow on the schedule. It does not run
 the body of the trigger function. A Python `workflow` package can also use
 **poll** triggers (`@cloaca.trigger(name=…, poll_interval=…)`).
 
+### A cron trigger in a package
+
+The trigger goes in the source of the package, beside its workflow. `on` names
+the workflow. `cron` has five fields, or six with the seconds first.
+`timezone` is an IANA name, and the default is UTC.
+
+Rust, `src/lib.rs` (`cloacinactl package new load-orders --lang rust --kind cron`):
+
+```rust
+use cloacina_workflow::{Context, TaskError, task, trigger, workflow};
+
+cloacina_workflow_plugin::package!();
+
+#[trigger(on = "load_orders", cron = "*/5 * * * *", timezone = "Europe/Paris")]
+pub async fn load_orders_cron() {}
+
+#[workflow(name = "load_orders")]
+pub mod load_orders_wf {
+    use super::*;
+
+    #[task(id = "load", dependencies = [])]
+    pub async fn load(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        context.insert("loaded", serde_json::json!(true))?;
+        Ok(())
+    }
+}
+```
+
+Python, `workflow/load_orders/tasks.py` (`cloacinactl package new load-orders --lang python --kind cron`):
+
+```python
+import cloaca
+
+
+@cloaca.trigger(on="load_orders", cron="*/5 * * * *", timezone="Europe/Paris")
+def load_orders_cron():
+    pass
+
+
+@cloaca.task(id="load", dependencies=[])
+def load(context):
+    context.set("loaded", True)
+    return context
+```
+
+The schedule starts when the server loads the package. `cloacinactl trigger
+list` shows it with its next run.
+
+### The files
+
 The command writes the package to `./<name>/`, or to `--path <dir>`. The
 directory must be empty or must not exist. The module and workflow name is
 the package name with each hyphen changed to an underscore (`data-pipeline` →

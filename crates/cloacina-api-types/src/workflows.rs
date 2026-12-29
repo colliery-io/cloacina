@@ -99,6 +99,17 @@ pub struct WorkflowSummary {
     /// older server, where each row is in service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_status: Option<String>,
+    /// What the last load of a built package gave. `loaded`: it passed.
+    /// `waiting`: no server has loaded the package yet. `failed`: the last try
+    /// of a server failed, and that server tries again.
+    ///
+    /// A `failed` package still runs on a server that loaded it. Absent for a row
+    /// with no build, and in an answer from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_status: Option<String>,
+    /// Why the last load failed. Absent when `load_status` is not `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
 }
 
 /// Why a package needs a new publish.
@@ -275,15 +286,22 @@ pub struct WorkflowDetail {
     /// the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
-    /// Why the server does not load this built package. A server that loads
-    /// packages only from their metadata does not load a package with no
+    /// Why the server does not load this built package. It is the reason of the
+    /// last failed load (`load_error`), or the metadata document. A server that
+    /// loads packages only from their metadata does not load a package with no
     /// metadata document. It waits for the compiler of the tenant to describe
-    /// it, or the compiler could not (`describe_error`). Absent when the
-    /// package has a document, has no build, or the server runs with single
-    /// trust. A package that the server refuses has `build_status` `failed`
-    /// and the reason in `build_error`.
+    /// it, or the compiler could not (`describe_error`). Absent when the last
+    /// load passed, and for a package with no build. A package that the server
+    /// refuses has `build_status` `failed` and the reason in `build_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_loaded_reason: Option<String>,
+    /// As in [`WorkflowSummary::load_status`]. For a version that is not in
+    /// service, it is `failed` or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_status: Option<String>,
+    /// Why the last load failed. Absent when `load_status` is not `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
     /// True when an operator paused this workflow. A paused workflow refuses
     /// new executions until an operator resumes it.
     #[serde(default)]
@@ -370,6 +388,16 @@ pub struct WorkflowVersionSummary {
     /// tried yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe_error: Option<String>,
+    /// What the last load of this version gave. For the active version it is
+    /// `loaded`, `waiting` (no server has loaded it yet) or `failed`. For
+    /// another version it is `failed` or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_status: Option<String>,
+    /// Why the last load failed. When the server went back to an earlier
+    /// version, the text names that version. Absent when `load_status` is not
+    /// `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
     /// SHA-256 of the uploaded archive.
     pub content_hash: String,
     /// Upload time (RFC 3339).

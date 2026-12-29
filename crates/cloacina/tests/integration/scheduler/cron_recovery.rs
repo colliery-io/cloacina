@@ -751,3 +751,91 @@ async fn test_stale_recovery_claim_is_taken_over() {
         "a stale claim must be taken over so a crashed service cannot lock a handoff forever"
     );
 }
+
+/// Which pause holds the lost handoff.
+enum Pause {
+    Workflow,
+    Schedule,
+}
+
+/// CLOACINA-T-1698: the lost handoff of a paused workflow waits for the resume.
+#[tokio::test]
+#[serial]
+async fn a_lost_handoff_of_a_paused_workflow_waits_for_the_resume() {
+    a_lost_handoff_waits_for_the_resume("t1698-lost-handoff", Pause::Workflow).await;
+}
+
+/// CLOACINA-T-1712: the lost handoff of a paused schedule waits for the resume.
+#[tokio::test]
+#[serial]
+async fn a_lost_handoff_of_a_paused_schedule_waits_for_the_resume() {
+    a_lost_handoff_waits_for_the_resume("t1712-lost-handoff", Pause::Schedule).await;
+}
+
+/// A pass during the pause fires nothing and uses up no attempt. The first
+/// pass after the resume fires the handoff, and the next ones do not.
+async fn a_lost_handoff_waits_for_the_resume(workflow: &str, pause: Pause) {
+    use super::paused_workflow::{build, registry, upload};
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    fixture.reset_database().await;
+    let dal = fixture.get_dal();
+
+    let version = upload(&dal, workflow, "1.0.0").await;
+    build(&dal, version).await;
+    let registry = registry(&dal);
+    let schedule = dal
+        .schedule()
+        .create(NewSchedule::cron(
+            workflow,
+            "*/15 * * * *",
+            UniversalTimestamp(Utc::now()),
+        ))
+        .await
+        .unwrap();
+    let audit = dal
+        .schedule_execution()
+        .create(NewScheduleExecution {
+            schedule_id: schedule.id,
+            workflow_execution_id: None,
+            scheduled_time: Some(UniversalTimestamp(Utc::now())),
+            claimed_at: Some(UniversalTimestamp(Utc::now())),
+            context_hash: None,
+        })
+        .await
+        .unwrap();
+
+    match &pause {
+        Pause::Workflow => {
+            registry.set_workflow_paused(workflow, true).await.unwrap();
+        }
+        Pause::Schedule => dal.schedule().pause(schedule.id).await.unwrap(),
+    }
+
+    let executor = Arc::new(CountingExecutor::new(fixture.get_dal()));
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let recovery = CronRecoveryService::new(
+        Arc::new(fixture.get_dal()),
+        executor.clone(),
+        aged_past_threshold_config(),
+        shutdown_rx,
+    );
+    // More passes than the limit on attempts.
+    for _ in 0..5 {
+        recovery.recover_lost_executions_once().await.unwrap();
+    }
+    assert_eq!(executor.fires(), 0, "the handoff was fired in the pause");
+    assert_eq!(recovery.get_recovery_attempts(audit.id).await, 0);
+
+    match &pause {
+        Pause::Workflow => {
+            registry.set_workflow_paused(workflow, false).await.unwrap();
+        }
+        Pause::Schedule => dal.schedule().resume(schedule.id).await.unwrap(),
+    }
+    for _ in 0..2 {
+        recovery.recover_lost_executions_once().await.unwrap();
+    }
+    assert_eq!(executor.fires(), 1, "the handoff is recovered one time");
+}

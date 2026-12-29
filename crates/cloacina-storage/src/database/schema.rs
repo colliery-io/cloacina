@@ -62,6 +62,25 @@ mod unified_schema {
         }
     }
 
+    // The schedule that started a run (CLOACINA-T-1640): columns of
+    // `workflow_executions`. They have a table definition of their own, so a
+    // read of a run does not load them.
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbUuid, DbTimestamp};
+
+        #[sql_name = "workflow_executions"]
+        workflow_execution_schedules (id) {
+            id -> DbUuid,
+            schedule_id -> Nullable<DbUuid>,
+            schedule_type -> Nullable<Text>,
+            schedule_workflow_name -> Nullable<Text>,
+            schedule_trigger_name -> Nullable<Text>,
+            schedule_cron_expression -> Nullable<Text>,
+            schedule_time -> Nullable<DbTimestamp>,
+        }
+    }
+
     diesel::table! {
         use diesel::sql_types::*;
         use crate::database::universal_types::{DbUuid, DbTimestamp, DbBool, DbBinary};
@@ -444,6 +463,10 @@ mod unified_schema {
             // the package, and when the next fetch may try.
             fetch_failures -> Integer,
             fetch_retry_at -> Nullable<DbTimestamp>,
+            // CLOACINA-T-1665: when a server last loaded the version, and why
+            // its last load failed.
+            loaded_at -> Nullable<DbTimestamp>,
+            load_error -> Nullable<Text>,
         }
     }
 
@@ -834,6 +857,11 @@ mod unified_schema {
             source -> Text,
         }
     }
+
+    diesel::allow_tables_to_appear_in_same_query!(
+        workflow_execution_package_pins,
+        workflow_executions,
+    );
 
     diesel::allow_tables_to_appear_in_same_query!(
         accumulator_boundaries,

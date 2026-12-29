@@ -25,10 +25,10 @@ mod package;
 
 pub use database::{
     BuildQueueStats, ClaimedBuild, InspectedPackage, InterfaceCheck, InterfaceRebuild,
-    InterfaceStatus, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage, ReconcilerStats,
-    StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids, claim_next_build,
-    fail_building_build, maintenance_build_limits, oldest_pending_build_at, reconciler_stats,
-    release_build,
+    InterfaceStatus, LoadState, PackageNeedingNewBuild, PackageVersionDelete, PinnedPackage,
+    ReconcilerStats, StoredDescription, UndescribedPackage, build_queue_stats, building_build_ids,
+    claim_next_build, fail_building_build, maintenance_build_limits, oldest_pending_build_at,
+    reconciler_stats, release_build,
 };
 
 use async_trait::async_trait;
@@ -381,6 +381,31 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             .any(|w| w.workflow_name == name || w.package_name == name))
     }
 
+    /// Why the last load of the workflow with the name `name` (its
+    /// `workflow_name` or its `package_name`) failed (CLOACINA-T-1665). `None`
+    /// when it passed, or when this registry does not hold the workflow.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when a read of the registry fails.
+    pub async fn load_error_of_workflow(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, RegistryError> {
+        let workflows = self.list_workflows().await?;
+        let Some(workflow) = workflows
+            .iter()
+            .find(|w| w.workflow_name == name || w.package_name == name)
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .load_states()
+            .await?
+            .remove(&workflow.id)
+            .and_then(|state| state.load_error))
+    }
+
     /// The package of the workflow with the name `name` (its `workflow_name`
     /// or its `package_name`). `None` when this registry does not hold it
     /// (CLOACINA-T-1134).
@@ -501,7 +526,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Pauses or resumes the workflow with the name `name` (CLOACINA-T-0749).
     /// It finds `name` in the list of active packages (by `workflow_name` or
     /// `package_name`) and sets its `paused` flag. Returns the ID of the
-    /// package, or `None` when no active workflow matches.
+    /// package, or `None` when no active workflow matches. The flag holds for
+    /// the versions that come after (CLOACINA-T-1698).
     ///
     /// # Errors
     ///
@@ -512,15 +538,20 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         name: &str,
         paused: bool,
     ) -> Result<Option<Uuid>, RegistryError> {
-        let workflows = self.list_workflows().await?;
-        let Some(target) = workflows
-            .into_iter()
-            .find(|w| w.workflow_name == name || w.package_name == name)
-        else {
-            return Ok(None);
-        };
-        self.set_package_paused(target.id, paused).await?;
-        Ok(Some(target.id))
+        // A new version can become active between the read and the write. The
+        // write then changes nothing, and the new version gets the flag.
+        loop {
+            let workflows = self.list_workflows().await?;
+            let Some(target) = workflows
+                .into_iter()
+                .find(|w| w.workflow_name == name || w.package_name == name)
+            else {
+                return Ok(None);
+            };
+            if self.set_package_paused(target.id, paused).await? {
+                return Ok(Some(target.id));
+            }
+        }
     }
 
     /// Gets a workflow package by its UUID.
@@ -971,6 +1002,42 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         }))
     }
 
+    async fn get_workflow_version(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<LoadedWorkflow>, RegistryError> {
+        let Some((registry_id, metadata, compiled_data)) =
+            self.get_built_version(package_id, true).await?
+        else {
+            return Ok(None);
+        };
+        let package_data = self
+            .storage
+            .retrieve_binary(&registry_id)
+            .await?
+            .ok_or_else(|| {
+                RegistryError::Internal(format!(
+                    "the source archive of {} v{} is missing",
+                    metadata.package_name, metadata.version
+                ))
+            })?;
+        Ok(Some(LoadedWorkflow {
+            metadata,
+            package_data,
+            compiled_data,
+        }))
+    }
+
+    async fn versions_with_open_runs(
+        &self,
+        package_ids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        crate::dal::DAL::new(self.database.clone())
+            .workflow_packages()
+            .versions_with_open_runs(package_ids)
+            .await
+    }
+
     async fn list_workflows(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         self.list_all_packages().await
     }
@@ -1167,6 +1234,33 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
     ) -> Result<bool, RegistryError> {
         self.return_to_package_version(failed, earlier, reason)
             .await
+    }
+
+    async fn record_load(
+        &self,
+        package_id: Uuid,
+        error: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        self.record_package_load(package_id, error).await
+    }
+
+    async fn versions_with_load_error(
+        &self,
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        Ok(self
+            .load_states()
+            .await?
+            .into_iter()
+            .filter(|(_, state)| state.load_error.is_some())
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    async fn version_in_service_before(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<WorkflowMetadata>, RegistryError> {
+        self.version_loaded_before(package_id).await
     }
 
     async fn get_package_description(

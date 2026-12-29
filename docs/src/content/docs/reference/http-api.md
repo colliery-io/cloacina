@@ -366,8 +366,9 @@ replica.
 
 ### A package with no version in service
 
-`GET /v1/tenants/{tenant_id}/workflows` lists the packages in service: each
-row is a workflow that the server can run. With `?include_unbuilt=true`, the
+`GET /v1/tenants/{tenant_id}/workflows` lists the packages in service. A
+server can run a workflow when the `load_status` of its row is `loaded` (see
+[Load status](#load-status)). With `?include_unbuilt=true`, the
 list also has each package with no version in service: its first version is
 `pending`, `building` or `failed`. Each row has `build_status`, which is
 `success` for a package in service.
@@ -390,15 +391,35 @@ state and a `superseded` flag:
 | `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
 
+#### Load status
+
+A build and a load are two steps. After the build, each server that runs the
+tenant loads the version for itself. `load_status` tells what the last load
+gave. The workflow list, the workflow detail and the versions list have it:
+
+| `load_status` | Meaning |
+|---|---|
+| `waiting` | The version is in service and built. No server has loaded it yet. |
+| `loaded` | The last load passed. |
+| `failed` | The last load failed. `load_error` has the reason. |
+
+A version that is not in service has `failed` or no `load_status`. `failed`
+there is a version that the server tried and went back from. A row with no
+build has no `load_status`.
+
+With more than one server, the status is that of the last try of any server. A
+server that fails writes `failed`, also when another server has the version
+loaded and runs it. It tries again and writes `loaded` when the load passes.
+For the times, see
+[The next try of a failed load](../../explanation/service/reconciler-pipeline/#the-next-try-of-a-failed-load).
+
 An older server left some superseded rows `pending`. The upgrade changes these
 rows to `skipped`. Their reason does not name the newer version.
 
 An execution runs all its tasks on the version that it started with. When an
 execution starts, the server pins it to the loaded version whose workflow made
-its task rows. With the agent fleet, each task gets the artifact of that
-version, also after a newer version becomes active. See
-[the agent fleet](../../explanation/service/execution-agent-fleet/)
-for the limits of this rule.
+its task rows. This stays so after another version becomes active. See
+[Executions that are open at a change](../../explanation/engine/workflow-versioning/#executions-that-are-open-at-a-change).
 
 The versions list takes the package name, not the workflow name. When no
 package has the name, the `404 workflow_not_found` error names the packages
@@ -416,7 +437,8 @@ error says so. The search reads only the tenant of the request.
 - **Activate** makes an earlier built version active, with no rebuild. The
   next reconcile pass puts the stored build back in service. The version that
   was active becomes superseded. A candidate that waits for a build becomes
-  `skipped`. The package keeps its paused flag.
+  `skipped`. The package keeps its paused flag, as it does when a new version
+  comes into service.
 - **Delete** removes the row of the version and what the compilers built for
   it. After the delete, an agent fetch by a digest of the version finds
   nothing.
@@ -475,10 +497,13 @@ what started the execution:
 - `trigger` is the schedule that started the execution: `id`,
   `schedule_type` (`cron`, `trigger` or `backfill`), `workflow_name`,
   `cron_expression` and `trigger_name`. `GET .../triggers/{name}` takes `id`
-  for a `cron` or `trigger` schedule, and opens that schedule only.
+  for a `cron` or `trigger` schedule, and opens that schedule only. The
+  values are those of the time when the schedule started the execution. They
+  stay after a change or a delete of the schedule, for example when a new
+  version of a package does not declare the trigger.
 
 `trigger` is `null` for a manual execution and for an execution that no
-schedule started. It is also `null` after a delete of the schedule.
+schedule started.
 
 ### The executions list
 
@@ -618,7 +643,9 @@ and `max_total_bytes`.
 
 - `name` in a trigger route can be the trigger name or the workflow name. A
   fire starts each workflow that the trigger drives, one time each, and marks
-  the runs `manual`.
+  the runs `manual`. It skips the paused workflows and names them in
+  `skipped_paused`. When each of them has a pause, nothing starts and the answer
+  is `409 workflow_paused`.
 - The read, pause and resume routes (`GET .../triggers/{name}`,
   `POST .../triggers/{name}/pause` and `.../resume`) also take the schedule
   `id` of a row of the trigger list. An id names one cron schedule or trigger.

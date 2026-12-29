@@ -20,6 +20,7 @@ use tracing::{debug, error, info, warn};
 
 use super::{PackageState, RegistryReconciler};
 use crate::Runtime;
+use crate::python_runtime::PythonRuntime;
 use crate::registry::error::{LoaderError, RegistryError};
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 use crate::task::TaskNamespace;
@@ -175,6 +176,9 @@ struct LoadInput<'a> {
     package_data: &'a [u8],
     /// The temporary directory of the load. The Python imports stage here.
     work_dir: &'a std::path::Path,
+    /// The load is of the tasks of an earlier version, for its runs
+    /// (CLOACINA-T-1639).
+    earlier_version: bool,
 }
 
 /// The compiled library of a package that the load selected for this host
@@ -570,6 +574,7 @@ impl RegistryReconciler {
             manifest: &cloacina_manifest.metadata,
             package_data: &loaded_workflow.package_data,
             work_dir: work_dir.path(),
+            earlier_version: false,
         };
         let library = self
             .select_library(&metadata, loaded_workflow.compiled_data.clone())
@@ -594,6 +599,43 @@ impl RegistryReconciler {
             self.undo_python_import(before, &metadata).await;
         }
         loaded
+    }
+
+    /// Loads the tasks of a package version, and no other part of it
+    /// (CLOACINA-T-1639). They register in the runtime of this reconciler. For
+    /// a Rust package, they are the tasks of the library and its constructor
+    /// nodes. For a Python package, the function imports the workflow module.
+    pub(super) async fn load_tasks_only(
+        &self,
+        version: crate::registry::types::LoadedWorkflow,
+    ) -> Result<(), RegistryError> {
+        let metadata = &version.metadata;
+        let (work_dir, source_dir) = unpack_package(metadata, &version.package_data).await?;
+        let manifest = read_manifest(metadata, source_dir).await?.metadata;
+        if manifest.language == "python" {
+            self.import_python_workflow(&LoadInput {
+                metadata,
+                manifest: &manifest,
+                package_data: &version.package_data,
+                work_dir: work_dir.path(),
+                earlier_version: true,
+            })
+            .await?;
+            return Ok(());
+        }
+        let library = self.select_library(metadata, version.compiled_data).await?;
+        let library_data = library
+            .bytes
+            .ok_or_else(|| RegistryError::RegistrationFailed {
+                message: format!(
+                    "Rust package {} v{} has no library for '{}'",
+                    metadata.package_name, metadata.version, library.host_triple
+                ),
+            })?;
+        self.step_load_constructor_nodes(metadata, &library_data, None)
+            .await?;
+        self.register_package_tasks(metadata, &library_data).await?;
+        Ok(())
     }
 
     /// Takes out of the runtime each part that the import of a Python package
@@ -694,7 +736,7 @@ impl RegistryReconciler {
     /// after a revoke of its signer. A good signature goes into
     /// `loaded_signatures` (CLOACINA-T-1119). The rollback of a failed load
     /// removes it.
-    async fn check_load_signature(
+    pub(super) async fn check_load_signature(
         &self,
         metadata: &WorkflowMetadata,
         package_data: &[u8],
@@ -1013,12 +1055,18 @@ impl RegistryReconciler {
         // BEFORE step 6 builds the workflow — the DAG builder
         // (`create_workflow_from_host_registry_static`) enumerates the
         // registry, so resolved nodes join the topology automatically.
-        self.step_load_constructor_nodes(metadata, &library_data, provider_root.clone())
+        let nodes = self
+            .step_load_constructor_nodes(metadata, &library_data, provider_root.clone())
             .await?;
         // Step 6: workflows (tasks + workflow + trigger-subscription
         // validation).
-        let (task_namespaces, workflow_name, reactor_subscriptions) =
+        let (mut task_namespaces, workflow_name, reactor_subscriptions) =
             self.step_load_workflows(metadata, &library_data).await?;
+        if !nodes.is_empty() {
+            task_namespaces.extend(nodes);
+            self.persist_task_graph_with_nodes(metadata, &task_namespaces)
+                .await;
+        }
 
         Ok(LoadedParts {
             task_namespaces,
@@ -1029,6 +1077,38 @@ impl RegistryReconciler {
             triggerless_graph_names,
             rust_reactor_names,
         })
+    }
+
+    /// Writes the task graph of a Rust package with constructor nodes to its
+    /// row. The build wrote it without the nodes, and the scheduler reads the
+    /// edges of a pinned execution from it (CLOACINA-T-1639). A failure gives a
+    /// warning and does not stop the load.
+    async fn persist_task_graph_with_nodes(
+        &self,
+        metadata: &WorkflowMetadata,
+        task_namespaces: &[TaskNamespace],
+    ) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let graph: Vec<(String, Vec<String>)> = task_namespaces
+            .iter()
+            .filter_map(|ns| {
+                let task = runtime.get_task(ns)?;
+                let dependencies = task.dependencies();
+                Some((
+                    ns.task_id.clone(),
+                    dependencies.iter().map(|d| d.task_id.clone()).collect(),
+                ))
+            })
+            .collect();
+        if let Err(e) = self.registry.persist_task_graph(metadata.id, graph).await {
+            warn!(
+                package = %metadata.package_name,
+                error = %e,
+                "failed to persist the task graph of a package with constructor nodes"
+            );
+        }
     }
 
     /// Opens the library of a Rust package for its polling accumulators, when
@@ -1235,6 +1315,7 @@ impl RegistryReconciler {
         let vendored_set = self.python_vendor_set(metadata).await?;
 
         let archive_data = input.package_data.to_vec();
+        let earlier_version = input.earlier_version;
         let import_runtime = cloacina_runtime.clone();
         let import_provider_root = provider_root.clone();
         let loaded = tokio::task::spawn_blocking(move || {
@@ -1249,15 +1330,20 @@ impl RegistryReconciler {
             );
             #[cfg(not(feature = "constructors-wasm"))]
             let _ = import_provider_root;
-            runtime
-                .load_workflow_package(
-                    &archive_data,
-                    vendored_set.as_deref(),
-                    &staging,
-                    &tenant_id,
-                    &import_runtime,
-                )
-                .map_err(|e| RegistryError::RegistrationFailed { message: e })
+            let load = if earlier_version {
+                PythonRuntime::load_earlier_workflow_package
+            } else {
+                PythonRuntime::load_workflow_package
+            };
+            load(
+                runtime.as_ref(),
+                &archive_data,
+                vendored_set.as_deref(),
+                &staging,
+                &tenant_id,
+                &import_runtime,
+            )
+            .map_err(|e| RegistryError::RegistrationFailed { message: e })
         })
         .await
         .map_err(|e| RegistryError::RegistrationFailed {
@@ -2512,6 +2598,9 @@ impl RegistryReconciler {
             return Ok(Vec::new());
         };
 
+        let replaced = self
+            .release_trigger_names(metadata, registrar.as_ref(), &cron_entries, true)
+            .await;
         let mut schedule_ids = Vec::new();
         for t in cron_entries {
             let expr = t
@@ -2564,6 +2653,17 @@ impl RegistryReconciler {
                         timezone,
                         id
                     );
+                    // CLOACINA-T-1697: a row of the version before keeps its
+                    // times, but the options are those of this version.
+                    if replaced.contains(&id)
+                        && let Err(e) = registrar.replace_cron_options(&id, &options).await
+                    {
+                        warn!(
+                            "Package {} v{}: cron schedule {} of workflow '{}' keeps the \
+                             options of the version before: {}",
+                            metadata.package_name, metadata.version, id, target_workflow, e
+                        );
+                    }
                     // CLOACINA-T-1612: the schedule row carries the name of
                     // its trigger. A name that another schedule holds leaves
                     // the row with no name; the schedule still fires.
@@ -2594,6 +2694,33 @@ impl RegistryReconciler {
         Ok(schedule_ids)
     }
 
+    /// Makes the names of `entries` free, when a schedule of a version that
+    /// this pass replaces holds one (CLOACINA-T-1697). Returns the ids of
+    /// those schedules.
+    async fn release_trigger_names(
+        &self,
+        metadata: &WorkflowMetadata,
+        registrar: &dyn super::CronWorkflowRegistrar,
+        entries: &[&cloacina_workflow_plugin::TriggerPackageMetadata],
+        cron: bool,
+    ) -> Vec<String> {
+        let replaced = self.replaced_schedule_ids.lock().await.clone();
+        if replaced.is_empty() {
+            return replaced;
+        }
+        let names: Vec<String> = entries.iter().map(|t| t.name.clone()).collect();
+        if let Err(e) = registrar
+            .release_trigger_names(&replaced, &names, cron)
+            .await
+        {
+            warn!(
+                "Package {} v{}: the trigger names of the version before are not free: {}",
+                metadata.package_name, metadata.version, e
+            );
+        }
+        replaced
+    }
+
     /// Load step 1b: stores `trigger`-type schedule rows for custom-poll
     /// (non-cron) triggers (COLLIERY-I-0123 / WS-6).
     ///
@@ -2604,6 +2731,9 @@ impl RegistryReconciler {
     /// as `step_load_cron_triggers` does. The IDs go into
     /// `PackageState::cron_schedule_ids`, because the unload deletes cron rows
     /// and poll rows by id. With no registrar, the step logs a warning and does nothing.
+    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
     pub(super) async fn step_persist_poll_schedules(
         &self,
         metadata: &WorkflowMetadata,
@@ -2629,6 +2759,8 @@ impl RegistryReconciler {
             return Ok(Vec::new());
         };
 
+        self.release_trigger_names(metadata, registrar.as_ref(), &poll_entries, false)
+            .await;
         let mut schedule_ids = Vec::new();
         for t in poll_entries {
             // Bind the schedule to the trigger's TARGET workflow (its
@@ -3469,21 +3601,21 @@ impl RegistryReconciler {
     /// runs on a `spawn_blocking` thread. A read of a process-global there
     /// would race with the loads of the other tenants.
     ///
-    /// A known limit of v1 (CLOACINA-T-0836): the unload of the package does not
-    /// remove the constructor nodes. They go away with the runtime.
+    /// Returns the namespaces of the nodes. They are tasks of the package: the
+    /// unload removes them, and an execution pins their version.
     pub(super) async fn step_load_constructor_nodes(
         &self,
         metadata: &WorkflowMetadata,
         library_data: &[u8],
         provider_root: Option<std::path::PathBuf>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<Vec<TaskNamespace>, RegistryError> {
         let declarations = self
             .package_loader
             .extract_constructor_metadata(library_data)
             .await
             .map_err(RegistryError::Loader)?;
         if declarations.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         #[cfg(not(feature = "constructors-wasm"))]
@@ -3540,6 +3672,7 @@ impl RegistryReconciler {
 
             // Resolve + register each declared node. wasmtime compilation is
             // blocking work; hop off the async executor per node.
+            let mut namespaces = Vec::with_capacity(declarations.len());
             for decl in declarations {
                 let namespace =
                     TaskNamespace::new(tenant, &metadata.package_name, &decl.workflow, &decl.id);
@@ -3604,9 +3737,10 @@ impl RegistryReconciler {
                     "Registered packaged constructor node {} (from = '{}', constructor = '{}')",
                     namespace, decl.from, decl.constructor
                 );
+                namespaces.push(namespace);
             }
 
-            Ok(())
+            Ok(namespaces)
         }
     }
 

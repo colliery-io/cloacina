@@ -1179,15 +1179,15 @@ impl FleetExecutor {
     /// Shows the workflow execution as `Running` while the agent has its task.
     ///
     /// The claim sets `claimed_by`, not the status. Without this write, the
-    /// execution stays `Pending` until the agent reports. The scheduler
-    /// dispatches only the tasks of active (`Pending` or `Running`)
-    /// executions, so this write is `Pending` to `Running`, or `Running` to
-    /// `Running`. The function logs a failed write.
+    /// execution stays `Pending` until the agent reports. The write is
+    /// `Pending` to `Running` only: a pause or a cancel that came after the
+    /// scheduler chose this task stays (CLOACINA-T-1633). The function logs
+    /// a failed write.
     async fn mark_workflow_running(&self, event: &TaskReadyEvent) {
         if let Err(e) = self
             .dal
             .workflow_execution()
-            .update_status(event.workflow_execution_id, "Running")
+            .mark_running(event.workflow_execution_id)
             .await
         {
             warn!(

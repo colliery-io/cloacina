@@ -128,6 +128,8 @@ mod autoscale_step;
 mod backfill_routes;
 /// The compiler status counts the packages of each tenant (CLOACINA-T-1612).
 mod compiler_status_tenants;
+/// The time limits of a tick of the fleet control loop (CLOACINA-T-1701).
+mod control_loop_limit;
 /// Router tests of the run cancel (CLOACINA-T-1166).
 mod execution_cancel_routes;
 /// The context values of an execution (CLOACINA-T-1507).
@@ -195,6 +197,8 @@ mod tenants_file_guard;
 mod tenants_file_members;
 /// Each schedule opens by its own id (CLOACINA-T-1570).
 mod trigger_by_id;
+/// A resume of a schedule wakes the cron loop (CLOACINA-T-1712).
+mod trigger_resume_wake;
 /// Router tests of the trusted keys of package signing (CLOACINA-T-1061).
 mod trusted_key_routes;
 /// Workflow secrets of the tenants file (CLOACINA-T-1518).

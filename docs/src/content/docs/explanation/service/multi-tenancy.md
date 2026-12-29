@@ -63,8 +63,13 @@ of the tenant.
 Each tenant's tables (executions, tasks, schedules, packages, secrets, graph
 state) are in a schema of the tenant's name. Every connection of a tenant's
 pool runs `SET search_path TO <tenant>, public`; if that fails, the
-connection is an error, never a connection to `public`. The server also
-checks the search path after it is set.
+connection is an error, never a connection to `public`. PostgreSQL accepts
+that statement for a schema that does not exist, or that the role cannot
+use, and then finds each table in `public`. So each pool also reads the
+search path after it is set: when the tenant's schema is not first, the
+connection is an error that names the schema, and no query runs. This holds
+in each process that opens a tenant's schema: the server, the compiler,
+`cloacinactl` and an embedded runner.
 
 So a query of Cloacina's own code reaches the tenant's tables with no
 tenant filter in the SQL, and an index belongs to one tenant. The global
@@ -218,6 +223,37 @@ Tenants share the database instance and can share nodes, so one tenant can
 slow the others. A platform admin key reaches every tenant. With
 `--single-trust`, tenant code runs in the server process. See
 [Multi-tenant isolation](../security-model/#multi-tenant-isolation).
+
+## One PostgreSQL server for each deployment
+
+Give each Cloacina deployment a PostgreSQL server of its own. Do not put the
+databases of two deployments, for example staging and production, on one
+PostgreSQL server. A PostgreSQL server here is one instance with all its
+databases. The replicas of one deployment share one database, so the rule
+does not touch them.
+
+A PostgreSQL role belongs to the server, not to one database. The name of a
+build role or a server role holds the tenant and not the database. Thus each
+Cloacina database of a PostgreSQL server uses the same `public$build` and
+`public$server`. Two deployments on one PostgreSQL server have these faults:
+
+- **A build login opens the two databases.** `public$build` has its rights in
+  each of them. Build code of staging can then read and change the package
+  rows and the build artifacts of `public` in production.
+- **One deployment stops the builds of the other.** A server sets a new
+  password on the build role when a build starts and the tenant has no live
+  build. A build container of the other deployment that starts with the
+  password from before cannot log in. It shows
+  `password authentication failed for user "public$build"`.
+- **With a second admin user, the second server does not start.** Only the
+  user that made `public$server`, or a superuser, can grant it. The start fails
+  with `permission denied to grant role "public$server"`.
+- **A tenant name is in use one time only.** Each tenant has a database user
+  with its name. The second deployment cannot create a tenant `acme` when the
+  first one has it.
+
+Embedded use has the same limit for a schema that `DatabaseAdmin` makes: see
+[Give each tenant its own database user](../../../how-to/embed/multi-tenant-setup/#give-each-tenant-its-own-database-user).
 
 ## See also
 

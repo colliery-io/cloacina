@@ -361,13 +361,19 @@ impl TestFixture {
         }
     }
 
-    /// Reset the database by truncating all tables in the test schema
+    /// Reset the database: make the test schema and its tables if they do not
+    /// exist, and truncate each table. So a test that runs first and alone can
+    /// reset before it initializes (CLOACINA-T-1709).
     pub async fn reset_database(&mut self) {
         // Use the pool for PostgreSQL reset operations to avoid interaction issues
         // between raw connections and pool connections (fixes SIGSEGV on Ubuntu CI)
         #[cfg(feature = "postgres")]
         if self.db.backend() == BackendType::Postgres {
             let schema = self.schema.clone();
+            self.db
+                .setup_schema(&schema)
+                .await
+                .expect("Failed to setup PostgreSQL schema");
             let conn = self
                 .db
                 .get_postgres_connection()
@@ -507,6 +513,27 @@ struct TableCount {
 pub mod fixtures {
     use super::*;
     use serial_test::serial;
+
+    /// A test that runs first and alone resets a schema that does not exist
+    /// yet (CLOACINA-T-1709).
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    #[serial]
+    async fn a_reset_before_initialize_makes_the_schema() {
+        let url = postgres_test_url();
+        let schema = format!("t1709_{}", uuid::Uuid::new_v4().simple());
+        let db = Database::new_with_schema(&url, "cloacina", 2, Some(&schema));
+        let mut fixture = TestFixture::new_postgres(db, url.clone(), schema.clone());
+
+        fixture.reset_database().await;
+
+        let exists = fixture.get_database().tenant_schema_exists().await;
+        let mut conn = PgConnection::establish(&url).expect("Failed to connect to database");
+        diesel::sql_query(format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&mut conn)
+            .expect("Failed to drop the schema");
+        assert_eq!(exists, Ok(Some(true)));
+    }
 
     #[cfg(feature = "postgres")]
     #[tokio::test]

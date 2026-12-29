@@ -32,6 +32,16 @@ for task in &result.task_results {
 
 With only an execution ID, use `runner.get_execution_status(execution_id)` and `runner.get_execution_result(execution_id)`. `WorkflowExecutionResult` carries `execution_id`, `workflow_name`, `status`, `start_time`, `end_time`, `duration`, `final_context`, `task_results` and `error_message`.
 
+The handle also pauses, resumes and cancels the execution:
+
+```rust
+execution.pause(Some("wait for the upstream load")).await?;
+execution.resume().await?;
+execution.cancel().await?;
+```
+
+A pause needs the status `Pending` or `Running`, and a resume needs `Paused`. A cancel needs an execution that has not ended. In each other status the call returns an error that names the status, and the execution does not change. An execution can end just before the call: handle this error. Tasks that run at the time of a pause go on to their end. When the last task ends in that moment, the execution can still go to `Completed` or `Failed`.
+
 In Python, `execute` waits until the execution finishes. It returns a `WorkflowResult` with `status`, `start_time`, `end_time`, `final_context` and `error_message`:
 
 ```python

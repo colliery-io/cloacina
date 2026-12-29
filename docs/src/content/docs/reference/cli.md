@@ -561,8 +561,11 @@ Sends a `.cloacina` archive as a multipart POST to
   [Upgrade across a plugin interface change](../../how-to/constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 - `package versions` lists each stored version, newest upload first. The
   `STATE` column has the [version states](../http-api/#package-versions):
-  `active`, `pending`, `building`, `failed`, `superseded`, `skipped` or
-  `abandoned`. The `build_error` of a `skipped` row gives the reason. A row
+  `active`, `loading`, `not loaded`, `pending`, `building`, `failed`,
+  `superseded`, `skipped` or `abandoned`. `loading` and `not loaded` are the
+  version in service, by its [load status](../http-api/#load-status). A row
+  with a `load_error` has a `reason:` line under it too.
+  The `build_error` of a `skipped` row gives the reason. A row
   with a `build_error` has a `reason:` line under it. The line gives the error
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has
@@ -746,9 +749,16 @@ command prints the `--cursor` value of the next page on stderr.
 [Flags](../cloacinactl-flags/#cloacinactl-trigger). `trigger list` gives the
 cron and custom-poll trigger schedules together. `<NAME>` is the trigger
 name, or the name of the workflow that it fires. A pause does not disable or
-delete the trigger. A resume does not catch up the fires that it missed.
+delete the trigger.
+
+After a resume, the catch-up policy of a cron trigger
+decides about the fires in between. With `skip` (the default) they start one
+execution. With `run_all` each one starts its own.
+
 `trigger fire` fires every workflow of the trigger, and the server marks the
-executions as `manual`.
+executions as `manual`. It does not start a paused workflow: `skipped_paused`
+in the output names it. The server refuses the fire (`409 workflow_paused`)
+when every workflow of the trigger has a pause.
 
 ## `backfill`
 

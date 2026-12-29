@@ -956,7 +956,7 @@ Commands: [`list`](#cloacinactl-trigger-list), [`inspect`](#cloacinactl-trigger-
 
 Stop a trigger firing, without disabling or deleting it.
 
-In-flight executions are unaffected — this only gates NEW ones. Missed fires are not caught up on resume (skip policy).
+In-flight executions are unaffected — this only gates NEW ones. After the resume, the catch-up policy decides about the missed fires.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|
@@ -974,7 +974,7 @@ Re-arm a paused trigger on its normal schedule.
 
 Fire a trigger by hand, fanning out to every subscribed workflow.
 
-The started executions are marked `manual` so they are distinguishable from scheduled ones.
+The started executions are marked `manual` so they are distinguishable from scheduled ones. The server does not start a paused workflow: `skipped_paused` names it. When every workflow has a pause, the server refuses the fire.
 
 | Flag | Environment variable | Default | Description |
 |------|----------------------|---------|-------------|

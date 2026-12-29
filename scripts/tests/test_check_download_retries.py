@@ -7,9 +7,13 @@ Standard library only, and no network.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -63,6 +67,40 @@ class DownloadRetries(unittest.TestCase):
 
     def test_a_word_that_ends_in_curl_is_not_curl(self) -> None:
         self.assertEqual(check.faults(step("./tools/my-curl --help", "echo libcurl is here")), [])
+
+    def test_a_dockerfile_download_with_one_request_fails(self) -> None:
+        # The fault of CLOACINA-T-1700.
+        bad = check.faults({"Dockerfile": "RUN case x in esac \\\n"
+                                          f" && curl -fsSL {URL} \\\n"
+                                          "    | tar -xz -C /usr/local/bin tool\n"})
+        self.assertEqual(len(bad), 1)
+        self.assertTrue(bad[0].startswith("Dockerfile:1: no `--retry`"), bad[0])
+
+    def test_a_package_named_curl_is_not_a_download(self) -> None:
+        installs = {"Dockerfile": "RUN apt-get update \\\n"
+                                  " && apt-get install -y --no-install-recommends ca-certificates curl \\\n"
+                                  " && rm -rf /var/lib/apt/lists/*\n"
+                                  "RUN apt-get install -y curl git\n"
+                                  "RUN apk add --no-cache curl\n"
+                                  "RUN dnf install -y curl tar\n"}
+        self.assertEqual(check.faults(installs), [])
+
+    def test_a_download_after_an_install_is_still_read(self) -> None:
+        bad = check.faults({"Dockerfile": f"RUN apt-get install -y curl && curl -fsSL -o /tmp/t {URL}\n"})
+        self.assertEqual(len(bad), 1)
+
+    def test_each_dockerfile_name_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("Dockerfile", "docker/Dockerfile.demo", "deploy/docker/compiler.Dockerfile",
+                         "target/Dockerfile", "docs/Dockerfiles.md"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(f"RUN curl -fsSL -o /tmp/t {URL}\n")
+            found = [str(path.relative_to(root)) for path in check.dockerfiles(root)]
+            self.assertEqual(found, ["Dockerfile", "deploy/docker/compiler.Dockerfile", "docker/Dockerfile.demo"])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(check.main(root), 1)
+            self.assertEqual(out.getvalue().count("FAIL "), 3)
 
     def test_the_repository_passes(self) -> None:
         self.assertEqual(check.main(), 0)

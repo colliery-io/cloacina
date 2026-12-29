@@ -306,6 +306,11 @@ compiler reads its schema:
   compiler and start it with the correct name. A compiler in a
   [one-shot mode](../../../reference/cli/#one-shot-modes-of-cloacina-compiler)
   does not wait: it exits with code `1`.
+- If you remove the tenant while the compiler runs, the next claim fails
+  with an error that names the schema. The compiler then waits in the same
+  way, with the same log line and the same status, and builds nothing. It
+  never builds the packages of `public`. Stop it, or create the tenant
+  again: it then goes on with no restart.
 - If the schema has some migrations of the compiler binary missing, the
   compiler logs `waiting for the server to migrate the schema` every 30
   seconds. After 10 minutes it exits with an error.
@@ -538,6 +543,11 @@ The role also has `USAGE` on the schema. The last two tables are for the
 schema check at start. The role has no right on another schema, on any table
 of `public`, or to create a table. `public$build` has these tables of
 `public` and nothing else there.
+
+The role belongs to the PostgreSQL server. It has these rights in each
+Cloacina database of that server that has the tenant. Thus give each
+deployment its own PostgreSQL server: see
+[One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 
 - **When the server makes it.** At tenant create; for each tenant at each
   server start, after the migrations of the tenant; and `public$build` at each
@@ -948,7 +958,7 @@ log files the compiler keeps (default 14; `0` keeps all).
 |---|---|
 | `ok` | The compiler builds. The answer has the counts of the tenant. |
 | `starting` | The compiler has not read its schema yet. |
-| `waiting_for_schema` | The schema of `--tenant-schema` does not exist. The `error` field has the name. |
+| `waiting_for_schema` | The schema of `--tenant-schema` does not exist: the tenant is not created yet, or it was removed. The `error` field has the name. |
 | `degraded` | The compiler cannot read its tables. The `error` field has the cause. |
 
 `/health` answers `ok` in each of these states.

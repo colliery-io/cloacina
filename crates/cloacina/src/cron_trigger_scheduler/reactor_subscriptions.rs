@@ -83,12 +83,25 @@ impl Scheduler {
             return Ok(());
         }
 
+        // The firings of a paused workflow wait: the watermark does not move
+        // (CLOACINA-T-1698).
+        let paused = match self.dal.workflow_packages().paused_workflow_names().await {
+            Ok(names) => names,
+            Err(e) => {
+                warn!("Failed to read the paused workflows: {}", e);
+                return Ok(());
+            }
+        };
+
         debug!(
             "Polling {} reactor subscription(s) for new firings",
             subs.len()
         );
 
         for sub in subs {
+            if paused.contains(&sub.workflow_name) {
+                continue;
+            }
             if let Err(e) = self.process_reactor_subscription(&sub).await {
                 error!(
                     subscription = %sub.id.0,

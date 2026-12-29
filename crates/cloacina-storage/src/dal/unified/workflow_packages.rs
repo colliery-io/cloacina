@@ -110,6 +110,39 @@ impl<'a> WorkflowPackagesDAL<'a> {
         Ok(id.0)
     }
 
+    /// The names of the workflows that an operator paused: those of the active
+    /// package versions with the paused flag (CLOACINA-T-1698). The scheduler
+    /// starts no run of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    /// Returns `RegistryError::Serialization` when the stored metadata does not parse.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn paused_workflow_names(&self) -> Result<Vec<String>, RegistryError> {
+        let rows: Vec<(String, String)> = crate::interact_on_backend!(self.dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::paused.eq(UniversalBool(true)))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select((workflow_packages::package_name, workflow_packages::metadata))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        rows.into_iter()
+            .map(|(package_name, metadata)| {
+                let metadata: PackageMetadata =
+                    serde_json::from_str(&metadata).map_err(RegistryError::Serialization)?;
+                Ok(if metadata.workflow_name.is_empty() {
+                    package_name
+                } else {
+                    metadata.workflow_name
+                })
+            })
+            .collect()
+    }
+
     /// Retrieve package metadata by UUID from the database.
     ///
     /// # Errors
@@ -1126,6 +1159,43 @@ impl<'a> WorkflowPackagesDAL<'a> {
                 .optional()
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+    }
+
+    /// Of the package rows `package_ids`, those with the pin of an execution
+    /// that has not ended (CLOACINA-T-1639).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn versions_with_open_runs(
+        &self,
+        package_ids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, RegistryError> {
+        use crate::dal::unified::workflow_execution::TERMINAL_EXECUTION_STATUSES;
+        use crate::database::schema::unified::{
+            workflow_execution_package_pins as pins, workflow_executions,
+        };
+        let ids: Vec<UniversalUuid> = package_ids.iter().map(|id| UniversalUuid(*id)).collect();
+        let open: Vec<UniversalUuid> = crate::interact_on_backend!(self.dal, |conn| {
+            pins::table
+                .filter(pins::package_id.eq_any(ids))
+                .filter(
+                    pins::workflow_execution_id.eq_any(
+                        workflow_executions::table
+                            .filter(
+                                workflow_executions::status
+                                    .ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
+                            )
+                            .select(workflow_executions::id),
+                    ),
+                )
+                .select(pins::package_id)
+                .distinct()
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(open.into_iter().map(|id| id.0).collect())
     }
 
     /// The version pin of an execution for a package. When there is no pin,

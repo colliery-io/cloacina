@@ -66,6 +66,10 @@ pub(crate) async fn run(globals: &GlobalOpts, id: &str) -> Result<(), CliError> 
             if let Some(err) = body.get("build_error").and_then(|v| v.as_str()) {
                 println!("Build error:  {}", err);
             }
+            // CLOACINA-T-1665: an older server does not send it.
+            if let Some(status) = body.get("load_status").and_then(|v| v.as_str()) {
+                println!("Load status:  {}", status);
+            }
             // CLOACINA-T-1604: a pending package that no compiler builds.
             if let Some(reason) = body.get("pending_reason").and_then(|v| v.as_str()) {
                 println!("Pending:      {}", reason);
@@ -75,8 +79,8 @@ pub(crate) async fn run(globals: &GlobalOpts, id: &str) -> Result<(), CliError> 
             if let Some(err) = body.get("describe_error").and_then(|v| v.as_str()) {
                 println!("Describe error: {}", err);
             }
-            // CLOACINA-T-1075: why a server that loads from metadata only has
-            // not loaded this built package.
+            // CLOACINA-T-1075, CLOACINA-T-1665: why the server has not loaded
+            // this built package.
             if let Some(reason) = body.get("not_loaded_reason").and_then(|v| v.as_str()) {
                 println!("Not loaded: {}", reason);
             }

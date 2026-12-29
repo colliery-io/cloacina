@@ -230,6 +230,22 @@ the schema and run its migrations before the tenant can use it.
 `cloaca.DatabaseAdmin(url).create_tenant(cloaca.TenantConfig("tenant_acme", "acme_user", None))`
 (Python, PostgreSQL only). See [DatabaseAdmin](../database-admin/).
 
+### "the schema does not exist, or this role cannot use it"
+
+**Symptom:** a database call fails with
+`search_path setup failed for tenant 'tenant_acme': the schema 'tenant_acme' does not exist, or this role cannot use it. No query runs: ...`.
+A runner logs it for each poll, `cloacinactl admin cleanup-events --tenant`
+ends with it, and a compiler shows `waiting_for_schema`.
+
+**Cause:** the tenant schema of the process is not in the database.
+Somebody removed the tenant while the process ran, or the name is wrong. Or
+the database user has no `USAGE` right on the schema. PostgreSQL would find
+each table in `public` then, so the pool gives no connection.
+
+**Fix:** stop the process of a removed tenant. For a wrong name, start it
+with the correct one. For a missing right, grant `USAGE` on the schema to
+the database user, or use the user that `DatabaseAdmin::create_tenant` made.
+
 ### Data of one tenant shows in another tenant
 
 **Symptom:** workflows of tenant A show for tenant B, or tasks run with the
@@ -262,6 +278,43 @@ the right to give the grants of a tenant.
    `pg_monitor`.
 
 See the [DatabaseAdmin requirements](../database-admin/#requirements).
+
+### A tenant create fails and the tenant does not exist
+
+**Symptom:** a tenant create fails with
+`this database has no tenant 'acme', but the database user 'acme' exists on the PostgreSQL server, and all databases of a server share its users`.
+The code of the API error is `tenant_creation_failed`.
+
+**Cause:** a PostgreSQL role belongs to the server, not to one database. The
+end of the message tells the case:
+
+- `No database uses it`: a database that somebody dropped left the user, or a person or a program outside Cloacina uses it. `DROP DATABASE`
+  removes the schema of a tenant and leaves its user, its build role and its
+  server role.
+- `A database of the server uses it`: a tenant of a different database has
+  this user.
+
+**Fix:** for a user that a dropped database left, remove the tenant to drop
+its roles, then create it again:
+
+```bash
+cloacinactl tenant delete acme
+cloacinactl tenant create acme
+```
+
+In a program, call `DatabaseAdmin::remove_tenant("acme", "acme")`. For a user
+that is in use, choose a different tenant name. PostgreSQL refuses to drop a
+role that has rights in a database.
+
+To see the databases that use a role, run:
+
+```sql
+SELECT DISTINCT d.datname
+  FROM pg_shdepend s
+  JOIN pg_roles r ON r.oid = s.refobjid AND s.refclassid = 'pg_authid'::regclass
+  JOIN pg_database d ON d.oid = s.dbid
+ WHERE r.rolname = 'acme';
+```
 
 ---
 
@@ -484,10 +537,18 @@ agents for each tenant. If each tenant has the same trust as the server, add
 
 ### A workflow is not loaded: not_loaded_reason, or "is refused"
 
-**Cause:** without single trust, the server loads a package from the metadata
-document that its compiler stored.
+**Cause:** the version has a good build, and its load failed or waits. The state is
+`not loaded` in `cloacinactl package versions <NAME>`, with the reason under the
+row, and the workflow page has the alert "Not loaded".
 
-- `not_loaded_reason` on the workflow detail: the compiler did not write the
+- `load_status` `failed` on the workflow detail: `not_loaded_reason` and
+  `load_error` have the error of the last load. Examples are a condition of a
+  reactor subscription that does not parse, and an import that raises.
+
+Without single trust, the server loads a package from the metadata document that
+its compiler stored.
+
+- `not_loaded_reason` with no `load_error` on the workflow detail: the compiler did not write the
   document yet, or could not write it. It describes the package on its next
   pass.
 - `build_status` `failed` with "is refused" in `build_error`: an accumulator
@@ -501,11 +562,15 @@ document that its compiler stored.
 
 **Fix:**
 
-1. For `not_loaded_reason`, make sure that the compiler of the tenant runs,
-   with the version of the server.
-2. For a refusal, correct the accumulator type that the reason names. Then
+1. For a `load_error`, correct the cause. A fault in the package needs a new
+   version. A cause outside the package needs no step: the server tries again
+   after at most 5 minutes. An example is a publisher package that was not there. To try at once, run
+   `cloacinactl package activate <NAME> <VERSION>`.
+2. For a version that waits for its document, make sure that the compiler of the
+   tenant runs, with the version of the server.
+3. For a refusal, correct the accumulator type that the reason names. Then
    publish a new version of the package.
-3. For a package that an earlier release refused, publish a new version.
+4. For a package that an earlier release refused, publish a new version.
 
 ### A poll trigger does not fire: last_poll_error
 

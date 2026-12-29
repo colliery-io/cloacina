@@ -16,6 +16,8 @@ the cost of a tenant and the operational caveats, see
 Prerequisites:
 
 - `cloacina-server` with a PostgreSQL database. SQLite has one tenant only.
+  No other Cloacina deployment uses the PostgreSQL server: see
+  [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 - A platform admin API key, for example the bootstrap key. See
   [The bootstrap key](../deploying-the-api-server/#the-bootstrap-key).
 

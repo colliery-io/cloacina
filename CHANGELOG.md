@@ -91,8 +91,9 @@ entry file of [`changelog.d/`](changelog.d/README.md).
     status` prints the `status` and the `error` of a compiler that is not
     `ok`.
   - A compiler with a tenant schema checks at each database checkout that
-    the schema is still there. When its tenant is removed while it runs, its
-    claims fail and its status is `degraded`; it does not build for `public`.
+    the schema is still there. When its tenant is removed while it runs, it
+    does not build for `public`: it waits for the schema again, with the same
+    log line and `"status": "waiting_for_schema"` (CLOACINA-T-1686).
 - **`cloacina-server` refuses a database URL that is not PostgreSQL at
   once** (CLOACINA-T-1629). A server that got a SQLite URL tried the
   database for the whole `--database-wait-timeout-s` (60 s by default) and
@@ -193,21 +194,17 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   workflow did not run until a person ran `cloacinactl package activate`.
   - **Changed behavior:** the server now goes back by itself. The pass that
     fails the load makes the earlier version active again in the registry
-    and loads it: its tasks, its workflow, its triggers and its schedules. A
-    cron fire between the unload and the return runs after the return, by
-    the catch-up policy of the schedule.
+    and loads it: its tasks, its workflow, its triggers and its schedules.
   - The version that failed is `superseded`, keeps its build status, and has
-    the reason in `build_error` (`version <NEW> did not load: <error>; the
+    the reason in `load_error` (`version <NEW> did not load: <error>; the
     server went back to version <EARLIER>`). `cloacinactl package versions`
     shows it. The reconciler does not try that version again;
     `package activate` tries it again, and clears the reason.
   - A first version whose load fails has nothing to go back to: it stays
-    active and not loaded, as before. The same holds when a single server
-    restarts between the build of a new version and its first load.
-  - For registry and registrar implementations: `WorkflowRegistry` has a new
-    method `return_to_earlier_version`, and `CronWorkflowRegistrar` has a
-    new method `keep_fires_since`. Each has a default, so an implementation
-    from before still compiles.
+    active and not loaded.
+  - For registry implementations: `WorkflowRegistry` has a new method
+    `return_to_earlier_version`. It has a default, so an implementation from
+    before still compiles.
 - **A poll trigger no longer loses a fire while its package loads**
   (CLOACINA-T-1641). The load of a Rust package registers a poll trigger
   about a second before its workflow, and after a restart the schedule of a

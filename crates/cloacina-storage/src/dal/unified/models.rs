@@ -774,6 +774,12 @@ pub struct UnifiedWorkflowPackage {
     /// CLOACINA-T-1499: the package is not due for its interface check
     /// before this time. `None`: no fetch waits.
     pub fetch_retry_at: Option<UniversalTimestamp>,
+    /// CLOACINA-T-1665: when a server last loaded the version. `None`: no
+    /// server did since the column exists.
+    pub loaded_at: Option<UniversalTimestamp>,
+    /// CLOACINA-T-1665: why the last load of the version failed. `None`: it
+    /// passed, or no server has tried.
+    pub load_error: Option<String>,
 }
 
 #[derive(Debug, Insertable)]

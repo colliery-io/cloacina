@@ -2922,7 +2922,7 @@
             }
           },
           "400": {
-            "description": "Invalid tenant name. Codes: `tenant_creation_failed`.",
+            "description": "Invalid tenant name, or a PostgreSQL user of this name exists with no tenant in this database. Codes: `tenant_creation_failed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6752,7 +6752,7 @@
           "triggers"
         ],
         "summary": "Fire a trigger",
-        "description": "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.",
+        "description": "Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.",
         "operationId": "fire_trigger",
         "parameters": [
           {
@@ -6827,6 +6827,16 @@
           },
           "404": {
             "description": "The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Every workflow of the trigger is paused. Codes: `workflow_paused`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7033,7 +7043,7 @@
           "triggers"
         ],
         "summary": "Resume a schedule",
-        "description": "The schedule fires again on its normal times. Fires missed while it was paused are skipped.",
+        "description": "The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with `skip` (the default) they start one run, with `run_all` each one starts its own.",
         "operationId": "resume_trigger",
         "parameters": [
           {
@@ -11271,7 +11281,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ExecutionTrigger",
-                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution, for an execution that no schedule started, and\nafter a delete of the schedule."
+                "description": "The schedule that started the execution (CLOACINA-T-1568). `null` for\na manual execution and for an execution that no schedule started."
               },
               {
                 "type": "null"
@@ -11470,7 +11480,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ExecutionTrigger",
-                "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+                "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, and from an older server."
               },
               {
                 "type": "null"
@@ -11529,7 +11539,7 @@
       },
       "ExecutionTrigger": {
         "type": "object",
-        "description": "The schedule that started an execution (CLOACINA-T-1568). The fields have\nthe names of the trigger list.",
+        "description": "The schedule that started an execution (CLOACINA-T-1568), as it was at\nthat time. It stays after a delete of the schedule (CLOACINA-T-1640). The\nfields have the names of the trigger list.",
         "required": [
           "id",
           "schedule_type",
@@ -11545,7 +11555,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule."
+            "description": "Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as\n`name` for a `cron` or `trigger` schedule that exists."
           },
           "schedule_type": {
             "type": "string",
@@ -11678,6 +11688,13 @@
             "format": "int32",
             "description": "How many workflows the server fired (the fan-out count). They are the\n`on = ..` workflow of the trigger and its subscribers, each once.",
             "minimum": 0
+          },
+          "skipped_paused": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The paused workflows of the trigger, which the server did not start. An\nolder server does not send the field."
           },
           "tenant_id": {
             "type": "string",
@@ -14432,7 +14449,7 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ExecutionTrigger",
-                      "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, after a delete of the schedule, and from an\nolder server."
+                      "description": "The schedule that started the execution, as in the execution detail\n(CLOACINA-T-1612). `null` for a manual execution, for an execution\nthat no schedule started, and from an older server."
                     },
                     {
                       "type": "null"
@@ -14765,6 +14782,20 @@
                   "type": "string",
                   "description": "Package UUID."
                 },
+                "load_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+                },
+                "load_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What the last load of a built package gave. `loaded`: it passed.\n`waiting`: no server has loaded the package yet. `failed`: the last try\nof a server failed, and that server tries again.\n\nA `failed` package still runs on a server that loaded it. Absent for a row\nwith no build, and in an answer from an older server."
+                },
                 "needs_new_build": {
                   "oneOf": [
                     {
@@ -14895,6 +14926,20 @@
                 "id": {
                   "type": "string",
                   "description": "Package UUID of this version."
+                },
+                "load_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the last load failed. When the server went back to an earlier\nversion, the text names that version. Absent when `load_status` is not\n`failed`."
+                },
+                "load_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What the last load of this version gave. For the active version it is\n`loaded`, `waiting` (no server has loaded it yet) or `failed`. For\nanother version it is `failed` or absent."
                 },
                 "package_name": {
                   "type": "string",
@@ -15535,6 +15580,20 @@
             "type": "string",
             "description": "Package UUID."
           },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As in [`WorkflowSummary::load_status`]. For a version that is not in\nservice, it is `failed` or absent."
+          },
           "needs_new_build": {
             "oneOf": [
               {
@@ -15551,7 +15610,7 @@
               "string",
               "null"
             ],
-            "description": "Why the server does not load this built package. A server that loads\npackages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the\npackage has a document, has no build, or the server runs with single\ntrust. A package that the server refuses has `build_status` `failed`\nand the reason in `build_error`."
+            "description": "Why the server does not load this built package. It is the reason of the\nlast failed load (`load_error`), or the metadata document. A server that\nloads packages only from their metadata does not load a package with no\nmetadata document. It waits for the compiler of the tenant to describe\nit, or the compiler could not (`describe_error`). Absent when the last\nload passed, and for a package with no build. A package that the server\nrefuses has `build_status` `failed` and the reason in `build_error`."
           },
           "package_name": {
             "type": "string",
@@ -15883,6 +15942,20 @@
             "type": "string",
             "description": "Package UUID."
           },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. Absent when `load_status` is not `failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last load of a built package gave. `loaded`: it passed.\n`waiting`: no server has loaded the package yet. `failed`: the last try\nof a server failed, and that server tries again.\n\nA `failed` package still runs on a server that loaded it. Absent for a row\nwith no build, and in an answer from an older server."
+          },
           "needs_new_build": {
             "oneOf": [
               {
@@ -16098,6 +16171,20 @@
           "id": {
             "type": "string",
             "description": "Package UUID of this version."
+          },
+          "load_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last load failed. When the server went back to an earlier\nversion, the text names that version. Absent when `load_status` is not\n`failed`."
+          },
+          "load_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last load of this version gave. For the active version it is\n`loaded`, `waiting` (no server has loaded it yet) or `failed`. For\nanother version it is `failed` or absent."
           },
           "package_name": {
             "type": "string",

@@ -19,6 +19,7 @@
 //! Each write runs in a transaction. A state change and its execution event
 //! commit together. If one fails, the transaction rolls back both.
 
+use super::state::ENDED_TASK_STATUSES;
 use super::{HeartbeatResult, RunnerClaimResult, StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
@@ -40,6 +41,45 @@ fn reason_columns(reason: Option<&TaskWaitReason>) -> (Option<String>, Option<St
         None => (None, None),
     }
 }
+
+/// The columns of a task that no runner holds: no claim, no heartbeat and no
+/// fleet dispatch.
+macro_rules! no_claim {
+    ($now:expr) => {
+        (
+            task_executions::claimed_by.eq(None::<UniversalUuid>),
+            task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
+            task_executions::fleet_agent_id.eq(None::<String>),
+            task_executions::fleet_dispatch_id.eq(None::<String>),
+            task_executions::fleet_packet_row_id.eq(None::<i64>),
+            task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
+            task_executions::updated_at.eq($now),
+        )
+    };
+}
+
+/// Releases the stale claim `$claim`, inside the transaction that recovers its
+/// task (CLOACINA-T-1710). Gives the number of rows. It is 0 when the task has
+/// ended or the claim changed since the read. A change is another runner, or a
+/// heartbeat of the same one.
+macro_rules! release_stale_claim {
+    ($conn:expr, $claim:expr, $now:expr) => {
+        diesel::update(
+            task_executions::table
+                .find($claim.task_id)
+                .filter(task_executions::claimed_by.eq(Some($claim.claimed_by)))
+                .filter(
+                    task_executions::heartbeat_at.le(Some(UniversalTimestamp($claim.heartbeat_at))),
+                )
+                .filter(task_executions::status.eq_any(
+                    $crate::dal::unified::task_execution::state::CLAIMABLE_TASK_STATUSES.to_vec(),
+                )),
+        )
+        .set(no_claim!($now))
+        .execute($conn)
+    };
+}
+pub(super) use {no_claim, release_stale_claim};
 
 /// Whether a put-off keeps the current reason of the row (CLOACINA-T-1167).
 /// It keeps it when two conditions are true. The row has a code that the
@@ -94,8 +134,8 @@ fn in_recorded_fleet_dispatch(task: &UnifiedTaskExecution) -> bool {
 
 impl<'a> TaskExecutionDAL<'a> {
     /// Updates the retry schedule of a task with a new attempt count and retry
-    /// time. The task goes back to `Ready`. A task of a cancelled execution
-    /// gets no retry: the call changes nothing.
+    /// time. The task goes back to `Ready`. A task that has ended, for example
+    /// with a cancelled execution, gets no retry: the call changes nothing.
     ///
     /// The status update and the execution event commit in one transaction.
     ///
@@ -111,6 +151,9 @@ impl<'a> TaskExecutionDAL<'a> {
     /// When it has a value, a row of `task_attempt_errors` keeps it for that
     /// attempt (`new_attempt - 1`), in the same transaction.
     ///
+    /// This call does not look at the claim of the task: it is for callers
+    /// that do not claim.
+    ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when no task execution has this id.
@@ -122,19 +165,62 @@ impl<'a> TaskExecutionDAL<'a> {
         new_attempt: i32,
         error: Option<&str>,
     ) -> Result<(), ValidationError> {
+        self.schedule_retry_by(task_id, retry_at, new_attempt, error, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`schedule_retry`](Self::schedule_retry) by the runner `runner_id`
+    /// (CLOACINA-T-1710). When `runner_id` is `Some`, only the runner that
+    /// holds the claim gets the retry, as for `mark_completed` and
+    /// `mark_failed`. Returns `false` when the call changed nothing: this
+    /// runner lost the claim, or the task has ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`schedule_retry`](Self::schedule_retry).
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn schedule_retry_by(
+        &self,
+        task_id: UniversalUuid,
+        retry_at: UniversalTimestamp,
+        new_attempt: i32,
+        error: Option<&str>,
+        runner_id: Option<UniversalUuid>,
+    ) -> Result<bool, ValidationError> {
         use diesel::connection::Connection;
 
         let error = error.map(str::to_string);
-        crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let applied = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
+
+                let set_clause = (
+                    task_executions::status.eq("Ready"),
+                    task_executions::attempt.eq(new_attempt),
+                    task_executions::retry_at.eq(Some(retry_at)),
+                    task_executions::waiting_since.eq(Some(retry_at)),
+                    task_executions::artifact_fetch_wait_since.eq(None::<UniversalTimestamp>),
+                    task_executions::started_at.eq(None::<UniversalTimestamp>),
+                    task_executions::completed_at.eq(None::<UniversalTimestamp>),
+                    task_executions::updated_at.eq(now),
+                );
+                let not_ended = task_executions::table
+                    .find(task_id)
+                    .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec()));
+                let rows = if let Some(rid) = runner_id {
+                    diesel::update(not_ended.filter(task_executions::claimed_by.eq(Some(rid))))
+                        .set(set_clause)
+                        .execute(conn)?
+                } else {
+                    diesel::update(not_ended).set(set_clause).execute(conn)?
+                };
 
                 // Get task info for event
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
-                // CLOACINA-T-1166: a task of a cancelled run gets no retry.
-                if task.status == super::state::CANCELLED {
-                    return Ok(());
+                if rows == 0 {
+                    return Ok(false);
                 }
 
                 if let Some(text) = &error {
@@ -148,24 +234,6 @@ impl<'a> TaskExecutionDAL<'a> {
                         ))
                         .execute(conn)?;
                 }
-
-                // Update task retry state
-                diesel::update(
-                    task_executions::table
-                        .find(task_id)
-                        .filter(task_executions::status.ne(super::state::CANCELLED)),
-                )
-                .set((
-                    task_executions::status.eq("Ready"),
-                    task_executions::attempt.eq(new_attempt),
-                    task_executions::retry_at.eq(Some(retry_at)),
-                    task_executions::waiting_since.eq(Some(retry_at)),
-                    task_executions::artifact_fetch_wait_since.eq(None::<UniversalTimestamp>),
-                    task_executions::started_at.eq(None::<UniversalTimestamp>),
-                    task_executions::completed_at.eq(None::<UniversalTimestamp>),
-                    task_executions::updated_at.eq(now),
-                ))
-                .execute(conn)?;
 
                 // Insert execution event with retry details
                 let event_data = serde_json::json!({
@@ -189,11 +257,11 @@ impl<'a> TaskExecutionDAL<'a> {
                     .values(&event)
                     .execute(conn)?;
 
-                Ok(())
+                Ok(true)
             })
         })?;
 
-        Ok(())
+        Ok(applied)
     }
 
     /// Put a task back in the queue until `not_before`, with no change to its
@@ -582,15 +650,7 @@ impl<'a> TaskExecutionDAL<'a> {
                     .find(task_id)
                     .filter(task_executions::claimed_by.eq(Some(runner_id))),
             )
-            .set((
-                task_executions::claimed_by.eq(None::<UniversalUuid>),
-                task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
-                task_executions::fleet_agent_id.eq(None::<String>),
-                task_executions::fleet_dispatch_id.eq(None::<String>),
-                task_executions::fleet_packet_row_id.eq(None::<i64>),
-                task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
-                task_executions::updated_at.eq(now),
-            ))
+            .set(no_claim!(now))
             .execute(conn)
         })?;
 
@@ -611,8 +671,8 @@ impl<'a> TaskExecutionDAL<'a> {
     /// dispatch when the sender replica stops
     /// ([`find_stale_fleet_dispatches`](Self::find_stale_fleet_dispatches)).
     ///
-    /// The function changes only a row whose claim `runner_id` holds. Returns
-    /// `false` for any other row.
+    /// The function changes only a row whose claim `runner_id` holds, of a
+    /// task that has not ended. Returns `false` for any other row.
     ///
     /// # Errors
     ///
@@ -630,7 +690,8 @@ impl<'a> TaskExecutionDAL<'a> {
             diesel::update(
                 task_executions::table
                     .find(task_id)
-                    .filter(task_executions::claimed_by.eq(Some(runner_id))),
+                    .filter(task_executions::claimed_by.eq(Some(runner_id)))
+                    .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
             )
             .set((
                 task_executions::status.eq("Running"),

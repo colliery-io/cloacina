@@ -1411,7 +1411,7 @@ export interface paths {
         put?: never;
         /**
          * Fire a trigger
-         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`.
+         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.
          */
         post: operations["fire_trigger"];
         delete?: never;
@@ -1471,7 +1471,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a schedule
-         * @description The schedule fires again on its normal times. Fires missed while it was paused are skipped.
+         * @description The schedule fires again. Its catch-up policy decides about the fires missed during the pause: with `skip` (the default) they start one run, with `run_all` each one starts its own.
          */
         post: operations["resume_trigger"];
         delete?: never;
@@ -3006,15 +3006,16 @@ export interface components {
             tenant_id: string;
         };
         /**
-         * @description The schedule that started an execution (CLOACINA-T-1568). The fields have
-         *     the names of the trigger list.
+         * @description The schedule that started an execution (CLOACINA-T-1568), as it was at
+         *     that time. It stays after a delete of the schedule (CLOACINA-T-1640). The
+         *     fields have the names of the trigger list.
          */
         ExecutionTrigger: {
             /** @description The cron expression of a `cron` schedule. */
             cron_expression?: string | null;
             /**
              * @description Schedule UUID. `GET /tenants/{tenant_id}/triggers/{name}` takes it as
-             *     `name` for a `cron` or `trigger` schedule.
+             *     `name` for a `cron` or `trigger` schedule that exists.
              */
             id: string;
             /** @description `cron`, `trigger` or `backfill`. */
@@ -3111,6 +3112,11 @@ export interface components {
              *     `on = ..` workflow of the trigger and its subscribers, each once.
              */
             fired: number;
+            /**
+             * @description The paused workflows of the trigger, which the server did not start. An
+             *     older server does not send the field.
+             */
+            skipped_paused?: string[];
             /** @description The tenant of the trigger. */
             tenant_id: string;
             /** @description The name of the trigger that the server fired. */
@@ -4896,6 +4902,17 @@ export interface components {
                 description?: string | null;
                 /** @description Package UUID. */
                 id: string;
+                /** @description Why the last load failed. Absent when `load_status` is not `failed`. */
+                load_error?: string | null;
+                /**
+                 * @description What the last load of a built package gave. `loaded`: it passed.
+                 *     `waiting`: no server has loaded the package yet. `failed`: the last try
+                 *     of a server failed, and that server tries again.
+                 *
+                 *     A `failed` package still runs on a server that loaded it. Absent for a row
+                 *     with no build, and in an answer from an older server.
+                 */
+                load_status?: string | null;
                 needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
                 /** @description The name of the package. */
                 package_name: string;
@@ -4976,6 +4993,18 @@ export interface components {
                 describe_error?: string | null;
                 /** @description Package UUID of this version. */
                 id: string;
+                /**
+                 * @description Why the last load failed. When the server went back to an earlier
+                 *     version, the text names that version. Absent when `load_status` is not
+                 *     `failed`.
+                 */
+                load_error?: string | null;
+                /**
+                 * @description What the last load of this version gave. For the active version it is
+                 *     `loaded`, `waiting` (no server has loaded it yet) or `failed`. For
+                 *     another version it is `failed` or absent.
+                 */
+                load_status?: string | null;
                 /** @description The name of the package. */
                 package_name: string;
                 source?: components["schemas"]["PackageSource"] | null;
@@ -5333,15 +5362,22 @@ export interface components {
             description?: string | null;
             /** @description Package UUID. */
             id: string;
+            /** @description Why the last load failed. Absent when `load_status` is not `failed`. */
+            load_error?: string | null;
+            /**
+             * @description As in [`WorkflowSummary::load_status`]. For a version that is not in
+             *     service, it is `failed` or absent.
+             */
+            load_status?: string | null;
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             /**
-             * @description Why the server does not load this built package. A server that loads
-             *     packages only from their metadata does not load a package with no
+             * @description Why the server does not load this built package. It is the reason of the
+             *     last failed load (`load_error`), or the metadata document. A server that
+             *     loads packages only from their metadata does not load a package with no
              *     metadata document. It waits for the compiler of the tenant to describe
-             *     it, or the compiler could not (`describe_error`). Absent when the
-             *     package has a document, has no build, or the server runs with single
-             *     trust. A package that the server refuses has `build_status` `failed`
-             *     and the reason in `build_error`.
+             *     it, or the compiler could not (`describe_error`). Absent when the last
+             *     load passed, and for a package with no build. A package that the server
+             *     refuses has `build_status` `failed` and the reason in `build_error`.
              */
             not_loaded_reason?: string | null;
             /** @description The name of the package. */
@@ -5525,6 +5561,17 @@ export interface components {
             description?: string | null;
             /** @description Package UUID. */
             id: string;
+            /** @description Why the last load failed. Absent when `load_status` is not `failed`. */
+            load_error?: string | null;
+            /**
+             * @description What the last load of a built package gave. `loaded`: it passed.
+             *     `waiting`: no server has loaded the package yet. `failed`: the last try
+             *     of a server failed, and that server tries again.
+             *
+             *     A `failed` package still runs on a server that loaded it. Absent for a row
+             *     with no build, and in an answer from an older server.
+             */
+            load_status?: string | null;
             needs_new_build?: components["schemas"]["NeedsNewBuild"] | null;
             /** @description The name of the package. */
             package_name: string;
@@ -5656,6 +5703,18 @@ export interface components {
             describe_error?: string | null;
             /** @description Package UUID of this version. */
             id: string;
+            /**
+             * @description Why the last load failed. When the server went back to an earlier
+             *     version, the text names that version. Absent when `load_status` is not
+             *     `failed`.
+             */
+            load_error?: string | null;
+            /**
+             * @description What the last load of this version gave. For the active version it is
+             *     `loaded`, `waiting` (no server has loaded it yet) or `failed`. For
+             *     another version it is `failed` or absent.
+             */
+            load_status?: string | null;
             /** @description The name of the package. */
             package_name: string;
             source?: components["schemas"]["PackageSource"] | null;
@@ -7985,7 +8044,7 @@ export interface operations {
                     "application/json": components["schemas"]["TenantCreatedResponse"];
                 };
             };
-            /** @description Invalid tenant name. Codes: `tenant_creation_failed`. */
+            /** @description Invalid tenant name, or a PostgreSQL user of this name exists with no tenant in this database. Codes: `tenant_creation_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10789,6 +10848,15 @@ export interface operations {
             };
             /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Every workflow of the trigger is paused. Codes: `workflow_paused`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

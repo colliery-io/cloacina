@@ -598,11 +598,59 @@ fn tail(text: &str) -> String {
     format!("…{}", &text[start..])
 }
 
+/// What a loop needs to wait for a tenant schema that no longer exists
+/// (CLOACINA-T-1686).
+pub(crate) struct SchemaWatch {
+    /// The pool of the compiler.
+    pub(crate) database: cloacina::database::Database,
+    /// What `/v1/status` reads.
+    pub(crate) status: crate::health::StatusSource,
+}
+
+impl SchemaWatch {
+    /// A database call of the loop failed. After an operator removes the
+    /// tenant of this compiler, each later call fails too. The pool gives no
+    /// connection for a schema that does not exist. So the loop waits here
+    /// for the schema, with `/v1/status` at `waiting_for_schema`, and makes
+    /// no database call of its own meanwhile. A compiler of `public` and a
+    /// failure with a different cause return at once.
+    async fn wait_while_gone(
+        &self,
+        registry: &Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+        shutdown: &CancellationToken,
+    ) {
+        let Some(schema) = self.database.schema() else {
+            return;
+        };
+        let settings = crate::schema_wait::WaitSettings::default();
+        let wait = crate::schema_wait::wait_while_gone(
+            schema,
+            &settings,
+            || self.status.schema_missing(),
+            || async {
+                self.database
+                    .tenant_schema_exists()
+                    .await
+                    .map(|present| present.unwrap_or(true))
+            },
+        );
+        tokio::select! {
+            _ = shutdown.cancelled() => {}
+            waited = wait => {
+                if waited {
+                    self.status.ready(Arc::clone(registry));
+                }
+            }
+        }
+    }
+}
+
 // Cognitive complexity 64 (limit 25), 15 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
+    schema_watch: SchemaWatch,
     config: CompilerConfig,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -640,6 +688,7 @@ pub(crate) async fn run(
                     Ok(None) => {}
                     Err(e) => {
                         warn!(%e, "claim_next_build failed; backing off one tick");
+                        schema_watch.wait_while_gone(&registry, &shutdown).await;
                     }
                 }
             }
@@ -702,7 +751,7 @@ pub(crate) async fn run(
 #[allow(clippy::cognitive_complexity)]
 pub(crate) async fn run_per_target(
     registry: Arc<WorkflowRegistryImpl<UnifiedRegistryStorage>>,
-    database: cloacina::database::Database,
+    schema_watch: SchemaWatch,
     config: CompilerConfig,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -715,7 +764,7 @@ pub(crate) async fn run_per_target(
     let name_filter = config.build_target_package.clone();
     // tenant_id is NULL in every schema (the schema IS the isolation); the DB
     // handle is already schema-scoped, so scope DAL queries by IS NULL (None).
-    let dal = cloacina::dal::DAL::new(database);
+    let dal = cloacina::dal::DAL::new(schema_watch.database.clone());
 
     let mut poll_ticker = tokio::time::interval(config.poll_interval);
     poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -743,6 +792,7 @@ pub(crate) async fn run_per_target(
                     Ok(m) => m,
                     Err(e) => {
                         warn!(%e, "find_packages_missing_target_artifact failed; backing off one tick");
+                        schema_watch.wait_while_gone(&registry, &shutdown).await;
                         continue;
                     }
                 };

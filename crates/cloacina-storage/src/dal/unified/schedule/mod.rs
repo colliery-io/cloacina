@@ -28,11 +28,50 @@ use diesel::prelude::*;
 
 use super::DAL;
 use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
-use crate::database::schema::unified::schedules;
-use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
+use crate::database::schema::unified::{schedule_executions, schedules};
+use crate::database::universal_types::{
+    DbTimestamp, DbUuid, UniversalBool, UniversalTimestamp, UniversalUuid,
+};
 use crate::error::ValidationError;
-use crate::models::schedule::{CronScheduleOptions, NewSchedule, Schedule};
+use crate::models::schedule::{CatchupPolicy, CronScheduleOptions, NewSchedule, Schedule};
 use chrono::{DateTime, Utc};
+
+/// The end of the last page: 9999-12-31, later than each link. SQLite compares
+/// times as text, and this one sorts last there too.
+const NO_END: UniversalTimestamp = UniversalTimestamp(
+    chrono::NaiveDate::from_ymd_opt(9999, 12, 31)
+        .unwrap()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc(),
+);
+
+/// The links that one transaction of [`ScheduleDAL::delete`] copies.
+const ORIGIN_PAGE: i64 = 1000;
+
+/// Writes schedule `$1` into its runs that have no schedule in their row
+/// (CLOACINA-T-1722). It takes the links that started after `$2` and not after
+/// `$3`. Both ends are plain comparisons, so SQLite also reads only the links
+/// of the page from the index. The newest link of a run counts, as in
+/// `run_alerts::schedules_of_runs`.
+const COPY_ORIGIN: &str = "\
+    UPDATE workflow_executions \
+    SET schedule_id = s.id, \
+        schedule_type = s.schedule_type, \
+        schedule_workflow_name = s.workflow_name, \
+        schedule_trigger_name = s.trigger_name, \
+        schedule_cron_expression = s.cron_expression, \
+        schedule_time = link.scheduled_time \
+    FROM schedule_executions link \
+    JOIN schedules s ON s.id = link.schedule_id \
+    WHERE link.schedule_id = $1 \
+      AND link.started_at > $2 \
+      AND link.started_at <= $3 \
+      AND workflow_executions.id = link.workflow_execution_id \
+      AND workflow_executions.schedule_id IS NULL \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM schedule_executions newer \
+          WHERE newer.workflow_execution_id = link.workflow_execution_id \
+            AND newer.created_at > link.created_at)";
 
 /// One fire time that a claim of a cron schedule can take (CLOACINA-T-1020).
 /// It also holds the values that the schedule row gets when this fire is the
@@ -305,18 +344,79 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Deletes a schedule from the database.
     ///
+    /// The delete also deletes the links to the runs that the schedule
+    /// started. So a run with only the link first gets the schedule in its own
+    /// row (CLOACINA-T-1722). The copy goes in pages, oldest link first. Each
+    /// page is a transaction of its own, so a run in flight waits for one page
+    /// at most. The last page and the delete are one transaction. A stop
+    /// in the middle leaves the schedule and correct copies, and the next
+    /// delete does the rest.
+    ///
     /// # Errors
     ///
-    /// Returns an error when it cannot get a database connection, or when the delete fails.
+    /// Returns an error when it cannot get a database connection, or when the copy or the delete fails.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ValidationError> {
-        crate::interact_on_backend!(self.dal, |conn| diesel::delete(schedules::table.find(id))
-            .execute(conn))?;
+        let mut after = UniversalTimestamp(DateTime::UNIX_EPOCH);
+        while let Some(end) = self.copy_origin_page(id, after).await? {
+            after = end;
+        }
+        crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                diesel::sql_query(COPY_ORIGIN)
+                    .bind::<DbUuid, _>(id)
+                    .bind::<DbTimestamp, _>(after)
+                    .bind::<DbTimestamp, _>(NO_END)
+                    .execute(conn)?;
+                diesel::delete(schedules::table.find(id)).execute(conn)
+            })
+        })?;
 
         Ok(())
     }
 
+    /// Copies the schedule to the runs of the next full page of links that
+    /// started after `after`. Returns the start time of the last link of the
+    /// page. `None`: there is no full page, and the call copies nothing.
+    async fn copy_origin_page(
+        &self,
+        id: UniversalUuid,
+        after: UniversalTimestamp,
+    ) -> Result<Option<UniversalTimestamp>, ValidationError> {
+        let end = crate::interact_on_backend!(self.dal, |conn| {
+            let end: Option<UniversalTimestamp> = schedule_executions::table
+                .filter(schedule_executions::schedule_id.eq(id))
+                .filter(schedule_executions::started_at.gt(after))
+                .order(schedule_executions::started_at.asc())
+                .select(schedule_executions::started_at)
+                .offset(ORIGIN_PAGE - 1)
+                .first(conn)
+                .optional()?;
+            if let Some(end) = end {
+                diesel::sql_query(COPY_ORIGIN)
+                    .bind::<DbUuid, _>(id)
+                    .bind::<DbTimestamp, _>(after)
+                    .bind::<DbTimestamp, _>(end)
+                    .execute(conn)?;
+            }
+            Ok::<_, diesel::result::Error>(end)
+        })?;
+        Ok(end)
+    }
+
+    /// The workflows that an operator paused. A schedule of one of them does
+    /// not fire: it stays due, as a paused schedule does (CLOACINA-T-1698).
+    async fn paused_workflows(&self) -> Result<Vec<String>, ValidationError> {
+        self.dal
+            .workflow_packages()
+            .paused_workflow_names()
+            .await
+            .map_err(|e| ValidationError::ExecutionFailed {
+                message: format!("Failed to read the paused workflows: {e}"),
+            })
+    }
+
     /// Retrieves all enabled, not paused cron schedules that are due for
-    /// execution.
+    /// execution. A schedule of a paused workflow is not in the list.
     ///
     /// # Errors
     ///
@@ -328,11 +428,13 @@ impl<'a> ScheduleDAL<'a> {
         let now_ts = UniversalTimestamp::from(now);
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let results: Vec<UnifiedSchedule> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.le(Some(now_ts)))
                 .order(schedules::next_run_at.asc())
                 .load(conn)
@@ -342,7 +444,8 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// Earliest `next_run_at` over all enabled, not paused cron schedules, or
-    /// `None` when there are none. The timer-driven scheduler uses it in its
+    /// `None` when there are none. It leaves out the schedules of a paused
+    /// workflow. The timer-driven scheduler uses it in its
     /// sleep-until-next-due loop (CLOACINA-T-0743). The scheduler sleeps until
     /// this instant, and does not poll on a fixed interval.
     ///
@@ -352,11 +455,13 @@ impl<'a> ScheduleDAL<'a> {
     pub async fn next_cron_due_time(&self) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let earliest: Option<UniversalTimestamp> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.is_not_null())
                 .order(schedules::next_run_at.asc())
                 .select(schedules::next_run_at)
@@ -526,11 +631,62 @@ impl<'a> ScheduleDAL<'a> {
         Ok(outcome)
     }
 
+    /// Gives back fires that a claim took and whose runs did not start
+    /// (CLOACINA-T-1697). It moves the schedule back, so that the first of them
+    /// is due again, and deletes their schedule execution rows.
+    ///
+    /// `claimed_next_run` is the `next_run_at` that the claim wrote. When the
+    /// schedule has another value, or does not exist, the function changes
+    /// nothing and returns `false`. `last_run` and `next_run` are the times
+    /// from before the first of the fires.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
+    pub async fn return_cron_fires(
+        &self,
+        id: UniversalUuid,
+        schedule_execution_ids: Vec<UniversalUuid>,
+        claimed_next_run: DateTime<Utc>,
+        last_run: Option<DateTime<Utc>>,
+        next_run: DateTime<Utc>,
+    ) -> Result<bool, ValidationError> {
+        use crate::database::schema::unified::schedule_executions;
+
+        let claimed_ts = UniversalTimestamp::from(claimed_next_run);
+        let last_run_ts = last_run.map(UniversalTimestamp::from);
+        let next_run_ts = UniversalTimestamp::from(next_run);
+        let now = UniversalTimestamp::now();
+
+        let returned = crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                let moved = diesel::update(schedules::table.find(id))
+                    .filter(schedules::next_run_at.eq(Some(claimed_ts)))
+                    .set((
+                        schedules::last_run_at.eq(last_run_ts),
+                        schedules::next_run_at.eq(Some(next_run_ts)),
+                        schedules::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                if moved != 1 {
+                    return Ok(false);
+                }
+                diesel::delete(
+                    schedule_executions::table
+                        .filter(schedule_executions::id.eq_any(&schedule_execution_ids)),
+                )
+                .execute(conn)?;
+                Ok(true)
+            })
+        })?;
+        Ok(returned)
+    }
+
     /// The earliest `next_run_at` of the enabled, not paused cron schedules,
     /// without the schedules in `excluded` (CLOACINA-T-1020). The scheduler
     /// excludes the schedules that it holds at their limit on active runs.
     /// They stay due, and their due time must not hide the next fire of the
-    /// others.
+    /// others. It also leaves out the schedules of a paused workflow.
     ///
     /// # Errors
     ///
@@ -541,11 +697,13 @@ impl<'a> ScheduleDAL<'a> {
     ) -> Result<Option<DateTime<Utc>>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let earliest: Option<UniversalTimestamp> = crate::interact_on_backend!(self.dal, |conn| {
             let mut query = schedules::table
                 .filter(schedules::schedule_type.eq("cron"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .filter(schedules::next_run_at.is_not_null())
                 .into_boxed();
             for id in excluded {
@@ -590,36 +748,79 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Moves the next run of a schedule back to `next_run`, when its next
-    /// run is later (CLOACINA-T-1664). A schedule whose next run is at
-    /// `next_run` or before it does not change. Returns `true` when the row
-    /// changed.
+    /// Takes each name of `trigger_names` from the schedules `replaced`
+    /// (CLOACINA-T-1697), so that a new version of their package can use it.
+    /// A cron schedule loses the name. When `cron` is true, the names are for
+    /// cron schedules. The function then deletes a poll schedule with such a
+    /// name, because the name is its identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement fails.
+    pub async fn release_trigger_names(
+        &self,
+        replaced: Vec<UniversalUuid>,
+        trigger_names: Vec<String>,
+        cron: bool,
+    ) -> Result<(), ValidationError> {
+        let now = UniversalTimestamp::now();
+        crate::interact_on_backend!(self.dal, |conn| {
+            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                diesel::update(
+                    schedules::table
+                        .filter(schedules::id.eq_any(&replaced))
+                        .filter(schedules::schedule_type.eq("cron"))
+                        .filter(schedules::trigger_name.eq_any(&trigger_names)),
+                )
+                .set((
+                    schedules::trigger_name.eq(None::<String>),
+                    schedules::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+                if cron {
+                    diesel::delete(
+                        schedules::table
+                            .filter(schedules::id.eq_any(&replaced))
+                            .filter(schedules::schedule_type.eq("trigger"))
+                            .filter(schedules::trigger_name.eq_any(&trigger_names)),
+                    )
+                    .execute(conn)?;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Writes the options of a cron schedule (CLOACINA-T-1697). An option that
+    /// the declaration does not have gets its default. `upsert_cron_declared` keeps the
+    /// value of the row for it.
     ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when the update fails.
-    pub async fn move_next_run_back(
+    pub async fn replace_cron_options(
         &self,
         id: UniversalUuid,
-        next_run: DateTime<Utc>,
-    ) -> Result<bool, ValidationError> {
-        let next_run_ts = UniversalTimestamp::from(next_run);
+        options: &CronScheduleOptions,
+    ) -> Result<(), ValidationError> {
+        let policy = options
+            .catchup_policy
+            .as_ref()
+            .unwrap_or(&CatchupPolicy::Skip)
+            .as_str();
+        let max_active_runs = options.max_active_runs;
         let now = UniversalTimestamp::now();
-
-        let changed: usize = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                schedules::table
-                    .find(id)
-                    .filter(schedules::next_run_at.gt(next_run_ts)),
-            )
-            .set((
-                schedules::next_run_at.eq(Some(next_run_ts)),
-                schedules::updated_at.eq(now),
-            ))
-            .execute(conn)
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(schedules::table.find(id))
+                .set((
+                    schedules::catchup_policy.eq(Some(policy)),
+                    schedules::max_active_runs.eq(max_active_runs),
+                    schedules::updated_at.eq(now),
+                ))
+                .execute(conn)
         })?;
-
-        Ok(changed > 0)
+        Ok(())
     }
 
     /// Gives a cron schedule the name of its trigger (CLOACINA-T-1612), so
@@ -689,7 +890,8 @@ impl<'a> ScheduleDAL<'a> {
         Ok(())
     }
 
-    /// Retrieves all enabled, not paused trigger schedules.
+    /// Retrieves all enabled, not paused trigger schedules. A trigger of a
+    /// paused workflow is not in the list.
     ///
     /// # Errors
     ///
@@ -697,11 +899,13 @@ impl<'a> ScheduleDAL<'a> {
     pub async fn get_enabled_triggers(&self) -> Result<Vec<Schedule>, ValidationError> {
         let enabled_true = UniversalBool::from(true);
 
+        let paused_workflows = self.paused_workflows().await?;
         let results: Vec<UnifiedSchedule> = crate::interact_on_backend!(self.dal, |conn| {
             schedules::table
                 .filter(schedules::schedule_type.eq("trigger"))
                 .filter(schedules::enabled.eq(enabled_true))
                 .filter(schedules::paused.eq(UniversalBool::from(false)))
+                .filter(schedules::workflow_name.ne_all(paused_workflows))
                 .order(schedules::created_at.asc())
                 .load(conn)
         })?;

@@ -47,7 +47,7 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `invalid_expires_at` | `POST /v1/auth/keys`, `POST /v1/tenants/{tenant_id}/keys` | `expires_at` is not an RFC 3339 time, or it is not in the future. |
 | `invalid_priority` | `POST .../workflows/{name}/execute`, `POST .../workflows/{name}/instances`, `POST .../workflows/{name}/backfills`, the key routes | A priority or a `max_priority` is outside 0 to 10. |
 | `invalid_pagination` | `GET /v1/tenants/{tenant_id}/executions`, `.../triggers`, `.../workflows/{name}/instances`, `.../workflows/{name}/backfills`, `GET /v1/audit`, `GET /v1/tenants/{tenant_id}/audit` | `?limit=` is outside its range (`1` to `1000`; `1` to `200` on the audit routes), or `?offset=` is negative. The message names the bound. |
-| `tenant_creation_failed` | `POST /v1/tenants` | The name is not a valid tenant name. |
+| `tenant_creation_failed` | `POST /v1/tenants` | The name is not a valid tenant name. Or a PostgreSQL user of this name exists, and this database has no such tenant: see [Tenant roles on a shared PostgreSQL server](../troubleshooting/#a-tenant-create-fails-and-the-tenant-does-not-exist). |
 | `tenant_removal_failed` | `DELETE /v1/tenants/{schema_name}` | The name is not a valid tenant name. The server starts no teardown step. |
 | `execution_failed` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | The tenant runner refused the execution. The message gives the cause. |
 | `workflow_input_invalid` | `POST .../workflows/{name}/execute` | A declared workflow param is missing, or its top-level type is not the declared type. The message names the fields. |
@@ -154,7 +154,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `pool_has_agents` | `DELETE /v1/tenants/{tenant_id}/pools/{pool}` | The pool has agents. The message says why. |
 | `declared_in_tenants_file` | `POST /v1/tenants`, `DELETE /v1/tenants/{schema_name}`, `POST` and `DELETE /v1/tenants/{tenant_id}/limits`, `PATCH /v1/tenants/{tenant_id}/settings`, `PUT` and `DELETE /v1/tenants/{tenant_id}/pools/{pool}`, the writes of `/v1/tenants/{tenant_id}/secrets` | The [tenants file](../http-api/#the-tenants-file) declares the tenant, the pool or the secret. The message names it. Change it in the file. A platform admin key gets this refusal too: the file is the source of truth. |
 | `at_capacity` | `POST /v1/tenants/{tenant_id}/fleet/provision` | `desired_count` is at the effective limit. |
-| `workflow_paused` | `POST .../workflows/{name}/execute` | The workflow or its schedule is paused. Resume it before you execute it. |
+| `workflow_paused` | `POST .../workflows/{name}/execute`, `POST .../triggers/{name}/fire` | The workflow is paused. Resume it before you execute it. On `fire`: each workflow of the trigger is paused. |
 | `workflow_version_not_built` | `POST .../workflows/{name}/versions/{version}/activate` | The version has no successful build. |
 | `package_building` | `DELETE .../workflows/{name}/{version}` | The compiler builds the package version now. The server removes nothing. Delete it when the build ends. |
 | `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished runs on this version. The server removes nothing. Retry when the executions finish, or cancel them. |

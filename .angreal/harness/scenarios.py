@@ -192,12 +192,16 @@ def run_pytest_scenarios(
                 except FileNotFoundError:
                     pass
 
-        cmd = [str(pytest_exe), "--timeout=10", str(test_file), "-v"]
+        # The limit of one test is 60 s (CLOACINA-T-1633). A test waits for
+        # its workflows to end; the limit only stops a test that hangs. On a
+        # loaded machine a statement to the Postgres container takes about
+        # 80 times as long, and a test of 3 s then takes up to 35 s.
+        cmd = [str(pytest_exe), "--timeout=60", str(test_file), "-v"]
         if filter:
             cmd.extend(["-k", filter])
 
         # Per-scenario subprocess timeout (CLOACINA-T-0622): pytest's own
-        # `--timeout=10` cannot interrupt a deadlock inside a blocking
+        # `--timeout=60` cannot interrupt a deadlock inside a blocking
         # PyO3 call into Rust. Without this, a hung scenario consumes
         # the entire workflow budget (6h on the nightly job). 180s is
         # well above any legitimate scenario runtime while still failing

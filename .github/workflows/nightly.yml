@@ -212,8 +212,19 @@ jobs:
       # CLOACINA-T-1374: no build cache. The coverage build has its own
       # flags and its own target folder; no other job reads what it saves.
 
+      # CLOACINA-T-1700: the binary of the release, not `cargo install`,
+      # which downloads and compiles each crate of the tool on each night.
       - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
+        env:
+          LLVM_COV_VERSION: 0.9.4
+          LLVM_COV_SHA256: d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors --retry-connrefused -o "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${LLVM_COV_SHA256}  $RUNNER_TEMP/cargo-llvm-cov.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" -C "$HOME/.cargo/bin" cargo-llvm-cov
+          cargo llvm-cov --version
 
       # Pre-build the primitive-only cdylib fixtures (T-0550 / I-0102 T-D).
       # `crates/cloacina/tests/integration/dal/reconciler_e2e_load.rs::read_fixture_dylib`
@@ -389,8 +400,11 @@ jobs:
   # schema one minor ahead). An SQL error or a failing test fails the job.
   # The rule starts at 0.13.0: with a last tag below it the job is skipped,
   # with a notice. The last release's server tests are not run: they read
-  # `public`, and the server keeps its global tables in `cloacina_global`
-  # (CLOACINA-T-1500).
+  # `public`, and the server keeps its global tables in `cloacina_global`.
+  # The job `rolling-upgrade` covers a server of the previous minor on the
+  # new schema: servers of the previous release run on the migrated database
+  # during the roll, with no SQL error (CLOACINA-T-1500). That release is a
+  # minor behind only after the version bump, so the release run is the check.
   # -----------------------------------------------------------------------
 
   previous-minor-schema:

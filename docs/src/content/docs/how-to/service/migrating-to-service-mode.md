@@ -123,7 +123,7 @@ cloacina = { version = "0.15", features = ["macros", "sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-Then add tests that run the workflow with a `DefaultRunner`:
+Then add tests in the library that run the workflow with a `DefaultRunner`:
 
 ```rust
 #[cfg(test)]
@@ -144,6 +144,8 @@ mod tests {
     }
 }
 ```
+
+Run them with `cargo test --lib`. A plain `cargo test` fails for a packaged crate. [Test a packaged Rust crate](../../embed/testing-workflows/#test-a-packaged-rust-crate) gives the cause and a full example.
 
 ## See Also
 

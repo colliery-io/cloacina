@@ -60,14 +60,35 @@ Each step depends only on steps before it:
 
 Unload goes the other way: the workflow, graphs with no trigger, the graph
 (unbound from its reactor), the package's own reactors, triggers and cron
-schedule rows, then the tasks (which drops the loaded library).
+schedule rows, then the tasks and the constructor nodes.
 
 A new version of a package is an unload and a load in one pass: the
 reconciler unloads the old version, then loads the new one. The schedule rows
-of the old version are removed, and each trigger of the new version gets a
-new row. So a trigger that the new version does not have loses its schedule,
-and a cron trigger with a new expression gets a schedule with that
-expression. No restart is necessary.
+of the old version stay in the database until the end of the pass:
+
+- A trigger that both versions declare keeps its row, with the time of its
+  last run, its next fire, its pause and the cursor of a poll trigger. The
+  catch-up policy and the limit on active runs are those that the new version
+  declares, or the defaults.
+- A cron fire that comes due while no version is loaded stays due. It runs
+  after the load, by the catch-up policy of the trigger. No fire runs twice.
+- A trigger that the new version does not declare loses its row at the end of
+  the pass. A cron trigger with a new expression or a new timezone gets a new
+  row, and its first fire counts from the load.
+
+No restart is necessary.
+
+An open execution ends on the version that it started with. So a process that
+runs tasks itself keeps the tasks of the old version, by their package row, when
+the rest of that version is unloaded. At the end of each pass, the reconciler
+drops the versions that no open execution uses. When a task needs a version
+that is not loaded, for example after a restart, the reconciler loads the tasks
+of that version from the registry. It first loads the versions in service. It
+registers no trigger, graph, reactor or schedule of the old version. With
+`--require-signatures`, this load makes the same signature check. A revoke of
+the key refuses an old version too, and cancels its executions. For the full
+rule, see
+[Executions that are open at a change](../../engine/workflow-versioning/#executions-that-are-open-at-a-change).
 
 A reactor that another package's graph still binds to is not torn down:
 `unload_reactor` refuses with
@@ -116,20 +137,17 @@ not load, and the next version has only its own tasks.
 When the load of a new version fails, the server goes back to the version
 that was in service. The registry retired that version when the new one was
 built, and the pass unloaded it before the load. The same pass then does
-three steps:
+two steps:
 
 1. The registry makes the earlier version active again and retires the
    version that failed, in one transaction. The failed version keeps its
-   build status and gets the reason in `build_error`:
+   build status and gets the reason in `load_error`:
    `version <NEW> did not load: <error>; the server went back to version
    <EARLIER>`. `cloacinactl package versions` shows the reason under the
    row.
 2. The reconciler loads the earlier version again: its tasks, its workflow,
-   its triggers and its schedules.
-3. Each cron schedule of the earlier version keeps the fires since its
-   unload. A fire in that time runs after the load, by the catch-up policy
-   of the schedule. A poll trigger is not polled while its workflow is not
-   loaded.
+   its triggers and its schedules. The schedule rows are the same ones, so a
+   cron fire that came due during the failed load runs now.
 
 The reconciler does not try the failed version again. To try it again, run
 `cloacinactl package activate <NAME> <VERSION>`; if its load fails again,
@@ -142,13 +160,36 @@ service and two failed uploads, 1.1.0 and 1.2.0, the server runs 1.0.0. The
 rule is the same when `package activate` names a version that then fails to
 load.
 
+A server can restart between the build of a new version and its first load.
+The version that was in service is then the one that a server loaded last: the
+registry keeps the time of the last load of each version. When the first load of
+the new version fails, the server goes back to that version. When it passes, the
+triggers that only the earlier version declares lose their schedule rows. Their
+names come from the metadata document of the earlier version.
+
 A version with nothing to go back to stays the active version, and no
-version of the package is loaded. The reconciler tries its load again on
-each pass, and a run start fails with an error that says the server could
-not load the workflow. This is so for the first version of a package. It is
-also so when a server with no other replica restarts between the build of a
-new version and its first load: the reconciler starts with no loaded
-version. Then put the earlier version back with `package activate`.
+version of the package is loaded. This is so for the first version of a
+package, and for a version that a server has loaded before. `package versions`
+shows it as `not loaded` with the reason, and a run start fails with the same
+reason.
+
+### The next try of a failed load
+
+The error of a load does not tell if its cause passes. So the reconciler tries
+each failed load again, with a longer wait after each failure: 5, 10, 20, 40, 80
+and 160 seconds, then 5 minutes. The first wait is the interval of the passes
+(`--reconcile-interval-s`). A failed load is due sooner in two cases:
+
+- **Another package loaded.** It can be the publisher that the failed package
+  waits for.
+- **A person activated the version** (`cloacinactl package activate <NAME>
+  <VERSION>`), also when it is the active version already.
+
+The log has an error line for the first failure, and for a failure with another
+reason. A repeat of the same reason is a `DEBUG` line.
+
+A version that waits for its metadata document did not fail. Its
+`load_status` is `waiting`, and each pass looks for the document.
 
 With more than one server replica, the first replica whose load fails moves
 the registry back. Each other replica loads the version that the registry
@@ -179,8 +220,8 @@ that reactor's contract, the accumulators it declares:
   reactor's, in order: the reactor contract check of the scheduler refuses
   the version on any difference, with a reason that names both lists.
 - In a Rust package, a publisher that is not loaded yet fails the load, and
-  the version is not refused: the reconciler tries it again on its next
-  pass, and it loads once the publishing package is loaded.
+  the version is not refused: the reconciler tries it again on the pass after
+  the publishing package loaded.
 
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload

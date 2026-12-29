@@ -175,6 +175,10 @@ One Python interpreter holds one version of a module. So in one process, the loa
 
 To move two packages to a new version of a shared library, publish both with the new version. Then restart the processes that load them. The check reads the `.dist-info` folders that the build writes. It does not find a conflict in a namespace package (such as `google`) or in a `vendor/` folder with no `.dist-info` folders. It also does not find a shared library that two modules each contain, or a new version of the same package.
 
+### Import your own modules at the top
+
+When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. A task of the old version keeps the modules that its module imported at the top. An `import` of a module of your package inside a function gets the module of the version in service. So import the modules of your package at the top of the module, not inside a task function.
+
 ### Size
 
 The server refuses an upload over 100 MiB with status 413 (`CLOACINA_MAX_PACKAGE_BYTES`). An archive can unpack to at most 500 MiB (`CLOACINA_MAX_UNPACKED_BYTES`), 10,000 entries, and 10 times the archive size. Give each process that unpacks the archive the same value (see [Environment Variables](../../../reference/environment-variables/)).
@@ -208,6 +212,8 @@ try:
 finally:
     runner.shutdown()
 ```
+
+[Test a Python workflow](../testing-workflows/#test-a-python-workflow) shows how to test one task, a failure and a retry with `pytest`.
 
 ## Step 5: Build the Package
 

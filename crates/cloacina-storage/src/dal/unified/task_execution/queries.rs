@@ -141,12 +141,7 @@ impl<'a> TaskExecutionDAL<'a> {
         let incomplete_count: i64 = crate::interact_on_backend!(self.dal, |conn| {
             task_executions::table
                 .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
-                .filter(task_executions::status.ne_all(vec![
-                    "Completed",
-                    "Failed",
-                    "Skipped",
-                    "Cancelled",
-                ]))
+                .filter(task_executions::status.ne_all(super::state::ENDED_TASK_STATUSES.to_vec()))
                 .count()
                 .get_result(conn)
         })?;
@@ -223,6 +218,7 @@ impl<'a> TaskExecutionDAL<'a> {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod waiting_task_stats_tests {
+    use super::super::StaleClaim;
     use crate::dal::DAL;
     use crate::database::Database;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
@@ -542,6 +538,17 @@ mod waiting_task_stats_tests {
         assert_eq!(stats.count, 0);
     }
 
+    /// The claim of a runner that died after it claimed the task.
+    async fn claimed(dal: &DAL, task: UniversalUuid) -> StaleClaim {
+        let te = dal.task_execution();
+        te.claim_for_runner(task, UniversalUuid::new_v4())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let stale = te.find_stale_claims(std::time::Duration::ZERO).await;
+        stale.unwrap().remove(0)
+    }
+
     #[tokio::test]
     async fn recovery_keeps_the_wait_of_a_ready_task_and_restarts_a_running_one() {
         let dal = unique_dal().await;
@@ -552,14 +559,16 @@ mod waiting_task_stats_tests {
         let ready = create_task(&dal, wf, "ready", "Ready").await;
         age_waiting_since(&dal, ready, 300).await;
         let ready_since = waiting_since(&dal, ready).await;
-        te.reset_task_for_recovery(ready).await.unwrap();
+        let claim = claimed(&dal, ready).await;
+        assert!(te.reset_stale_claim(&claim).await.unwrap());
         assert_eq!(waiting_since(&dal, ready).await, ready_since);
 
         // The runner died while the task ran.
         let running = create_task(&dal, wf, "running", "Ready").await;
+        let claim = claimed(&dal, running).await;
         te.mark_started(running).await.unwrap();
         let before = Utc::now() - Duration::seconds(1);
-        te.reset_task_for_recovery(running).await.unwrap();
+        assert!(te.reset_stale_claim(&claim).await.unwrap());
         let since = waiting_since(&dal, running).await.expect("waits again").0;
         assert!(since >= before, "waiting_since {since}");
 

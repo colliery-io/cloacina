@@ -983,6 +983,82 @@ async fn test_delete() {
     assert!(result.is_err());
 }
 
+/// CLOACINA-T-1722: runs from before migration 118 have only the link to
+/// their schedule. The delete gives each of them the schedule, over more than
+/// one page, also when many links started at one time. It does not
+/// change a run that a newer link ties to another schedule, and a run keeps
+/// the schedule that it has.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_delete_copies_the_schedule_to_the_runs_with_only_the_link() {
+    use diesel::connection::SimpleConnection;
+
+    #[derive(diesel::QueryableByName, Debug, PartialEq)]
+    struct Counts {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        copied: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        by_newer_link: i64,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        kept: i64,
+    }
+
+    let dal = unique_dal().await;
+    let next_run = UniversalTimestamp::now();
+    let new = NewSchedule::cron("wf", "0 * * * *", next_run);
+    let schedule = dal.schedule().create(new).await.unwrap();
+    let new = NewSchedule::cron("wf", "5 * * * *", next_run);
+    let other = dal.schedule().create(new).await.unwrap();
+    let (first, second) = (schedule.id.0.simple(), other.id.0.simple());
+    // 3500 runs. Runs 1001 to 2500 started at one time. Run 7 also has a newer
+    // link to the other schedule. Run 8 has a schedule in its row.
+    let sql = format!(
+        "CREATE TABLE seed AS
+           WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3500)
+           SELECT i, CAST(printf('%016d', i) AS BLOB) AS run,
+                  strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01',
+                      '+' || iif(i BETWEEN 1001 AND 2500, 1001, i) || ' seconds') AS time
+           FROM n;
+         INSERT INTO workflow_executions
+             (id, workflow_name, status, started_at, created_at, updated_at)
+           SELECT run, 'wf', 'Completed', time, time, time FROM seed;
+         UPDATE workflow_executions SET schedule_id = X'0A' WHERE id = CAST('0000000000000008' AS BLOB);
+         INSERT INTO schedule_executions
+             (id, schedule_id, workflow_execution_id, scheduled_time, started_at, created_at, updated_at)
+           SELECT randomblob(16), X'{first}', run,
+                  strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01', '+' || i || ' seconds'),
+                  time, time, time FROM seed
+           UNION ALL
+           SELECT randomblob(16), X'{second}', run, NULL, time, '2026-02-01T00:00:00+00:00', time
+           FROM seed WHERE i = 7;"
+    );
+    crate::interact_on_backend!(&dal, |conn| conn.batch_execute(&sql)).unwrap();
+
+    dal.schedule().delete(schedule.id).await.unwrap();
+
+    assert!(dal.schedule().get_by_id(schedule.id).await.is_err());
+    let sql = format!(
+        "SELECT
+           SUM(schedule_id = X'{first}' AND schedule_type = 'cron' AND schedule_workflow_name = 'wf'
+               AND schedule_cron_expression = '0 * * * *' AND schedule_trigger_name IS NULL
+               AND schedule_time = (SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00', '2026-01-01',
+                   '+' || i || ' seconds') FROM seed WHERE run = id)) AS copied,
+           SUM(id = CAST('0000000000000007' AS BLOB) AND schedule_id IS NULL) AS by_newer_link,
+           SUM(schedule_id = X'0A') AS kept
+         FROM workflow_executions"
+    );
+    let counts: Counts =
+        crate::interact_on_backend!(&dal, |conn| diesel::sql_query(sql).get_result(conn)).unwrap();
+    assert_eq!(
+        counts,
+        Counts {
+            copied: 3498,
+            by_newer_link: 1,
+            kept: 1
+        }
+    );
+}
+
 // ── find_by_workflow ────────────────────────────────────────────
 
 #[cfg(feature = "sqlite")]
@@ -1608,4 +1684,179 @@ async fn test_update_cron_expression_and_timezone() {
     let updated = dal.schedule().get_by_id(schedule.id).await.unwrap();
     assert_eq!(updated.cron_expression.as_deref(), Some("30 2 * * *"));
     assert_eq!(updated.timezone.as_deref(), Some("US/Eastern"));
+}
+
+/// CLOACINA-T-1697: a claim gives back its fires from the second one on. The
+/// schedule is due for the second fire, and the first keeps its row. A second
+/// call finds other times on the schedule and changes nothing.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn return_cron_fires_makes_the_first_of_them_due_again() {
+    let dal = unique_dal().await;
+    let now = Utc::now();
+    let t0 = now - chrono::Duration::hours(10);
+    let schedule = schedule_with_backlog(&dal, t0).await;
+    let first = t0 + chrono::Duration::hours(1);
+    let candidates = hourly_candidates(first, 3);
+    let outcome = dal
+        .schedule()
+        .claim_cron_fires(schedule.id, now, first, candidates.clone(), None)
+        .await
+        .unwrap();
+    let CronClaimOutcome::Claimed(claimed) = outcome else {
+        panic!("expected a claim, got {outcome:?}");
+    };
+
+    let give_back = async || {
+        dal.schedule()
+            .return_cron_fires(
+                schedule.id,
+                claimed[1..]
+                    .iter()
+                    .map(|c| c.schedule_execution_id)
+                    .collect(),
+                candidates[2].next_run_at,
+                Some(candidates[0].last_run_at),
+                claimed[1].scheduled_time,
+            )
+            .await
+            .unwrap()
+    };
+    assert!(give_back().await);
+    assert!(!give_back().await, "the schedule has moved");
+
+    let row = dal.schedule().get_by_id(schedule.id).await.unwrap();
+    assert_eq!(row.last_run_at.unwrap().0, first);
+    assert_eq!(
+        row.next_run_at.unwrap().0,
+        first + chrono::Duration::hours(1)
+    );
+    let rows = dal
+        .schedule_execution()
+        .list_by_schedule(schedule.id, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![claimed[0].schedule_execution_id]
+    );
+}
+
+/// CLOACINA-T-1698: during the pause of a workflow none of its schedules is due,
+/// and none sets the sleep of the scheduler or the lag gauge. The schedules
+/// of the other workflows do not change.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_schedules_of_a_paused_workflow_are_not_due() {
+    use crate::database::schema::unified::workflow_packages;
+    use crate::models::backfill::NewBackfill;
+    use diesel::prelude::*;
+
+    let dal = unique_dal().await;
+    let now = Utc::now();
+    let past = |hours| UniversalTimestamp::from(now - chrono::Duration::hours(hours));
+    for (workflow, hours) in [("held_wf", 2), ("open_wf", 1)] {
+        let schedules = dal.schedule();
+        schedules
+            .create(NewSchedule::cron(workflow, "0 * * * *", past(hours)))
+            .await
+            .unwrap();
+        schedules
+            .create(NewSchedule::trigger(
+                &format!("poll_{workflow}"),
+                workflow,
+                std::time::Duration::from_secs(5),
+            ))
+            .await
+            .unwrap();
+        let backfill = NewBackfill::for_range(
+            workflow,
+            "0 * * * *",
+            "UTC",
+            now - chrono::Duration::hours(10 + hours),
+            now - chrono::Duration::hours(5),
+            None,
+            None,
+        )
+        .unwrap();
+        schedules.create_backfill(backfill).await.unwrap();
+    }
+    let metadata = serde_json::from_value(serde_json::json!({
+        "package_name": "held-package",
+        "workflow_name": "held_wf",
+        "version": "1.0.0",
+        "description": null,
+        "author": null,
+        "tasks": [],
+        "graph_data": null,
+        "architecture": "any",
+        "symbols": [],
+    }))
+    .unwrap();
+    dal.workflow_packages()
+        .store_package_metadata(
+            &uuid::Uuid::new_v4().to_string(),
+            &metadata,
+            crate::models::workflow_packages::StorageType::Database,
+            None,
+        )
+        .await
+        .unwrap();
+
+    for (paused, expected) in [(false, vec!["held_wf", "open_wf"]), (true, vec!["open_wf"])] {
+        crate::interact_on_backend!(&dal, |conn| {
+            diesel::update(workflow_packages::table)
+                .set((
+                    workflow_packages::build_status.eq("success"),
+                    workflow_packages::paused
+                        .eq(crate::database::universal_types::UniversalBool(paused)),
+                ))
+                .execute(conn)
+        })
+        .unwrap();
+
+        let schedules = dal.schedule();
+        let names = |rows: Vec<crate::models::schedule::Schedule>| {
+            let mut names: Vec<_> = rows.into_iter().map(|s| s.workflow_name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(schedules.get_due_cron_schedules(now).await.unwrap()),
+            expected
+        );
+        assert_eq!(
+            names(schedules.get_enabled_triggers().await.unwrap()),
+            expected
+        );
+        assert_eq!(
+            names(schedules.get_due_backfills(now).await.unwrap()),
+            expected
+        );
+        let earliest = past(if paused { 1 } else { 2 }).0.timestamp();
+        for next in [
+            schedules.next_cron_due_time().await.unwrap(),
+            schedules
+                .next_cron_due_time_excluding(vec![])
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(next.unwrap().timestamp(), earliest);
+        }
+        let first_due = schedules
+            .get_due_backfills(now)
+            .await
+            .unwrap()
+            .remove(0)
+            .next_run_at
+            .unwrap()
+            .0;
+        assert_eq!(
+            schedules
+                .next_backfill_due_time_excluding(vec![])
+                .await
+                .unwrap(),
+            Some(first_due)
+        );
+    }
 }
