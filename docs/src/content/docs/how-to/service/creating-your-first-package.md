@@ -200,8 +200,14 @@ a copy of the files. The size check counts the copy. A link that leaves the
 folder gets a warning with its target. Read these warnings before you publish a
 package from a different author: the copy goes to the server.
 
-An absolute path gets a warning and no refusal. The compiler reads that path on
-its own machine.
+An absolute path names a folder on the machine of the compiler. The commands
+cannot see that machine, so they give a warning. The compiler
+refuses the path, if its operator did not allow the folder with
+`--allow-local-path`. See
+[Allow a local folder](../running-the-compiler/#6-allow-a-local-folder). A
+`file:` URL is an absolute path too.
+
+The same rules apply to the paths in `.cargo/config.toml` of the package.
 
 `--sign <KEY_FILE>` signs the archive and writes `<archive>.sig` next to it.
 See [Package Signing](../security/package-signing/).

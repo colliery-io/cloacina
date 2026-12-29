@@ -137,6 +137,11 @@ Options:
           
           [env: CLOACINA_COMPILER_DEV_WORKSPACE=]
 
+      --allow-local-path <DIR>
+          A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Overrides `[compiler].allow_local_paths`
+          
+          [env: CLOACINA_COMPILER_ALLOW_LOCAL_PATH=]
+
       --build-rlimit-cpu <SECONDS>
           `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu`
           
@@ -238,6 +243,8 @@ Options:
           `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides `[compiler].vendor_dir` [env: CLOACINA_COMPILER_VENDOR_DIR=]
       --dev-workspace <DIR>
           Dev only: a local cloacina workspace that builds patch to. Overrides `[compiler].dev_workspace` [env: CLOACINA_COMPILER_DEV_WORKSPACE=]
+      --allow-local-path <DIR>
+          A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Overrides `[compiler].allow_local_paths` [env: CLOACINA_COMPILER_ALLOW_LOCAL_PATH=]
       --build-rlimit-cpu <SECONDS>
           `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu` [env: CLOACINA_COMPILER_BUILD_RLIMIT_CPU=]
       --build-rlimit-mem <SIZE>

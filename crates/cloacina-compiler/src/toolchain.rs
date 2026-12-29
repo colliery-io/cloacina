@@ -211,9 +211,8 @@ mod tests {
             mem_bytes: 8 * 1024 * 1024 * 1024,
             files: 4096,
             procs: 4096,
-        }
-        .capped_at_own_limits();
-        ChildPolicy::confined(Duration::from_secs(30), rlimits)
+        };
+        ChildPolicy::confined(Duration::from_secs(30), rlimits).capped_at_own_limits()
     }
 
     /// A script that stands in for `rustc`: it prints `line` and exits with

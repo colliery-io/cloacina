@@ -25,7 +25,7 @@ use std::time::Duration;
 use cloacina::UniversalUuid;
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::packaging::build_child::{
-    ChildPolicy, ChildRlimits, ChildStep, build_child_command, kill_child_group,
+    ChildPolicy, ChildStep, build_child_command, kill_child_group,
 };
 use cloacina::registry::package_description::{PackageDescription, PackageDocs};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -480,7 +480,11 @@ pub(crate) async fn unpack_claimed(
     let language = manifest_language(&manifest);
     // CLOACINA-T-1662: before cargo reads a path of the package, also in the
     // fetch container, which has the credentials of the package sources.
-    cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
+    // CLOACINA-T-1728: a path on this machine only in a folder that the
+    // operator allows.
+    let paths =
+        cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
+    cloacina_workflow_plugin::package_paths::refuse_paths_outside(&config.local_paths(), &paths)?;
     Ok(Unpacked {
         meta,
         source_bytes,
@@ -1660,14 +1664,8 @@ pub(crate) fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     // CLOACINA-T-1498: no limit above the compiler's own hard limit. A
     // runtime with a hard process limit below the default (32768) would
     // otherwise make `setrlimit` fail, and no build would start.
-    let rlimits = ChildRlimits {
-        cpu_s: config.build_rlimits.cpu_s,
-        mem_bytes: config.build_rlimits.mem_bytes,
-        files: config.build_rlimits.files,
-        procs: config.build_rlimits.procs,
-    }
-    .capped_at_own_limits();
-    let mut policy = ChildPolicy::confined(config.build_timeout, rlimits);
+    let mut policy = ChildPolicy::confined(config.build_timeout, config.build_rlimits.of_child())
+        .capped_at_own_limits();
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
     }
@@ -1929,6 +1927,7 @@ mod tests {
             build_timeout,
             vendor_dir: None,
             dev_workspace: None,
+            allow_local_paths: Vec::new(),
             // Generous rlimits for the regular tests so a normal cargo
             // build never trips them; rlimit-specific tests override the
             // relevant field explicitly.
