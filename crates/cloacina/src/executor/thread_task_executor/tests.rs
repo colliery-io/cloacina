@@ -1043,7 +1043,7 @@ mod sqlite_tests {
         task_name: String,
     }
 
-    async fn fixture(label: &str, task_name: &str) -> Fixture {
+    async fn fixture(task_name: &str) -> Fixture {
         use crate::models::task_execution::NewTaskExecution;
         use crate::models::workflow_execution::NewWorkflowExecution;
 
@@ -1126,7 +1126,7 @@ mod sqlite_tests {
     /// `NoCapacity`. The task stays Ready, with no claim.
     #[tokio::test]
     async fn with_no_free_slot_the_task_is_not_claimed() {
-        let f = fixture("no_slot", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(
             &f,
@@ -1157,7 +1157,7 @@ mod sqlite_tests {
     /// `started_at`, runs the task, and releases the claim and the slot.
     #[tokio::test]
     async fn with_claiming_the_task_is_claimed_run_and_released() {
-        let f = fixture("claim", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(&f, runtime, ExecutorConfig::default());
         let (admission, released) = crate::dispatcher::Admission::new();
@@ -1188,7 +1188,7 @@ mod sqlite_tests {
     /// does not run, and the claim of the other runner stays.
     #[tokio::test]
     async fn a_task_claimed_by_another_runner_is_skipped() {
-        let f = fixture("contended", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let other = UniversalUuid::new_v4();
         f.dal
             .task_execution()
@@ -1235,7 +1235,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn a_task_name_that_is_not_a_namespace_fails_the_task() {
-        let f = fixture("bad_name", "not_a_namespace").await;
+        let f = fixture("not_a_namespace").await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(&f, runtime, no_claiming());
         assert_fails_before_the_run(&f, &exec, "Invalid namespace: ").await;
@@ -1244,7 +1244,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn a_task_that_the_runtime_does_not_have_fails_the_task() {
-        let f = fixture("not_found", "public::embedded::exit_wf::missing").await;
+        let f = fixture("public::embedded::exit_wf::missing").await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(&f, runtime, no_claiming());
         assert_fails_before_the_run(
@@ -1258,7 +1258,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn an_input_context_over_the_limit_fails_the_task() {
-        let f = fixture("too_large", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(
             &f,
@@ -1301,7 +1301,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn with_claiming_a_bad_task_name_stops_the_heartbeat_and_releases_the_claim() {
-        let f = fixture("claim_bad_name", "not_a_namespace").await;
+        let f = fixture("not_a_namespace").await;
         let (runtime, _, _) = counting_runtime(false);
         let exec = executor_on(&f, runtime, fast_heartbeat());
         assert_fails_before_the_run_and_lets_go(&f, &exec).await;
@@ -1309,7 +1309,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn with_claiming_a_missing_task_stops_the_heartbeat_and_releases_the_claim() {
-        let f = fixture("claim_not_found", "public::embedded::exit_wf::missing").await;
+        let f = fixture("public::embedded::exit_wf::missing").await;
         let (runtime, _, _) = counting_runtime(false);
         let exec = executor_on(&f, runtime, fast_heartbeat());
         assert_fails_before_the_run_and_lets_go(&f, &exec).await;
@@ -1317,7 +1317,7 @@ mod sqlite_tests {
 
     #[tokio::test]
     async fn with_claiming_a_context_failure_stops_the_heartbeat_and_releases_the_claim() {
-        let f = fixture("claim_too_large", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let (runtime, runs, _) = counting_runtime(false);
         let exec = executor_on(
             &f,
@@ -1338,7 +1338,7 @@ mod sqlite_tests {
     /// the run, `sub_status` is clear and the slot is free.
     #[tokio::test]
     async fn a_task_with_a_handle_holds_the_slot_and_ends_with_no_sub_status() {
-        let f = fixture("handle", COUNTED).await;
+        let f = fixture(COUNTED).await;
         let (runtime, runs, slot_held) = counting_runtime(true);
         let exec = executor_on(&f, runtime, no_claiming());
 
