@@ -248,6 +248,9 @@ pub struct CGInvocation {
 
 /// The Python task wrapper. It implements the Rust `Task` trait.
 pub struct PythonTaskWrapper {
+    /// The files of the package, for the imports of the functions
+    /// (CLOACINA-T-1740).
+    files: Option<Arc<crate::package_files::PackageFiles>>,
     id: String,
     dependencies: Vec<cloacina::TaskNamespace>,
     retry_policy: cloacina::retry::RetryPolicy,
@@ -446,6 +449,20 @@ fn call_post_invocation(
 }
 
 impl PythonTaskWrapper {
+    /// Runs `call` on the blocking pool. The thread holds the files of the
+    /// package: it goes on when the caller stops its wait, for example at a
+    /// time limit.
+    fn blocking<R: Send + 'static>(
+        &self,
+        call: impl FnOnce() -> R + Send + 'static,
+    ) -> tokio::task::JoinHandle<R> {
+        let files = self.files.clone();
+        tokio::task::spawn_blocking(move || {
+            let _files = files;
+            call()
+        })
+    }
+
     /// Calls the `on_failure` callback, if there is one, with a new
     /// `PyContext` made from the current task context.
     ///
@@ -470,19 +487,20 @@ impl PythonTaskWrapper {
         let task_id = self.id.clone();
         let message = message.to_string();
         let data = context_entries(context);
-        let _ = tokio::task::spawn_blocking(move || {
-            Python::attach(|py| {
-                let py_ctx =
-                    super::context::PyContext::from_rust_context(context_from_entries(data));
-                if let Err(e) = callback.call1(py, (&task_id, &message, py_ctx)) {
-                    eprintln!(
-                        "[cloaca] on_failure callback failed for task '{}': {}",
-                        task_id, e
-                    );
-                }
+        let _ = self
+            .blocking(move || {
+                Python::attach(|py| {
+                    let py_ctx =
+                        super::context::PyContext::from_rust_context(context_from_entries(data));
+                    if let Err(e) = callback.call1(py, (&task_id, &message, py_ctx)) {
+                        eprintln!(
+                            "[cloaca] on_failure callback failed for task '{}': {}",
+                            task_id, e
+                        );
+                    }
+                })
             })
-        })
-        .await;
+            .await;
     }
 
     /// Calls `on_failure` with `message`, then gives the task error with the
@@ -509,19 +527,20 @@ impl PythonTaskWrapper {
     ) {
         let data = context_entries(context);
         let task_id = self.id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            Python::attach(|py| {
-                let callback_context =
-                    super::context::PyContext::from_rust_context(context_from_entries(data));
-                if let Err(e) = callback.call1(py, (&task_id, callback_context)) {
-                    eprintln!(
-                        "[cloaca] on_success callback failed for task '{}': {}",
-                        task_id, e
-                    );
-                }
+        let _ = self
+            .blocking(move || {
+                Python::attach(|py| {
+                    let callback_context =
+                        super::context::PyContext::from_rust_context(context_from_entries(data));
+                    if let Err(e) = callback.call1(py, (&task_id, callback_context)) {
+                        eprintln!(
+                            "[cloaca] on_success callback failed for task '{}': {}",
+                            task_id, e
+                        );
+                    }
+                })
             })
-        })
-        .await;
+            .await;
     }
 
     /// Runs the task body on the blocking pool, under the interpreter lock.
@@ -538,7 +557,7 @@ impl PythonTaskWrapper {
     ) -> Result<BodyOutcome, cloacina::TaskError> {
         let task_id = self.id.clone();
         let span = tracing::Span::current();
-        tokio::task::spawn_blocking(move || {
+        self.blocking(move || {
             let _entered = span.enter();
             Python::attach(|py| {
                 call_body(py, &function, context, task_handle, on_failure, &task_id)
@@ -556,7 +575,7 @@ impl PythonTaskWrapper {
         context: &cloacina::Context<serde_json::Value>,
     ) -> Result<Py<PyAny>, cloacina::TaskError> {
         let data = context_entries(context);
-        tokio::task::spawn_blocking(move || {
+        self.blocking(move || {
             Python::attach(|py| {
                 Py::new(
                     py,
@@ -592,16 +611,15 @@ impl PythonTaskWrapper {
     ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
         let post = Python::attach(|py| post.clone_ref(py));
         let data = context_entries(&context);
-        let outcome = tokio::task::spawn_blocking(move || {
-            Python::attach(|py| call_post_invocation(py, &post, data))
-        })
-        .await
-        .map_err(|e| {
-            execution_failed(
-                &self.id,
-                format!("post_invocation callback panicked: {}", e),
-            )
-        })?;
+        let outcome = self
+            .blocking(move || Python::attach(|py| call_post_invocation(py, &post, data)))
+            .await
+            .map_err(|e| {
+                execution_failed(
+                    &self.id,
+                    format!("post_invocation callback panicked: {}", e),
+                )
+            })?;
         match outcome {
             Ok(Some(updated)) => Ok(updated),
             Ok(None) => Ok(context),
@@ -971,6 +989,7 @@ impl TaskDecorator {
                 let on_failure_arc = shared_on_failure.clone();
                 let cg_invocation_arc_inner = cg_invocation_arc.clone();
                 let trigger_rules_clone = trigger_rules.clone();
+                let files = crate::package_files::imported_files();
                 move || {
                     let function_clone = Python::attach(|py| function_arc.clone_ref(py));
                     let on_success_clone =
@@ -984,6 +1003,7 @@ impl TaskDecorator {
                         })
                     });
                     Arc::new(PythonTaskWrapper {
+                        files: files.clone(),
                         id: task_id_clone.clone(),
                         dependencies: deps_clone.clone(),
                         retry_policy: policy_clone.clone(),

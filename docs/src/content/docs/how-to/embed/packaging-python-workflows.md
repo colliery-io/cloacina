@@ -177,11 +177,24 @@ One Python interpreter holds one version of a module. So in one process, the loa
 
 To move two packages to a new version of a shared library, publish both with the new version. Then restart the processes that load them. The check reads the `.dist-info` folders that the build writes. It does not find a conflict in a namespace package (such as `google`) or in a `vendor/` folder with no `.dist-info` folders. It also does not find a shared library that two modules each contain, or a new version of the same package.
 
-### Import each of your own modules at the top
+### Imports and data files in a function
 
 When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function. `importlib.import_module` and `pickle` get the version in service.
 
-A server that runs tasks itself, a daemon and an embedded runner remove the files of the package after the load. A module that the load did not import is then missing, and its import inside a function fails. So import each module of your package at the top of a module. A second import of it inside a function works.
+A function can be the first to import a module of your package or a vendored library. It can also read a data file of the package. Find the file from the path of the module:
+
+```python
+from pathlib import Path
+
+@cloaca.task(dependencies=[])
+def load_rates(context):
+    from data_pipeline import rates          # no other module imports it
+    table = Path(__file__).with_name("rates.csv").read_text()
+    context.set("rates", rates.parse(table))
+    return context
+```
+
+The process that runs the task keeps the files of each version while its code can run. [The files of a Python package](../../../explanation/service/reconciler-pipeline/#the-files-of-a-python-package) tells you where they are and when the process removes them. Do not write to that folder.
 
 ### Size
 

@@ -1376,6 +1376,9 @@ impl RegistryReconciler {
             );
             #[cfg(not(feature = "constructors-wasm"))]
             let _ = import_provider_root;
+            // CLOACINA-T-1740: the files stay for the imports in the functions.
+            let failed = |message| RegistryError::RegistrationFailed { message };
+            let staging = runtime.package_folder().map_err(failed)?.unwrap_or(staging);
             let load = if earlier_version {
                 PythonRuntime::load_earlier_workflow_package
             } else {
@@ -1389,7 +1392,7 @@ impl RegistryReconciler {
                 &tenant_id,
                 &import_runtime,
             )
-            .map_err(|e| RegistryError::RegistrationFailed { message: e })
+            .map_err(failed)
         })
         .await
         .map_err(|e| RegistryError::RegistrationFailed {
@@ -1634,6 +1637,9 @@ impl RegistryReconciler {
             );
             #[cfg(not(feature = "constructors-wasm"))]
             let _ = import_provider_root;
+            let failed = |message| RegistryError::RegistrationFailed { message };
+            // CLOACINA-T-1740: the files stay for the imports in the functions.
+            let staging = runtime.package_folder().map_err(failed)?.unwrap_or(staging);
             runtime
                 .load_cg_package(
                     &archive_data,
@@ -1645,7 +1651,7 @@ impl RegistryReconciler {
                     &acc_overrides,
                     &import_runtime,
                 )
-                .map_err(|e| RegistryError::RegistrationFailed { message: e })
+                .map_err(failed)
         })
         .await
         .map_err(|e| RegistryError::RegistrationFailed {
