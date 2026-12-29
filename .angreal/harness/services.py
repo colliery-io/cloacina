@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .binaries import PACKAGE_TARGET_DIR, binary, compiler_cargo_flags
+from .paths import REPO_ROOT
 from .processes import spawn
 from .waits import require_http
 
@@ -50,6 +51,10 @@ def start_compiler(
     `extra`: for example `--tenant-schema <tenant>`, because a compiler builds
     the packages of `public` only, or `--dev-workspace <checkout>`, which gives
     the local crates to a package with crates.io version dependencies.
+
+    A staged fixture names the crates of this checkout, and other fixtures
+    staged in `home`, by their absolute path. So the compiler allows both
+    folders (CLOACINA-T-1728).
     """
     PACKAGE_TARGET_DIR.mkdir(parents=True, exist_ok=True)
     return spawn(
@@ -61,6 +66,8 @@ def start_compiler(
             "--poll-interval-ms", "500",
             "--cargo-target-dir", str(PACKAGE_TARGET_DIR),
             *compiler_cargo_flags(),
+            "--allow-local-path", str(REPO_ROOT),
+            "--allow-local-path", str(home),
             *extra,
         ],
         home / log,

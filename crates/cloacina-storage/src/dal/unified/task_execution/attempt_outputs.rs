@@ -123,17 +123,11 @@ impl<'a> TaskExecutionDAL<'a> {
 mod tests {
     use super::*;
     use crate::dal::DAL;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     async fn task() -> (DAL, UniversalUuid, UniversalUuid) {
-        let url = format!(
-            "file:attempt_output_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let workflow_id = dal
             .workflow_execution()

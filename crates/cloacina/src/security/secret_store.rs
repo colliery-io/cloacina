@@ -602,20 +602,12 @@ fn is_unique_violation(e: &diesel::result::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
 
     // ── Helper to build a fresh DAL per test ─────────────────────────────────
 
     #[cfg(feature = "sqlite")]
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:secret_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

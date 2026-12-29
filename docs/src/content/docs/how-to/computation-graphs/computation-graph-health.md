@@ -80,12 +80,13 @@ A row also has `reactor`, `reaction_mode`, `input_strategy`, `fires`, `last_fire
 
 If the server has no health channel for the reactor, `health` is `{"state": "running"}`, or `{"state": "stopped"}` when the reactor task has exited.
 
-On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Three more states come from the server:
+On a server without single trust, a reactor runs on an agent of its tenant. The server answers these endpoints from what the owner agent reports ([Reactors on agents](../../../explanation/service/execution-agent-fleet/#reactors-on-agents)). Four more states come from the server:
 
 | State | Meaning |
 |-------|---------|
 | `unassigned` | The reactor has no owner agent. Its injected events and manual fires wait until an agent of the tenant takes it |
 | `starting` | The reactor has an owner agent that has sent no report yet |
+| `failed` | The owner agent cannot run the reactor: its worker did not load the package, or it ended. `error` has the reason, `failures` the number of failures in a row, and `next_try_at` the time of the next try. The graphs and the accumulators of the reactor show the same health |
 | `stale` | The last report of the owner agent is older than 90 seconds. The health is `{"state": "stale", "reported_at": "<time>", "last": <the health of that report>}`. The counters and the fires are those of that report |
 
 A row of `GET /v1/health/reactors` for such a reactor also has these fields. They are `null` for a reactor that runs in the server process.
@@ -107,6 +108,15 @@ A row of `GET /v1/health/reactors` for such a reactor also has these fields. The
   "epoch": 2,
   "reported_at": "2026-12-05T10:15:30+00:00"
 }
+```
+
+`cloacinactl reactor list` shows the reactors with their health. The reason of a failure is under the row:
+
+```text
+NAME          HEALTH  FIRES  OWNER
+rate_monitor  failed  0      agent-7f3a
+  reason: reactor 'rate_monitor': package 'rates': Python workflow import failed: No module named 'numpy'
+  next try: 2026-12-05T10:15:38+00:00
 ```
 
 The graphs and the accumulators of a reactor with a stale report show `stale` too.

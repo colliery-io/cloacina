@@ -227,6 +227,20 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_DEV_WORKSPACE")]
     dev_workspace: Option<PathBuf>,
 
+    /// A folder of this machine from which a package can use a provider or a
+    /// crate by an absolute path. Repeat it, or give a comma-separated list.
+    /// Default: none, and the compiler refuses a package that names an absolute
+    /// path. The check follows symbolic links. The text of a file in the folder
+    /// can be in the build error that the author of a package reads. The
+    /// compiler allows the folder of `--dev-workspace` too.
+    #[arg(
+        long,
+        env = "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+        value_name = "DIR",
+        value_delimiter = ','
+    )]
+    allow_local_path: Vec<PathBuf>,
+
     /// `RLIMIT_CPU` (CPU-seconds) for the cargo subprocess. Linux-only. Default
     /// matches `--build-timeout-s` as a generous upper bound; the wall-clock
     /// timeout is the real bound.
@@ -458,6 +472,20 @@ async fn serve() -> Result<std::process::ExitCode> {
         anyhow::bail!("--describe-timeout-s must be greater than zero");
     }
 
+    // CLOACINA-T-1728: an empty variable gives one empty path.
+    let mut allow_local_paths = cli.allow_local_path;
+    allow_local_paths.retain(|folder| !folder.as_os_str().is_empty());
+    if let Some(folder) = allow_local_paths
+        .iter()
+        .find(|folder| !folder.is_absolute())
+    {
+        anyhow::bail!(
+            "{}: '{}' is not an absolute path",
+            cloacina_workflow_plugin::package_paths::ALLOW_LOCAL_PATH,
+            folder.display()
+        );
+    }
+
     // CLOACINA-T-1073: a setting that cannot work stops the compiler at start.
     let python_defaults = PythonVendorConfig::default();
     let python = PythonVendorConfig {
@@ -531,6 +559,7 @@ async fn serve() -> Result<std::process::ExitCode> {
         build_timeout: Duration::from_secs(cli.build_timeout_s),
         vendor_dir: cli.vendor_dir,
         dev_workspace: cli.dev_workspace,
+        allow_local_paths,
         build_rlimits: BuildRlimits {
             // RLIMIT_CPU default tracks the wall-clock timeout: CLOACINA-T-0573 is
             // the real bound; this is a generous upper ceiling.

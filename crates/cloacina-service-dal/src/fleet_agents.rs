@@ -358,16 +358,8 @@ impl<'a> FleetAgentDAL<'a> {
 mod tests {
     use super::*;
     use crate::ServiceDal;
-    use cloacina::database::Database;
+    use cloacina::database::{Database, test_database, test_database_file};
     use std::time::Duration;
-
-    #[cfg(feature = "sqlite")]
-    fn shared_url() -> String {
-        format!(
-            "file:fleet_agents_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
 
     #[cfg(feature = "sqlite")]
     async fn dal_for(url: &str) -> DAL {
@@ -407,7 +399,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_versions_of_an_agent_are_on_its_row() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal = dal_for(&url).await;
         let owner = key(Some("acme"));
         let mut versioned = reg("versioned", 2);
@@ -456,7 +448,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn roster_visible_across_dal_handles() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
         let dal_b = DAL::new(Database::new(&url, "", 5));
 
@@ -510,7 +502,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn agent_totals_are_stored_and_read_back() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
         let dal_b = DAL::new(Database::new(&url, "", 5));
         let gi: u64 = 1 << 30;
@@ -580,7 +572,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn heartbeat_on_unknown_agent_reports_not_registered() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         assert!(
             !dal.fleet_agents()
                 .record_heartbeat("ghost", 0, 0)
@@ -595,7 +587,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_owner_registers_again_and_the_row_is_overwritten() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let owner = key(Some("t1"));
         dal.fleet_agents()
             .register(reg("a1", 1), &owner)
@@ -628,7 +620,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_register_for_an_id_that_is_held_is_refused_and_changes_nothing() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let owner = key(Some("t1"));
         dal.fleet_agents()
             .register(reg("a1", 2), &owner)
@@ -686,7 +678,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_row_with_no_owner_is_claimed_by_the_next_register_of_its_tenant() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let first = key(Some("t1"));
         dal.fleet_agents()
             .register(reg("old", 2), &first)
@@ -745,7 +737,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn an_evicted_agent_id_can_be_registered_by_another_key() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         dal.fleet_agents()
             .register(reg("a1", 2), &key(Some("t1")))
             .await
@@ -772,7 +764,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sweep_dead_evicts_stale_rows_once() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
         let dal_b = DAL::new(Database::new(&url, "", 5));
         dal_a
@@ -825,7 +817,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn delete_is_idempotent() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         dal.fleet_agents()
             .register(reg("a1", 1), &key(Some("t1")))
             .await

@@ -1734,6 +1734,25 @@
         },
         {
           "default": null,
+          "env": "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+          "global": false,
+          "help": "A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Overrides `[compiler].allow_local_paths`",
+          "hidden": false,
+          "id": "allow_local_path",
+          "long": "allow-local-path",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_CPU",
           "global": false,
           "help": "`RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu`",
@@ -3125,11 +3144,18 @@
       "path": "cloacinactl graph accumulators"
     },
     {
-      "about": "Reactor — operator manual fire (force-fire / fire-with typed input)",
+      "about": "Reactor — list with health, and operator manual fire (force-fire / fire-with typed input)",
       "args": [],
       "hidden": false,
       "name": "reactor",
       "path": "cloacinactl reactor"
+    },
+    {
+      "about": "List the reactors with their health, and the reason when a reactor cannot run",
+      "args": [],
+      "hidden": false,
+      "name": "list",
+      "path": "cloacinactl reactor list"
     },
     {
       "about": "Force-fire a reactor with its CURRENT cache (no input injected)",

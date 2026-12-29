@@ -14,15 +14,14 @@
  *  limitations under the License.
  */
 
-//! Writes of the scheduler and the executor on a SQLite file while a second
-//! connection writes with no pause (CLOACINA-T-1705). Each write must wait
-//! for the other writer and then succeed.
+//! Writes of the scheduler, the executor and the registry on a SQLite file while
+//! a second connection writes (CLOACINA-T-1705). Each write must wait for the
+//! other writer and then succeed.
 
 use super::DAL;
 use crate::database::schema::unified::{schedule_executions, workflow_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::database::{Database, WriteTransaction};
-use crate::error::ValidationError;
 use crate::models::schedule::NewSchedule;
 use crate::models::task_execution::NewTaskExecution;
 use crate::models::workflow_execution::NewWorkflowExecution;
@@ -30,11 +29,8 @@ use diesel::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// How many times each write runs.
-const ROUNDS: usize = 60;
-
-/// A database file, as a runner has it. The connections of a database in
-/// memory share one cache and lock by table.
+/// A database file in a folder of its own, so that a test can open a second
+/// connection to it.
 async fn file_database() -> (tempfile::TempDir, DAL) {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("writes.db").display());
@@ -56,9 +52,9 @@ async fn run(dal: &DAL) -> UniversalUuid {
         .id
 }
 
-async fn tasks(dal: &DAL, run: UniversalUuid) -> Vec<UniversalUuid> {
+async fn tasks(dal: &DAL, run: UniversalUuid, count: usize) -> Vec<UniversalUuid> {
     let mut ids = Vec::new();
-    for n in 0..ROUNDS {
+    for n in 0..count {
         let task = NewTaskExecution {
             workflow_execution_id: run,
             task_name: format!("busy::task-{n}"),
@@ -71,26 +67,6 @@ async fn tasks(dal: &DAL, run: UniversalUuid) -> Vec<UniversalUuid> {
         ids.push(dal.task_execution().create(task).await.unwrap().id);
     }
     ids
-}
-
-/// Runs `write` for each id, and gives a line when one or more failed.
-async fn count_failures<T>(
-    name: &str,
-    ids: &[UniversalUuid],
-    write: impl AsyncFn(UniversalUuid) -> Result<T, ValidationError>,
-) -> Option<String> {
-    let mut errors = Vec::new();
-    for id in ids {
-        if let Err(e) = write(*id).await {
-            errors.push(e.to_string());
-        }
-    }
-    let first = errors.first()?;
-    Some(format!(
-        "{name}: {} of {}: {first}",
-        errors.len(),
-        ids.len()
-    ))
 }
 
 /// A write transaction that reads first has the write lock from its start. So
@@ -125,88 +101,77 @@ async fn a_write_transaction_has_the_write_lock_before_its_first_read() {
     assert!(refused, "another connection wrote after the read");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn writes_of_the_scheduler_and_the_executor_wait_for_another_writer() {
-    let (_dir, dal) = file_database().await;
-    let run_id = run(&dal).await;
-    let mut lists = Vec::new();
-    for _ in 0..7 {
-        lists.push(tasks(&dal, run_id).await);
-    }
-
-    // The writer has a thread and a connection of its own, and starts the next
-    // write soon after each commit.
-    let stop = Arc::new(AtomicBool::new(false));
-    let (started, writes) = tokio::sync::oneshot::channel();
-    let writer = {
-        let (dal, stop) = (dal.clone(), stop.clone());
-        tokio::spawn(async move {
-            let conn = dal.database.get_sqlite_connection().await.unwrap();
-            conn.interact(move |conn| {
-                let mut started = Some(started);
-                while !stop.load(Ordering::SeqCst) {
-                    diesel::sql_query("UPDATE workflow_executions SET updated_at = updated_at")
-                        .execute(conn)
-                        .expect("the write of the other connection");
-                    if let Some(started) = started.take() {
-                        let _ = started.send(());
-                    }
-                    std::thread::sleep(std::time::Duration::from_micros(100));
-                }
-            })
-            .await
-            .unwrap();
-        })
+/// Runs `write` while another connection has the write lock, and frees the lock
+/// after a short time. Before, a transaction that read first did not wait: it
+/// failed at once.
+async fn while_another_writes<T>(dir: &tempfile::TempDir, write: impl Future<Output = T>) -> T {
+    let file = dir.path().join("writes.db");
+    let mut other = SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+    diesel::sql_query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .unwrap();
+    let free = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        diesel::sql_query("COMMIT").execute(&mut other).unwrap();
     };
-    writes.await.unwrap();
+    tokio::join!(write, free).0
+}
 
+#[tokio::test]
+async fn writes_of_the_scheduler_and_the_executor_wait_for_another_writer() {
+    let (dir, dal) = file_database().await;
+    let run_id = run(&dal).await;
+    let ids = tasks(&dal, run_id, 8).await;
     let task = dal.task_execution();
     let later = UniversalTimestamp::now();
-    let failed = [
-        count_failures("mark_ready", &lists[0], async |id| {
-            task.mark_ready(id).await
-        })
-        .await,
-        count_failures("mark_completed", &lists[1], async |id| {
-            task.mark_completed(id, None).await
-        })
-        .await,
-        count_failures("mark_failed", &lists[2], async |id| {
-            task.mark_failed(id, "no", None).await
-        })
-        .await,
-        count_failures("mark_skipped", &lists[3], async |id| {
-            task.mark_skipped(id, "no").await
-        })
-        .await,
-        count_failures("set_sub_status", &lists[4], async |id| {
-            task.set_sub_status(id, Some("Deferred")).await
-        })
-        .await,
-        count_failures("schedule_retry", &lists[5], async |id| {
-            task.schedule_retry(id, later, 2, Some("no")).await
-        })
-        .await,
-        count_failures("defer_dispatch", &lists[6], async |id| {
-            task.defer_dispatch(id, later).await
-        })
-        .await,
-        count_failures("cancel_package_runs", &lists[0], async |_| {
-            dal.workflow_execution()
-                .cancel_package_runs("busy", "1", Some("another"), "no")
-                .await
-        })
-        .await,
-    ];
-    stop.store(true, Ordering::SeqCst);
-    writer.await.unwrap();
 
-    let failed: Vec<String> = failed.into_iter().flatten().collect();
+    let mut failed = Vec::new();
+    macro_rules! waits {
+        ($name:literal, $write:expr) => {
+            if let Err(e) = while_another_writes(&dir, $write).await {
+                failed.push(format!("{}: {e}", $name));
+            }
+        };
+    }
+    waits!("mark_ready", task.mark_ready(ids[0]));
+    waits!("mark_completed", task.mark_completed(ids[1], None));
+    waits!("mark_failed", task.mark_failed(ids[2], "no", None));
+    waits!("mark_skipped", task.mark_skipped(ids[3], "no"));
+    waits!(
+        "set_sub_status",
+        task.set_sub_status(ids[4], Some("Deferred"))
+    );
+    waits!(
+        "schedule_retry",
+        task.schedule_retry(ids[5], later, 2, Some("no"))
+    );
+    waits!("defer_dispatch", task.defer_dispatch(ids[6], later));
+    waits!(
+        "defer_dispatch_after_start",
+        task.defer_dispatch_after_start(ids[7], UniversalUuid::new_v4(), later, None)
+    );
     assert!(
         failed.is_empty(),
         "writes that failed:\n{}",
         failed.join("\n")
     );
+}
+
+/// The cancel after the revoke of a signing key. The caller logs a failure and
+/// does not try again, so a failed cancel leaves the runs of the package at work.
+#[tokio::test]
+async fn the_cancel_of_the_runs_of_a_package_waits_for_another_writer() {
+    let (dir, dal) = file_database().await;
+    let run_id = run(&dal).await;
+    let runs = dal.workflow_execution();
+    let cancelled = while_another_writes(
+        &dir,
+        runs.cancel_package_runs("busy-package", "1", Some("busy"), "the key is revoked"),
+    )
+    .await
+    .expect("the cancel waits");
+    assert_eq!(cancelled, 1);
+    assert_eq!(runs.get_by_id(run_id).await.unwrap().status, "Cancelled");
 }
 
 /// The delete of a schedule lets other writers in: it deletes the links to the

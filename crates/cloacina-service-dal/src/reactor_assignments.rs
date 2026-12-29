@@ -381,15 +381,9 @@ impl<'a> ReactorAssignmentsDAL<'a> {
 mod tests {
     use crate::ServiceDal;
     use cloacina::dal::unified::DAL;
-    use cloacina::database::Database;
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:reactor_assignments_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4().simple()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         DAL::new(db)
     }
 

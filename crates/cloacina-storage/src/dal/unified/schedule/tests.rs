@@ -17,21 +17,13 @@
 //! The unit tests of `schedule`.
 
 use super::*;
-use crate::database::Database;
 use crate::database::universal_types::UniversalTimestamp;
 use crate::models::schedule::NewSchedule;
 use std::time::Duration;
 
 #[cfg(feature = "sqlite")]
 async fn unique_dal() -> DAL {
-    let url = format!(
-        "file:sched_test_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    let db = Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     DAL::new(db)
 }
 
@@ -400,12 +392,7 @@ async fn insert_cron_if_absent_writes_one_row_for_one_identity() {
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_upsert_cron_leaves_one_row() {
-    // A database file: connections of a shared in-memory database do
-    // not wait for each other's table locks.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let url = format!("sqlite://{}", dir.path().join("schedules.db").display());
-    let db = Database::new(&url, "", 4);
-    db.run_migrations().await.expect("migrations");
+    let db = crate::database::test_database().await;
     let dal = DAL::new(db);
     let next_run = UniversalTimestamp::now();
     for round in 0..25 {

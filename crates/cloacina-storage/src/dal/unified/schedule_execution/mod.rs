@@ -568,20 +568,12 @@ impl<'a> ScheduleExecutionDAL<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
     use crate::database::universal_types::UniversalTimestamp;
     use crate::models::schedule::{NewSchedule, NewScheduleExecution};
 
     #[cfg(feature = "sqlite")]
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:sched_exec_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

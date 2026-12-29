@@ -24,22 +24,16 @@
 use std::time::Duration;
 
 use cloacina::dal::DAL;
-#[cfg(feature = "sqlite")]
-use cloacina::database::Database;
+use cloacina::database::WriteTransaction;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use diesel::prelude::*;
 
-/// Runs `test` on a SQLite file and on PostgreSQL. The SQLite fixture of the
-/// other tests is in memory with a shared cache: there a second writer fails
-/// at once and does not wait.
+/// Runs `test` on a new SQLite database and on PostgreSQL.
 pub(super) async fn on_each_database(test: impl AsyncFn(&'static str, DAL)) {
     #[cfg(feature = "sqlite")]
     {
-        let folder = tempfile::tempdir().unwrap();
-        let url = format!("sqlite://{}", folder.path().join("race.db").display());
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.unwrap();
+        let database = cloacina::database::test_database().await;
         test("sqlite", DAL::new(database)).await;
     }
     #[cfg(feature = "postgres")]

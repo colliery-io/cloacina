@@ -490,7 +490,6 @@ mod tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod same_merge_tests {
     use super::*;
-    use crate::database::Database;
     use crate::database::universal_types::UniversalUuid;
     use crate::executor::{ClaimedTask, TaskContextBuilder};
     use crate::models::task_execution::NewTaskExecution;
@@ -506,12 +505,7 @@ mod same_merge_tests {
     }
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:same_merge_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

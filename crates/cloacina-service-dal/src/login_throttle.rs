@@ -307,7 +307,7 @@ impl<'a> LoginThrottleDAL<'a> {
 mod tests {
     use super::*;
     use crate::ServiceDal;
-    use cloacina::database::Database;
+    use cloacina::database::{Database, test_database, test_database_file};
 
     #[test]
     fn keys_are_scoped_and_do_not_collide() {
@@ -340,14 +340,6 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    fn shared_url() -> String {
-        format!(
-            "file:login_throttle_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
-
-    #[cfg(feature = "sqlite")]
     async fn dal_for(url: &str) -> DAL {
         let db = Database::new(url, "", 5);
         db.run_migrations()
@@ -369,7 +361,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn locks_after_threshold_then_expires() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(Some("acme"), "bob");
         let p = fast_policy();
@@ -400,7 +392,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn success_clears_the_counter() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(None, "carol");
         let p = fast_policy();
@@ -421,7 +413,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn throttle_state_is_shared_across_handles() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
         let dal_b = DAL::new(Database::new(&url, "", 5));
         let key = username_key(Some("acme"), "dave");
@@ -481,7 +473,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn stale_counters_decay_and_prune() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(None, "erin");
         let p = ThrottlePolicy {
@@ -507,41 +499,49 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1705: each failure counts on a SQLite file, also when many
-    /// come at once. Before, a call that read the count while another call
-    /// committed failed with "database is locked", and the login route went on
-    /// with no count.
+    /// CLOACINA-T-1705: a failed login counts on SQLite while another
+    /// connection writes. Before, the call read the count first and then failed
+    /// at once with "database is locked". The login route logs such an error and
+    /// goes on, so the failure did not count for the lockout.
     #[cfg(feature = "sqlite")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn failures_at_the_same_time_all_count() {
-        const FAILURES: i32 = 60;
+    #[tokio::test]
+    async fn failures_while_another_connection_writes_all_count() {
+        use diesel::Connection;
+
         let dir = tempfile::tempdir().unwrap();
-        let dal = dal_for(&format!("sqlite://{}", dir.path().join("t.db").display())).await;
-        let calls: Vec<_> = (0..FAILURES)
-            .map(|_| {
-                let dal = dal.clone();
-                tokio::spawn(async move {
-                    dal.login_throttle()
-                        .record_failure("u:acme/robin", "username", fast_policy())
-                        .await
-                })
-            })
-            .collect();
-        let mut counts = Vec::new();
-        let mut errors = Vec::new();
-        for call in calls {
-            match call.await.unwrap() {
-                Ok(state) => counts.push(state.failure_count),
-                Err(e) => errors.push(e.to_string()),
-            }
-        }
-        assert!(
-            errors.is_empty(),
-            "{} of {FAILURES} failures did not count: {}",
-            errors.len(),
-            errors[0]
+        let file = dir.path().join("throttle.db");
+        let dal = dal_for(&format!("sqlite://{}", file.display())).await;
+        let key = username_key(Some("acme"), "robin");
+        let t = dal.login_throttle();
+
+        let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+        diesel::sql_query("BEGIN IMMEDIATE")
+            .execute(&mut other)
+            .unwrap();
+        let free = async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            diesel::sql_query("COMMIT").execute(&mut other).unwrap();
+        };
+        let policy = ThrottlePolicy {
+            base_lock: ChronoDuration::minutes(1),
+            max_lock: ChronoDuration::minutes(1),
+            ..fast_policy()
+        };
+        let (a, b, c, ()) = tokio::join!(
+            t.record_failure(&key, SCOPE_USERNAME, policy),
+            t.record_failure(&key, SCOPE_USERNAME, policy),
+            t.record_failure(&key, SCOPE_USERNAME, policy),
+            free
         );
+        let mut counts: Vec<i32> = [a, b, c]
+            .into_iter()
+            .map(|state| state.expect("the failure counts").failure_count)
+            .collect();
         counts.sort_unstable();
-        assert_eq!(counts, (1..=FAILURES).collect::<Vec<_>>());
+        assert_eq!(counts, [1, 2, 3]);
+        assert!(
+            t.locked_until(&key).await.unwrap().is_some(),
+            "the third failure starts the lockout"
+        );
     }
 }

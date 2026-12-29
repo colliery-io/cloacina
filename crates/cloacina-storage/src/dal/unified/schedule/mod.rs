@@ -390,18 +390,15 @@ impl<'a> ScheduleDAL<'a> {
     ) -> Result<Option<UniversalTimestamp>, ValidationError> {
         let one_writer = matches!(self.dal.backend(), BackendType::Sqlite);
         let end = crate::interact_on_backend!(self.dal, |conn| {
-            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
-                let end: Option<UniversalTimestamp> = schedule_executions::table
-                    .filter(schedule_executions::schedule_id.eq(id))
-                    .filter(schedule_executions::started_at.gt(after))
-                    .order(schedule_executions::started_at.asc())
-                    .select(schedule_executions::started_at)
-                    .offset(ORIGIN_PAGE - 1)
-                    .first(conn)
-                    .optional()?;
-                let Some(end) = end else {
-                    return Ok(None);
-                };
+            let end: Option<UniversalTimestamp> = schedule_executions::table
+                .filter(schedule_executions::schedule_id.eq(id))
+                .filter(schedule_executions::started_at.gt(after))
+                .order(schedule_executions::started_at.asc())
+                .select(schedule_executions::started_at)
+                .offset(ORIGIN_PAGE - 1)
+                .first(conn)
+                .optional()?;
+            if let Some(end) = end {
                 diesel::sql_query(COPY_ORIGIN)
                     .bind::<DbUuid, _>(id)
                     .bind::<DbTimestamp, _>(after)
@@ -411,12 +408,13 @@ impl<'a> ScheduleDAL<'a> {
                     diesel::delete(
                         schedule_executions::table
                             .filter(schedule_executions::schedule_id.eq(id))
+                            .filter(schedule_executions::started_at.gt(after))
                             .filter(schedule_executions::started_at.le(end)),
                     )
                     .execute(conn)?;
                 }
-                Ok(Some(end))
-            })
+            }
+            Ok::<_, diesel::result::Error>(end)
         })?;
         Ok(end)
     }

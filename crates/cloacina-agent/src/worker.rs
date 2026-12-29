@@ -1063,7 +1063,7 @@ mod spawn {
                 covered,
                 mark,
             }),
-            WorkerEvent::Done { outcome, .. } => Err(done_message(outcome)),
+            WorkerEvent::Done { outcome, .. } => Err(crate::reactor::failure_message(outcome)),
         }
     }
 
@@ -1090,16 +1090,6 @@ mod spawn {
                 None => format!("the worker exited with {status}"),
             },
             Err(e) => format!("wait for the worker: {e}"),
-        }
-    }
-
-    /// Why a reactor ended, from the result its worker gave.
-    fn done_message(outcome: AgentOutcome) -> String {
-        match outcome {
-            AgentOutcome::Failure { message, .. } | AgentOutcome::Refused { message, .. } => {
-                message
-            }
-            AgentOutcome::Success { .. } => "the reactor ended".to_string(),
         }
     }
 
@@ -1571,8 +1561,8 @@ mod spawn {
         if key.is_some() || info.long_lived {
             rlimits.cpu_s = u64::MAX;
         }
-        let rlimits = rlimits.capped_at_own_limits();
         let mut policy = ChildPolicy::worker(rlimits)
+            .capped_at_own_limits()
             .env(RESULT_FD_ENV, result_fd.to_string())
             .env("TMPDIR", &tmp_dir)
             // CLOACINA-T-1091: a Python task's lines reach the pipe as it

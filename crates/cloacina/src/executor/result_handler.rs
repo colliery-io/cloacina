@@ -998,7 +998,6 @@ mod outcome_metrics_tests {
     //! in memory under a thread-local metrics recorder.
 
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
@@ -1022,12 +1021,7 @@ mod outcome_metrics_tests {
         let task_name = task_name.to_string();
         let result = metrics::with_local_recorder(&recorder, || {
             rt.block_on(async move {
-                let url = format!(
-                    "file:outcome_metrics_test_{}?mode=memory&cache=shared",
-                    uuid::Uuid::new_v4()
-                );
-                let db = Database::new(&url, "", 5);
-                db.run_migrations().await.expect("migrations");
+                let db = crate::database::test_database().await;
                 let dal = DAL::new(db);
                 let workflow_id = dal
                     .workflow_execution()
@@ -1205,7 +1199,6 @@ mod context_size_tests {
     //! recorder.
 
     use super::*;
-    use crate::database::Database;
     use crate::dispatcher::ExecutionStatus;
     use crate::models::task_execution::{NewTaskExecution, TaskExecution};
     use crate::models::workflow_execution::NewWorkflowExecution;
@@ -1245,12 +1238,7 @@ mod context_size_tests {
         let (result, task, saved_size, saved_context_id) =
             metrics::with_local_recorder(&recorder, || {
                 rt.block_on(async move {
-                    let url = format!(
-                        "file:context_size_test_{}?mode=memory&cache=shared",
-                        uuid::Uuid::new_v4()
-                    );
-                    let db = Database::new(&url, "", 5);
-                    db.run_migrations().await.expect("migrations");
+                    let db = crate::database::test_database().await;
                     let dal = DAL::new(db);
                     let workflow_id = dal
                         .workflow_execution()
@@ -1576,7 +1564,6 @@ mod attempt_error_tests {
     //! (CLOACINA-T-1100). SQLite in memory.
 
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
@@ -1590,12 +1577,7 @@ mod attempt_error_tests {
     }
 
     async fn new_run() -> Run {
-        let url = format!(
-            "file:attempt_error_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let workflow_id = dal
             .workflow_execution()

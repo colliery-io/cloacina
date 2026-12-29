@@ -34,7 +34,7 @@ use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina::registry::loader::TaskRegistrar;
 use cloacina::registry::loader::package_loader::PackageMetadata;
-use cloacina::{Database, Runtime, TaskExecutor, TaskReadyEvent, TaskRegistry};
+use cloacina::{Runtime, TaskExecutor, TaskReadyEvent, TaskRegistry};
 
 const TASK_NAME: &str = "public::task-logs-rust::task_logs_workflow::speak";
 
@@ -147,12 +147,7 @@ fn run_packaged_task(library: &Path) -> (String, String) {
     let bytes = std::fs::read(library).unwrap();
     let run_id = tracing::dispatcher::with_default(&dispatch, || {
         rt.block_on(async {
-            let url = format!(
-                "file:packaged_task_logs_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations().await.expect("migrations");
+            let db = cloacina::database::test_database().await;
             let dal = DAL::new(db.clone());
 
             let runtime = Arc::new(Runtime::empty());

@@ -182,6 +182,7 @@ Start cloacina-compiler (execs the binary).
 | <a id="cloacinactl-compiler-start--cargo-target-dir"></a>`--cargo-target-dir <DIR>` | — | — | A shared cargo target folder for package builds. Overrides `[compiler].cargo_target_dir`. |
 | <a id="cloacinactl-compiler-start--vendor-dir"></a>`--vendor-dir <DIR>` | `CLOACINA_COMPILER_VENDOR_DIR` | — | `CARGO_HOME` of the cargo build: a vendored cargo home. Overrides `[compiler].vendor_dir`. |
 | <a id="cloacinactl-compiler-start--dev-workspace"></a>`--dev-workspace <DIR>` | `CLOACINA_COMPILER_DEV_WORKSPACE` | — | Dev only: a local cloacina workspace that builds patch to. Overrides `[compiler].dev_workspace`. |
+| <a id="cloacinactl-compiler-start--allow-local-path"></a>`--allow-local-path <DIR>` | `CLOACINA_COMPILER_ALLOW_LOCAL_PATH` | — | A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Overrides `[compiler].allow_local_paths`.<br><br>Takes a list separated by `,`. |
 | <a id="cloacinactl-compiler-start--build-rlimit-cpu"></a>`--build-rlimit-cpu <SECONDS>` | `CLOACINA_COMPILER_BUILD_RLIMIT_CPU` | — | `RLIMIT_CPU` of the cargo build, CPU-seconds (Linux). Overrides `[compiler].build_rlimit_cpu`. |
 | <a id="cloacinactl-compiler-start--build-rlimit-mem"></a>`--build-rlimit-mem <SIZE>` | `CLOACINA_COMPILER_BUILD_RLIMIT_MEM` | — | `RLIMIT_AS` of the cargo build: bytes, or a size with `K`, `M` or `G` (Linux). Overrides `[compiler].build_rlimit_mem`. |
 | <a id="cloacinactl-compiler-start--build-rlimit-files"></a>`--build-rlimit-files <N>` | `CLOACINA_COMPILER_BUILD_RLIMIT_FILES` | — | `RLIMIT_NOFILE` of the cargo build (Linux). Overrides `[compiler].build_rlimit_files`. |
@@ -416,9 +417,15 @@ No flags of its own.
 
 ## cloacinactl reactor
 
-Reactor — operator manual fire (force-fire / fire-with typed input).
+Reactor — list with health, and operator manual fire (force-fire / fire-with typed input).
 
-Commands: [`force-fire`](#cloacinactl-reactor-force-fire), [`fire`](#cloacinactl-reactor-fire).
+Commands: [`list`](#cloacinactl-reactor-list), [`force-fire`](#cloacinactl-reactor-force-fire), [`fire`](#cloacinactl-reactor-fire).
+
+## cloacinactl reactor list
+
+List the reactors with their health, and the reason when a reactor cannot run.
+
+No flags of its own.
 
 ## cloacinactl reactor force-fire
 

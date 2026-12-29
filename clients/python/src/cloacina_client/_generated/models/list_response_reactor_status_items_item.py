@@ -21,9 +21,13 @@ class ListResponseReactorStatusItemsItem:
             accumulators (list[str]): Accumulators this reactor consumes (its inputs).
             health (Any): Reactor health snapshot; `{"state": "running" | "stopped"}` when no
                 detailed health is available. Free-form JSON, like `GraphStatus`.
-                For a reactor on an agent, the server also gives three more states.
-                They are `unassigned` (no owner), `starting` (the owner has not
-                reported yet) and `stale` (the last report is older than 90 seconds).
+
+                For a reactor on an agent, the server also gives four more states.
+                `unassigned`: the reactor has no owner. `starting`: the owner has not
+                reported yet. `failed`: the owner cannot run it. `stale`: the last
+                report is older than 90 seconds. With `failed`, `error` has the
+                reason, `failures` the number of failures in a row and `next_try_at`
+                the time of the next try.
             name (str): The name of the reactor.
             paused (bool): Pause state of the reactor.
             bound_graphs (list[str] | Unset): Graphs bound to this reactor; empty when the reactor has no graph yet.

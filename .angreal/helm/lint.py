@@ -454,6 +454,23 @@ def helm_lint():
     expect(out, "kubernetes actuator",
             present=[env_entry("CLOACINA_FLEET_ACTUATOR", "kubernetes"), "kind: ClusterRole"],
             absent=["--single-trust"])
+    # CLOACINA-T-1728: the folders that a package may name by an absolute path.
+    out = render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "fleet.actuator=kubernetes",
+                   "--set", "fleet.compiler.allowLocalPaths={/srv/providers,/srv/crates}"])
+    expect(out, "allowed folders of the builds",
+            present=[env_entry("CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH", "/srv/providers,/srv/crates")])
+    out = render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "compiler.enabled=true",
+                   "--set", "compiler.allowLocalPaths={/srv/providers}"])
+    expect(out, "allowed folders of the chart's compiler",
+            present=['- "--allow-local-path"\n            - "/srv/providers"'],
+            absent=["CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH"])
+    out = render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "compiler.enabled=true"])
+    expect(out, "no allowed folder by default", absent=["allow-local-path"])
+    out = render(["--set", "database.url=postgres://u:p@h:5432/d",
+                   "--set", "fleet.actuator=kubernetes"])
     # CLOACINA-T-1511: the server lists pod events to report a missing pool
     # Secret. Its only verbs on Secrets stay `create` and `patch`: no `get`.
     rbac = manifest(out, "ClusterRole", "cloacina-cloacina-server-fleet")

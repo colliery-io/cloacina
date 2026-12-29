@@ -25,7 +25,7 @@ use std::time::Duration;
 use cloacina::UniversalUuid;
 use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::packaging::build_child::{
-    ChildPolicy, ChildRlimits, ChildStep, build_child_command, kill_child_group,
+    ChildPolicy, ChildStep, build_child_command, kill_child_group,
 };
 use cloacina::registry::package_description::{PackageDescription, PackageDocs};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
@@ -242,10 +242,14 @@ type BuildParts = (
 /// The build calls it. The pass over old packages also calls it: packages
 /// built before the document existed, or with an older format. An `Err`
 /// holds the reason, in the words that the publisher reads.
+///
+/// `new_version`: the build of an upload. The describe step then also refuses
+/// a Python package that uses `cloaca.WorkflowBuilder` (CLOACINA-T-1731). A
+/// version that is in service already keeps its document.
 pub(crate) async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    package_name: &str,
-    version: &str,
+    meta: &cloacina::registry::types::WorkflowMetadata,
+    new_version: bool,
     library: &[u8],
     archive: &[u8],
     work: &Path,
@@ -253,6 +257,7 @@ pub(crate) async fn describe_stored(
 ) -> Result<PackageDescription, String> {
     use cloacina::registry::WorkflowRegistry;
 
+    let (package_name, version) = (meta.package_name.as_str(), meta.version.as_str());
     let providers = registry
         .get_package_providers(package_name, version)
         .await
@@ -270,6 +275,7 @@ pub(crate) async fn describe_stored(
                 archive,
                 vendored_set: vendored_set.as_deref(),
                 providers: &providers,
+                new_version,
             },
             work,
             config,
@@ -379,8 +385,8 @@ pub(crate) async fn describe_existing(
 
     let mut document = describe_stored(
         registry,
-        &meta.package_name,
-        &meta.version,
+        &meta,
+        false,
         if language == "python" { &[] } else { &library },
         &source_bytes,
         work.path(),
@@ -474,7 +480,11 @@ pub(crate) async fn unpack_claimed(
     let language = manifest_language(&manifest);
     // CLOACINA-T-1662: before cargo reads a path of the package, also in the
     // fetch container, which has the credentials of the package sources.
-    cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
+    // CLOACINA-T-1728: a path on this machine only in a folder that the
+    // operator allows.
+    let paths =
+        cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
+    cloacina_workflow_plugin::package_paths::refuse_paths_outside(&config.local_paths(), &paths)?;
     Ok(Unpacked {
         meta,
         source_bytes,
@@ -763,8 +773,8 @@ async fn run_build(
                 Ok(()) if config.build_target.is_some() => Ok(None),
                 Ok(()) => describe_stored(
                     registry,
-                    &meta.package_name,
-                    &meta.version,
+                    &meta,
+                    true,
                     &success.artifact,
                     &source_bytes,
                     work.path(),
@@ -1654,14 +1664,8 @@ pub(crate) fn child_policy(config: &CompilerConfig) -> ChildPolicy {
     // CLOACINA-T-1498: no limit above the compiler's own hard limit. A
     // runtime with a hard process limit below the default (32768) would
     // otherwise make `setrlimit` fail, and no build would start.
-    let rlimits = ChildRlimits {
-        cpu_s: config.build_rlimits.cpu_s,
-        mem_bytes: config.build_rlimits.mem_bytes,
-        files: config.build_rlimits.files,
-        procs: config.build_rlimits.procs,
-    }
-    .capped_at_own_limits();
-    let mut policy = ChildPolicy::confined(config.build_timeout, rlimits);
+    let mut policy = ChildPolicy::confined(config.build_timeout, config.build_rlimits.of_child())
+        .capped_at_own_limits();
     if let Some(vendor) = &config.vendor_dir {
         policy = policy.env("CARGO_HOME", vendor);
     }
@@ -1923,6 +1927,7 @@ mod tests {
             build_timeout,
             vendor_dir: None,
             dev_workspace: None,
+            allow_local_paths: Vec::new(),
             // Generous rlimits for the regular tests so a normal cargo
             // build never trips them; rlimit-specific tests override the
             // relevant field explicitly.

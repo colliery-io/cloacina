@@ -117,9 +117,21 @@ impl ReportedReactor {
         (!self.row.tenant_id.is_empty()).then_some(self.row.tenant_id.as_str())
     }
 
-    /// What the server says of the health of a reactor without a report of its
-    /// owner, or without an owner: `unassigned`, or `starting`.
+    /// The health of a reactor whose owner reports that no worker runs it
+    /// (CLOACINA-T-1736): `failed`, with the reason. `None` when a worker runs
+    /// it, and when the reactor has no owner.
+    pub fn failed_health(&self) -> Option<serde_json::Value> {
+        self.row.agent_id.as_ref()?;
+        let failure = self.report.as_ref()?.failure.as_ref()?;
+        Some(failure.health())
+    }
+
+    /// What the server says of the health of a reactor with no status in a
+    /// report of its owner: `failed`, `unassigned`, or `starting`.
     pub fn placeholder_health(&self) -> serde_json::Value {
+        if let Some(failed) = self.failed_health() {
+            return failed;
+        }
         serde_json::json!({
             "state": if self.row.agent_id.is_some() { "starting" } else { "unassigned" }
         })
@@ -913,7 +925,6 @@ impl ReactorHost for ReactorAssigner {
 mod tests {
     use super::*;
     use cloacina::cloacina_workflow_plugin::ReactorPackageMetadata;
-    use cloacina::database::Database;
     use cloacina::models::delivery_outbox::DeliveryOutbox;
     use cloacina_fleet_protocol::{CANCEL_PACKET_KIND, CancelPacket};
     use cloacina_service_dal::FleetAgentRegistration;
@@ -951,12 +962,7 @@ mod tests {
     /// A server with no agents. `liveness`: an agent with no heartbeat for this
     /// long is dead.
     async fn fixture(liveness: Duration) -> Fixture {
-        let url = format!(
-            "file:reactor_assigner_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4().simple()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let dal = DAL::new(db.clone());
         let registry = Arc::new(AgentRegistry::new(db, liveness));
         let assigner = ReactorAssigner::with_builds(

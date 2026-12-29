@@ -667,12 +667,7 @@ mod through_the_compiler {
     type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
 
     async fn sqlite_registry() -> Registry {
-        let url = format!(
-            "file:t1074_describe_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let storage = UnifiedRegistryStorage::new(db.clone());
         WorkflowRegistryImpl::new(storage, db).expect("registry")
     }
@@ -697,6 +692,7 @@ mod through_the_compiler {
             build_timeout: Duration::from_secs(1200),
             vendor_dir: None,
             dev_workspace: None,
+            allow_local_paths: vec![workspace_root()],
             build_rlimits: BuildRlimits {
                 cpu_s: 1200,
                 mem_bytes: 16 * 1024 * 1024 * 1024,
@@ -952,10 +948,12 @@ static T1074_MARK: extern "C" fn() = {{
         }
     }
 
-    /// CLOACINA-T-1662: a relative path that leaves the package folder names a
-    /// file of the compiler, and cargo quotes a file that it cannot parse. The
-    /// build fails before cargo reads the path, so the reason that the tenant
-    /// reads holds nothing of the file.
+    /// CLOACINA-T-1662, CLOACINA-T-1728: a relative path that leaves the
+    /// package folder names a file of the compiler, and so does an absolute
+    /// path. Cargo quotes a file that it cannot parse. The build fails before
+    /// cargo reads the path, so the reason that the tenant reads holds nothing
+    /// of the file. The operator can allow the folder of an absolute path: the
+    /// build then reads it.
     #[tokio::test]
     #[serial]
     async fn a_package_cannot_name_a_file_of_the_compiler() {
@@ -963,9 +961,24 @@ static T1074_MARK: extern "C" fn() = {{
         let private = home.path().canonicalize().unwrap().join("private");
         std::fs::create_dir_all(&private).unwrap();
         std::fs::write(private.join("Cargo.toml"), "password = marker-1662\n").unwrap();
-        let outside = format!("{}{}", "../".repeat(40), private.display());
         let config = test_config(home.path());
+        let mut allows = test_config(home.path());
+        allows.allow_local_paths.push(home.path().to_path_buf());
+        let absolute = private.display().to_string();
+        let relative = format!("{}{absolute}", "../".repeat(40));
+        for (outside, config, read) in [
+            (&relative, &allows, false),
+            (&absolute, &config, false),
+            (&absolute, &allows, true),
+        ] {
+            cannot_read_private(outside, config, read).await;
+        }
+    }
 
+    /// Build a package whose provider, and one whose dependency, has the path
+    /// `outside`. Both builds fail. `read`: the reason has the text of the
+    /// `Cargo.toml` there.
+    async fn cannot_read_private(outside: &str, config: &CompilerConfig, read: bool) {
         for (name, metadata, cargo) in [
             (
                 "t1662-provider",
@@ -1010,12 +1023,57 @@ static T1074_MARK: extern "C" fn() = {{
 
             let mut registry = sqlite_registry().await;
             let id = register_and_claim(&mut registry, pack_dir(&pkg)).await;
-            let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+            let outcome = cloacina_compiler::execute_build(&registry, id, config).await;
             let BuildOutcome::Failed(reason) = outcome else {
                 panic!("{name}: the build must fail");
             };
-            assert!(!reason.contains("marker-1662"), "{name}: {reason}");
-            assert!(reason.contains("`private` has the"), "{name}: {reason}");
+            assert_eq!(reason.contains("marker-1662"), read, "{name}: {reason}");
+            assert_eq!(
+                reason.contains("`private` has the"),
+                !read,
+                "{name}: {reason}"
+            );
+        }
+    }
+
+    /// CLOACINA-T-1733: the hard limits of the compiler are lower than the
+    /// limits of a build child. The describe child starts with the hard limits.
+    ///
+    /// A hard limit cannot go up again, so the test runs itself in a process of
+    /// its own with low limits: the `ulimit` of a shell sets them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial]
+    async fn a_describe_child_starts_with_the_low_hard_limits_of_the_compiler() {
+        const INNER: &str = "CLOACINA_T_1733_INNER";
+        if std::env::var_os(INNER).is_none() {
+            let name = "through_the_compiler::\
+                        a_describe_child_starts_with_the_low_hard_limits_of_the_compiler";
+            // Below the limits of `test_config`: 4096 open files, 16 GiB.
+            let script =
+                "ulimit -n 2048 && ulimit -d 8388608 && exec \"$0\" --exact \"$1\" --nocapture";
+            let out = Command::new("bash")
+                .args(["-c", script])
+                .arg(std::env::current_exe().unwrap())
+                .arg(name)
+                .env(INNER, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "{text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let home = tempfile::TempDir::new().unwrap();
+        let mut registry = sqlite_registry().await;
+        let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+        let outcome =
+            cloacina_compiler::execute_build(&registry, id, &test_config(home.path())).await;
+        if let BuildOutcome::Failed(reason) = outcome {
+            panic!("the build failed: {reason}");
         }
     }
 
@@ -1586,6 +1644,49 @@ static T1074_MARK: extern "C" fn() = {{
             ]
         );
         assert_eq!(doc.graph.expect("the graph").graph_name, "demo_py_graph");
+    }
+
+    /// CLOACINA-T-1731: the build of an upload refuses a Python module that
+    /// uses `cloaca.WorkflowBuilder`, and says what to write. A version that is
+    /// in service already gets its document from the pass, with the workflow of
+    /// its manifest only.
+    #[tokio::test]
+    #[serial]
+    async fn a_new_version_with_a_workflow_builder_is_refused() {
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+        let stage = stage_fixture_with(
+            "demo-py-workflow",
+            "workflow/demo_py_workflow/tasks.py",
+            "\n\nwith cloaca.WorkflowBuilder(\"t1731_more\"):\n\n    \
+             @cloaca.task(id=\"extra\", dependencies=[])\n    \
+             def extra(context):\n        return context\n",
+        );
+        let archive = pack_dir(stage.path());
+
+        let mut registry = sqlite_registry().await;
+        let id = register_and_claim(&mut registry, archive.clone()).await;
+        let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+        let BuildOutcome::Failed(reason) = outcome else {
+            panic!("the build accepts the builder");
+        };
+        for text in ["'t1731_more'", "workflow_name", "@cloaca.task"] {
+            assert!(reason.contains(text), "no {text}: {reason}");
+        }
+
+        let mut registry = sqlite_registry().await;
+        let id = register_and_claim(&mut registry, archive).await;
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+        assert_eq!(describe_pass(&registry, &config).await, 1);
+        let stored = registry.get_package_description(id).await.unwrap().unwrap();
+        assert!(
+            stored.describe_error.is_none(),
+            "{:?}",
+            stored.describe_error
+        );
+        let document = stored.document.expect("the document");
+        assert_eq!(document.tasks.len(), 4);
+        assert!(document.tasks.iter().all(|task| task.id != "extra"));
     }
 
     /// With the metadata-only load, the reconciler in this process never opens

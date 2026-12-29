@@ -1325,6 +1325,7 @@ async fn unload_package_rejects_when_subscribers_remain_bound() {
         },
         task_namespaces: vec![],
         workflow_name: None,
+        builder_workflows: Vec::new(),
         trigger_names: vec![],
         graph_name: None,
         reactor_names: vec!["owned_rx".to_string()],
@@ -1442,6 +1443,7 @@ async fn unload_package_succeeds_after_subscribers_unbound() {
             },
             task_namespaces: vec![],
             workflow_name: None,
+            builder_workflows: Vec::new(),
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec!["lone_rx".to_string()],
@@ -1516,6 +1518,7 @@ async fn unload_package_drops_reactor_from_runtime_registry() {
             },
             task_namespaces: vec![],
             workflow_name: None,
+            builder_workflows: Vec::new(),
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec!["ephemeral_rx".to_string()],
@@ -1568,14 +1571,7 @@ async fn rollback_schedule_rows_unregisters_every_created_id() {
 /// database, as `DefaultRunner` sets it up.
 #[cfg(feature = "sqlite")]
 async fn make_reconciler_with_schedule_rows() -> (RegistryReconciler, crate::dal::DAL) {
-    let url = format!(
-        "file:reconciler_schedule_rows_{}?mode=memory&cache=shared",
-        Uuid::new_v4()
-    );
-    let db = crate::database::Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     let registrar = Arc::new(
         crate::runner::default_runner::cron_api::DalCronRegistrar::new(
             db.clone(),
@@ -1864,6 +1860,7 @@ async fn unload_package_removes_the_schedules_of_the_package() {
             metadata: make_test_metadata(),
             task_namespaces: vec![],
             workflow_name: None,
+            builder_workflows: Vec::new(),
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec![],
@@ -3397,6 +3394,7 @@ async fn unload_removes_each_part_of_the_package_from_the_runtime() {
             metadata: metadata.clone(),
             task_namespaces: vec![ns.clone()],
             workflow_name: Some("wf".to_string()),
+            builder_workflows: Vec::new(),
             trigger_names: vec!["tick".to_string()],
             graph_name: None,
             reactor_names: vec![],

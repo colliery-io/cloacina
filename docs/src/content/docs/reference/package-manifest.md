@@ -167,7 +167,7 @@ lock_file = "requirements.lock"
 | `entry_module` | string | Python only | The dotted module path, relative to `workflow/`, that the loader imports. The default is `<name>.tasks`, with each `-` of the package name changed to `_` |
 | `requires_python` | string | no | A PEP 440 specifier, for example `">=3.10"` (Python only). The check uses the Python that runs the package: at `package validate`, at upload (the Python of the server) and at load (the loading interpreter) |
 | `vendored` | table | no | `[metadata.vendored]`, written by `cloacinactl package build` (Python only) |
-| `providers` | table | no | `[metadata.providers]`: the constructor providers that the package uses, keyed by the Cargo package name of the provider. Each value is a version string or a Cargo dependency table (`version`, `path`, `git`, `tag`, `branch`, `rev`). A `path` must be absolute. For a Python package, this is the list that the compiler resolves and bundles. A Rust package uses its `Cargo.toml` |
+| `providers` | table | no | `[metadata.providers]`: the constructor providers that the package uses, keyed by the Cargo package name of the provider. Each value is a version string or a Cargo dependency table (`version`, `path`, `git`, `tag`, `branch`, `rev`). A `path` must be absolute, and in a folder that the compiler [allows](../../how-to/service/running-the-compiler/#6-allow-a-local-folder). For a Python package, this is the list that the compiler resolves and bundles. A Rust package uses its `Cargo.toml` |
 | `description` | string | no | A description for persons |
 | `author` | string | no | The author or owner |
 | `reaction_mode` | string | computation graphs | `"when_any"` or `"when_all"` |

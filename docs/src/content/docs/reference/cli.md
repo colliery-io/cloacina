@@ -276,7 +276,8 @@ into cdylib artifacts, and stores them back in the database.
     `python_uv_cache_dir`, `python_offline`, `uv`.
   - Build: `max_unpacked_bytes`, `tenant_schema`, `build_target`,
     `build_target_package`, `cargo_flags` (the flag `--cargo-flag`),
-    `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`.
+    `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`,
+    `allow_local_paths` (the flag `--allow-local-path`).
   - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
     `build_rlimit_procs`, `log_retention_days`.
   - WASM plugins: `extra_ca_bundle`.
@@ -437,7 +438,7 @@ standard format, with no upload. It checks these things:
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
 - Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` or `ComputationGraphBuilder` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
-- The paths that the package names, and the keys that a `Cargo.toml` takes from a `[workspace]`. The command refuses a path or a key that needs a file outside the package folder (exit 1). An absolute path gets a warning on stderr. [One folder](../../how-to/service/creating-your-first-package/#one-folder) gives the rule. `package build` does this check too.
+- The paths that the package names, and the keys that a `Cargo.toml` takes from a `[workspace]`. The command refuses a path or a key that needs a file outside the package folder (exit 1). An absolute path gets a warning on stderr: only the compiler knows if its operator allows the folder. [One folder](../../how-to/service/creating-your-first-package/#one-folder) gives the rule. `package build` does this check too.
 
 For a Python package, it also checks the Python environment:
 
@@ -657,10 +658,14 @@ parameter values to a workflow under a name, with an optional cron schedule.
 [Flags of `graph`](../cloacinactl-flags/#cloacinactl-graph),
 [`reactor`](../cloacinactl-flags/#cloacinactl-reactor) and
 [`accumulator`](../cloacinactl-flags/#cloacinactl-accumulator). A graph is the
-unit of scheduling. A reactor is a trigger node in a graph. The `reactor` and
-`accumulator` nouns are only for a manual fire or inject by an operator. The
-server converts the typed JSON to the boundary encoding.
+unit of scheduling. A reactor is a trigger node in a graph, and it can also be
+in a package with no graph. For a manual fire or inject, the server converts
+the typed JSON to the boundary encoding.
 
+- `reactor list` shows each reactor with its health, its fires and its owner
+  agent. When an agent cannot run a reactor, the reason and the time of the
+  next try are under its row
+  ([Reactor health states](../../how-to/computation-graphs/computation-graph-health/#reactor-health-states)).
 - `reactor force-fire` fires the reactor with its **current** cache.
 - `reactor fire` replaces the cache with the typed inputs, then fires. Each
   `--input` (repeatable, required) is `source=<json>`. It is a full replace,
@@ -927,7 +932,7 @@ directories = ["~/my-workflows", "/opt/cloacina/packages"]
 ```
 
 `server start` and `compiler start` do not forward an empty list
-(`alert_webhook_events`, `cors_allowed_*`, `python_platforms`, `cargo_flags`).
+(`alert_webhook_events`, `cors_allowed_*`, `python_platforms`, `cargo_flags`, `allow_local_paths`).
 
 ## Profile Resolution
 

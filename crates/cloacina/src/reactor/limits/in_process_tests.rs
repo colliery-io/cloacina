@@ -32,7 +32,6 @@ use crate::computation_graph::scheduler::{
     ReactorDeclaration,
 };
 use crate::dal::unified::DAL;
-use crate::database::Database;
 use crate::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use crate::reactor::runtime::{InputStrategy, ReactionMode};
 
@@ -42,12 +41,7 @@ const REACTOR: &str = "__Reactor_limits_in_process";
 const ACCUMULATOR: &str = "events";
 
 async fn dal() -> DAL {
-    let url = format!(
-        "file:limits_in_process_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4().simple()
-    );
-    let db = Database::new(&url, "", 5);
-    db.run_migrations().await.expect("migrations");
+    let db = crate::database::test_database().await;
     DAL::new(db)
 }
 

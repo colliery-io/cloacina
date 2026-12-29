@@ -104,13 +104,8 @@ async fn dump_schedule_params(database: &cloacina::Database) -> Vec<String> {
 
 #[tokio::test]
 async fn test_secret_resolution_does_not_leak_plaintext_sqlite() {
-    // ── A shared-cache in-memory SQLite DB both the SecretStore and the runner
-    //    open (shared cache => same DB across `Database` handles). `seed_db` is
-    //    held for the whole test so the in-memory DB survives. ─────────────────
-    let url = format!(
-        "file:secret_leak_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
+    // ── A SQLite file that both the SecretStore and the runner open. ──────────
+    let (_dir, url) = cloacina::database::test_database_file();
     let seed_db = cloacina::Database::new(&url, "", 5);
     seed_db.run_migrations().await.expect("seed migrations");
 
