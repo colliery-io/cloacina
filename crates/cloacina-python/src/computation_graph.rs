@@ -82,10 +82,13 @@ use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyList, PyString, PyTuple};
 
+use cloacina::computation_graph::packaging_bridge::AccumulatorOwner;
 use cloacina::computation_graph::types::{GraphError, GraphResult};
 
 use crate::package_files::{PackageFiles, imported_files};
-use crate::registration_scope::{RegistrationScope, current_registration_scope};
+use crate::registration_scope::{
+    ImportedPackage, RegistrationScope, current_registration_scope, imported_package,
+};
 
 // ---------------------------------------------------------------------------
 // Lock order of the registries in this file (CLOACINA-T-1397, CLOACINA-T-1403)
@@ -272,6 +275,9 @@ fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphK
 struct AccumulatorEntry {
     function: Py<PyAny>,
     registration: PyAccumulatorRegistration,
+    /// The package whose import registered it (CLOACINA-T-1741). `None` in
+    /// embedded use.
+    owner: Option<ImportedPackage>,
     /// The files of the package, as in [`PythonGraphExecutor`].
     files: Option<Weak<PackageFiles>>,
 }
@@ -284,15 +290,33 @@ static ACCUMULATOR_REGISTRY: Lazy<Mutex<AccumulatorEntries>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistration) {
+    let key = GraphKey::current(&name);
     let entry = AccumulatorEntry {
         function: func,
         registration: reg,
+        owner: imported_package(),
         files: imported_files().as_ref().map(Arc::downgrade),
     };
-    ACCUMULATOR_REGISTRY
-        .lock()
-        .unwrap()
-        .insert(GraphKey::current(&name), entry);
+    let mut registry = ACCUMULATOR_REGISTRY.lock().unwrap();
+    // An earlier version of a graph package with another module name has
+    // another key. Its accumulator is not that of the package now.
+    let earlier = registry
+        .iter()
+        .find(|(k, e)| {
+            k.name == name
+                && **k != key
+                && e.owner
+                    .as_ref()
+                    .is_some_and(|o| entry.owner.as_ref().is_some_and(|n| o.same_package(n)))
+        })
+        .map(|(k, _)| k.clone());
+    let replaced = (
+        earlier.and_then(|k| registry.remove(&k)),
+        registry.insert(key, entry),
+    );
+    drop(registry);
+    // They hold Python functions: dropped after the registry is released.
+    drop(replaced);
 }
 
 /// Gives the accumulators of the current scope of the thread, and the
@@ -316,6 +340,23 @@ pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
         .collect()
 }
 
+/// Gives the accumulator `name` of `scope`, else the unscoped one of that name.
+/// With no scope, it gives the one that the name finds in any scope.
+pub(crate) fn accumulator_of(
+    scope: &RegistrationScope,
+    name: &str,
+) -> Option<PyAccumulatorRegistration> {
+    let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
+    let entry = if scope.is_unscoped() {
+        registry.get(&resolve_graph_key(&registry, name)?)
+    } else {
+        registry
+            .get(&GraphKey::new(scope, name))
+            .or_else(|| registry.get(&GraphKey::new(&RegistrationScope::unscoped(), name)))
+    };
+    entry.map(|entry| entry.registration.clone())
+}
+
 /// Gives each registered accumulator, in all scopes. Use it for diagnostics
 /// only.
 pub fn get_all_registered_accumulators() -> Vec<(GraphKey, PyAccumulatorRegistration)> {
@@ -337,16 +378,44 @@ pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegist
         .collect()
 }
 
+/// Finds the accumulator `name` that `owner` loads (CLOACINA-T-1741).
+///
+/// For a package, it is the one that the import of that package registered,
+/// else one that no package registered. The accumulator of another package or
+/// another tenant never matches. With no package, the name decides.
+fn owned_accumulator<'a>(
+    registry: &'a AccumulatorEntries,
+    owner: AccumulatorOwner<'_>,
+    name: &str,
+) -> Option<&'a AccumulatorEntry> {
+    let Some(package) = owner.package else {
+        return registry.get(&resolve_graph_key(registry, name)?);
+    };
+    // The load of a package gives the public tenant this name.
+    let tenant = owner.tenant_id.unwrap_or("public");
+    let of_name = || registry.iter().filter(|(key, _)| key.name == name);
+    of_name()
+        .find(|(_, entry)| {
+            entry
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.tenant_id == tenant && o.package == package)
+        })
+        .or_else(|| of_name().find(|(_, entry)| entry.owner.is_none()))
+        .map(|(_, entry)| entry)
+}
+
 /// Gives the poll closure of a polling accumulator in a package
 /// (CLOACINA-T-0896).
 ///
-/// The function finds the registered Python poll function by name. It wraps
-/// the function, and the polling runtime of the package calls the closure at
-/// each interval. The poll function is in the same process, because the
+/// The function finds the registered Python poll function by its owner and its
+/// name. It wraps the function, and the polling runtime of the package calls
+/// the closure at each interval. The poll function is in the same process, because the
 /// reconciler imports the module in the server. Thus no FFI is necessary.
 /// The closure takes the interpreter lock itself. Cloacina runs it under
 /// `spawn_blocking`, as `PythonTriggerWrapper` does for Python poll triggers.
 fn resolve_poll_closure(
+    owner: AccumulatorOwner<'_>,
     name: &str,
 ) -> Option<cloacina::computation_graph::packaging_bridge::PollClosure> {
     // The interpreter lock first, then the registry: a decorator registers
@@ -354,9 +423,7 @@ fn resolve_poll_closure(
     // (CLOACINA-T-1397).
     let (function, files) = Python::attach(|py| {
         let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
-        // CLOACINA-T-0921: resolve within the thread's registration scope.
-        let key = resolve_graph_key(&registry, name)?;
-        let entry = registry.get(&key)?;
+        let entry = owned_accumulator(&registry, owner, name)?;
         (entry.registration.accumulator_type == "polling").then(|| {
             let files = entry.files.as_ref().and_then(Weak::upgrade);
             (entry.function.clone_ref(py), files)
@@ -400,9 +467,9 @@ fn resolve_poll_closure(
 /// resolver. `register_authoring` calls it once. Thus the pip wheel and the `cloaca`
 /// module of the server both connect the polling accumulators of packages.
 pub(crate) fn install_polling_accumulator_builder() {
-    cloacina::computation_graph::packaging_bridge::register_polling_accumulator_builder(Box::new(
-        resolve_poll_closure,
-    ));
+    cloacina::computation_graph::packaging_bridge::register_polling_accumulator_builder_in(
+        Box::new(resolve_poll_closure),
+    );
 }
 
 // ---------------------------------------------------------------------------

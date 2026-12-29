@@ -517,3 +517,78 @@ with cloaca.ComputationGraphBuilder("t1738_graph", reactor=TickReactor, graph={{
         assert_eq!(std::fs::read_to_string(written).unwrap(), *name);
     }
 }
+
+/// The module of a graph package. Its polling accumulator `t1741_ticks` gives
+/// `code`, and its node writes what it got into the file `written`.
+fn polling_graph(code: &str, written: &Path) -> String {
+    format!(
+        r#"
+@cloaca.polling_accumulator(interval="50ms")
+def t1741_ticks():
+    return {{"code_of": "{code}"}}
+
+@cloaca.reactor(name="{code}_reactor", accumulators=["t1741_ticks"], mode="when_any")
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder("{code}_graph", reactor=TickReactor, graph={{
+    "entry": {{"inputs": ["t1741_ticks"]}},
+}}) as graph:
+
+    @cloaca.node
+    def entry(ticks):
+        with open(r"{}", "a") as out:
+            out.write(ticks["code_of"] + "\n")
+        return {{"seen": True}}
+"#,
+        written.display()
+    )
+}
+
+/// CLOACINA-T-1741: the packages of three tenants have a polling accumulator of
+/// the same name. Each one polls the function of its own package. An
+/// accumulator of that name and another type in a fourth tenant changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_polling_accumulator_polls_the_function_of_its_package() {
+    let shared = Runtime::empty();
+    let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut other = Tenant::new("other", &shared).await.with_graphs(&scheduler);
+    let kind = "@cloaca.passthrough_accumulator\ndef t1741_ticks(event):\n    return event\n\n\
+                @cloaca.reactor(name=\"t1741_other\", accumulators=[\"t1741_ticks\"], mode=\"when_any\")\n\
+                class OtherReactor:\n    pass\n\n";
+    other
+        .load(
+            "t1741-other",
+            "workflow_name = \"t1741_other\"",
+            &(kind.to_string() + &task("other")),
+            "",
+        )
+        .await;
+
+    let mut files = Vec::new();
+    let mut tenants = Vec::new();
+    for (tenant, package, code) in [
+        ("acme", "t1741-graph", "t1741_first"),
+        ("globex", "t1741-graph", "t1741_second"),
+        ("initech", "t1741-more", "t1741_third"),
+    ] {
+        let mut tenant = Tenant::new(tenant, &shared).await.with_graphs(&scheduler);
+        let written = tmp.path().join(code);
+        let subject = format!("graph_name = \"{code}_graph\"");
+        tenant
+            .load(package, &subject, &polling_graph(code, &written), "")
+            .await;
+        files.push((code, written));
+        tenants.push(tenant);
+    }
+    let lines = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    for (code, written) in &files {
+        wait_for(code, || lines(written).lines().count() >= 3).await;
+    }
+    for (code, written) in &files {
+        let text = lines(written);
+        assert!(text.lines().all(|line| line == *code), "{code}: {text}");
+    }
+}

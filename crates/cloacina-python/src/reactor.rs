@@ -352,6 +352,9 @@ fn reactor_decorator(
             // CLOACINA-T-1740: a package with a reactor and no task. The load
             // gets the poll functions of its accumulators after the import.
             let files = crate::package_files::imported_files();
+            // CLOACINA-T-1741: the accumulators of this package, not those of
+            // the same names in another one.
+            let scope = crate::registration_scope::current_registration_scope();
             rt.register_reactor(reg_name.clone(), move || {
                 let _ = &files;
                 // CLOACINA-T-0839: carry the module's authored accumulator kinds
@@ -361,9 +364,9 @@ fn reactor_decorator(
                 // instead of defaulting to passthrough. Resolved lazily — by
                 // the time anyone calls `get_reactor`, all module decorators
                 // have run regardless of declaration order.
-                let accumulator_specs = crate::computation_graph::get_registered_accumulators()
-                    .into_iter()
-                    .filter(|areg| reg_accs.contains(&areg.name))
+                let accumulator_specs = reg_accs
+                    .iter()
+                    .filter_map(|name| crate::computation_graph::accumulator_of(&scope, name))
                     .map(|areg| {
                         let mut config = areg.config.clone();
                         // state capacity rides the config map (the same key
