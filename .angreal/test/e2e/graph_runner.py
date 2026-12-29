@@ -13,6 +13,7 @@ Run with: `angreal test e2e graph-runner`.
 import base64
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -25,7 +26,8 @@ from pathlib import Path
 
 import angreal  # type: ignore
 from harness.api import get_text
-from harness.fixtures import copy_package, stage_fixture
+from harness.cloacinactl import cloacinactl
+from harness.fixtures import copy_package, replace_in_files, stage_fixture
 from harness.fleet_stack import FleetStack
 from harness.metrics import metric_sum
 from harness.output import print_final_success, print_section_header
@@ -57,6 +59,11 @@ STREAM_REACTOR = "tenant_code_stream_rx"
 STREAM_MARK = "NATIVE_STREAM_SOURCE_MARK"
 # CLOACINA-T-1727: a workflow that subscribes to each reactor above but the
 # member's, with a `when` on the payload.
+# CLOACINA-T-1736: a package with a reactor and no graph, in each language. The
+# Python one does not load in the environment `BROKEN_ENV`.
+PY_ONLY_REACTOR = "reactor_only_py_rx"
+RUST_ONLY_REACTOR = "shared_rx"
+BROKEN_ENV = {"CLOACINA_VAR_REACTOR_ONLY_PY_BROKEN": "1"}
 SUBSCRIBER = "firing-subscriber-py"
 SUBSCRIBER_WORKFLOW = "firing_subscriber"
 
@@ -303,7 +310,7 @@ def reactor_on_the_first_agent(lane: GraphLane) -> None:
     """An agent connects: it gets the reactor at epoch 1, and its worker runs."""
     stack = lane.stack
     # Each reactor holds one slot of its agent for as long as it runs.
-    log_a = lane.log_a = stack.start_agent(max_concurrency=8)
+    log_a = lane.log_a = stack.start_agent(max_concurrency=12)
     row = wait_for("the reactor to be given to the agent", lambda: (stack.assignment(REACTOR) or {}).get("agent") and stack.assignment(REACTOR))
     assert row["epoch"] == 1, row
     lane.agent_a = row["agent"]
@@ -413,6 +420,39 @@ def python_reactor(lane: GraphLane) -> None:
     assert "the latest bid and ask" in (docs[("accumulator", "py_alpha")]["doc_what"] or ""), docs
     assert ("reactor", PY_REACTOR) in docs, docs
     print("  ok: the graph detail of the Python graph on the agent has its docs")
+
+
+def reactors_with_no_graph(lane: GraphLane) -> None:
+    """A package with a reactor and no graph runs on the agent, in Python and
+    in Rust (CLOACINA-T-1736)."""
+    stack = lane.stack
+    print("  publishing reactor-only-py and reactor-only-rust")
+    stack.compile_fixture("reactor-only-py", timeout_s=900.0)
+    rust = copy_package(
+        FIXTURES / "reactor-only-rust", stack.home / "staged-reactor-only-rust", ignore=("target", "Cargo.lock")
+    )
+    # The fixture names the crates by a path from its own folder.
+    replace_in_files([rust / "Cargo.toml"], {"../../../crates": str(REPO_ROOT / "crates")})
+    stack.publish(rust, timeout_s=1800.0)
+    for reactor, accumulator, event in (
+        (PY_ONLY_REACTOR, "ro_quote", {"price": 150}),
+        (RUST_ONLY_REACTOR, "beta", {"price": 150}),
+    ):
+        wait_for(
+            f"the worker of {reactor} to report",
+            lambda reactor=reactor: (_reactor(stack, reactor) or {}).get("health") not in (
+                None, {"state": "unassigned"}, {"state": "starting"}
+            ),
+            timeout_s=120.0,
+        )
+        assert _inject(stack, accumulator, event) == 1
+        fired = wait_for(
+            f"{reactor} to fire",
+            lambda reactor=reactor: (_reactor(stack, reactor) or {}).get("fires", 0) >= 1 and _reactor(stack, reactor),
+            timeout_s=60.0,
+        )
+        assert fired["owner_agent_id"] == lane.agent_a and fired["bound_graphs"] == [], fired
+        print(f"  ok: {reactor}, which has no graph, runs on the agent and fired {fired['fires']} time(s)")
 
 
 def python_polling_accumulator(lane: GraphLane) -> None:
@@ -574,17 +614,17 @@ def firings_start_a_workflow(lane: GraphLane) -> None:
         "the subscriptions of the workflow",
         lambda: stack.database.rows(
             f"select count(*) from reactor_trigger_subscriptions where workflow_name = '{SUBSCRIBER_WORKFLOW}'"
-        )[0][0] == "5",
+        )[0][0] == "7",
         timeout_s=60.0,
     )
     # The polling accumulators fire by themselves. The stream source has given
     # its values, and the failover step counts the events of `REACTOR`: these
     # two fire on the values they hold.
     assert _inject(stack, "py_alpha", {"bid": 100.0, "ask": 100.5}) == 1
-    for reactor in (REACTOR, STREAM_REACTOR):
+    for reactor in (REACTOR, STREAM_REACTOR, PY_ONLY_REACTOR, RUST_ONLY_REACTOR):
         stack.api("POST", f"/v1/health/reactors/{reactor}/fire", {"mode": "force_fire"})
 
-    reactors = {REACTOR, PY_REACTOR, POLL_REACTOR, RUST_POLL_REACTOR, STREAM_REACTOR}
+    reactors = {REACTOR, PY_REACTOR, POLL_REACTOR, RUST_POLL_REACTOR, STREAM_REACTOR, PY_ONLY_REACTOR, RUST_ONLY_REACTOR}
     contexts = wait_for(
         "a run of the workflow from each reactor",
         lambda: (seen := _contexts_of_runs(stack)).keys() >= reactors and seen,
@@ -595,6 +635,8 @@ def firings_start_a_workflow(lane: GraphLane) -> None:
     assert contexts[POLL_REACTOR]["tc_poll"] == {"polled": True}, contexts[POLL_REACTOR]
     assert contexts[RUST_POLL_REACTOR]["tc_rate"]["source"] == "tc_rate", contexts[RUST_POLL_REACTOR]
     assert contexts[STREAM_REACTOR]["tc_ticks"]["tick"] >= 1, contexts[STREAM_REACTOR]
+    assert contexts[PY_ONLY_REACTOR]["ro_quote"] == {"price": 150}, contexts[PY_ONLY_REACTOR]
+    assert contexts[RUST_ONLY_REACTOR]["beta"] == {"price": 150}, contexts[RUST_ONLY_REACTOR]
     # The polling reactors would start runs for the rest of the lane.
     stack.api("POST", f"/v1/tenants/public/workflows/{SUBSCRIBER}/pause", {})
     lane.fired = _firings(stack)
@@ -629,7 +671,7 @@ def server_has_no_provider_library(lane: GraphLane) -> None:
 def failover_to_the_second_agent(lane: GraphLane) -> None:
     """The first agent is killed: the reactors move at epoch 2, and no event is lost."""
     stack = lane.stack
-    log_b = lane.log_b = stack.start_agent(max_concurrency=8)
+    log_b = lane.log_b = stack.start_agent(max_concurrency=12, env=BROKEN_ENV)
     stack.agent_procs[0].kill()
     stack.agent_procs[0].wait(timeout=10)
     killed_at = time.time()
@@ -665,6 +707,33 @@ def failover_to_the_second_agent(lane: GraphLane) -> None:
     print(f"  ok: no event lost; {_firings(stack)} firing(s); checkpoint of {after['size']} bytes from the second agent")
 
 
+def reactor_that_cannot_run_shows_the_reason(lane: GraphLane) -> None:
+    """The package of a reactor does not load on the second agent: the API and
+    `cloacinactl` give the reason, and the next try waits longer each time
+    (CLOACINA-T-1736)."""
+    stack = lane.stack
+    reason = "REACTOR_ONLY_PY_BROKEN is set"
+
+    def failed(count: int) -> dict | None:
+        reactor = _reactor(stack, PY_ONLY_REACTOR) or {}
+        health = reactor.get("health") or {}
+        return reactor if health.get("state") == "failed" and health["failures"] >= count else None
+
+    shown = wait_for("the third failure in the API", lambda: failed(3), timeout_s=120.0)
+    assert reason in shown["health"]["error"], shown
+    assert shown["owner_agent_id"] == lane.agent_b, shown
+    accumulator = stack.accumulator("ro_quote")
+    assert accumulator["state"] == "failed" and reason in accumulator["status"]["error"], accumulator
+    _, listed, _ = cloacinactl(stack.home, "reactor", "list")
+    assert "reason: " in listed and reason in listed, listed
+    waits = [
+        int(re.search(r"again_in_s=(\d+)", line).group(1))
+        for line in _lines(lane.log_b, "the reactor's worker ended", reason)
+    ]
+    assert waits[:3] == [1, 2, 4], f"the waits between the tries: {waits}"
+    print(f"  ok: the API and cloacinactl show why {PY_ONLY_REACTOR} does not run; the waits: {waits} s")
+
+
 def polling_accumulators_after_the_failover(lane: GraphLane) -> None:
     """Each polling accumulator starts on the second agent from its checkpoint."""
     stack = lane.stack
@@ -682,6 +751,7 @@ STEPS = (
     reactor_api_and_manual_fire,
     pause_and_resume,
     python_reactor,
+    reactors_with_no_graph,
     python_polling_accumulator,
     rust_polling_accumulators,
     native_reactor_member,
@@ -690,6 +760,7 @@ STEPS = (
     server_has_no_provider_library,
     failover_to_the_second_agent,
     polling_accumulators_after_the_failover,
+    reactor_that_cannot_run_shows_the_reason,
 )
 
 

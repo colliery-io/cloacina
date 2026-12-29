@@ -117,9 +117,21 @@ impl ReportedReactor {
         (!self.row.tenant_id.is_empty()).then_some(self.row.tenant_id.as_str())
     }
 
-    /// What the server says of the health of a reactor without a report of its
-    /// owner, or without an owner: `unassigned`, or `starting`.
+    /// The health of a reactor whose owner reports that no worker runs it
+    /// (CLOACINA-T-1736): `failed`, with the reason. `None` when a worker runs
+    /// it, and when the reactor has no owner.
+    pub fn failed_health(&self) -> Option<serde_json::Value> {
+        self.row.agent_id.as_ref()?;
+        let failure = self.report.as_ref()?.failure.as_ref()?;
+        Some(failure.health())
+    }
+
+    /// What the server says of the health of a reactor with no status in a
+    /// report of its owner: `failed`, `unassigned`, or `starting`.
     pub fn placeholder_health(&self) -> serde_json::Value {
+        if let Some(failed) = self.failed_health() {
+            return failed;
+        }
         serde_json::json!({
             "state": if self.row.agent_id.is_some() { "starting" } else { "unassigned" }
         })

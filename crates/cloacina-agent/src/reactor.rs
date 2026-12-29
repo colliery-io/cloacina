@@ -44,7 +44,9 @@
 //! **In the agent** ([`spawn_reactor_runner`]): the worker has no time limit
 //! and no CPU limit. The memory watchdog holds it to the packet's request,
 //! else to the default share. When a worker exits, the agent starts a new
-//! one from the last checkpoint, after a backoff. A stop (a cancel packet of
+//! one from the last checkpoint, after a backoff. Until the new worker
+//! reports, the agent reports the reactor as failed, with the reason and the
+//! time of the next try (CLOACINA-T-1736). A stop (a cancel packet of
 //! the start's [`ReactorStartPacket::stop_id`]) ends the worker, acks the
 //! start and frees the slot.
 //!
@@ -88,6 +90,7 @@ use cloacina::fleet::ReactorStartPacket;
 use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
 use cloacina::reactor::limits::CheckpointWatch;
 use cloacina::reactor::metrics_relay::{MetricsDelta, RelayRecorder};
+use cloacina::reactor::report::{RunnerFailure, RunnerReport};
 use cloacina::reactor::state_store::{FiringRecord, MemoryStateStore, SourceTaken, StateSnapshot};
 use cloacina_fleet_protocol::{AgentOutcome, FailureClassification};
 use serde::{Deserialize, Serialize};
@@ -108,6 +111,12 @@ pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
 /// longest wait.
 const RESTART_BACKOFF: Duration = Duration::from_secs(1);
 const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// The longest wait when the worker had its packages and did not load the
+/// reactor (CLOACINA-T-1736). The next try has the same packages, and an
+/// import of a Python package costs a full interpreter start. A new version
+/// of a package comes as a new start, which does not wait.
+const LOAD_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 /// A worker that ran this long starts again with the first backoff.
 const STABLE_RUN: Duration = Duration::from_secs(60);
@@ -651,8 +660,9 @@ async fn load_part(
 /// Loads what a Python package gives to the reactor (CLOACINA-T-1322), as a
 /// daemon loads it. The worker imports the package one time, with its
 /// vendored set. Then it loads the reactor from the stored document, and the
-/// graph from the import. A Python polling accumulator polls in this worker,
-/// next to its accumulator.
+/// graph from the import. A package can give the reactor with no graph: the
+/// workflows of other packages subscribe to it (CLOACINA-T-1736). A Python
+/// polling accumulator polls in this worker, next to its accumulator.
 async fn load_python_part(
     job: &ReactorJob,
     part: &cloacina::fleet::ReactorPackagePart,
@@ -661,14 +671,6 @@ async fn load_python_part(
 ) -> Result<(), String> {
     let packet = &job.packet;
     let tenant = packet.tenant_id.clone();
-    let graph = part
-        .graph
-        .as_ref()
-        .ok_or("a Python package gives a reactor its graph; this part has none")?;
-    let entry_module = part
-        .entry_module
-        .clone()
-        .ok_or("the Python package names no entry module")?;
     let archive_path = package
         .source_archive
         .as_ref()
@@ -696,36 +698,66 @@ async fn load_python_part(
         .await
         .map_err(|e| format!("create the Python staging directory {staging:?}: {e}"))?;
     let import_tenant = tenant.clone().unwrap_or_else(|| "public".to_string());
-    let graph_name = graph.graph_name.clone();
-    let overrides = part.accumulator_overrides.clone();
     // The import's registrations go to a runtime of this load.
     let runtime = Arc::new(cloacina::Runtime::empty());
-    let mut declaration = tokio::task::spawn_blocking(move || {
-        python.load_cg_package(
-            &archive,
-            vendored_set.as_deref(),
-            &staging,
-            &import_tenant,
-            &graph_name,
-            &entry_module,
-            &overrides,
-            &runtime,
-        )
-    })
-    .await
-    .map_err(|e| format!("the Python import ended abnormally: {e}"))??
-    .ok_or_else(|| {
-        format!(
-            "the import registered no computation graph named '{}'",
-            graph.graph_name
-        )
-    })?;
-    // The stored document has the manifest's input strategy applied.
-    declaration.reactor.strategy = packaging_bridge::input_strategy_named(&graph.input_strategy);
-    let graph_reactor = declaration
-        .reactor_name
-        .clone()
-        .map(|name| (name, declaration.reactor.strategy.clone()));
+    let declaration = match &part.graph {
+        Some(graph) => {
+            let entry_module = part
+                .entry_module
+                .clone()
+                .ok_or("the Python package names no entry module")?;
+            let graph_name = graph.graph_name.clone();
+            let overrides = part.accumulator_overrides.clone();
+            let mut declaration = tokio::task::spawn_blocking(move || {
+                python.load_cg_package(
+                    &archive,
+                    vendored_set.as_deref(),
+                    &staging,
+                    &import_tenant,
+                    &graph_name,
+                    &entry_module,
+                    &overrides,
+                    &runtime,
+                )
+            })
+            .await
+            .map_err(|e| format!("the Python import ended abnormally: {e}"))??
+            .ok_or_else(|| {
+                format!(
+                    "the import registered no computation graph named '{}'",
+                    graph.graph_name
+                )
+            })?;
+            // The stored document has the manifest's input strategy applied.
+            declaration.reactor.strategy =
+                packaging_bridge::input_strategy_named(&graph.input_strategy);
+            Some(declaration)
+        }
+        // The reactor comes from the stored document. The import gives the
+        // poll functions of its polling accumulators.
+        None => {
+            tokio::task::spawn_blocking(move || {
+                python
+                    .load_workflow_package(
+                        &archive,
+                        vendored_set.as_deref(),
+                        &staging,
+                        &import_tenant,
+                        &runtime,
+                    )
+                    .map(drop)
+            })
+            .await
+            .map_err(|e| format!("the Python import ended abnormally: {e}"))??;
+            None
+        }
+    };
+    let graph_reactor = declaration.as_ref().and_then(|declaration| {
+        declaration
+            .reactor_name
+            .clone()
+            .map(|name| (name, declaration.reactor.strategy.clone()))
+    });
     if let Some(reactor) = &part.reactor {
         packaging_bridge::dispatch_package_reactors_into_scheduler_in(
             std::slice::from_ref(reactor),
@@ -739,10 +771,13 @@ async fn load_python_part(
         )
         .await?;
     }
-    declaration.tenant_id = tenant;
-    scheduler
-        .load_graph_in(declaration, providers.as_deref())
-        .await
+    if let Some(mut declaration) = declaration {
+        declaration.tenant_id = tenant;
+        scheduler
+            .load_graph_in(declaration, providers.as_deref())
+            .await?;
+    }
+    Ok(())
 }
 
 // Cognitive complexity 37 (limit 25), 16 with no tracing macro calls. Clippy
@@ -1018,6 +1053,75 @@ fn send_status(packet: &ReactorStartPacket, status: &str) {
     }
 }
 
+/// Reports that the reactor does not run, with the reason and the time of
+/// the next try (CLOACINA-T-1736). The rest of the report is that of the
+/// last worker, when one reported.
+fn report_failure(packet: &ReactorStartPacket, state: &RunnerState, failure: RunnerFailure) {
+    let mut held = state.status.lock().expect("status lock");
+    let mut report: RunnerReport = held
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    report.failure = Some(failure);
+    let Ok(text) = serde_json::to_string(&report) else {
+        return;
+    };
+    send_status(packet, &text);
+    *held = Some(text);
+}
+
+/// Sends the last report again (CLOACINA-T-1736): between two workers no
+/// worker does it, and the server shows an old report as stale.
+fn report_again(packet: &ReactorStartPacket, state: &RunnerState) {
+    if let Some(text) = state.status.lock().expect("status lock").as_deref() {
+        send_status(packet, text);
+    }
+}
+
+/// The waits between the workers of one reactor: 1 second, then the double
+/// after each failure, up to a maximum.
+struct RestartWait {
+    next: Duration,
+    /// How many workers failed in a row.
+    failures: u32,
+}
+
+impl RestartWait {
+    fn new() -> Self {
+        RestartWait {
+            next: RESTART_BACKOFF,
+            failures: 0,
+        }
+    }
+
+    /// The wait after a worker ended. `ran`: how long it ran the reactor, or
+    /// `None` when it did not load it. The time of the load does not count: an
+    /// import that runs into its time limit is not a stable run.
+    /// `had_packages`: the agent had the files of its packages.
+    fn after(&mut self, ran: Option<Duration>, had_packages: bool) -> Duration {
+        if ran.is_some_and(|ran| ran >= STABLE_RUN) {
+            *self = Self::new();
+        }
+        self.failures += 1;
+        let longest = if had_packages && ran.is_none() {
+            LOAD_BACKOFF_MAX
+        } else {
+            RESTART_BACKOFF_MAX
+        };
+        let wait = self.next.min(longest);
+        self.next = wait * 2;
+        wait
+    }
+}
+
+/// The message of an outcome that is not a success, for the reactor's report.
+pub(crate) fn failure_message(outcome: AgentOutcome) -> String {
+    match outcome {
+        AgentOutcome::Failure { message, .. } | AgentOutcome::Refused { message, .. } => message,
+        AgentOutcome::Success { .. } => "the reactor ended".to_string(),
+    }
+}
+
 /// Sends what a reactor's worker recorded as metrics to the server on the
 /// delivery socket (CLOACINA-T-1367). The agent does not keep what it hands
 /// to the socket, so it sends nothing twice. With no socket (`out`), the
@@ -1289,7 +1393,13 @@ impl PackageSource {
                         cache_dir.as_path(),
                     )
                     .await
-                    .map_err(|outcome| format!("package '{}': {outcome:?}", part.package_name))?;
+                    .map_err(|outcome| {
+                        format!(
+                            "package '{}': {}",
+                            part.package_name,
+                            failure_message(outcome)
+                        )
+                    })?;
                     packages.push(package);
                 }
                 Ok(packages)
@@ -1340,9 +1450,10 @@ pub(crate) async fn run_reactor(
         ));
         tx
     });
-    let mut backoff = RESTART_BACKOFF;
+    let mut restart = RestartWait::new();
     loop {
-        let began = Instant::now();
+        // When the worker said that the reactor runs.
+        let mut runs_since: Option<Instant> = None;
         let packages = source.packages(packet).await;
         // CLOACINA-T-1320: the events a worker before this one had and that
         // no stored checkpoint covers go to this worker first. The lines
@@ -1352,6 +1463,7 @@ pub(crate) async fn run_reactor(
             while control.try_recv().is_ok() {}
             unacked.iter().map(|(_, line)| line.clone()).collect()
         };
+        let had_packages = packages.is_ok();
         let end = match packages {
             Ok(packages) => {
                 let job = ReactorJob {
@@ -1367,6 +1479,7 @@ pub(crate) async fn run_reactor(
                 let mut on_event = |event: RunnerEvent| match event {
                     RunnerEvent::Started => {
                         state.starts.fetch_add(1, Ordering::SeqCst);
+                        runs_since = Some(Instant::now());
                         info!(reactor = %packet.reactor_name, epoch = packet.epoch, "the reactor's worker runs");
                     }
                     RunnerEvent::Status(report) => {
@@ -1430,20 +1543,27 @@ pub(crate) async fn run_reactor(
                 return;
             }
             RunnerEnd::Exited(why) => {
-                if began.elapsed() >= STABLE_RUN {
-                    backoff = RESTART_BACKOFF;
-                }
+                let wait = restart.after(runs_since.map(|at| at.elapsed()), had_packages);
                 warn!(
                     reactor = %packet.reactor_name,
                     epoch = packet.epoch,
-                    again_in_s = backoff.as_secs(),
+                    again_in_s = wait.as_secs(),
                     "the reactor's worker ended: {why}"
                 );
-                tokio::select! {
-                    () = tokio::time::sleep(backoff) => {}
-                    _ = &mut cancel => return,
+                report_failure(
+                    packet,
+                    state,
+                    RunnerFailure::new(&why, restart.failures, wait),
+                );
+                let next_try = tokio::time::sleep(wait);
+                tokio::pin!(next_try);
+                loop {
+                    tokio::select! {
+                        () = &mut next_try => break,
+                        () = tokio::time::sleep(STATUS_REFRESH) => report_again(packet, state),
+                        _ = &mut cancel => return,
+                    }
                 }
-                backoff = (backoff * 2).min(RESTART_BACKOFF_MAX);
             }
         }
     }

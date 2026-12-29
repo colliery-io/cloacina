@@ -1,0 +1,15 @@
+# Fixture of the graph runner lane (CLOACINA-T-1736): a Python package with a
+# reactor and no computation graph. A workflow of another package subscribes
+# to the reactor.
+[package]
+name = "reactor-only-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "reactor_only_py"
+language = "python"
+description = "graph runner fixture: a reactor with no graph"
+entry_module = "reactor_only_py.reactors"
