@@ -197,6 +197,7 @@ struct PackageLibrary {
 struct LoadedParts {
     task_namespaces: Vec<TaskNamespace>,
     workflow_name: Option<String>,
+    builder_workflows: Vec<String>,
     trigger_names: Vec<String>,
     /// The reactor-bound graph of a Rust package, or the Python graph of
     /// step 7.
@@ -692,6 +693,7 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let pre_load_reactor_names = self.runtime_reactor_names();
+        let pre_load_workflows = self.runtime.as_ref().map(|rt| rt.workflow_names());
         let mut parts = self
             .load_language_parts(input, library, created_schedule_ids)
             .await?;
@@ -699,6 +701,13 @@ impl RegistryReconciler {
         if parts.graph_name.is_none() {
             self.load_graph_of_manifest(input, &mut parts, created_schedule_ids)
                 .await?;
+        }
+        if input.manifest.language == "python" {
+            self.add_builder_parts(
+                input.metadata,
+                &pre_load_workflows.unwrap_or_default(),
+                &mut parts,
+            );
         }
         self.record_loaded_package(
             input.metadata,
@@ -708,6 +717,43 @@ impl RegistryReconciler {
             created_schedule_ids,
         )
         .await
+    }
+
+    /// Adds to `parts` what a `WorkflowBuilder` in the Python module of the
+    /// package registered (CLOACINA-T-1731). These are the other tasks of the
+    /// package, and its workflows that are not in `before`. So the unload
+    /// takes them out, and a run of them has a pin to the package version.
+    fn add_builder_parts(
+        &self,
+        metadata: &WorkflowMetadata,
+        before: &[String],
+        parts: &mut LoadedParts,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let tenant = &self.config.default_tenant_id;
+        for namespace in runtime.task_namespaces() {
+            if namespace.tenant_id == *tenant
+                && namespace.package_name == metadata.package_name
+                && !parts.task_namespaces.contains(&namespace)
+            {
+                parts.task_namespaces.push(namespace);
+            }
+        }
+        parts.builder_workflows = runtime
+            .workflow_names()
+            .into_iter()
+            .filter(|name| !before.contains(name) && parts.workflow_name.as_ref() != Some(name))
+            .filter(|name| Self::package_has_workflow(runtime, &metadata.package_name, name))
+            .collect();
+    }
+
+    /// `true` when the workflow `name` of the runtime is of `package`.
+    fn package_has_workflow(runtime: &Runtime, package: &str, name: &str) -> bool {
+        runtime
+            .get_workflow(name)
+            .is_some_and(|workflow| workflow.package() == package)
     }
 
     /// Load phase: gets the archive and the compiled library of the package
@@ -1070,6 +1116,7 @@ impl RegistryReconciler {
         Ok(LoadedParts {
             task_namespaces,
             workflow_name,
+            builder_workflows: Vec::new(),
             trigger_names,
             graph_name,
             reactor_subscriptions,
@@ -1704,6 +1751,7 @@ impl RegistryReconciler {
             metadata: metadata.clone(),
             task_namespaces: parts.task_namespaces,
             workflow_name: parts.workflow_name,
+            builder_workflows: parts.builder_workflows,
             trigger_names: parts.trigger_names,
             graph_name: parts.graph_name,
             reactor_names,
@@ -1823,6 +1871,15 @@ impl RegistryReconciler {
     /// Drops the workflow registration so future executions can't kick off
     /// new runs of this package's workflow.
     async fn unload_workflow_of_package(&self, package_state: &PackageState) {
+        if let Some(runtime) = &self.runtime {
+            for name in &package_state.builder_workflows {
+                // Another package can have the name now: the workflow of a
+                // manifest takes it.
+                if Self::package_has_workflow(runtime, &package_state.metadata.package_name, name) {
+                    runtime.unregister_workflow(name);
+                }
+            }
+        }
         let Some(workflow_name) = &package_state.workflow_name else {
             return;
         };
@@ -2002,6 +2059,7 @@ impl RegistryReconciler {
             metadata: package_state.metadata.clone(),
             task_namespaces: Vec::new(),
             workflow_name: None,
+            builder_workflows: Vec::new(),
             trigger_names: Vec::new(),
             graph_name: None,
             reactor_names: remaining_reactors,
