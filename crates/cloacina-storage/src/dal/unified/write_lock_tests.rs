@@ -174,8 +174,8 @@ async fn the_cancel_of_the_runs_of_a_package_waits_for_another_writer() {
 
 /// The delete of a schedule deletes the links to its runs in pages, and each
 /// page commits on its own. So another writer waits for one page at most. The
-/// test refuses the delete of the schedule row, which comes last: only the links
-/// of the last page are left. The next delete does the rest.
+/// test refuses the delete of the schedule row, which comes last. The refusal
+/// keeps the links of the last page only. The next delete does the rest.
 #[tokio::test]
 async fn the_delete_of_a_schedule_commits_each_page_of_links() {
     const LINKS: i64 = 2_500;

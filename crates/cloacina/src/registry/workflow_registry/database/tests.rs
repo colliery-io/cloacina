@@ -1658,7 +1658,7 @@ async fn test_claim_next_build_returns_pending_row() {
 
 /// CLOACINA-T-1705: a change of the version in service waits for another
 /// writer on SQLite. Before, it read first and then failed at once with
-/// "database is locked".
+/// `SQLITE_BUSY`.
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn an_activation_on_sqlite_waits_for_another_writer() {

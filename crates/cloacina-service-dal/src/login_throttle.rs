@@ -501,7 +501,7 @@ mod tests {
 
     /// CLOACINA-T-1705: a failed login counts on SQLite while another
     /// connection writes. Before, the call read the count first and then failed
-    /// at once with "database is locked". The login route logs such an error and
+    /// at once with `SQLITE_BUSY`. The login route logs such an error and
     /// goes on, so the failure did not count for the lockout.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
