@@ -1,0 +1,15 @@
+# Fixture of the graph runner lane (CLOACINA-T-1727): a Python workflow that
+# subscribes to the reactors of other fixtures, each with a condition on a
+# field of the payload.
+[package]
+name = "firing-subscriber-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "firing_subscriber"
+language = "python"
+description = "graph runner fixture: a workflow that subscribes to reactors with `when`"
+entry_module = "firing_subscriber.tasks"

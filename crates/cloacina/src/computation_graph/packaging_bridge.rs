@@ -603,6 +603,10 @@ impl crate::accumulator::Accumulator for GenericPassthroughAccumulator {
 }
 
 impl AccumulatorFactory for PassthroughAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -710,6 +714,10 @@ impl ProviderStreamAccumulatorFactory {
 }
 
 impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     /// The declared `commit` of the config of the member, with its `{{ VAR }}`
     /// resolved (CLOACINA-T-1381). A value that does not resolve gives `None`
     /// here. The start of the source then fails with the variable.
@@ -900,6 +908,10 @@ impl StateAccumulatorFactory {
 }
 
 impl AccumulatorFactory for StateAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -989,6 +1001,10 @@ impl BatchAccumulatorFactory {
 }
 
 impl AccumulatorFactory for BatchAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -1208,6 +1224,10 @@ impl PollingAccumulatorFactory {
 }
 
 impl AccumulatorFactory for PollingAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
