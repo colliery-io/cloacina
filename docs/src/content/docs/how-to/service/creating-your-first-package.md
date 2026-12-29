@@ -147,7 +147,8 @@ It finds these errors:
 - a Python `requires_python` or vendored dependencies that do not match `--python-version` (the Python of the agents);
 - Python dependencies that do not ship as a lock file or in `vendor/`;
 - a missing Rust `Cargo.toml` or `src/lib.rs`, or an `__WORKSPACE__` placeholder in `Cargo.toml`;
-- a Rust path dependency that leaves the package folder, for example `path = "../provider"`;
+- a path that leaves the package folder, for example `path = "../provider"` in `Cargo.toml`, or a key from a `[workspace]` above it (see [One folder](#one-folder));
+- a package that is larger than the server unpacks;
 - a computation graph package with no `graph_name`;
 - a cron trigger in `#[workflow(triggers = [...])]` (a cron trigger binds
   with `on`).
@@ -169,9 +170,19 @@ The output flag is `--out`. `-o` is the global flag for the output format.
 ### One folder
 
 A package is a source archive of one folder: the package folder. The server
-builds the package from the archive only. Thus a crate that the package uses
-by `path` must be in the package folder. `validate` and `pack` refuse a
-relative path that leaves the folder:
+builds the package from the archive only. Thus the package cannot name a file
+outside its folder. `package validate`, `pack`, `build` and `publish` refuse
+these, and the compiler refuses them too:
+
+- In `Cargo.toml`, a relative path that leaves the folder: a path dependency,
+  a `[patch]`, a member of `[workspace]`, `package.workspace`, `package.build` or
+  `lib.path`. The rule is the same for each crate in the folder that the
+  package uses by `path`.
+- In `Cargo.toml`, a key with `workspace = true` when no `Cargo.toml` in the
+  package folder has the `[workspace]`. Copy the value from that `[workspace]`
+  into the package.
+- In `package.toml`, a relative `path` in `[metadata.providers]`. The compiler
+  does not resolve it from the package folder.
 
 ```text
 Error: Cargo.toml: the dependency `provider` has the path "../provider", which is outside the package folder.
@@ -182,11 +193,15 @@ To use a crate that is not in the package folder, do one of these:
 - Publish the crate, and use a version or a git dependency.
 - Move the crate into the package folder.
 - Put a symbolic link to the crate in the package folder, and give the link
-  as the `path`. `pack` follows each symbolic link in the package folder, and
-  the archive holds a copy of the files.
+  as the `path`.
 
-An absolute `path` gets a warning and no refusal. The compiler reads that
-path on its own machine.
+`pack` follows each symbolic link in the package folder, and the archive holds
+a copy of the files. The size check counts the copy. A link that leaves the
+folder gets a warning with its target. Read these warnings before you publish a
+package from a different author: the copy goes to the server.
+
+An absolute path gets a warning and no refusal. The compiler reads that path on
+its own machine.
 
 `--sign <KEY_FILE>` signs the archive and writes `<archive>.sig` next to it.
 See [Package Signing](../security/package-signing/).

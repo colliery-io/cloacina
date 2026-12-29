@@ -69,7 +69,8 @@ cloacina-provider-fs = "0.1.1"
 # cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
 ```
 
-A `path` here is an absolute path on the machine of the compiler. A Python
+A `path` here is an absolute path on the machine of the compiler. The
+commands and the compiler refuse a relative path. A Python
 package cannot carry a provider in its own folder: publish the provider, or use
 a git dependency.
 
