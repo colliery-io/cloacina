@@ -924,19 +924,11 @@ mod tests {
     mod db_tests {
         use super::*;
         use crate::dal::unified::DAL;
-        use crate::database::Database;
         use crate::security::db_key_manager::DbKeyManager;
         use crate::security::key_manager::KeyManager;
 
         async fn unique_dal() -> DAL {
-            let url = format!(
-                "file:pkgsign_test_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations()
-                .await
-                .expect("migrations should succeed");
+            let db = crate::database::test_database().await;
             DAL::new(db)
         }
 

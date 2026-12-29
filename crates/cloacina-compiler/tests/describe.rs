@@ -667,12 +667,7 @@ mod through_the_compiler {
     type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
 
     async fn sqlite_registry() -> Registry {
-        let url = format!(
-            "file:t1074_describe_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let storage = UnifiedRegistryStorage::new(db.clone());
         WorkflowRegistryImpl::new(storage, db).expect("registry")
     }

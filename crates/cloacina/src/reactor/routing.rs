@@ -256,17 +256,10 @@ mod tests {
         assert_eq!(parse_accumulator_recipient(&r), Some("accumulator:weird"));
     }
 
-    /// A DAL on its own in-memory SQLite database, with the migrations run.
+    /// A DAL on its own SQLite database, with the migrations run.
     #[cfg(feature = "sqlite")]
     async fn unique_dal() -> crate::dal::unified::DAL {
-        let url = format!(
-            "file:reactor_routing_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         crate::dal::unified::DAL::new(db)
     }
 

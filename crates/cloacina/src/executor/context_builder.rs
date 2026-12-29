@@ -449,19 +449,13 @@ mod input_size_tests {
     //! one over the hard limit (CLOACINA-T-1047). On SQLite in memory.
 
     use super::*;
-    use crate::database::Database;
     use crate::database::universal_types::UniversalUuid;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:input_size_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

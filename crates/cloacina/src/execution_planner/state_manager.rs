@@ -560,7 +560,6 @@ fn dependencies_ended(
 #[cfg(all(test, feature = "sqlite"))]
 mod pinned_edge_tests {
     use super::*;
-    use crate::database::Database;
     use crate::database::universal_types::UniversalUuid;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
@@ -680,12 +679,7 @@ mod pinned_edge_tests {
     }
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:pinned_edges_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -890,7 +884,6 @@ mod pinned_edge_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod rule_name_tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
@@ -899,12 +892,7 @@ mod rule_name_tests {
     }
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:rule_names_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

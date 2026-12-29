@@ -477,7 +477,7 @@ async fn fleet_pool_wrap_unwrap_end_to_end_and_exhaustion() {
 
 // ── CLOACINA-T-1043: what an agent's refusal does to the task row ────────
 //
-// A whole executor on SQLite in memory. The test plays the agent: it reads
+// A whole executor on SQLite. The test plays the agent: it reads
 // the work packet from the outbox and sends the report to the coordinator,
 // as the result route does.
 
@@ -614,14 +614,7 @@ mod refusals {
         use cloacina::database::schema::unified::workflow_packages;
         use diesel::prelude::*;
 
-        let url = format!(
-            "file:fleet_executor_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let metadata = serde_json::from_value(serde_json::json!({
@@ -806,14 +799,12 @@ mod refusals {
         let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
         let mut found = None;
         for _ in 0..400 {
-            // SQLite with a shared cache answers "table is locked" when
-            // this read meets the executor's enqueue: read again.
             let open = stack
                 .dal
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().find(|push| push.id > after) {
                 found = Some(push);
                 break;
@@ -1046,7 +1037,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1141,7 +1132,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1181,7 +1172,7 @@ mod refusals {
             .delivery_outbox()
             .list_open_for_recipient(&recipient, 50)
             .await
-            .unwrap_or_default()
+            .unwrap()
             .into_iter()
             .filter(|push| push.kind == CANCEL_PACKET_KIND)
             .map(|push| push.id)
@@ -1216,7 +1207,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1986,7 +1977,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
                 break;
@@ -2146,7 +2137,7 @@ mod refusals {
                     .delivery_outbox()
                     .list_open_for_recipient(&recipient, 10)
                     .await
-                    .unwrap_or_default();
+                    .unwrap();
                 if let Some(push) = open.into_iter().next() {
                     found = Some((
                         agent,
@@ -2230,7 +2221,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 100)
                 .await
-                .unwrap_or_default()
+                .unwrap()
             {
                 let packet: WorkPacket = serde_json::from_slice(&push.payload).unwrap();
                 if packet.task_execution_id == event.task_execution_id.0.to_string() {
@@ -2672,21 +2663,12 @@ mod refusals {
                 Ok(crate::fleet_coordinator::Accepted::Stored)
             );
             // The winner's taken-over wait also calls `collect_stored` at
-            // its start. On the shared-cache in-memory SQLite of this test,
-            // a read of the inbox while that call deletes a row fails at
-            // once with "database table is locked" (no busy wait): try
-            // again.
-            let mut tries = 0;
-            loop {
-                match winner.coordinator.collect_stored(&winner.dal).await {
-                    Ok(_) => break,
-                    Err(e) if e.to_string().contains("locked") && tries < 50 => {
-                        tries += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                    Err(e) => panic!("collect the stored report: {e}"),
-                }
-            }
+            // its start, so either call can take the report.
+            winner
+                .coordinator
+                .collect_stored(&winner.dal)
+                .await
+                .unwrap();
             let after = until_status(&a.dal, &event, "Completed").await;
             assert_eq!(after.status, "Completed");
             assert_eq!(packets(&a, &event).await.len(), 1);
@@ -3184,7 +3166,7 @@ mod refusals {
                     .delivery_outbox()
                     .list_open_for_recipient(&recipient, 10)
                     .await
-                    .unwrap_or_default();
+                    .unwrap();
                 if let Some(push) = open.into_iter().next() {
                     packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
                     break;

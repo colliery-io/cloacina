@@ -984,21 +984,13 @@ impl<'a> TaskExecutionDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod defer_dispatch_after_start_tests {
     use crate::dal::DAL;
-    use crate::database::Database;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
     use crate::models::task_execution::{NewTaskExecution, TaskExecution};
     use crate::models::workflow_execution::NewWorkflowExecution;
     use chrono::{Duration, Utc};
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:defer_after_start_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1462,7 +1454,6 @@ mod defer_dispatch_after_start_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod fleet_dispatch_tests {
     use crate::dal::DAL;
-    use crate::database::Database;
     use crate::database::schema::unified::task_executions;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
     use crate::models::task_execution::{NewTaskExecution, TaskExecution};
@@ -1473,14 +1464,7 @@ mod fleet_dispatch_tests {
     const STALE: Duration = Duration::from_secs(60);
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:fleet_dispatch_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

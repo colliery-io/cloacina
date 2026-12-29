@@ -202,7 +202,7 @@ async fn reclaim(
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use cloacina::database::Database;
+    use cloacina::database::{Database, test_database};
     use cloacina::delivery::{DeliveryOutcome, DeliverySink};
     use cloacina::models::delivery_outbox::DeliveryOutbox;
     use cloacina_service_dal::FleetAgentRegistration;
@@ -210,18 +210,6 @@ mod tests {
 
     const AGENT: &str = "agent-1";
     const TENANT: &str = "public";
-
-    async fn database() -> Database {
-        let url = format!(
-            "file:fleet_sweep_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
-        db
-    }
 
     async fn register(registry: &AgentRegistry) {
         register_as(registry, AGENT).await
@@ -273,7 +261,7 @@ mod tests {
     /// registers again, connects again and gets its work.
     #[tokio::test]
     async fn an_evicted_agent_loses_its_socket_and_gets_work_once_it_registers_again() {
-        let db = database().await;
+        let db = test_database().await;
         let outbox = cloacina::dal::DAL::new(db.clone());
         // A liveness window of one second: the outage is longer.
         let registry = AgentRegistry::new(db, Duration::from_secs(1));
@@ -348,7 +336,7 @@ mod tests {
     #[tokio::test]
     async fn after_an_outage_the_sweep_waits_one_window_before_it_evicts() {
         const SILENT: &str = "agent-silent";
-        let db = database().await;
+        let db = test_database().await;
         let outbox = cloacina::dal::DAL::new(db.clone());
         let registry = AgentRegistry::new(db.clone(), Duration::from_secs(1));
         let sink = WsDeliverySink::new();
@@ -437,7 +425,7 @@ mod tests {
             .expect("runtime");
         metrics::with_local_recorder(&recorder, || {
             rt.block_on(async {
-                let db = database().await;
+                let db = test_database().await;
                 let outbox = cloacina::dal::DAL::new(db.clone());
                 let registry = AgentRegistry::new(db, Duration::from_secs(1));
                 let sink = WsDeliverySink::new();
@@ -465,7 +453,7 @@ mod tests {
     /// and the sockets of other recipients stay open.
     #[tokio::test]
     async fn a_registered_agent_and_other_recipients_keep_their_sockets() {
-        let db = database().await;
+        let db = test_database().await;
         let outbox = cloacina::dal::DAL::new(db.clone());
         let registry = AgentRegistry::new(db, Duration::from_secs(60));
         let sink = WsDeliverySink::new();

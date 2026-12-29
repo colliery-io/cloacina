@@ -374,14 +374,7 @@ mod tests {
     async fn run_alert_rows_are_not_seen_by_the_relay_or_the_sweeper() {
         use crate::models::delivery_outbox::NewDeliveryOutbox;
 
-        let url = format!(
-            "file:run_alert_relay_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let outbox = dal.delivery_outbox();
         let enqueue = |recipient: &str| NewDeliveryOutbox {
@@ -434,12 +427,7 @@ mod tests {
         use crate::models::schedule::{NewSchedule, NewScheduleExecution};
         use crate::models::workflow_execution::NewWorkflowExecution;
 
-        let url = format!(
-            "file:run_schedule_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations().await.unwrap();
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let fire = UniversalTimestamp::now();
         let schedule = dal

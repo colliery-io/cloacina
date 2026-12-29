@@ -180,12 +180,7 @@ async fn a_python_graph_with_a_sequential_manifest_runs_sequential_in_process() 
         "input_strategy = \"sequential\"",
     );
     let home = tempfile::TempDir::new().unwrap();
-    let url = format!(
-        "file:t1135_strategy_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    let db = cloacina::database::Database::new(&url, "", 5);
-    db.run_migrations().await.expect("migrations");
+    let db = cloacina::database::test_database().await;
     let mut registry =
         WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).expect("registry");
     let id = build_and_record(

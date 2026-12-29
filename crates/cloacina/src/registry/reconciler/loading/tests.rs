@@ -1568,14 +1568,7 @@ async fn rollback_schedule_rows_unregisters_every_created_id() {
 /// database, as `DefaultRunner` sets it up.
 #[cfg(feature = "sqlite")]
 async fn make_reconciler_with_schedule_rows() -> (RegistryReconciler, crate::dal::DAL) {
-    let url = format!(
-        "file:reconciler_schedule_rows_{}?mode=memory&cache=shared",
-        Uuid::new_v4()
-    );
-    let db = crate::database::Database::new(&url, "", 5);
-    db.run_migrations()
-        .await
-        .expect("migrations should succeed");
+    let db = crate::database::test_database().await;
     let registrar = Arc::new(
         crate::runner::default_runner::cron_api::DalCronRegistrar::new(
             db.clone(),

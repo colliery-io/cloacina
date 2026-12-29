@@ -407,12 +407,7 @@ mod sqlite_tests {
         use crate::models::workflow_execution::NewWorkflowExecution;
         use crate::task_logs::test_support::LogCapture;
 
-        let url = format!(
-            "file:executor_span_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let task_name = "public::embedded::span_wf::log_task";
@@ -532,12 +527,7 @@ mod sqlite_tests {
         use crate::models::task_execution::NewTaskExecution;
         use crate::models::workflow_execution::NewWorkflowExecution;
 
-        let url = format!(
-            "file:executor_attempt_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let task_name = "public::embedded::attempt_wf::attempt_task";
@@ -654,12 +644,7 @@ mod sqlite_tests {
         use crate::models::task_execution::NewTaskExecution;
         use crate::models::workflow_execution::NewWorkflowExecution;
 
-        let url = format!(
-            "file:executor_pause_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let task_name = "public::embedded::pause_wf::done_task";
@@ -727,12 +712,7 @@ mod sqlite_tests {
         use crate::models::task_execution::NewTaskExecution;
         use crate::models::workflow_execution::NewWorkflowExecution;
 
-        let url = format!(
-            "file:executor_avg_duration_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let runtime = Arc::new(Runtime::empty());
@@ -878,12 +858,7 @@ mod sqlite_tests {
         use crate::models::workflow_execution::NewWorkflowExecution;
         use diesel::prelude::*;
 
-        let url = format!(
-            "file:executor_pin_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
         let v1 = built_row(&dal, "1.0.0", "digest-1").await;
 
@@ -1072,12 +1047,7 @@ mod sqlite_tests {
         use crate::models::task_execution::NewTaskExecution;
         use crate::models::workflow_execution::NewWorkflowExecution;
 
-        let url = format!(
-            "file:executor_{label}_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db.clone());
         let run = dal
             .workflow_execution()

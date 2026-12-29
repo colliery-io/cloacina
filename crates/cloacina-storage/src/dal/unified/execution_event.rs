@@ -272,18 +272,10 @@ impl<'a> ExecutionEventDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod substrate_producer_tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:event_outbox_producer_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

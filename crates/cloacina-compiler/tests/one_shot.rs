@@ -136,11 +136,8 @@ async fn registry_at(url: &str, migrate: bool) -> Registry {
 }
 
 async fn memory_registry() -> Registry {
-    let url = format!(
-        "file:t1408_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    registry_at(&url, true).await
+    let db = cloacina::database::test_database().await;
+    WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).expect("registry")
 }
 
 /// A SQLite file that the test and the compiler binary both open.
@@ -962,10 +959,7 @@ async fn run_build_id_writes_nothing_on_a_row_that_is_not_building() {
 #[serial]
 async fn a_row_that_cannot_be_read_is_an_error() {
     let home = tempfile::TempDir::new().unwrap();
-    let url = format!(
-        "file:t1408_empty_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
+    let (_dir, url) = cloacina::database::test_database_file();
     // No migration: the table is not there.
     let registry = Arc::new(registry_at(&url, false).await);
     let config = test_config(home.path());

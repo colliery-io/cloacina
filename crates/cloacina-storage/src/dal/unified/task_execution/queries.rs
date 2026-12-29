@@ -220,21 +220,13 @@ impl<'a> TaskExecutionDAL<'a> {
 mod waiting_task_stats_tests {
     use super::super::StaleClaim;
     use crate::dal::DAL;
-    use crate::database::Database;
     use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
     use chrono::{Duration, Utc};
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:waiting_stats_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

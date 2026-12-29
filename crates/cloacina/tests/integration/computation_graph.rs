@@ -962,7 +962,7 @@ async fn test_sequential_input_strategy() {
 
 // =============================================================================
 // Resilience Tests (CLOACINA-T-0414)
-// These tests use in-memory SQLite for DAL, so they require the sqlite feature.
+// These tests use SQLite for the DAL, so they require the sqlite feature.
 // =============================================================================
 #[cfg(feature = "sqlite")]
 mod resilience_tests {
@@ -978,18 +978,9 @@ mod resilience_tests {
         serde_json::from_slice(&json).map_err(|e| format!("json decode: {e}"))
     }
 
-    /// Helper: create an in-memory SQLite DAL for testing.
-    /// Uses shared-cache in-memory DB so the pool can have multiple connections
-    /// to the same database without creating temp files on disk.
+    /// Helper: create a SQLite DAL for testing.
     async fn test_dal() -> cloacina::dal::unified::DAL {
-        let url = format!(
-            "file:resilience_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         cloacina::dal::unified::DAL::new(db)
     }
 

@@ -1516,12 +1516,7 @@ mod tests {
     async fn sqlite_registry() -> super::WorkflowRegistryImpl<
         crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage,
     > {
-        let url = format!(
-            "file:wfreg_upload_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations().await.unwrap();
+        let db = crate::database::test_database().await;
         let storage =
             crate::dal::unified::workflow_registry_storage::UnifiedRegistryStorage::new(db.clone());
         super::WorkflowRegistryImpl::new(storage, db).unwrap()

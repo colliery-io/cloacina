@@ -165,17 +165,9 @@ mod tests {
     use super::*;
     use crate::FleetAgentRegistration;
     use crate::ServiceDal;
-    use cloacina::database::Database;
+    use cloacina::database::{Database, test_database, test_database_file};
     use cloacina::security::ownership::Principal;
     use std::time::Duration;
-
-    #[cfg(feature = "sqlite")]
-    fn shared_url() -> String {
-        format!(
-            "file:fleet_agent_keys_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
 
     #[cfg(feature = "sqlite")]
     async fn dal_for(url: &str) -> DAL {
@@ -227,7 +219,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_key_added_through_one_replica_is_taken_once_through_another() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let replica_a = dal_for(&url).await;
         let replica_b = DAL::new(Database::new(&url, "", 5));
         registered(&replica_a, "a1").await;
@@ -262,7 +254,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn add_skips_a_key_it_has_and_replace_drops_the_old_keys() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         registered(&dal, "a1").await;
         let pool = dal.fleet_agent_keys();
         assert_eq!(pool.add("a1", keys(&["k1", "k2"])).await.unwrap(), 2);
@@ -281,7 +273,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_keys_of_an_agent_go_with_its_row() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         registered(&dal, "gone").await;
         registered(&dal, "swept").await;
         dal.fleet_agent_keys()

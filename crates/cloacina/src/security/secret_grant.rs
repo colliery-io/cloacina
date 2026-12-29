@@ -428,7 +428,6 @@ mod declared_tests {
 
     use super::*;
     use crate::context::Context;
-    use crate::database::Database;
     use crate::database::schema::unified::workflow_packages;
     use crate::executor::TaskContextBuilder;
     use crate::executor::types::ClaimedTask;
@@ -447,12 +446,7 @@ mod declared_tests {
     }
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:secret_grant_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

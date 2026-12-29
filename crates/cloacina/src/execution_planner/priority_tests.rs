@@ -113,12 +113,7 @@ struct Tenant {
 
 impl Tenant {
     async fn new() -> Self {
-        let url = format!(
-            "file:priority_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.expect("migrations");
+        let database = crate::database::test_database().await;
         let runtime = Arc::new(Runtime::empty());
         let dispatcher = Arc::new(FullDispatcher::default());
         let scheduler =

@@ -1080,6 +1080,7 @@ mod start_pin_tests {
     //! dispatch. The pin is the package version whose workflow made its task rows.
 
     use super::*;
+    use crate::database::test_database;
     use crate::{Task, TaskError};
 
     const PACKAGE: &str = "start_pin_pkg";
@@ -1107,16 +1108,6 @@ mod start_pin_tests {
         fn dependencies(&self) -> &[TaskNamespace] {
             &[]
         }
-    }
-
-    async fn database() -> Database {
-        let url = format!(
-            "file:start_pin_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.expect("migrations");
-        database
     }
 
     /// A built row of the package at `version`. This row replaces the rows made
@@ -1191,7 +1182,7 @@ mod start_pin_tests {
     /// version whose workflow made the task rows.
     #[tokio::test]
     async fn an_upload_between_the_start_and_the_first_dispatch_does_not_move_the_pin() {
-        let database = database().await;
+        let database = test_database().await;
         let dal = DAL::new(database.clone());
         let v1 = built_row(&dal, "1.0.0").await;
         let scheduler =
@@ -1234,7 +1225,7 @@ mod start_pin_tests {
     /// A workflow loaded from no package (embedded use) gets no pin.
     #[tokio::test]
     async fn an_execution_of_an_embedded_workflow_gets_no_pin() {
-        let database = database().await;
+        let database = test_database().await;
         let dal = DAL::new(database.clone());
         let scheduler =
             TaskScheduler::with_poll_interval_sync(database.clone(), Duration::from_millis(100))
@@ -1304,12 +1295,7 @@ mod placement_row_tests {
 
     #[tokio::test]
     async fn the_planner_writes_the_pool_and_requests_on_the_task_rows() {
-        let url = format!(
-            "file:placement_rows_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.expect("migrations");
+        let database = crate::database::test_database().await;
 
         let build = || {
             Workflow::builder("placement_rows_workflow")
