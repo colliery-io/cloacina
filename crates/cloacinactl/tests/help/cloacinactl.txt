@@ -11,7 +11,7 @@ Commands:
   constructor   Constructor — package a #[constructor] crate into a signed provider archive
   workflow      Workflow — named task DAGs registered in packages
   graph         Graph — computation graphs loaded in the server (health + pause state)
-  reactor       Reactor — operator manual fire (force-fire / fire-with typed input)
+  reactor       Reactor — list with health, and operator manual fire (force-fire / fire-with typed input)
   accumulator   Accumulator — operator manual event inject (typed JSON)
   execution     Execution — runtime instances of a workflow
   audit         Audit — who did what, when, in which tenant (admin key)
@@ -85,7 +85,7 @@ Commands:
   constructor   Constructor — package a #[constructor] crate into a signed provider archive
   workflow      Workflow — named task DAGs registered in packages
   graph         Graph — computation graphs loaded in the server (health + pause state)
-  reactor       Reactor — operator manual fire (force-fire / fire-with typed input)
+  reactor       Reactor — list with health, and operator manual fire (force-fire / fire-with typed input)
   accumulator   Accumulator — operator manual event inject (typed JSON)
   execution     Execution — runtime instances of a workflow
   audit         Audit — who did what, when, in which tenant (admin key)

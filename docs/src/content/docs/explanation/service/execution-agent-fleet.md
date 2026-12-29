@@ -934,6 +934,10 @@ checkpoint.
    A reactor that no loaded package declares is stopped: the server sends a
    cancel, and the agent ends the worker, acks the start and frees the slot.
 
+A package can declare a reactor and no graph, in Rust and in Python. The
+reactor runs in the same way, and each firing starts the workflows that
+subscribe to it.
+
 A reactor needs a live agent of its tenant. With none it has no owner:
 `GET /v1/health/reactors` shows it as `unassigned`, and the events injected
 into its accumulators and its manual fires wait in the outbox. They run when
@@ -976,7 +980,7 @@ accumulator's channel is full, so a burst of events is not cut short.
 
 | What stops | What follows |
 |---|---|
-| The worker | Its agent starts it again from the last checkpoint after 1 second. The wait doubles with each restart, up to 30 seconds, and goes back to 1 second after a run of 60 seconds. The owner and the epoch stay. |
+| The worker | Its agent starts it again from the last checkpoint after 1 second. The wait doubles with each restart, up to 30 seconds, and goes back to 1 second after a run of 60 seconds. When the worker did not load the reactor, the wait grows up to 5 minutes. Until a new worker runs, the reactor shows as `failed` with the reason. The owner and the epoch stay. |
 | The agent | The dead-agent sweep finds the owner dead after `--agent-liveness-misses` missed beats (about 45 s by default) and closes its start. The server gives the reactor to another live agent with a new epoch, and the new worker starts from the last stored checkpoint. |
 | The server | The agents connect again. Each reactor keeps its owner and its epoch, and the checkpoints with no answer are sent again. |
 
@@ -1007,7 +1011,8 @@ A manual fire, a pause, a resume and an injected event are packets for the
 owner agent, from the REST routes and from the reactor and accumulator
 WebSockets. The answer to a fire, a pause or a resume says that the command
 is sent. A reactor shows `starting` from its placement to its owner's first
-report.
+report. When the owner cannot run the reactor, it reports the reason, and the
+reactor shows `failed`.
 
 ### Size limits
 

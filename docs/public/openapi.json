@@ -13058,7 +13058,7 @@
                   "minimum": 0
                 },
                 "health": {
-                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\nFor a reactor on an agent, the server also gives three more states.\nThey are `unassigned` (no owner), `starting` (the owner has not\nreported yet) and `stale` (the last report is older than 90 seconds)."
+                  "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\n\nFor a reactor on an agent, the server also gives four more states.\n`unassigned`: the reactor has no owner. `starting`: the owner has not\nreported yet. `failed`: the owner cannot run it. `stale`: the last\nreport is older than 90 seconds. With `failed`, `error` has the\nreason, `failures` the number of failures in a row and `next_try_at`\nthe time of the next try."
                 },
                 "input_strategy": {
                   "type": [
@@ -13768,7 +13768,7 @@
             "minimum": 0
           },
           "health": {
-            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\nFor a reactor on an agent, the server also gives three more states.\nThey are `unassigned` (no owner), `starting` (the owner has not\nreported yet) and `stale` (the last report is older than 90 seconds)."
+            "description": "Reactor health snapshot; `{\"state\": \"running\" | \"stopped\"}` when no\ndetailed health is available. Free-form JSON, like `GraphStatus`.\n\nFor a reactor on an agent, the server also gives four more states.\n`unassigned`: the reactor has no owner. `starting`: the owner has not\nreported yet. `failed`: the owner cannot run it. `stale`: the last\nreport is older than 90 seconds. With `failed`, `error` has the\nreason, `failures` the number of failures in a row and `next_try_at`\nthe time of the next try."
           },
           "input_strategy": {
             "type": [

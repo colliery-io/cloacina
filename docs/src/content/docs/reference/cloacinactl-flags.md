@@ -417,9 +417,15 @@ No flags of its own.
 
 ## cloacinactl reactor
 
-Reactor — operator manual fire (force-fire / fire-with typed input).
+Reactor — list with health, and operator manual fire (force-fire / fire-with typed input).
 
-Commands: [`force-fire`](#cloacinactl-reactor-force-fire), [`fire`](#cloacinactl-reactor-fire).
+Commands: [`list`](#cloacinactl-reactor-list), [`force-fire`](#cloacinactl-reactor-force-fire), [`fire`](#cloacinactl-reactor-fire).
+
+## cloacinactl reactor list
+
+List the reactors with their health, and the reason when a reactor cannot run.
+
+No flags of its own.
 
 ## cloacinactl reactor force-fire
 

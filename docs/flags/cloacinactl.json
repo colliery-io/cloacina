@@ -3144,11 +3144,18 @@
       "path": "cloacinactl graph accumulators"
     },
     {
-      "about": "Reactor — operator manual fire (force-fire / fire-with typed input)",
+      "about": "Reactor — list with health, and operator manual fire (force-fire / fire-with typed input)",
       "args": [],
       "hidden": false,
       "name": "reactor",
       "path": "cloacinactl reactor"
+    },
+    {
+      "about": "List the reactors with their health, and the reason when a reactor cannot run",
+      "args": [],
+      "hidden": false,
+      "name": "list",
+      "path": "cloacinactl reactor list"
     },
     {
       "about": "Force-fire a reactor with its CURRENT cache (no input injected)",
