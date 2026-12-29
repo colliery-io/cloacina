@@ -52,8 +52,9 @@ def start_compiler(
     the packages of `public` only, or `--dev-workspace <checkout>`, which gives
     the local crates to a package with crates.io version dependencies.
 
-    A staged fixture names the crates of this checkout by their absolute path,
-    so the compiler allows the checkout (CLOACINA-T-1728).
+    A staged fixture names the crates of this checkout, and other fixtures
+    staged in `home`, by their absolute path. So the compiler allows both
+    folders (CLOACINA-T-1728).
     """
     PACKAGE_TARGET_DIR.mkdir(parents=True, exist_ok=True)
     return spawn(
@@ -66,6 +67,7 @@ def start_compiler(
             "--cargo-target-dir", str(PACKAGE_TARGET_DIR),
             *compiler_cargo_flags(),
             "--allow-local-path", str(REPO_ROOT),
+            "--allow-local-path", str(home),
             *extra,
         ],
         home / log,

@@ -156,8 +156,8 @@ pub struct CompilerConfig {
 
     /// The folders of this machine from which a package can use a crate or a
     /// provider by an absolute path (`--allow-local-path`, CLOACINA-T-1728).
-    /// When empty, the compiler refuses each package that names an absolute
-    /// path. See [`CompilerConfig::local_paths`].
+    /// The compiler also allows `dev_workspace`. With neither, it refuses each
+    /// package that names an absolute path.
     pub allow_local_paths: Vec<PathBuf>,
 
     /// The resource limits that the kernel enforces, set with `setrlimit` in
