@@ -609,10 +609,10 @@ enum PredicateStep {
 
 /// The context of the execution of one reactor firing.
 ///
-/// Each source of the payload becomes a key of the context, as
-/// [`firing_payload::decode`](crate::reactor::firing_payload::decode) reads
-/// it: a JSON value, or a hex string for bytes that are not JSON. A payload
-/// that does not decode gives no source keys. The context also gets `reactor_name`,
+/// Each source of the payload becomes a key of the context. Its value is a
+/// JSON value, or a hex string for bytes that are not JSON
+/// ([`firing_payload::decode`](crate::reactor::firing_payload::decode)). A
+/// payload that does not decode gives no source keys. The context also gets `reactor_name`,
 /// `reactor_firing_id` and `reactor_fired_at`.
 fn reactor_firing_context(
     reactor_name: &str,
