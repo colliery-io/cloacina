@@ -14,10 +14,11 @@
  *  limitations under the License.
  */
 
-//! `cloacinactl reactor <verb>`: operator actions on the reactors in the
-//! graph scheduler of the server (CLOACINA-T-0751).
+//! `cloacinactl reactor <verb>`: the reactors of the server and their health
+//! (CLOACINA-T-1736), and operator actions on them (CLOACINA-T-0751).
 //!
-//! It uses `POST /v1/health/reactors/{name}/fire`. An operator can inject one
+//! It uses `GET /v1/health/reactors` and
+//! `POST /v1/health/reactors/{name}/fire`. An operator can inject one
 //! event into a running computation graph, for a manual check. The operator
 //! does not write raw boundary bytes. The server encodes the typed JSON
 //! inputs to the boundary format.
@@ -26,12 +27,12 @@ use std::collections::HashMap;
 
 use clap::{Args, Subcommand};
 
-use crate::GlobalOpts;
 use crate::nouns::config::CloacinaConfig;
 use crate::shared::client::CliClient;
 use crate::shared::client_ctx::ClientContext;
 use crate::shared::error::CliError;
 use crate::shared::render;
+use crate::{GlobalOpts, OutputFormat};
 
 #[derive(Args)]
 pub(crate) struct ReactorCmd {
@@ -41,6 +42,8 @@ pub(crate) struct ReactorCmd {
 
 #[derive(Subcommand)]
 enum ReactorVerb {
+    /// List the reactors with their health, and the reason when a reactor cannot run.
+    List,
     /// Force-fire a reactor with its CURRENT cache (no input injected).
     ForceFire {
         /// Reactor name.
@@ -68,6 +71,15 @@ impl ReactorCmd {
         let client = CliClient::new(ctx)?;
 
         match self.verb {
+            ReactorVerb::List => {
+                let body: serde_json::Value = client.get("/v1/health/reactors").await?;
+                if !matches!(output, OutputFormat::Table) {
+                    return render::list(&body, output);
+                }
+                let items = body.get("items").and_then(|v| v.as_array());
+                print!("{}", list_text(items.map_or(&[], Vec::as_slice)));
+                Ok(())
+            }
             ReactorVerb::ForceFire { name } => {
                 let body = serde_json::json!({ "mode": "force_fire" });
                 let resp: serde_json::Value = client
@@ -88,6 +100,46 @@ impl ReactorCmd {
             }
         }
     }
+}
+
+/// The table of the reactors. The reason of a reactor that cannot run is
+/// under its row, in full.
+fn list_text(items: &[serde_json::Value]) -> String {
+    use serde_json::Value;
+    if items.is_empty() {
+        return "No reactors.\n".to_string();
+    }
+    let headers = ["NAME", "HEALTH", "FIRES", "OWNER"].map(str::to_string);
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| {
+            let health = &item["health"];
+            vec![
+                render::cell_text(&item["name"]),
+                health["state"].as_str().unwrap_or("-").to_string(),
+                render::cell_text(&item["fires"]),
+                item["owner_agent_id"].as_str().unwrap_or("-").to_string(),
+            ]
+        })
+        .collect();
+    let table = render::table_text(&headers, &rows, render::cell_limit());
+    let mut lines = table.lines();
+    let mut out = format!("{}\n", lines.next().unwrap_or_default());
+    for (line, item) in lines.zip(items) {
+        out.push_str(&format!("{line}\n"));
+        // A stale report has the last health in `last`.
+        let health = &item["health"];
+        let reason = [&health["error"], &health["last"]["error"]]
+            .into_iter()
+            .find_map(Value::as_str);
+        if let Some(reason) = reason {
+            out.push_str(&format!("  reason: {reason}\n"));
+        }
+        if let Some(at) = health["next_try_at"].as_str() {
+            out.push_str(&format!("  next try: {at}\n"));
+        }
+    }
+    out
 }
 
 /// Parse `source=<json>` pairs into a JSON map. The function parses the
@@ -116,6 +168,39 @@ fn parse_inputs(pairs: &[String]) -> Result<HashMap<String, serde_json::Value>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CLOACINA-T-1736: a reactor that cannot run shows the reason.
+    #[test]
+    fn the_list_has_the_reason_of_a_reactor_that_cannot_run() {
+        let items = vec![
+            serde_json::json!({
+                "name": "rates_rx",
+                "health": {
+                    "state": "failed",
+                    "error": "the import failed",
+                    "failures": 2,
+                    "next_try_at": "2027-01-15T08:00:04+00:00",
+                },
+                "fires": 0,
+                "owner_agent_id": "agent-a",
+            }),
+            serde_json::json!({
+                "name": "rx",
+                "health": {"state": "live"},
+                "fires": 12,
+                "owner_agent_id": null,
+            }),
+        ];
+        assert_eq!(
+            list_text(&items),
+            "NAME      HEALTH  FIRES  OWNER\n\
+             rates_rx  failed  0      agent-a\n\
+             \x20 reason: the import failed\n\
+             \x20 next try: 2027-01-15T08:00:04+00:00\n\
+             rx        live    12     -\n"
+        );
+        assert_eq!(list_text(&[]), "No reactors.\n");
+    }
 
     #[test]
     fn parse_inputs_parses_json_and_falls_back_to_string() {

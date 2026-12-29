@@ -62,6 +62,53 @@ pub struct RunnerReport {
     /// By reactor name: the last value of each source, as JSON text.
     #[serde(default)]
     pub state: HashMap<String, HashMap<String, String>>,
+    /// Why the runner does not run now (CLOACINA-T-1736). The agent sets it
+    /// when a worker ended, until the next worker reports. The other fields
+    /// are then those of the last worker that reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<RunnerFailure>,
+}
+
+/// The most bytes of the reason in a [`RunnerFailure`]. The log of the agent
+/// has the full text.
+const FAILURE_ERROR_MAX: usize = 4 * 1024;
+
+/// Why a runner does not run, and when its agent tries again
+/// (CLOACINA-T-1736).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerFailure {
+    /// The reason that the last worker ended or did not start.
+    pub error: String,
+    /// How many workers failed in a row.
+    pub failures: u32,
+    /// RFC 3339 time of the next try.
+    pub next_try_at: String,
+}
+
+impl RunnerFailure {
+    /// A failure of now, with the next try after `wait`.
+    pub fn new(error: &str, failures: u32, wait: std::time::Duration) -> Self {
+        let mut end = error.len().min(FAILURE_ERROR_MAX);
+        while !error.is_char_boundary(end) {
+            end -= 1;
+        }
+        RunnerFailure {
+            error: error[..end].to_string(),
+            failures,
+            next_try_at: (chrono::Utc::now() + wait).to_rfc3339(),
+        }
+    }
+
+    /// The health that the reactor API shows: `{"state": "failed", "error",
+    /// "failures", "next_try_at"}`.
+    pub fn health(&self) -> serde_json::Value {
+        serde_json::json!({
+            "state": "failed",
+            "error": self.error,
+            "failures": self.failures,
+            "next_try_at": self.next_try_at,
+        })
+    }
 }
 
 impl RunnerReport {

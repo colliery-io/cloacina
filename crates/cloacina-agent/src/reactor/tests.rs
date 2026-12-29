@@ -1161,3 +1161,202 @@ async fn each_event_of_a_burst_reaches_its_accumulator() {
         .expect("the runner ends after a stop")
         .unwrap();
 }
+
+// ── CLOACINA-T-1736: a Python package with a reactor and no graph ─────
+
+/// A Python package whose module is `code`, as the agent fetched it. Its
+/// manifest names no graph.
+#[cfg(unix)]
+fn python_reactor_package(dir: &std::path::Path, code: &str) -> PreparedPackage {
+    let source = dir.join("t1736-py");
+    std::fs::create_dir_all(source.join("workflow/t1736_py")).unwrap();
+    std::fs::write(
+        source.join("package.toml"),
+        "[package]\nname = \"t1736-py\"\nversion = \"0.1.0\"\n\
+         interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+         extension = \"cloacina\"\n\n[metadata]\nworkflow_name = \"t1736_py\"\n\
+         language = \"python\"\ndescription = \"reactor test\"\n\
+         entry_module = \"t1736_py.reactors\"\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("workflow/t1736_py/__init__.py"), "").unwrap();
+    std::fs::write(source.join("workflow/t1736_py/reactors.py"), code).unwrap();
+    let archive = dir.join("t1736-py.cloacina");
+    fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
+    PreparedPackage {
+        digest: format!("t1736-py-{}", std::process::id()),
+        library: None,
+        source_archive: Some(archive),
+        vendored_set: None,
+        providers: Providers::None,
+    }
+}
+
+/// Runs the reactor `t1736_rx` of [`python_reactor_package`]. Its
+/// accumulators are `t1736_in` (passthrough) and `t1736_poll` (polling).
+#[cfg(unix)]
+fn run_python_reactor(
+    label: &str,
+    code: &str,
+) -> (
+    Arc<RunnerState>,
+    mpsc::UnboundedSender<String>,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut settings = worker::tests::test_settings(
+        label,
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    settings.max_unpacked_bytes =
+        cloacina::cloacina_workflow_plugin::unpack_limit::DEFAULT_MAX_UNPACKED_BYTES;
+    std::fs::create_dir_all(&settings.work_root).unwrap();
+    let package = python_reactor_package(&settings.work_root, code);
+    let mut packet = start_packet("t1736", 1);
+    packet.reactor_name = "t1736_rx".to_string();
+    let part = &mut packet.packages[0];
+    part.package_name = "t1736-py".to_string();
+    part.language = Some("python".to_string());
+    part.entry_module = Some("t1736_py.reactors".to_string());
+    part.graph = None;
+    part.reactor = Some(cloacina::cloacina_workflow_plugin::ReactorPackageMetadata {
+        name: "t1736_rx".to_string(),
+        package_name: "t1736-py".to_string(),
+        reaction_mode: "when_any".to_string(),
+        accumulators: vec![
+            passthrough("t1736_in"),
+            AccumulatorDeclarationEntry {
+                name: "t1736_poll".to_string(),
+                accumulator_type: "polling".to_string(),
+                config: [("interval".to_string(), "1s".to_string())].into(),
+            },
+        ],
+        criteria_accumulators: Vec::new(),
+        member: None,
+    });
+    let state = Arc::new(RunnerState::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel::<String>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let runner = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let source = PackageSource::Given(vec![package]);
+            run_reactor(
+                &packet, &source, None, &settings, &state, control_rx, stop_rx,
+            )
+            .await;
+        })
+    };
+    (state, control_tx, stop_tx, runner)
+}
+
+/// The last report of the reactor, from a worker or from the agent.
+fn last_report(state: &RunnerState) -> RunnerReport {
+    let text = state.status.lock().unwrap().clone().unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// A reactor with no graph fires on an injected event and on the value of its
+/// polling accumulator, whose function comes from the import.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_reactor_with_no_graph_runs_in_a_worker() {
+    let (state, control, stop, runner) = run_python_reactor(
+        "python-reactor-alone",
+        r#"import cloaca
+
+@cloaca.passthrough_accumulator
+def t1736_in(event):
+    return event
+
+@cloaca.polling_accumulator(interval="1s")
+def t1736_poll():
+    return {"polled": True}
+
+@cloaca.reactor(name="t1736_rx", accumulators=["t1736_in", "t1736_poll"], mode="when_any")
+class Rx:
+    pass
+"#,
+    );
+    wait_for("the worker to run the reactor", || {
+        let failure = last_report(&state).failure;
+        assert_eq!(failure, None, "the worker runs the reactor");
+        state.starts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    control.send(event("t1736_in", r#"{"v":1}"#)).unwrap();
+    wait_for("both values in the cache", || {
+        checkpoint_of(&state)
+            .is_some_and(|s| cached_sources(&s, "t1736_rx") == "t1736_in,t1736_poll")
+    })
+    .await;
+    wait_for("a firing in the report", || {
+        last_report(&state)
+            .reactors
+            .first()
+            .is_some_and(|r| r.fires >= 1)
+    })
+    .await;
+    assert_eq!(state.starts.load(Ordering::SeqCst), 1);
+    stop.send(()).unwrap();
+    runner.await.unwrap();
+}
+
+/// The agent reports a reactor that cannot load as failed, with the reason and
+/// the time of the next try. Before, only the log of the agent had the reason.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reactor_that_cannot_load_is_reported_with_the_reason() {
+    let (state, _control, stop, runner) = run_python_reactor(
+        "python-reactor-fails",
+        "raise RuntimeError('no rates today')\n",
+    );
+    wait_for("the second failure", || {
+        last_report(&state).failure.is_some_and(|f| f.failures == 2)
+    })
+    .await;
+    let failure = last_report(&state).failure.unwrap();
+    for part in ["'t1736_rx'", "'t1736-py'", "no rates today"] {
+        assert!(failure.error.contains(part), "{part} is not in {failure:?}");
+    }
+    assert!(chrono::DateTime::parse_from_rfc3339(&failure.next_try_at).is_ok());
+    assert_eq!(state.starts.load(Ordering::SeqCst), 0);
+    // A stop ends the wait.
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), runner)
+        .await
+        .expect("the runner ends after a stop")
+        .unwrap();
+}
+
+#[test]
+fn the_wait_after_a_failed_load_grows_to_five_minutes() {
+    let seconds = |wait: &mut RestartWait, ran: Option<u64>, had_packages, times| {
+        (0..times)
+            .map(|_| {
+                wait.after(ran.map(Duration::from_secs), had_packages)
+                    .as_secs()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut wait = RestartWait::new();
+    assert_eq!(
+        seconds(&mut wait, None, true, 11),
+        [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300],
+        "a worker that did not load the reactor"
+    );
+    assert_eq!(wait.failures, 11);
+    assert_eq!(
+        seconds(&mut RestartWait::new(), None, false, 7),
+        [1, 2, 4, 8, 16, 30, 30],
+        "the agent could not fetch the packages"
+    );
+    let mut ran = RestartWait::new();
+    assert_eq!(
+        seconds(&mut ran, Some(59), true, 7),
+        [1, 2, 4, 8, 16, 30, 30],
+        "a worker that ran for a short time"
+    );
+    assert_eq!(seconds(&mut ran, Some(60), true, 1), [1], "a stable run");
+    assert_eq!(ran.failures, 1);
+}
