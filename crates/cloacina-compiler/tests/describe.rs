@@ -1583,6 +1583,49 @@ static T1074_MARK: extern "C" fn() = {{
         assert_eq!(doc.graph.expect("the graph").graph_name, "demo_py_graph");
     }
 
+    /// CLOACINA-T-1731: the build of an upload refuses a Python module that
+    /// uses `cloaca.WorkflowBuilder`, and says what to write. A version that is
+    /// in service already gets its document from the pass, with the workflow of
+    /// its manifest only.
+    #[tokio::test]
+    #[serial]
+    async fn a_new_version_with_a_workflow_builder_is_refused() {
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+        let stage = stage_fixture_with(
+            "demo-py-workflow",
+            "workflow/demo_py_workflow/tasks.py",
+            "\n\nwith cloaca.WorkflowBuilder(\"t1731_more\"):\n\n    \
+             @cloaca.task(id=\"extra\", dependencies=[])\n    \
+             def extra(context):\n        return context\n",
+        );
+        let archive = pack_dir(stage.path());
+
+        let mut registry = sqlite_registry().await;
+        let id = register_and_claim(&mut registry, archive.clone()).await;
+        let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+        let BuildOutcome::Failed(reason) = outcome else {
+            panic!("the build accepts the builder");
+        };
+        for text in ["'t1731_more'", "workflow_name", "@cloaca.task"] {
+            assert!(reason.contains(text), "no {text}: {reason}");
+        }
+
+        let mut registry = sqlite_registry().await;
+        let id = register_and_claim(&mut registry, archive).await;
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+        assert_eq!(describe_pass(&registry, &config).await, 1);
+        let stored = registry.get_package_description(id).await.unwrap().unwrap();
+        assert!(
+            stored.describe_error.is_none(),
+            "{:?}",
+            stored.describe_error
+        );
+        let document = stored.document.expect("the document");
+        assert_eq!(document.tasks.len(), 4);
+        assert!(document.tasks.iter().all(|task| task.id != "extra"));
+    }
+
     /// With the metadata-only load, the reconciler in this process never opens
     /// the library of a tenant. The load-time code of the library appends the
     /// process id to a file. The file holds the id of the describe child, and

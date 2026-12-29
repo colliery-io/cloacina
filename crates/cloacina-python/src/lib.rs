@@ -50,7 +50,7 @@ pub mod workflow_context;
 pub use context::PyContext;
 pub use namespace::PyTaskNamespace;
 pub use task::{PyTaskHandle, PythonTaskWrapper, TaskDecorator, task as task_decorator};
-pub use workflow::{PyWorkflow, PyWorkflowBuilder, py_register_workflow};
+pub use workflow::{PyWorkflow, PyWorkflowBuilder, py_register_workflow, take_package_builders};
 pub use workflow_context::PyWorkflowContext;
 
 // Re-exports: trigger bindings.
