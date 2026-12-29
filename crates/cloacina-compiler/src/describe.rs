@@ -83,7 +83,9 @@ pub(crate) enum DescribeInput<'a> {
 }
 
 /// The confined policy of the describe child: the resource limits of the
-/// compiler and the describe time limit. The policy passes only two
+/// compiler and the describe time limit. The memory limit is on the writable
+/// memory of the child, not on its address space (CLOACINA-T-1625). The import
+/// of a Python package can start WASM guests of its providers. The policy passes only two
 /// variables by name. One is the unpack limit, when the compiler does not use
 /// the default. The other is the path of the file of extra CA certificates,
 /// when the compiler has one (CLOACINA-T-1398).
@@ -94,7 +96,8 @@ pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
         files: config.build_rlimits.files,
         procs: config.build_rlimits.procs,
     };
-    let mut policy = ChildPolicy::confined(config.describe_timeout, rlimits);
+    let mut policy =
+        ChildPolicy::confined(config.describe_timeout, rlimits).limit_writable_memory();
     if let Some(limit) = cloacina_workflow_plugin::unpack_limit::child_env_value() {
         policy = policy.env(
             cloacina_workflow_plugin::unpack_limit::MAX_UNPACKED_BYTES_ENV,

@@ -139,9 +139,52 @@ pub async fn execute_build(
                 document: document.map(Box::new),
             }
         }
-        Err(BuildError::Failed { reason, .. }) => BuildOutcome::Failed(reason),
+        Err(BuildError::Failed { reason, .. }) => {
+            BuildOutcome::Failed(name_memory_limit(reason, config))
+        }
         Err(BuildError::TimedOut { elapsed }) => BuildOutcome::TimedOut { elapsed },
     }
+}
+
+/// What a process prints when the kernel gives it no more memory. The texts are
+/// those of `ENOMEM`, the dynamic linker, the WASM engine, the Rust allocator,
+/// Python and LLVM.
+const OUT_OF_MEMORY_TEXTS: [&str; 6] = [
+    "Cannot allocate memory",
+    "failed to map segment from shared object",
+    "mmap failed to reserve",
+    "memory allocation of ",
+    "MemoryError",
+    "LLVM ERROR: out of memory",
+];
+
+/// Puts the memory limit and its flag before the reason of a failed build
+/// (CLOACINA-T-1625). It does so only when a process got no more memory.
+/// Only Linux applies the limit.
+pub(crate) fn name_memory_limit(reason: String, config: &CompilerConfig) -> String {
+    if cfg!(target_os = "linux") {
+        with_memory_limit(reason, config.build_rlimits.mem_bytes)
+    } else {
+        reason
+    }
+}
+
+fn with_memory_limit(reason: String, limit: u64) -> String {
+    if !OUT_OF_MEMORY_TEXTS.iter().any(|t| reason.contains(t)) {
+        return reason;
+    }
+    let size = [("G", 1 << 30), ("M", 1 << 20), ("K", 1 << 10)]
+        .into_iter()
+        .find(|(_, unit)| limit >= *unit && limit.is_multiple_of(*unit))
+        .map_or_else(
+            || limit.to_string(),
+            |(suffix, unit)| format!("{}{suffix}", limit / unit),
+        );
+    format!(
+        "a process of the build got no more memory. The limit of each process is {size}, from \
+         --build-rlimit-mem (CLOACINA_COMPILER_BUILD_RLIMIT_MEM). If the package needs more, \
+         raise the limit of its compiler.\n{reason}"
+    )
 }
 
 /// The SHA-256 of the bytes of a file, in hex. `Ok(None)` when the file does
@@ -2741,11 +2784,30 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
         assert!(classify_offline_failure(stderr).is_none());
     }
 
+    /// CLOACINA-T-1625: the reason of a build that hit the memory limit names
+    /// the limit and its flag. Another reason stays as it is.
+    #[test]
+    fn a_reason_with_no_memory_names_the_limit() {
+        for text in [
+            "= note: failed to mmap file: Cannot allocate memory (os error 12)",
+            "wasm backend error: mmap failed to reserve 0x104000000 bytes",
+            "memory allocation of 8589934592 bytes failed",
+        ] {
+            let named = with_memory_limit(text.to_string(), 8 << 30);
+            assert!(named.contains("is 8G, from --build-rlimit-mem"), "{named}");
+            assert!(named.ends_with(text), "{named}");
+        }
+        assert!(with_memory_limit("MemoryError".into(), 954 << 20).contains("is 954M,"));
+        assert!(with_memory_limit("MemoryError".into(), 1025).contains("is 1025,"));
+        let other = "error[E0308]: mismatched types".to_string();
+        assert_eq!(with_memory_limit(other.clone(), 8 << 30), other);
+    }
+
     // -----------------------------------------------------------------------
     // CLOACINA-T-0575: setrlimit kills a build that overshoots its limits
     // -----------------------------------------------------------------------
 
-    /// A `build.rs` that tries to allocate 8 GiB. Under RLIMIT_AS=128 MiB,
+    /// A `build.rs` that tries to allocate 8 GiB. Under RLIMIT_AS=2 GiB,
     /// the allocation stops the build.rs process. Cargo sees the failure of
     /// the build script and exits non-zero.
     #[cfg(target_os = "linux")]
@@ -2783,7 +2845,7 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
     /// `BuildError::Failed`. It does not give `TimedOut`, because the build
     /// stays far below the wall-clock limit.
     ///
-    /// The test sets RLIMIT_AS to 128 MiB. The build script tries an 8 GiB
+    /// The test sets RLIMIT_AS to 2 GiB, which is enough for `cargo` and `rustc`. The build script tries an 8 GiB
     /// allocation. On Linux the kernel refuses it, glibc aborts, and cargo
     /// exits non-zero.
     ///
@@ -2795,9 +2857,9 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
         let tmp = tempfile::tempdir().expect("tempdir");
         let package = synthetic_memory_hog_package(tmp.path());
         let mut config = test_config(tmp.path(), Duration::from_secs(60));
-        // 128 MiB — well under the 8 GiB the build.rs wants. Keep CPU and
+        // 2 GiB — well under the 8 GiB the build.rs wants. Keep CPU and
         // other limits generous so we only test the AS dimension.
-        config.build_rlimits.mem_bytes = 128 * 1024 * 1024;
+        config.build_rlimits.mem_bytes = 2 * 1024 * 1024 * 1024;
 
         let started = std::time::Instant::now();
         let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
@@ -2812,11 +2874,17 @@ Caused by:\n  attempting to make an HTTP request, but --offline was specified\n"
         );
 
         match result {
-            Err(BuildError::Failed { .. }) => { /* expected */ }
+            // CLOACINA-T-1625: the error of a real process that hits the limit
+            // names the limit and its flag.
+            Err(BuildError::Failed { reason, .. }) => {
+                let named = name_memory_limit(reason, &config);
+                assert!(named.contains("is 2G, from --build-rlimit-mem"), "{named}");
+                assert!(named.contains("memory allocation of"), "{named}");
+            }
             Err(BuildError::TimedOut { .. }) => {
                 panic!("RLIMIT_AS overshoot reported as TimedOut; kernel didn't enforce")
             }
-            Ok(_) => panic!("RLIMIT_AS=128MiB should have aborted an 8 GiB allocation"),
+            Ok(_) => panic!("RLIMIT_AS=2GiB should have aborted an 8 GiB allocation"),
         }
     }
 }

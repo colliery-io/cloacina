@@ -84,8 +84,9 @@ services:
       - "--cargo-flags-replace=--release"
       - "--cargo-flags-replace=--lib"
       - "--cargo-flags-replace=--locked"
-      # The address space of each process of a build. The default of 4G is
-      # too small for a package with a WASM provider.
+      # The memory limit of each process of a build. The compiler of release
+      # 0.15 has a default of 4G, which is too small for a package with a
+      # WASM provider. Later releases have a default of 8G.
       - "--build-rlimit-mem"
       - "8G"
     depends_on:
