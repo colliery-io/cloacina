@@ -10,6 +10,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.fired_execution import FiredExecution
+    from ..models.not_started_workflow import NotStartedWorkflow
 
 
 T = TypeVar("T", bound="FireTriggerResponse")
@@ -25,6 +26,9 @@ class FireTriggerResponse:
             `on = ..` workflow of the trigger and its subscribers, each once.
         tenant_id (str): The tenant of the trigger.
         trigger (str): The name of the trigger that the server fired.
+        not_started (list[NotStartedWorkflow] | Unset): The other workflows of the trigger that did not start, each with
+            the
+            reason. An older server does not send the field.
         skipped_paused (list[str] | Unset): The paused workflows of the trigger, which the server did not start. An
             older server does not send the field.
     """
@@ -33,6 +37,7 @@ class FireTriggerResponse:
     fired: int
     tenant_id: str
     trigger: str
+    not_started: list[NotStartedWorkflow] | Unset = UNSET
     skipped_paused: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -48,6 +53,13 @@ class FireTriggerResponse:
 
         trigger = self.trigger
 
+        not_started: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.not_started, Unset):
+            not_started = []
+            for not_started_item_data in self.not_started:
+                not_started_item = not_started_item_data.to_dict()
+                not_started.append(not_started_item)
+
         skipped_paused: list[str] | Unset = UNSET
         if not isinstance(self.skipped_paused, Unset):
             skipped_paused = self.skipped_paused
@@ -62,6 +74,8 @@ class FireTriggerResponse:
                 "trigger": trigger,
             }
         )
+        if not_started is not UNSET:
+            field_dict["not_started"] = not_started
         if skipped_paused is not UNSET:
             field_dict["skipped_paused"] = skipped_paused
 
@@ -70,6 +84,7 @@ class FireTriggerResponse:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.fired_execution import FiredExecution
+        from ..models.not_started_workflow import NotStartedWorkflow
 
         d = dict(src_dict)
         executions = []
@@ -85,6 +100,15 @@ class FireTriggerResponse:
 
         trigger = d.pop("trigger")
 
+        _not_started = d.pop("not_started", UNSET)
+        not_started: list[NotStartedWorkflow] | Unset = UNSET
+        if _not_started is not UNSET:
+            not_started = []
+            for not_started_item_data in _not_started:
+                not_started_item = NotStartedWorkflow.from_dict(not_started_item_data)
+
+                not_started.append(not_started_item)
+
         skipped_paused = cast(list[str], d.pop("skipped_paused", UNSET))
 
         fire_trigger_response = cls(
@@ -92,6 +116,7 @@ class FireTriggerResponse:
             fired=fired,
             tenant_id=tenant_id,
             trigger=trigger,
+            not_started=not_started,
             skipped_paused=skipped_paused,
         )
 

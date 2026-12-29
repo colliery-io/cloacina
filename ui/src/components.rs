@@ -627,6 +627,16 @@ pub fn TriggerFireModal(open: RwSignal<bool>, trigger: RwSignal<Option<String>>)
                                     {format!("Paused, not fired: {}", r.skipped_paused.join(", "))}
                                 </div>
                             })}
+                            {(!r.not_started.is_empty()).then(|| view! {
+                                <div class="app-error" role="alert">
+                                    {r.not_started
+                                        .iter()
+                                        .map(|w| view! {
+                                            <div>{format!("Not started: {}: {}", w.workflow_name, w.error)}</div>
+                                        })
+                                        .collect_view()}
+                                </div>
+                            })}
                         })}
                     </Show>
                 </div>

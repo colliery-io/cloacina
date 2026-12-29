@@ -646,6 +646,12 @@ and `max_total_bytes`.
   the runs `manual`. It skips the paused workflows and names them in
   `skipped_paused`. When each of them has a pause, nothing starts and the answer
   is `409 workflow_paused`.
+- `not_started` in the answer of a fire has each other workflow that did not
+  start, with `workflow_name`, `code` and `error`. The code is
+  `workflow_not_loaded` or `execution_failed`, as for the execute route. When
+  no workflow starts, the answer is an error with that code. It is `404` when
+  this server could not load them, and `400` when the start of one of them
+  failed. Its message names each workflow and the reason.
 - The read, pause and resume routes (`GET .../triggers/{name}`,
   `POST .../triggers/{name}/pause` and `.../resume`) also take the schedule
   `id` of a row of the trigger list. An id names one cron schedule or trigger.
