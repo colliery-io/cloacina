@@ -23,7 +23,9 @@
 //! This module connects extracted `.cloacina` packages to the task execution
 //! engine of Cloacina.
 
+use pyo3::ffi::c_str;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyModule};
 use std::path::{Path, PathBuf};
 
@@ -416,7 +418,7 @@ impl WorkflowImport {
             PyWorkflowContext::new(&self.tenant_id, &self.package_name, &self.workflow_name);
         forget_declarations();
         push_workflow_context(context.clone());
-        let import_result = py.import(self.entry_module.as_str());
+        let import_result = import_entry_module(py, &self.entry_module);
         pop_workflow_context();
         import_result.map_err(|e| {
             PythonLoaderError::ImportError(format!(
@@ -496,6 +498,28 @@ impl WorkflowImport {
 /// The first part of an entry module: the root of the modules of its package.
 fn top_level_of(entry_module: &str) -> &str {
     entry_module.split('.').next().unwrap_or(entry_module)
+}
+
+/// Imports the entry module of a package. The modules of the package get an
+/// `__import__` of their own, so an import inside a task function finds the
+/// version of the task (CLOACINA-T-1724). See `version_modules.py`.
+fn import_entry_module(py: Python<'_>, entry_module: &str) -> PyResult<()> {
+    static VERSION_MODULES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    VERSION_MODULES
+        .get_or_try_init(py, || {
+            PyModule::from_code(
+                py,
+                c_str!(include_str!("version_modules.py")),
+                c"cloacina/version_modules.py",
+                c"_cloacina_version_modules",
+            )?
+            .getattr("VersionModules")
+            .map(Bound::unbind)
+        })?
+        .bind(py)
+        .call1((top_level_of(entry_module),))?
+        .call_method1("load", (entry_module,))?;
+    Ok(())
 }
 
 /// Prepares `sys.modules` and `sys.path` for the import of a package. The
@@ -848,7 +872,7 @@ impl GraphImport {
                 crate::computation_graph::forget_graph_executor(&graph_name);
 
                 // Import the module — ComputationGraphBuilder.__exit__ registers the executor
-                py.import(entry_module.as_str()).map_err(|e| {
+                import_entry_module(py, &entry_module).map_err(|e| {
                     PythonLoaderError::ImportError(format!(
                         "Failed to import computation graph module '{}': {}",
                         entry_module, e

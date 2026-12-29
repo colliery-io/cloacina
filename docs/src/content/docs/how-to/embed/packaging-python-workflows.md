@@ -177,9 +177,11 @@ One Python interpreter holds one version of a module. So in one process, the loa
 
 To move two packages to a new version of a shared library, publish both with the new version. Then restart the processes that load them. The check reads the `.dist-info` folders that the build writes. It does not find a conflict in a namespace package (such as `google`) or in a `vendor/` folder with no `.dist-info` folders. It also does not find a shared library that two modules each contain, or a new version of the same package.
 
-### Import your own modules at the top
+### Import each of your own modules at the top
 
-When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. A task of the old version keeps the modules that its module imported at the top. An `import` of a module of your package inside a function gets the module of the version in service. So import the modules of your package at the top of the module, not inside a task function.
+When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function. `importlib.import_module` and `pickle` get the version in service.
+
+A server that runs tasks itself, a daemon and an embedded runner remove the files of the package after the load. A module that the load did not import is then missing, and its import inside a function fails. So import each module of your package at the top of a module. A second import of it inside a function works.
 
 ### Size
 
