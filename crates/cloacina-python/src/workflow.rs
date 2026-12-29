@@ -19,6 +19,7 @@
 //! `register_workflow_constructor`, and the params, secrets and boundary
 //! schema decorators.
 
+use super::registration_scope::{ImportedPackage, imported_package};
 use super::task::{pop_workflow_context, push_workflow_context};
 use super::workflow_context::PyWorkflowContext;
 use pyo3::exceptions::PyValueError;
@@ -53,11 +54,75 @@ fn constructor_running() -> bool {
     CONSTRUCTORS_RUNNING.with(|n| n.get() > 0)
 }
 
+/// The names of the workflow builders that the import of a package made
+/// (CLOACINA-T-1731). The loader clears the list before each import.
+static PACKAGE_BUILDERS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+/// Takes the names of the workflow builders that the last import of a package
+/// made. The compiler refuses a new version of a package that has one.
+pub fn take_package_builders() -> Vec<String> {
+    std::mem::take(&mut *PACKAGE_BUILDERS.lock())
+}
+
+/// The namespace that a `WorkflowBuilder` gets during the import of `package`
+/// (CLOACINA-T-1731).
+///
+/// The tenant and the package are those of the import, not the arguments of
+/// the builder. With the arguments, a package could replace the code of
+/// another package or of another tenant.
+///
+/// The workflow of the manifest has the bare `@cloaca.task` functions of the
+/// module. The tasks of a builder with the same name do not go into it, so
+/// they get a workflow ID of their own.
+fn context_in_package(asked: &PyWorkflowContext, package: &ImportedPackage) -> PyWorkflowContext {
+    let (_, _, workflow) = asked.as_components();
+    if package.workflow.as_deref() == Some(workflow) {
+        let own = format!("{workflow}.builder");
+        return PyWorkflowContext::new(&package.tenant_id, &package.package, &own);
+    }
+    PyWorkflowContext::new(&package.tenant_id, &package.package, workflow)
+}
+
+/// Registers a workflow that Python code built, as `name`.
+///
+/// During the import of a package, the workflow belongs to that package
+/// (CLOACINA-T-1731). A name that the manifest of the package has, or that
+/// another package has, stays with its workflow: the function gives a warning
+/// and registers nothing.
+fn register_built_workflow(rt: &cloacina::Runtime, name: String, workflow: cloacina::Workflow) {
+    let mut workflow = workflow;
+    if let Some(package) = imported_package() {
+        workflow.set_tenant(&package.tenant_id);
+        workflow.set_package(&package.package);
+        let holder = if package.workflow.as_deref() == Some(name.as_str()) {
+            Some(package.package.clone())
+        } else {
+            rt.get_workflow(&name)
+                .filter(|held| held.tenant() == package.tenant_id)
+                .map(|held| held.package().to_string())
+                .filter(|held| *held != package.package && held != "embedded")
+        };
+        if let Some(holder) = holder {
+            tracing::warn!(
+                tenant = %package.tenant_id,
+                package = %package.package,
+                workflow = %name,
+                "the workflow '{name}' that cloaca.WorkflowBuilder made in the package '{}' is \
+                 not registered: the package '{holder}' has a workflow with this name",
+                package.package
+            );
+            return;
+        }
+    }
+    rt.register_workflow(name, move || workflow.clone());
+}
+
 /// The Python wrapper of `WorkflowBuilder`.
 #[pyclass(name = "WorkflowBuilder")]
 pub struct PyWorkflowBuilder {
     inner: cloacina::WorkflowBuilder,
-    context: PyWorkflowContext,
+    /// The namespace of the arguments. Use [`PyWorkflowBuilder::context`].
+    asked: PyWorkflowContext,
     /// The tasks given to `add_task`, in order. When the `with` block calls
     /// `add_task`, the block registers a workflow with these tasks
     /// (CLOACINA-T-1215).
@@ -70,6 +135,9 @@ impl PyWorkflowBuilder {
     ///
     /// The default `tenant` is `"public"`, the default `package` is
     /// `"embedded"`, and the default `workflow` is `name`.
+    ///
+    /// During the import of a package, the workflow belongs to that package,
+    /// and `tenant` and `package` have no effect (CLOACINA-T-1731).
     #[new]
     #[pyo3(signature = (name, *, tenant = None, package = None, workflow = None))]
     pub fn new(
@@ -84,12 +152,15 @@ impl PyWorkflowBuilder {
             workflow.unwrap_or(name),
         );
 
-        let (tenant_id, _package_name, _workflow_id) = context.as_components();
-        let workflow_builder = cloacina::Workflow::builder(name).tenant(tenant_id);
+        if let Some(own) = imported_package() {
+            warn_builder_in_package(name, tenant, package, &own);
+            PACKAGE_BUILDERS.lock().push(name.to_string());
+        }
 
+        let (tenant_id, _, _) = context.as_components();
         PyWorkflowBuilder {
-            inner: workflow_builder,
-            context,
+            inner: cloacina::Workflow::builder(name).tenant(tenant_id),
+            asked: context,
             added: Vec::new(),
         }
     }
@@ -133,9 +204,7 @@ impl PyWorkflowBuilder {
                     PyValueError::new_err("WorkflowBuilder.add_task called outside a Runtime scope")
                 })?;
 
-                let (tenant_id, package_name, workflow_id) = self.context.as_components();
-                let task_namespace =
-                    cloacina::TaskNamespace::new(tenant_id, package_name, workflow_id, &task_id);
+                let task_namespace = self.task_namespace(&task_id);
 
                 let task_instance = rt.get_task(&task_namespace).ok_or_else(|| {
                     PyValueError::new_err(format!(
@@ -163,14 +232,7 @@ impl PyWorkflowBuilder {
                                 )
                             })?;
 
-                            let (tenant_id, package_name, workflow_id) =
-                                self.context.as_components();
-                            let task_namespace = cloacina::TaskNamespace::new(
-                                tenant_id,
-                                package_name,
-                                workflow_id,
-                                &func_name,
-                            );
+                            let task_namespace = self.task_namespace(&func_name);
 
                             let task_instance = rt.get_task(&task_namespace).ok_or_else(|| {
                                         PyValueError::new_err(format!(
@@ -214,6 +276,12 @@ impl PyWorkflowBuilder {
     ///
     /// Returns a `ValueError` when the build of the workflow fails.
     pub fn build(&self) -> PyResult<PyWorkflow> {
+        // CLOACINA-T-1731: in a package, the namespace is not that of `inner`.
+        if imported_package().is_some() {
+            return Ok(PyWorkflow {
+                inner: self.assemble(&self.added)?,
+            });
+        }
         let workflow = self
             .inner
             .clone()
@@ -225,7 +293,7 @@ impl PyWorkflowBuilder {
     /// Starts the `with` block. The task decorators in the block use the
     /// workflow context of this `WorkflowBuilder`.
     pub fn __enter__(slf: PyRef<Self>) -> PyRef<Self> {
-        push_workflow_context(slf.context.clone());
+        push_workflow_context(slf.context());
         slf
     }
 
@@ -256,54 +324,29 @@ impl PyWorkflowBuilder {
             return Ok(false);
         }
 
-        let (tenant_id, package_name, workflow_id) = self.context.as_components();
-
-        let mut workflow = cloacina::Workflow::new(workflow_id);
-        workflow.set_tenant(tenant_id);
-        workflow.set_package(package_name);
-
-        // Preserve description and tags set on the builder during the `with` block
-        if let Some(desc) = self.inner.get_description() {
-            workflow.set_description(desc);
-        }
-        for (key, value) in self.inner.get_tags() {
-            workflow.add_tag(key, value);
-        }
-        // CLOACINA-T-1045: the priority set on the builder.
-        if let Some(priority) = self.inner.get_priority() {
-            workflow.set_priority(priority);
-        }
-
         let rt = crate::runtime_scope::current_runtime().ok_or_else(|| {
             PyValueError::new_err("WorkflowBuilder.__exit__ called outside a Runtime scope")
         })?;
-        let namespaces: Vec<cloacina::TaskNamespace> = if self.added.is_empty() {
-            rt.task_namespaces()
+        let final_workflow = if self.added.is_empty() {
+            let context = self.context();
+            let (tenant_id, package_name, workflow_id) = context.as_components();
+            let of_block: Vec<cloacina::TaskNamespace> = rt
+                .task_namespaces()
                 .into_iter()
                 .filter(|namespace| {
                     namespace.tenant_id == tenant_id
                         && namespace.package_name == package_name
                         && namespace.workflow_id == workflow_id
                 })
-                .collect()
+                .collect();
+            self.assemble(&of_block)?
         } else {
-            self.added.clone()
+            self.assemble(&self.added)?
         };
-        for namespace in namespaces {
-            if let Some(task_instance) = rt.get_task(&namespace) {
-                workflow
-                    .add_task(task_instance)
-                    .map_err(|e| PyValueError::new_err(format!("Failed to add task: {}", e)))?;
-            }
-        }
-
-        workflow
-            .validate()
-            .map_err(|e| PyValueError::new_err(format!("Workflow validation failed: {}", e)))?;
-        let final_workflow = workflow.finalize();
-
-        let workflow_name = final_workflow.name().to_string();
-        rt.register_workflow(workflow_name, move || final_workflow.clone());
+        // The name of the arguments: the workflow ID is another one when the
+        // manifest has this name.
+        let (_, _, workflow_name) = self.asked.as_components();
+        register_built_workflow(&rt, workflow_name.to_string(), final_workflow);
 
         Ok(false)
     }
@@ -312,6 +355,87 @@ impl PyWorkflowBuilder {
     pub fn __repr__(&self) -> String {
         format!("WorkflowBuilder(name='{}')", self.inner.name())
     }
+}
+
+impl PyWorkflowBuilder {
+    /// The namespace of this builder: that of its arguments, or that of the
+    /// package that this thread imports now.
+    fn context(&self) -> PyWorkflowContext {
+        match imported_package() {
+            Some(package) => context_in_package(&self.asked, &package),
+            None => self.asked.clone(),
+        }
+    }
+
+    /// Makes the workflow of this builder with the tasks `namespaces`, checks
+    /// it and finalizes it.
+    fn assemble(&self, namespaces: &[cloacina::TaskNamespace]) -> PyResult<cloacina::Workflow> {
+        let context = self.context();
+        let (tenant_id, package_name, workflow_id) = context.as_components();
+        let mut workflow = cloacina::Workflow::new(workflow_id);
+        workflow.set_tenant(tenant_id);
+        workflow.set_package(package_name);
+
+        // The description, the tags and the priority (CLOACINA-T-1045) set on
+        // the builder.
+        if let Some(desc) = self.inner.get_description() {
+            workflow.set_description(desc);
+        }
+        for (key, value) in self.inner.get_tags() {
+            workflow.add_tag(key, value);
+        }
+        if let Some(priority) = self.inner.get_priority() {
+            workflow.set_priority(priority);
+        }
+
+        let rt = crate::runtime_scope::current_runtime()
+            .ok_or_else(|| PyValueError::new_err("WorkflowBuilder used outside a Runtime scope"))?;
+        for namespace in namespaces {
+            if let Some(task_instance) = rt.get_task(namespace) {
+                workflow
+                    .add_task(task_instance)
+                    .map_err(|e| PyValueError::new_err(format!("Failed to add task: {}", e)))?;
+            }
+        }
+        workflow
+            .validate()
+            .map_err(|e| PyValueError::new_err(format!("Workflow validation failed: {}", e)))?;
+        Ok(workflow.finalize())
+    }
+
+    fn task_namespace(&self, task_id: &str) -> cloacina::TaskNamespace {
+        let context = self.context();
+        let (tenant_id, package_name, workflow_id) = context.as_components();
+        cloacina::TaskNamespace::new(tenant_id, package_name, workflow_id, task_id)
+    }
+}
+
+/// Says in the log that the module of a package uses a `WorkflowBuilder`, and
+/// which arguments have no effect (CLOACINA-T-1731).
+fn warn_builder_in_package(
+    name: &str,
+    tenant: Option<&str>,
+    package: Option<&str>,
+    own: &ImportedPackage,
+) {
+    let mut no_effect = String::new();
+    if let Some(tenant) = tenant.filter(|t| *t != own.tenant_id) {
+        no_effect = format!(" tenant=\"{tenant}\" has no effect.");
+    }
+    if let Some(package) = package.filter(|p| *p != own.package) {
+        no_effect = format!("{no_effect} package=\"{package}\" has no effect.");
+    }
+    tracing::warn!(
+        tenant = %own.tenant_id,
+        package = %own.package,
+        workflow = %name,
+        "the package '{}' makes the workflow '{name}' with cloaca.WorkflowBuilder: it belongs to \
+         the tenant '{}' and the package '{}'.{no_effect} The compiler refuses the next version \
+         of the package that does this: use @cloaca.task with no WorkflowBuilder",
+        own.package,
+        own.tenant_id,
+        own.package
+    );
 }
 
 /// The Python wrapper of `Workflow`.
@@ -806,7 +930,7 @@ pub fn py_register_workflow(name: String, constructor: Py<PyAny>) -> PyResult<()
         let rt = crate::runtime_scope::current_runtime().ok_or_else(|| {
             PyValueError::new_err("register_workflow_constructor called outside a Runtime scope")
         })?;
-        rt.register_workflow(name, move || workflow.clone());
+        register_built_workflow(&rt, name, workflow);
 
         Ok(())
     })

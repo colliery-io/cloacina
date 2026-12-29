@@ -20,7 +20,7 @@ another. Select the pattern for the deployment of the workflow:
 2. **`build()` and `register_workflow_constructor`**: also in process, for workflows that your code makes (for example, a factory that makes workflow variants from a configuration). You call `build()` yourself and register a constructor function. See [Build Workflows with WorkflowBuilder](../../../how-to/workflows/build-workflows-with-the-builder/).
 3. **`@cloaca.task` decorators only**: for **packaged `.cloacina` workflows** that a server or a daemon loads. The package loader gives the workflow context, so the module does **not** make a `WorkflowBuilder`.
 
-**Pitfall:** a packaged workflow module with a `WorkflowBuilder` does not load. See [Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
+**Pitfall:** the build of a package fails when its module uses a `WorkflowBuilder`. See [In a package](#in-a-package).
 :::
 
 ```python
@@ -46,7 +46,28 @@ with cloaca.WorkflowBuilder("hello_workflow") as builder:
 - `workflow` (str, optional, keyword-only): The workflow ID of the task namespace. The default is `name`.
 
 The keyword arguments set the namespace of the `@cloaca.task` functions of
-the `with` block. For in-process use, the defaults are correct.
+the `with` block. For in-process use, the defaults are correct. In a package,
+`tenant` and `package` have no effect.
+
+## In a package
+
+A package has one workflow, the `workflow_name` of its `package.toml`. The
+compiler refuses an upload whose module uses a `WorkflowBuilder` or
+`register_workflow_constructor`. See
+[Packaging Python Workflows](../../../how-to/embed/packaging-python-workflows/).
+
+A package that an earlier compiler built continues to load, and a daemon loads
+a Python package with no compiler. These rules then apply to a workflow that the
+module makes with a `WorkflowBuilder`, on a daemon and on a server with
+`--single-trust`:
+
+- It belongs to the tenant and the package that load. The arguments `tenant`
+  and `package` have no effect, and the log has a warning.
+- It goes when the package goes.
+- The name of a workflow that a `package.toml` declares, or that another
+  package has, stays with that workflow. The builder registers nothing under
+  that name, and the log has a warning.
+- `workflow list` does not show it. A trigger can start it.
 
 ## Methods
 

@@ -31,7 +31,7 @@ data-pipeline/
 - `entry_module` in `package.toml` is the dotted path **relative to `workflow/`** (here, `data_pipeline.tasks`). Without it, the loader imports `<name>.tasks`, where `<name>` is the package name with each `-` changed to `_`.
 
 :::caution[Bare decorators, not WorkflowBuilder]
-Tasks and triggers must register at **import time**, at module level, with **bare `@cloaca.task` and `@cloaca.trigger` decorators**. Before the loader imports your module, it makes the workflow context from `workflow_name`. Do **not** put the tasks in `with cloaca.WorkflowBuilder(...)`: it hides the context of the loader. The loader then rejects the package with *"Empty package: importing '...' registered no tasks and no reactors"*. The loader also does not find tasks in a function or in an `if __name__ == "__main__"` block. `WorkflowBuilder` is only for the test in the process (Step 4).
+Tasks and triggers must register at **import time**, at module level, with **bare `@cloaca.task` and `@cloaca.trigger` decorators**. Before the loader imports your module, it makes the workflow context from `workflow_name`. Do **not** use `cloaca.WorkflowBuilder` in the module. A package has one workflow, and a builder makes another one, so the compiler of a server refuses the package. A daemon has no compiler: it loads the package and writes a warning to its log. Put a second workflow into a package of its own. The loader also does not find tasks in a function or in an `if __name__ == "__main__"` block. `WorkflowBuilder` is only for the test in the process (Step 4).
 :::
 
 ## Step 1: Write `package.toml`
