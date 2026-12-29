@@ -249,6 +249,7 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 | `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each build connects as the build role of its tenant, `<tenant>$build`, with a password that the server sets when the tenant has no live build. | The URL of the server |
 | `CLOACINA_TENANT_COMPILER_CARGO_FLAGS` | The full cargo flag list of a build, separated by spaces (the `--cargo-flags-replace` of the compiler). Empty keeps `build --release --lib --frozen --offline`. | empty (the chart sets `build --release --lib --locked`) |
 | `CLOACINA_TENANT_COMPILER_VENDOR_DIR` | `--vendor-dir`: a cargo home in the compiler image. | None |
+| `CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH` | `--allow-local-path`: the folders of the compiler image from which a package can use a provider or a crate by an absolute path, separated by commas. See [Allow a local folder](../../how-to/service/running-the-compiler/#6-allow-a-local-folder). | None: the build refuses an absolute path |
 | `CLOACINA_TENANT_COMPILER_DEV_WORKSPACE` | `--dev-workspace`: a Cloacina workspace in the image. Development only. | None |
 | `CLOACINA_TENANT_COMPILER_TARGET_DIR` | `--cargo-target-dir`, an absolute path, with the cache `none`. With the cache `volume`, the target folder is `/var/cloacina/cache/target/<package name>`. | `/workspace/target` |
 | `CLOACINA_TENANT_COMPILER_BUILD_TIMEOUT_S` | `--build-timeout-s`. | None (the `600` of the compiler) |

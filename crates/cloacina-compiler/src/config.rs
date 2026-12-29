@@ -45,6 +45,18 @@ pub struct BuildRlimits {
     pub procs: u64,
 }
 
+impl BuildRlimits {
+    /// The limits as the policy of a child process takes them.
+    pub(crate) fn of_child(&self) -> cloacina::packaging::build_child::ChildRlimits {
+        cloacina::packaging::build_child::ChildRlimits {
+            cpu_s: self.cpu_s,
+            mem_bytes: self.mem_bytes,
+            files: self.files,
+            procs: self.procs,
+        }
+    }
+}
+
 /// The default of `--build-rlimit-mem` (CLOACINA-T-1625). The server gives its
 /// tenant compilers the same value, and so does the Helm chart. With the old
 /// default of `4G`, the `rustc` of the crate `aws-sdk-glue` gets too little
@@ -141,6 +153,12 @@ pub struct CompilerConfig {
     /// crates during development. NOT for production, where packages resolve
     /// from crates.io. Only dev and e2e stacks pass `--dev-workspace`.
     pub dev_workspace: Option<PathBuf>,
+
+    /// The folders of this machine from which a package can use a crate or a
+    /// provider by an absolute path (`--allow-local-path`, CLOACINA-T-1728).
+    /// The compiler also allows `dev_workspace`. With neither, it refuses each
+    /// package that names an absolute path.
+    pub allow_local_paths: Vec<PathBuf>,
 
     /// The resource limits that the kernel enforces, set with `setrlimit` in
     /// a `pre_exec` hook. The compiler keeps them on all platforms, but
@@ -240,6 +258,17 @@ impl CompilerConfig {
         }
     }
 
+    /// The folders that a package can name by an absolute path. These are
+    /// `allow_local_paths` and `dev_workspace`: the builds of a dev stack use
+    /// the crates of that checkout in any case.
+    pub(crate) fn local_paths(&self) -> Vec<PathBuf> {
+        self.allow_local_paths
+            .iter()
+            .chain(&self.dev_workspace)
+            .cloned()
+            .collect()
+    }
+
     /// The tmp root that the builds use: `tmp_root`, else `$home/build-tmp`.
     pub fn tmp_root_or_default(&self) -> PathBuf {
         self.tmp_root
@@ -331,6 +360,7 @@ mod tests {
             cargo_target_dir: None,
             vendor_dir: None,
             dev_workspace: None,
+            allow_local_paths: Vec::new(),
             build_rlimits: BuildRlimits {
                 cpu_s: 1,
                 mem_bytes: 1,

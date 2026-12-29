@@ -80,6 +80,10 @@ spec:
             # sides pointed at the same dir.
             - "--cargo-target-dir"
             - "/workspace/target"
+            # The fixtures name the crates of the image's checkout by their
+            # absolute path (CLOACINA-T-1728).
+            - "--allow-local-path"
+            - "{COMPILER_IMAGE_WORKSPACE}"
             # `--cargo-flags-replace=<v>` (equals form) — clap won't take a
             # hyphen-led value in the two-token form, so the `=` assigns
             # verbatim. This is the explicit FULL OVERRIDE of the default

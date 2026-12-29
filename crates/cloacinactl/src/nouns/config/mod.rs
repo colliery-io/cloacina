@@ -183,6 +183,10 @@ pub(crate) struct CompilerSection {
     /// their crates (`--dev-workspace`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dev_workspace: Option<String>,
+    /// The folders of the compiler's machine from which a package can use a
+    /// provider or a crate by an absolute path (`--allow-local-path`). When
+    /// empty, `compiler start` does not pass it.
+    pub(crate) allow_local_paths: Vec<String>,
     /// The `RLIMIT_CPU` of the cargo build, in CPU seconds
     /// (`--build-rlimit-cpu`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,6 +231,7 @@ impl Default for CompilerSection {
             cargo_target_dir: None,
             vendor_dir: None,
             dev_workspace: None,
+            allow_local_paths: Vec::new(),
             build_rlimit_cpu: None,
             build_rlimit_mem: None,
             build_rlimit_files: None,
