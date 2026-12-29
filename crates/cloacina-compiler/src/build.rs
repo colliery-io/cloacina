@@ -242,10 +242,14 @@ type BuildParts = (
 /// The build calls it. The pass over old packages also calls it: packages
 /// built before the document existed, or with an older format. An `Err`
 /// holds the reason, in the words that the publisher reads.
+///
+/// `new_version`: the build of an upload. The describe step then also refuses
+/// a Python package that uses `cloaca.WorkflowBuilder` (CLOACINA-T-1731). A
+/// version that is in service already keeps its document.
 pub(crate) async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
-    package_name: &str,
-    version: &str,
+    meta: &cloacina::registry::types::WorkflowMetadata,
+    new_version: bool,
     library: &[u8],
     archive: &[u8],
     work: &Path,
@@ -253,6 +257,7 @@ pub(crate) async fn describe_stored(
 ) -> Result<PackageDescription, String> {
     use cloacina::registry::WorkflowRegistry;
 
+    let (package_name, version) = (meta.package_name.as_str(), meta.version.as_str());
     let providers = registry
         .get_package_providers(package_name, version)
         .await
@@ -270,6 +275,7 @@ pub(crate) async fn describe_stored(
                 archive,
                 vendored_set: vendored_set.as_deref(),
                 providers: &providers,
+                new_version,
             },
             work,
             config,
@@ -379,8 +385,8 @@ pub(crate) async fn describe_existing(
 
     let mut document = describe_stored(
         registry,
-        &meta.package_name,
-        &meta.version,
+        &meta,
+        false,
         if language == "python" { &[] } else { &library },
         &source_bytes,
         work.path(),
@@ -767,8 +773,8 @@ async fn run_build(
                 Ok(()) if config.build_target.is_some() => Ok(None),
                 Ok(()) => describe_stored(
                     registry,
-                    &meta.package_name,
-                    &meta.version,
+                    &meta,
+                    true,
                     &success.artifact,
                     &source_bytes,
                     work.path(),

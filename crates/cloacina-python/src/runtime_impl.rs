@@ -29,6 +29,8 @@ use cloacina::computation_graph::scheduler::ComputationGraphDeclaration;
 use cloacina::python_runtime::{LoadedPythonWorkflow, PythonRuntime, register_python_runtime};
 use cloacina::runtime::Runtime;
 
+use crate::registration_scope::{ImportedPackage, RegistrationScope};
+
 /// A runtime with no state. Each method is a thin wrapper of a helper of
 /// this crate.
 pub struct CloacinaPythonRuntime;
@@ -96,15 +98,19 @@ impl PythonRuntime for CloacinaPythonRuntime {
         // CLOACINA-T-0921: the packaged loader knows tenant + package at import
         // time; the Python package identity is the entry module's top-level name.
         let package_name = entry_module.split('.').next().unwrap_or(entry_module);
-        crate::loader::import_python_computation_graph(
-            &extracted.workflow_dir,
-            &extracted.vendor_dir,
-            entry_module,
-            graph_name,
-            Some(tenant_id),
-            Some(package_name),
-            runtime.clone(),
-        )
+        crate::loader::GraphImport {
+            workflow_dir: extracted.workflow_dir,
+            vendor_dir: extracted.vendor_dir,
+            entry_module: entry_module.to_string(),
+            graph_name: graph_name.to_string(),
+            registration_scope: RegistrationScope::new(Some(tenant_id), Some(package_name)),
+            package: Some(ImportedPackage {
+                tenant_id: tenant_id.to_string(),
+                package: extracted.package_name,
+                workflow: None,
+            }),
+        }
+        .start(runtime.clone())
         .map_err(|e| format!("Python CG import failed: {}", e))?;
 
         Ok(crate::computation_graph::build_python_graph_declaration(
