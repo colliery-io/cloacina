@@ -210,15 +210,9 @@ impl<'a> PriorityGrantDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::database::Database;
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:priority_grants_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

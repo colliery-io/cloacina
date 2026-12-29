@@ -154,20 +154,14 @@ impl<'a> ReactorOwnerAddressesDAL<'a> {
 }
 
 // Gated on sqlite like the sibling DAL tests (login_throttle): these use an
-// in-memory sqlite database, which cannot exist in a postgres-only build —
+// sqlite database, which cannot exist in a postgres-only build —
 // found as 6 panics in CI's Feature Build (postgres-only) lane.
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use crate::dal::unified::DAL;
-    use crate::database::Database;
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:reactor_owner_addr_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

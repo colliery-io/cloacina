@@ -108,12 +108,17 @@ pub mod migration_lock;
 #[allow(missing_docs)]
 pub mod schema;
 pub mod schema_release;
+#[cfg(feature = "test-support")]
+mod test_database;
 pub mod universal_types;
 
 use diesel_migrations::{EmbeddedMigrations, embed_migrations};
 
 // Re-export connection types from the connection module
+pub(crate) use connection::WriteTransaction;
 pub use connection::{AnyConnection, AnyPool, BackendType, Database};
+#[cfg(feature = "test-support")]
+pub use test_database::{test_database, test_database_file};
 
 // Legacy type aliases - only available when exactly one backend is enabled
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]

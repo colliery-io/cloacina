@@ -112,7 +112,7 @@ mod tests {
     /// would mean two owners of one permit and a double release.
     ///
     /// Only with sqlite: the test needs a real `DAL` to build a `DeferralEntry`, and the
-    /// cheapest one is an in-memory sqlite `Database`. A postgres-only build has
+    /// cheapest one is a sqlite `Database`. A postgres-only build has
     /// no sqlite backend and panics on that URL, so the test does not run there.
     /// The property that the test checks does not depend on the backend.
     #[cfg(feature = "sqlite")]
@@ -123,14 +123,7 @@ mod tests {
         register(
             id,
             Arc::clone(&slot),
-            DAL::new(crate::database::Database::new(
-                &format!(
-                    "file:defreg_{}?mode=memory&cache=shared",
-                    uuid::Uuid::new_v4()
-                ),
-                "",
-                2,
-            )),
+            DAL::new(crate::database::test_database().await),
         );
 
         let found = lookup(&id).expect("registered");

@@ -66,9 +66,26 @@ fn get_test_schema() -> String {
     })
 }
 
-/// Default SQLite connection URL (in-memory with shared cache for testing)
+/// The SQLite file of the fixture, new for each run of a test program. It is
+/// in the target folder, because a static fixture never drops and cannot
+/// remove a file at its end. A file and not a database in memory with a
+/// shared cache: there a lock of a table fails at once (CLOACINA-T-1369).
 #[cfg(feature = "sqlite")]
-const DEFAULT_SQLITE_URL: &str = "file:cloacina_test?mode=memory&cache=shared";
+fn new_sqlite_file() -> String {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(concat!(env!("CARGO_CRATE_NAME"), "_fixture.db"))
+        .display()
+        .to_string();
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(format!("{path}{suffix}")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                panic!("remove the old {path}{suffix}: {e}")
+            }
+            _ => {}
+        }
+    }
+    path
+}
 
 /// Gets or initializes the PostgreSQL test fixture singleton
 ///
@@ -107,7 +124,7 @@ pub async fn get_or_init_postgres_fixture() -> Arc<Mutex<TestFixture>> {
 /// Gets or initializes the SQLite test fixture singleton
 ///
 /// This function ensures only one SQLite test fixture exists across all tests,
-/// initializing it if necessary. Uses an in-memory SQLite database.
+/// initializing it if necessary. Uses a new SQLite file.
 ///
 /// IMPORTANT: SQLite uses a single-connection pool to avoid lock contention.
 /// Do NOT create additional raw SqliteConnections - use the pool for all operations.
@@ -118,7 +135,7 @@ pub async fn get_or_init_postgres_fixture() -> Arc<Mutex<TestFixture>> {
 pub async fn get_or_init_sqlite_fixture() -> Arc<Mutex<TestFixture>> {
     SQLITE_FIXTURE
         .get_or_init(|| {
-            let db_url = DEFAULT_SQLITE_URL.to_string();
+            let db_url = new_sqlite_file();
             let db = Database::new(&db_url, "", 5);
             // Note: SQLite fixture does NOT hold a raw connection.
             // The pool is limited to 1 connection to avoid lock contention,
@@ -570,8 +587,8 @@ pub mod fixtures {
     #[tokio::test]
     #[serial]
     async fn test_migration_function_sqlite() {
-        let mut conn = SqliteConnection::establish("file:test_memdb?mode=memory&cache=shared")
-            .expect("Failed to connect to database");
+        let mut conn =
+            SqliteConnection::establish(":memory:").expect("Failed to connect to database");
 
         // Test that our migration function works
         let result = cloacina::database::run_migrations_sqlite(&mut conn);

@@ -477,7 +477,7 @@ async fn fleet_pool_wrap_unwrap_end_to_end_and_exhaustion() {
 
 // ── CLOACINA-T-1043: what an agent's refusal does to the task row ────────
 //
-// A whole executor on SQLite in memory. The test plays the agent: it reads
+// A whole executor on SQLite. The test plays the agent: it reads
 // the work packet from the outbox and sends the report to the coordinator,
 // as the result route does.
 
@@ -614,14 +614,7 @@ mod refusals {
         use cloacina::database::schema::unified::workflow_packages;
         use diesel::prelude::*;
 
-        let url = format!(
-            "file:fleet_executor_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         let dal = DAL::new(db.clone());
 
         let metadata = serde_json::from_value(serde_json::json!({
@@ -806,14 +799,12 @@ mod refusals {
         let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
         let mut found = None;
         for _ in 0..400 {
-            // SQLite with a shared cache answers "table is locked" when
-            // this read meets the executor's enqueue: read again.
             let open = stack
                 .dal
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().find(|push| push.id > after) {
                 found = Some(push);
                 break;
@@ -1046,7 +1037,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1141,7 +1132,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1181,7 +1172,7 @@ mod refusals {
             .delivery_outbox()
             .list_open_for_recipient(&recipient, 50)
             .await
-            .unwrap_or_default()
+            .unwrap()
             .into_iter()
             .filter(|push| push.kind == CANCEL_PACKET_KIND)
             .map(|push| push.id)
@@ -1216,7 +1207,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 found = Some(push);
                 break;
@@ -1306,6 +1297,7 @@ mod refusals {
         let before = row(&stack.dal, &event).await;
         assert!(before.waiting_since.is_some());
 
+        let dispatched_at = chrono::Utc::now();
         dispatch(&stack, &event, 0, refused(RefusalReason::Shutdown)).await;
 
         let after = row(&stack.dal, &event).await;
@@ -1317,10 +1309,7 @@ mod refusals {
             "a refusal does not reset how long the task has waited"
         );
         assert_eq!(after.claimed_by, None, "the claim is released");
-        assert!(
-            after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-            "the next dispatch try is delayed"
-        );
+        assert_first_delay(&after, dispatched_at);
         assert_eq!(after.last_error, None, "a wait is not an error");
     }
 
@@ -1416,6 +1405,18 @@ mod refusals {
         assert_eq!(aged.unwrap(), 1);
     }
 
+    /// The next dispatch try comes [`NO_CAPACITY_RETRY_DELAY`] after the
+    /// put-off. `dispatched_at` is a time before the dispatch. So the check
+    /// does not depend on how long the test took to get here.
+    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+        let at = task.retry_at.expect("the next dispatch try has a time").0;
+        let put_off_at = at - chrono::Duration::from_std(NO_CAPACITY_RETRY_DELAY).unwrap();
+        assert!(
+            (dispatched_at..=chrono::Utc::now()).contains(&put_off_at),
+            "the first delay is 2 s: dispatched at {dispatched_at}, next try at {at}"
+        );
+    }
+
     /// Seconds from now until the task's next dispatch try.
     fn retry_in_seconds(task: &TaskExecution) -> f64 {
         let at = task.retry_at.expect("the next dispatch try has a time");
@@ -1429,6 +1430,7 @@ mod refusals {
         let before = row(&stack.dal, &event).await;
         assert_eq!(before.artifact_fetch_wait_since, None);
 
+        let dispatched_at = chrono::Utc::now();
         dispatch(&stack, &event, 0, fetch_refused()).await;
 
         let after = row(&stack.dal, &event).await;
@@ -1440,11 +1442,7 @@ mod refusals {
             "a refusal does not reset how long the task has waited"
         );
         assert_eq!(after.claimed_by, None, "the claim is released");
-        let retry_in = retry_in_seconds(&after);
-        assert!(
-            retry_in > 0.0 && retry_in <= 2.0,
-            "the first delay is 2 s, got {retry_in}"
-        );
+        assert_first_delay(&after, dispatched_at);
         assert_eq!(after.last_error, None, "a wait is not an error");
         assert!(
             after
@@ -1986,7 +1984,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 10)
                 .await
-                .unwrap_or_default();
+                .unwrap();
             if let Some(push) = open.into_iter().next() {
                 packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
                 break;
@@ -2146,7 +2144,7 @@ mod refusals {
                     .delivery_outbox()
                     .list_open_for_recipient(&recipient, 10)
                     .await
-                    .unwrap_or_default();
+                    .unwrap();
                 if let Some(push) = open.into_iter().next() {
                     found = Some((
                         agent,
@@ -2230,7 +2228,7 @@ mod refusals {
                 .delivery_outbox()
                 .list_open_for_recipient(&recipient, 100)
                 .await
-                .unwrap_or_default()
+                .unwrap()
             {
                 let packet: WorkPacket = serde_json::from_slice(&push.payload).unwrap();
                 if packet.task_execution_id == event.task_execution_id.0.to_string() {
@@ -2672,21 +2670,12 @@ mod refusals {
                 Ok(crate::fleet_coordinator::Accepted::Stored)
             );
             // The winner's taken-over wait also calls `collect_stored` at
-            // its start. On the shared-cache in-memory SQLite of this test,
-            // a read of the inbox while that call deletes a row fails at
-            // once with "database table is locked" (no busy wait): try
-            // again.
-            let mut tries = 0;
-            loop {
-                match winner.coordinator.collect_stored(&winner.dal).await {
-                    Ok(_) => break,
-                    Err(e) if e.to_string().contains("locked") && tries < 50 => {
-                        tries += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                    Err(e) => panic!("collect the stored report: {e}"),
-                }
-            }
+            // its start, so either call can take the report.
+            winner
+                .coordinator
+                .collect_stored(&winner.dal)
+                .await
+                .unwrap();
             let after = until_status(&a.dal, &event, "Completed").await;
             assert_eq!(after.status, "Completed");
             assert_eq!(packets(&a, &event).await.len(), 1);
@@ -3098,6 +3087,7 @@ mod refusals {
             let stack = secret_stack().await;
             let event = secret_task(&stack.dal).await;
 
+            let dispatched_at = chrono::Utc::now();
             stack
                 .executor
                 .execute(event.clone())
@@ -3122,10 +3112,7 @@ mod refusals {
                 "{:?}",
                 after.wait_message
             );
-            assert!(
-                after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-                "the next dispatch try is delayed"
-            );
+            assert_first_delay(&after, dispatched_at);
             let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
             assert!(
                 stack
@@ -3184,7 +3171,7 @@ mod refusals {
                     .delivery_outbox()
                     .list_open_for_recipient(&recipient, 10)
                     .await
-                    .unwrap_or_default();
+                    .unwrap();
                 if let Some(push) = open.into_iter().next() {
                     packet = Some(serde_json::from_slice::<WorkPacket>(&push.payload).unwrap());
                     break;
@@ -3365,6 +3352,7 @@ mod refusals {
             let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
             let event = task_named(&stack.dal, "other::full_pkg::full_wf::long_task", None).await;
 
+            let dispatched_at = chrono::Utc::now();
             stack
                 .executor
                 .execute(event.clone())
@@ -3380,10 +3368,7 @@ mod refusals {
                 after.wait_reason.as_deref(),
                 Some(TaskWaitReason::PLUGIN_INTERFACE)
             );
-            assert!(
-                after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-                "the next dispatch try is delayed"
-            );
+            assert_first_delay(&after, dispatched_at);
             assert_eq!(after.claimed_by, None, "the claim is released");
             assert_eq!(packets_sent(&stack).await, 0);
             assert!(

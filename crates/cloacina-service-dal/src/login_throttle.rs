@@ -306,7 +306,7 @@ impl<'a> LoginThrottleDAL<'a> {
 mod tests {
     use super::*;
     use crate::ServiceDal;
-    use cloacina::database::Database;
+    use cloacina::database::{Database, test_database, test_database_file};
 
     #[test]
     fn keys_are_scoped_and_do_not_collide() {
@@ -339,14 +339,6 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    fn shared_url() -> String {
-        format!(
-            "file:login_throttle_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
-
-    #[cfg(feature = "sqlite")]
     async fn dal_for(url: &str) -> DAL {
         let db = Database::new(url, "", 5);
         db.run_migrations()
@@ -368,7 +360,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn locks_after_threshold_then_expires() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(Some("acme"), "bob");
         let p = fast_policy();
@@ -399,7 +391,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn success_clears_the_counter() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(None, "carol");
         let p = fast_policy();
@@ -420,7 +412,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn throttle_state_is_shared_across_handles() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
         let dal_b = DAL::new(Database::new(&url, "", 5));
         let key = username_key(Some("acme"), "dave");
@@ -480,7 +472,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn stale_counters_decay_and_prune() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let t = dal.login_throttle();
         let key = username_key(None, "erin");
         let p = ThrottlePolicy {

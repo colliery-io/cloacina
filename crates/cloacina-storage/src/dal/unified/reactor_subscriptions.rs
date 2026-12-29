@@ -1044,12 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn replace_package_subscriptions_keeps_the_watermark_and_the_api_rows() {
         use cloacina_workflow_plugin::ReactorSubscriptionDecl;
-        let url = format!(
-            "file:t1224_replace_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let subs = dal.reactor_subscriptions();
         let decl = |reactor: &str, when: Option<&str>| ReactorSubscriptionDecl {

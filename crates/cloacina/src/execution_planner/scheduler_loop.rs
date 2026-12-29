@@ -949,7 +949,6 @@ mod gauge_label_tests {
     //! the loop on SQLite in memory under a thread-local metrics recorder.
 
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
     use metrics_util::MetricKind;
@@ -969,12 +968,7 @@ mod gauge_label_tests {
             .unwrap();
         metrics::with_local_recorder(&recorder, || {
             rt.block_on(async move {
-                let url = format!(
-                    "file:gauge_label_test_{}?mode=memory&cache=shared",
-                    uuid::Uuid::new_v4()
-                );
-                let db = Database::new(&url, "", 5);
-                db.run_migrations().await.expect("migrations");
+                let db = crate::database::test_database().await;
                 let dal = DAL::new(db);
                 let workflow_id = dal
                     .workflow_execution()
@@ -1087,7 +1081,6 @@ mod readiness_error_tests {
     //! Then it logs the error once, then at a limited rate, not on every pass.
 
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
     use crate::task_logs::test_support::LogCapture;
@@ -1157,12 +1150,7 @@ mod readiness_error_tests {
             let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
             metrics::with_local_recorder(&recorder, || {
                 rt.block_on(async move {
-                    let url = format!(
-                        "file:readiness_error_test_{}?mode=memory&cache=shared",
-                        uuid::Uuid::new_v4()
-                    );
-                    let db = Database::new(&url, "", 5);
-                    db.run_migrations().await.expect("migrations");
+                    let db = crate::database::test_database().await;
                     let dal = DAL::new(db);
                     // A run with a task that waits to be made ready, of a
                     // workflow that is not loaded: each readiness update fails.
@@ -1275,7 +1263,6 @@ mod missing_dependency_tests {
     //! not on every pass.
 
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
     use crate::task::TaskNamespace;
@@ -1351,12 +1338,7 @@ mod missing_dependency_tests {
         let status = {
             let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
             rt.block_on(async move {
-                let url = format!(
-                    "file:missing_dependency_test_{}?mode=memory&cache=shared",
-                    uuid::Uuid::new_v4()
-                );
-                let db = Database::new(&url, "", 5);
-                db.run_migrations().await.expect("migrations");
+                let db = crate::database::test_database().await;
                 let dal = DAL::new(db);
                 // A run with a row for `act` and none for `plan`, its
                 // dependency.
@@ -1447,12 +1429,7 @@ mod missing_dependency_tests {
         {
             let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::INFO));
             rt.block_on(async move {
-                let url = format!(
-                    "file:missing_dependency_alone_{}?mode=memory&cache=shared",
-                    uuid::Uuid::new_v4()
-                );
-                let db = Database::new(&url, "", 5);
-                db.run_migrations().await.expect("migrations");
+                let db = crate::database::test_database().await;
                 let dal = DAL::new(db);
                 let run = dal
                     .workflow_execution()
@@ -1505,12 +1482,7 @@ mod missing_dependency_tests {
             .build()
             .unwrap();
         rt.block_on(async move {
-            let url = format!(
-                "file:late_readiness_test_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations().await.expect("migrations");
+            let db = crate::database::test_database().await;
             let dal = DAL::new(db);
             let run = dal
                 .workflow_execution()

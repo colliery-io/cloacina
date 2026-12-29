@@ -69,12 +69,7 @@ impl Tenant {
     async fn new(name: &str, shared: &Runtime) -> Self {
         pyo3::Python::initialize();
         cloacina_python::install();
-        let url = format!(
-            "file:t1731_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let registry = || {
             Registry::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).expect("registry")
         };

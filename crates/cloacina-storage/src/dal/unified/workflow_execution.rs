@@ -1231,18 +1231,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod run_alert_notice_tests {
     use super::*;
-    use crate::database::Database;
     use crate::run_alerts::{KIND, RECIPIENT, RunFinishedNotice};
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:run_alert_notice_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1369,18 +1361,10 @@ mod run_alert_notice_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod run_cancel_tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:run_cancel_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1749,13 +1733,6 @@ mod list_tests {
         ))
     }
 
-    fn unique_url() -> String {
-        format!(
-            "file:execution_list_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
-
     async fn dal_at(url: &str) -> DAL {
         let db = Database::new(url, "", 5);
         db.run_migrations()
@@ -1818,7 +1795,7 @@ mod list_tests {
 
     #[tokio::test]
     async fn the_list_makes_the_same_queries_for_a_page_of_2_and_of_20() {
-        let url = unique_url();
+        let (_dir, url) = crate::database::test_database_file();
         diesel::connection::set_default_instrumentation(counting).unwrap();
         *COUNTED_URL.lock().unwrap() = Some(url.clone());
         let dal = dal_at(&url).await;
@@ -1847,7 +1824,7 @@ mod list_tests {
 
     #[tokio::test]
     async fn a_row_has_its_failed_task_and_its_waiting_task() {
-        let dal = dal_at(&unique_url()).await;
+        let dal = DAL::new(crate::database::test_database().await);
         let run = failed_with_tasks(&dal, "fields").await;
         let listed = dal
             .workflow_execution()

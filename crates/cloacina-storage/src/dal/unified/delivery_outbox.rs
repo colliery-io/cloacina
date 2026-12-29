@@ -590,18 +590,10 @@ fn transition_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
 
     #[cfg(feature = "sqlite")]
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:delivery_outbox_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

@@ -283,22 +283,7 @@ impl<'a> AuditEventDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::database::Database;
-
-    fn shared_url() -> String {
-        format!(
-            "file:audit_events_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
-
-    async fn dal_for(url: &str) -> DAL {
-        let db = Database::new(url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
-        DAL::new(db)
-    }
+    use crate::database::test_database;
 
     fn event(tenant: Option<&str>, key_name: &str, action: &str, target: &str) -> NewAuditEvent {
         NewAuditEvent {
@@ -316,7 +301,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_insert_then_list_returns_every_field() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         dal.audit_events()
             .insert(NewAuditEvent {
                 tenant_id: Some("acme".to_string()),
@@ -358,7 +343,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_list_filters_by_tenant_action_and_actor() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let a = dal.audit_events();
         a.insert(event(Some("acme"), "robin", "workflow.pause", "etl"))
             .await
@@ -426,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_list_is_newest_first_with_limit_and_cursor() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let a = dal.audit_events();
         for i in 0..5 {
             a.insert(event(
@@ -492,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_list_filters_by_time_range() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let a = dal.audit_events();
         a.insert(event(Some("acme"), "robin", "workflow.run", "etl"))
             .await
@@ -523,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_package_uploaders_gives_the_first_ok_upload_per_package() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let a = dal.audit_events();
         let upload = |tenant: &str, who: &str, pkg: &str| {
             let mut e = event(Some(tenant), who, ACTION_PACKAGE_UPLOAD, pkg);

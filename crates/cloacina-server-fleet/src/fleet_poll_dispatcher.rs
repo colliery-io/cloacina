@@ -838,17 +838,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_tenant_with_a_reactor_keeps_one_agent() {
-        use cloacina::database::Database;
         use cloacina::reactor::host::{HostedReactorPart, ReactorSpec};
 
-        let url = format!(
-            "file:poll_floor_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         let dal = cloacina::dal::DAL::new(db);
         assert!(!schema_has_polls(&dal).await.unwrap());
 
