@@ -25,4 +25,7 @@ cloaca.workflow(triggers=[
     cloaca.reactor("tenant_code_polling_rs_rx", when="payload.tc_rate.source == 'tc_rate'"),
     # A stream accumulator on a provider member.
     cloaca.reactor("tenant_code_stream_rx", when="payload.tc_ticks.tick >= 1"),
+    # Reactors of packages with no graph, in Python and Rust.
+    cloaca.reactor("reactor_only_py_rx", when="payload.ro_quote.price > 100"),
+    cloaca.reactor("shared_rx", when="payload.beta.price > 100"),
 ])

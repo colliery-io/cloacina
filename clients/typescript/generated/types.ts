@@ -3882,9 +3882,13 @@ export interface components {
                 /**
                  * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
                  *     detailed health is available. Free-form JSON, like `GraphStatus`.
-                 *     For a reactor on an agent, the server also gives three more states.
-                 *     They are `unassigned` (no owner), `starting` (the owner has not
-                 *     reported yet) and `stale` (the last report is older than 90 seconds).
+                 *
+                 *     For a reactor on an agent, the server also gives four more states.
+                 *     `unassigned`: the reactor has no owner. `starting`: the owner has not
+                 *     reported yet. `failed`: the owner cannot run it. `stale`: the last
+                 *     report is older than 90 seconds. With `failed`, `error` has the
+                 *     reason, `failures` the number of failures in a row and `next_try_at`
+                 *     the time of the next try.
                  */
                 health: unknown;
                 /** @description Input strategy: `"latest"` | `"sequential"`. */
@@ -4301,9 +4305,13 @@ export interface components {
             /**
              * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
              *     detailed health is available. Free-form JSON, like `GraphStatus`.
-             *     For a reactor on an agent, the server also gives three more states.
-             *     They are `unassigned` (no owner), `starting` (the owner has not
-             *     reported yet) and `stale` (the last report is older than 90 seconds).
+             *
+             *     For a reactor on an agent, the server also gives four more states.
+             *     `unassigned`: the reactor has no owner. `starting`: the owner has not
+             *     reported yet. `failed`: the owner cannot run it. `stale`: the last
+             *     report is older than 90 seconds. With `failed`, `error` has the
+             *     reason, `failures` the number of failures in a row and `next_try_at`
+             *     the time of the next try.
              */
             health: unknown;
             /** @description Input strategy: `"latest"` | `"sequential"`. */

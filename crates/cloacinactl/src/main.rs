@@ -139,7 +139,7 @@ enum Commands {
     /// Graph — computation graphs loaded in the server (health + pause state)
     Graph(graph::GraphCmd),
 
-    /// Reactor — operator manual fire (force-fire / fire-with typed input)
+    /// Reactor — list with health, and operator manual fire (force-fire / fire-with typed input)
     Reactor(reactor::ReactorCmd),
 
     /// Accumulator — operator manual event inject (typed JSON)
