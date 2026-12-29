@@ -79,6 +79,7 @@ pub mod build_limits;
 pub mod host_log;
 pub mod inventory_entries;
 pub mod manifest;
+pub mod package_paths;
 pub mod python_env;
 pub mod python_vendor;
 /// Packaged counterpart of the engine's `TaskHandle` (CLOACINA-T-0897).

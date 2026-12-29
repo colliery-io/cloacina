@@ -1185,6 +1185,8 @@ mod trigger_cursor {
     struct Harness {
         _dir: tempfile::TempDir,
         runner: DefaultRunner,
+        runtime: Arc<Runtime>,
+        workflow: Workflow,
         scheduler: Scheduler,
         schedule: Schedule,
         _stop: watch::Sender<bool>,
@@ -1206,7 +1208,8 @@ mod trigger_cursor {
                 "work",
             );
             runtime.register_task(namespace, move || task.clone());
-            runtime.register_workflow("cursor_wf".to_string(), move || workflow.clone());
+            let registered = workflow.clone();
+            runtime.register_workflow("cursor_wf".to_string(), move || registered.clone());
 
             let dir = tempfile::tempdir().expect("temp dir");
             let url = format!("sqlite://{}", dir.path().join("cursor.db").display());
@@ -1241,11 +1244,17 @@ mod trigger_cursor {
             let schedule = dal.schedule().get_by_id(schedule.id).await.unwrap();
 
             let (stop, stopped) = watch::channel(false);
-            let scheduler =
-                Scheduler::with_defaults(Arc::new(dal), Arc::new(runner.clone()), stopped, runtime);
+            let scheduler = Scheduler::with_defaults(
+                Arc::new(dal),
+                Arc::new(runner.clone()),
+                stopped,
+                runtime.clone(),
+            );
             Self {
                 _dir: dir,
                 runner,
+                runtime,
+                workflow,
                 scheduler,
                 schedule,
                 _stop: stop,
@@ -1283,6 +1292,36 @@ mod trigger_cursor {
             self.scheduler
                 .apply_poll(&self.schedule, Ok(TriggerPoll { result, cursor }))
                 .await
+        }
+
+        /// Takes the workflow out of service, as the unload of its package.
+        fn unload(&self) {
+            self.runtime.unregister_workflow("cursor_wf");
+        }
+
+        /// Puts the workflow in service again, as the load of a new version.
+        fn load(&self) {
+            let workflow = self.workflow.clone();
+            self.runtime
+                .register_workflow("cursor_wf".to_string(), move || workflow.clone());
+        }
+
+        /// Fires with no cursor, while the runtime has no workflow. Gives the
+        /// task of the poll, after some checks of the kept fire.
+        async fn fire_unloaded(&self) -> tokio::task::JoinHandle<Result<(), TriggerError>> {
+            self.unload();
+            let (scheduler, schedule) = (self.scheduler.clone(), self.schedule.clone());
+            let poll = tokio::spawn(async move {
+                let answer = TriggerPoll {
+                    result: fire(),
+                    cursor: None,
+                };
+                scheduler.apply_poll(&schedule, Ok(answer)).await
+            });
+            tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL * 3).await;
+            assert!(!poll.is_finished(), "the fire waits for its workflow");
+            assert_eq!(self.runs().await, 0);
+            poll
         }
 
         async fn stop(self) {
@@ -1411,6 +1450,87 @@ mod trigger_cursor {
         );
         assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
         assert_eq!(h.runs().await, 0, "the run insert was rolled back too");
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1713. A new version of the package unloads the workflow
+    /// between the answer of the poll and the start of the run. The fire waits
+    /// for the load and starts one run, with the context of the trigger.
+    /// Before the fix, the fire started no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fire_with_no_cursor_waits_for_an_unloaded_workflow() {
+        let h = Harness::new().await;
+        let poll = h.fire_unloaded().await;
+
+        h.load();
+        poll.await.expect("the poll task").expect("fire");
+        let dal = h.runner.dal();
+        let runs = dal.workflow_execution().list_recent(100).await.unwrap();
+        assert_eq!(runs.len(), 1, "one run for one fire");
+        let context = dal
+            .context()
+            .read::<serde_json::Value>(runs[0].context_id.expect("context"))
+            .await
+            .expect("the context of the run");
+        assert_eq!(context.get("rows"), Some(&serde_json::json!([7, 8])));
+        assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1713. The new version does not have the trigger, so its
+    /// schedule goes, and the kept fire goes with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_fire_ends_with_its_trigger() {
+        let h = Harness::new().await;
+        let poll = h.fire_unloaded().await;
+
+        let dal = h.runner.dal();
+        dal.schedule().delete(h.schedule.id).await.expect("delete");
+        h.load();
+        let err = poll.await.expect("the poll task").expect_err("no run");
+        assert!(
+            matches!(err, TriggerError::WorkflowSchedulingFailed { .. }),
+            "{err:?}"
+        );
+        assert_eq!(h.runs().await, 0);
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1713. A pause of the trigger holds a kept fire until the
+    /// resume, also when the runtime has the workflow.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_holds_a_kept_fire() {
+        let h = Harness::new().await;
+        let poll = h.fire_unloaded().await;
+
+        let dal = h.runner.dal();
+        dal.schedule().pause(h.schedule.id).await.expect("pause");
+        h.load();
+        tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL * 3).await;
+        assert_eq!(h.runs().await, 0, "no run in the pause");
+        dal.schedule().resume(h.schedule.id).await.expect("resume");
+        poll.await.expect("the poll task").expect("fire");
+        assert_eq!(h.runs().await, 1);
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1713. A fire with a new cursor does not wait: it keeps the
+    /// old cursor, so the next poll sees the same rows. Both would run them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fire_with_a_cursor_does_not_wait_for_an_unloaded_workflow() {
+        let h = Harness::new().await;
+        h.unload();
+        h.apply(fire(), Some(serde_json::json!({"n": 2})))
+            .await
+            .expect_err("no workflow");
+        h.load();
+        assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+
+        h.apply(fire(), Some(serde_json::json!({"n": 2})))
+            .await
+            .expect("the next poll");
+        assert_eq!(h.runs().await, 1);
+        assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 2})));
         h.stop().await;
     }
 

@@ -437,7 +437,7 @@ standard format, with no upload. It checks these things:
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
 - Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` or `ComputationGraphBuilder` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
-- The path dependencies of a Rust `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables of each `[target]`, and `[patch]`). A package is a source archive of one folder. The command refuses a relative `path` that leaves the package folder (exit 1), because the build on the server cannot find it. An absolute `path` gets a warning on stderr: the compiler reads it on its own machine.
+- The paths that the package names, and the keys that a `Cargo.toml` takes from a `[workspace]`. The command refuses a path or a key that needs a file outside the package folder (exit 1). An absolute path gets a warning on stderr. [One folder](../../how-to/service/creating-your-first-package/#one-folder) gives the rule. `package build` does this check too.
 
 For a Python package, it also checks the Python environment:
 
@@ -454,9 +454,10 @@ them, with only pinned versions with hashes. These are the checks of the
 compiler. `package pack` runs them too.
 
 The command refuses a package that unpacks to more than
-`--max-unpacked-bytes`. For a source folder with a `vendor/` folder, it adds
-up the sizes of the files. For an archive, it unpacks the archive. Give the
-value of the server and the agents.
+`--max-unpacked-bytes`. For a source folder, it adds up the sizes of the
+files that `package pack` archives, with the files that a symbolic link
+names. For an archive, it unpacks the archive. Give the value of the server
+and the agents.
 
 ### `package pack`
 
@@ -468,7 +469,8 @@ one line on stdout.
 
 The archive holds the package folder only. The command follows each symbolic
 link in the folder: the archive holds a copy of the files that the link
-names.
+names. A link that leaves the package folder gets a warning on stderr with
+its target.
 
 `--sign <KEY_FILE>` signs the archive and writes the signature next to it as
 `<archive>.sig` (for `demo.cloacina`: `demo.cloacina.sig`). The command

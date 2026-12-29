@@ -429,6 +429,9 @@ pub(crate) async fn unpack_claimed(
 
     let manifest = load_manifest(&source_dir)?;
     let language = manifest_language(&manifest);
+    // CLOACINA-T-1662: before cargo reads a path of the package, also in the
+    // fetch container, which has the credentials of the package sources.
+    cloacina_workflow_plugin::package_paths::check_package_paths(&source_dir, &language)?;
     Ok(Unpacked {
         meta,
         source_bytes,

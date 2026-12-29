@@ -28,6 +28,8 @@
 //! - A package built before the document existed gets one from its stored
 //!   build. A package that the child cannot describe gets a mark with the
 //!   reason.
+//! - A package that names a path outside its folder fails before cargo reads
+//!   the path.
 //!
 //! The registry tests use SQLite: run them with `--features sqlite`.
 
@@ -947,6 +949,73 @@ static T1074_MARK: extern "C" fn() = {{
                 !printed.iter().any(|(name, _)| name == &key),
                 "{key} reached the describe child"
             );
+        }
+    }
+
+    /// CLOACINA-T-1662: a relative path that leaves the package folder names a
+    /// file of the compiler, and cargo quotes a file that it cannot parse. The
+    /// build fails before cargo reads the path, so the reason that the tenant
+    /// reads holds nothing of the file.
+    #[tokio::test]
+    #[serial]
+    async fn a_package_cannot_name_a_file_of_the_compiler() {
+        let home = tempfile::TempDir::new().unwrap();
+        let private = home.path().canonicalize().unwrap().join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("Cargo.toml"), "password = marker-1662\n").unwrap();
+        let outside = format!("{}{}", "../".repeat(40), private.display());
+        let config = test_config(home.path());
+
+        for (name, metadata, cargo) in [
+            (
+                "t1662-provider",
+                format!(
+                    "language = \"python\"\nentry_module = \"t.tasks\"\n\
+                     [metadata.providers]\nprivate = {{ path = \"{outside}\" }}\n"
+                ),
+                None,
+            ),
+            (
+                "t1662-dependency",
+                "language = \"rust\"\n".to_string(),
+                Some(format!(
+                    "[package]\nname = \"t1662\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                     [dependencies]\nprivate = {{ path = \"{outside}\" }}\n"
+                )),
+            ),
+        ] {
+            let source = tempfile::TempDir::new().unwrap();
+            let pkg = source.path().join(name);
+            for folder in ["src", "workflow/t"] {
+                std::fs::create_dir_all(pkg.join(folder)).unwrap();
+            }
+            std::fs::write(
+                pkg.join("package.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\
+                     interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
+                     extension = \"cloacina\"\n\n[metadata]\nworkflow_name = \"t1662\"\n{metadata}"
+                ),
+            )
+            .unwrap();
+            std::fs::write(pkg.join("src/lib.rs"), "").unwrap();
+            std::fs::write(
+                pkg.join("workflow/t/tasks.py"),
+                "import cloaca\n\n@cloaca.task(id=\"t\")\ndef t(context):\n    return context\n",
+            )
+            .unwrap();
+            if let Some(cargo) = cargo {
+                std::fs::write(pkg.join("Cargo.toml"), cargo).unwrap();
+            }
+
+            let mut registry = sqlite_registry().await;
+            let id = register_and_claim(&mut registry, pack_dir(&pkg)).await;
+            let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+            let BuildOutcome::Failed(reason) = outcome else {
+                panic!("{name}: the build must fail");
+            };
+            assert!(!reason.contains("marker-1662"), "{name}: {reason}");
+            assert!(reason.contains("`private` has the"), "{name}: {reason}");
         }
     }
 
