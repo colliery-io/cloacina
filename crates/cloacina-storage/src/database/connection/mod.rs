@@ -68,7 +68,7 @@ pub use backend::{DbConnection, DbPool};
 #[cfg(feature = "sqlite")]
 use std::sync::Arc;
 #[cfg(feature = "sqlite")]
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use thiserror::Error;
 use tracing::{info, warn};
 use url::Url;
@@ -497,13 +497,13 @@ pub struct Database {
     /// database and the parameters. `None` for SQLite: SQLite has no user
     /// credentials to give.
     endpoint: Option<String>,
-    /// The temporary file that replaces `:memory:` (or
+    /// The temporary folder with the file that replaces `:memory:` (or
     /// `sqlite://:memory:`). An `Arc` holds it, so each Database clone keeps
-    /// the file. When the last clone drops, NamedTempFile::Drop deletes the
-    /// file. `materialize_sqlite_connection` tells why a real temporary file
+    /// the folder. When the last clone drops, `TempDir` deletes it.
+    /// `materialize_sqlite_connection` tells why a real temporary file
     /// replaces an in-memory database.
     #[cfg(feature = "sqlite")]
-    _memory_tempfile: Option<Arc<NamedTempFile>>,
+    _memory_folder: Option<Arc<TempDir>>,
 }
 
 impl std::fmt::Debug for Database {
@@ -664,11 +664,11 @@ impl Database {
                     path_head: None,
                     endpoint: endpoint_of(&endpoint_source),
                     #[cfg(feature = "sqlite")]
-                    _memory_tempfile: None,
+                    _memory_folder: None,
                 })
             }
             BackendType::Sqlite => {
-                let (connection_url, memory_tempfile) =
+                let (connection_url, memory_folder) =
                     Self::materialize_sqlite_connection(connection_string)?;
                 let manager = SqliteManager::new(connection_url, SqliteRuntime::Tokio1);
                 // CLOACINA-T-0622: bumped from 1 to 4. The original `=1` was
@@ -709,7 +709,7 @@ impl Database {
                     schema: validated_schema,
                     role: None,
                     path_head: None,
-                    _memory_tempfile: memory_tempfile,
+                    _memory_folder: memory_folder,
                 })
             }
         }
@@ -747,14 +747,14 @@ impl Database {
                 path_head: None,
                 endpoint: endpoint_of(&endpoint_source),
                 #[cfg(feature = "sqlite")]
-                _memory_tempfile: None,
+                _memory_folder: None,
             });
         }
 
         #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
         {
             let _ = backend; // suppress unused warning
-            let (connection_url, memory_tempfile) =
+            let (connection_url, memory_folder) =
                 Self::materialize_sqlite_connection(connection_string)?;
             let manager = SqliteManager::new(connection_url, SqliteRuntime::Tokio1);
             let sqlite_pool_size = SQLITE_POOL_SIZE;
@@ -782,7 +782,7 @@ impl Database {
                 role: None,
                 path_head: None,
                 endpoint: None,
-                _memory_tempfile: memory_tempfile,
+                _memory_folder: memory_folder,
             });
         }
     }
@@ -984,16 +984,18 @@ impl Database {
     /// parameters went into the file name on disk (`app.db?mode=rwc`). A
     /// path with no scheme stays the same, byte for byte.
     ///
-    /// The Database must hold the returned `NamedTempFile` for its full life.
+    /// The Database must hold the returned `TempDir` for its full life.
     /// The Database keeps it in an `Arc` on `Self`, so all clones share it.
-    /// The file goes away only when the last clone drops.
+    /// The folder goes away only when the last clone drops. It holds the
+    /// `-wal` and `-shm` files of SQLite too. A connection that closes after
+    /// the database file is gone does not delete them (CLOACINA-T-1369).
     ///
     /// Returns `(url, Some(handle))` for `:memory:`. Otherwise it returns
     /// `(url, None)`, and the file path stays the same.
     #[cfg(feature = "sqlite")]
     fn materialize_sqlite_connection(
         connection_string: &str,
-    ) -> Result<(String, Option<Arc<NamedTempFile>>), DatabaseError> {
+    ) -> Result<(String, Option<Arc<TempDir>>), DatabaseError> {
         let (stripped, had_scheme) = match connection_string.strip_prefix("sqlite://") {
             Some(rest) => (rest, true),
             None => (connection_string, false),
@@ -1017,15 +1019,14 @@ impl Database {
             return Ok((stripped.to_string(), None));
         }
 
-        // Build a tempfile in the system temp dir. We use NamedTempFile so
-        // the path is stable across pool connection opens. The file gets
-        // unlinked on Drop.
-        let tempfile = NamedTempFile::new().map_err(|e| DatabaseError::PoolCreation {
+        // The path is stable across the connections that the pool opens.
+        let folder = TempDir::new().map_err(|e| DatabaseError::PoolCreation {
             backend: "SQLite",
             source: Box::new(e),
         })?;
-        let path = tempfile
+        let path = folder
             .path()
+            .join("cloacina.db")
             .to_str()
             .ok_or_else(|| DatabaseError::PoolCreation {
                 backend: "SQLite",
@@ -1039,7 +1040,7 @@ impl Database {
             "SQLite `:memory:` substituted with tempfile path '{}' (per-Database, cleaned on drop)",
             path
         );
-        Ok((path, Some(Arc::new(tempfile))))
+        Ok((path, Some(Arc::new(folder))))
     }
 
     /// Runs the pending database migrations of the backend.
@@ -1928,28 +1929,20 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[test]
     fn test_sqlite_memory_substitutes_tempfile() {
-        // `:memory:` (with or without prefix) becomes a real tempfile path,
-        // and the NamedTempFile owner is returned so the caller can keep
-        // the file alive for the Database's lifetime.
+        // `:memory:` (with or without prefix) becomes a path in a temporary
+        // folder, and the TempDir owner is returned so the caller can keep
+        // the folder alive for the Database's lifetime.
         for input in [":memory:", "sqlite://:memory:"] {
             let (url, owner) = Database::materialize_sqlite_connection(input).unwrap();
             assert_ne!(url, ":memory:", "input '{}' was not substituted", input);
             let owner =
                 owner.unwrap_or_else(|| panic!("input '{}' returned no tempfile owner", input));
-            assert!(
-                std::path::Path::new(&url).exists(),
-                "substituted path '{}' for input '{}' does not exist on disk",
-                url,
-                input
-            );
-            // Drop the owner — file should disappear.
+            let folder = owner.path().to_path_buf();
+            assert_eq!(std::path::Path::new(&url).parent(), Some(folder.as_path()));
+            assert!(folder.exists(), "no folder for '{url}' of input '{input}'");
+            // Drop the owner: the folder should disappear.
             drop(owner);
-            assert!(
-                !std::path::Path::new(&url).exists(),
-                "tempfile '{}' for input '{}' was not cleaned on owner drop",
-                url,
-                input
-            );
+            assert!(!folder.exists(), "the folder of '{url}' is still there");
         }
     }
 

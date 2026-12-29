@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_file_goes_away_with_the_database() {
+    async fn the_files_go_away_with_the_database() {
         let db = test_database().await;
         let conn = db.get_sqlite_connection().await.unwrap();
         let path = conn
@@ -91,9 +91,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(std::path::Path::new(&path).exists());
-        drop(conn);
+        let files = ["", "-wal", "-shm"].map(|end| format!("{path}{end}"));
+        let left = || files.iter().filter(|f| std::path::Path::new(f).exists());
+        assert_eq!(left().count(), 3, "SQLite keeps three files: {files:?}");
+        // The connection closes after the last clone drops, as a connection of
+        // the pool does.
         drop(db);
-        assert!(!std::path::Path::new(&path).exists());
+        drop(conn);
+        assert_eq!(left().collect::<Vec<_>>(), Vec::<&String>::new());
     }
 }

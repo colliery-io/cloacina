@@ -1297,6 +1297,7 @@ mod refusals {
         let before = row(&stack.dal, &event).await;
         assert!(before.waiting_since.is_some());
 
+        let dispatched_at = chrono::Utc::now();
         dispatch(&stack, &event, 0, refused(RefusalReason::Shutdown)).await;
 
         let after = row(&stack.dal, &event).await;
@@ -1308,10 +1309,7 @@ mod refusals {
             "a refusal does not reset how long the task has waited"
         );
         assert_eq!(after.claimed_by, None, "the claim is released");
-        assert!(
-            after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-            "the next dispatch try is delayed"
-        );
+        assert_first_delay(&after, dispatched_at);
         assert_eq!(after.last_error, None, "a wait is not an error");
     }
 
@@ -1407,6 +1405,18 @@ mod refusals {
         assert_eq!(aged.unwrap(), 1);
     }
 
+    /// The next dispatch try comes [`NO_CAPACITY_RETRY_DELAY`] after the
+    /// put-off. `dispatched_at` is a time before the dispatch. So the check
+    /// does not depend on how long the test took to get here.
+    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+        let at = task.retry_at.expect("the next dispatch try has a time").0;
+        let put_off_at = at - chrono::Duration::from_std(NO_CAPACITY_RETRY_DELAY).unwrap();
+        assert!(
+            (dispatched_at..=chrono::Utc::now()).contains(&put_off_at),
+            "the first delay is 2 s: dispatched at {dispatched_at}, next try at {at}"
+        );
+    }
+
     /// Seconds from now until the task's next dispatch try.
     fn retry_in_seconds(task: &TaskExecution) -> f64 {
         let at = task.retry_at.expect("the next dispatch try has a time");
@@ -1420,6 +1430,7 @@ mod refusals {
         let before = row(&stack.dal, &event).await;
         assert_eq!(before.artifact_fetch_wait_since, None);
 
+        let dispatched_at = chrono::Utc::now();
         dispatch(&stack, &event, 0, fetch_refused()).await;
 
         let after = row(&stack.dal, &event).await;
@@ -1431,11 +1442,7 @@ mod refusals {
             "a refusal does not reset how long the task has waited"
         );
         assert_eq!(after.claimed_by, None, "the claim is released");
-        let retry_in = retry_in_seconds(&after);
-        assert!(
-            retry_in > 0.0 && retry_in <= 2.0,
-            "the first delay is 2 s, got {retry_in}"
-        );
+        assert_first_delay(&after, dispatched_at);
         assert_eq!(after.last_error, None, "a wait is not an error");
         assert!(
             after
@@ -3080,6 +3087,7 @@ mod refusals {
             let stack = secret_stack().await;
             let event = secret_task(&stack.dal).await;
 
+            let dispatched_at = chrono::Utc::now();
             stack
                 .executor
                 .execute(event.clone())
@@ -3104,10 +3112,7 @@ mod refusals {
                 "{:?}",
                 after.wait_message
             );
-            assert!(
-                after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-                "the next dispatch try is delayed"
-            );
+            assert_first_delay(&after, dispatched_at);
             let recipient = format!("{}{}", AGENT_RECIPIENT_PREFIX, AGENT);
             assert!(
                 stack
@@ -3347,6 +3352,7 @@ mod refusals {
             let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
             let event = task_named(&stack.dal, "other::full_pkg::full_wf::long_task", None).await;
 
+            let dispatched_at = chrono::Utc::now();
             stack
                 .executor
                 .execute(event.clone())
@@ -3362,10 +3368,7 @@ mod refusals {
                 after.wait_reason.as_deref(),
                 Some(TaskWaitReason::PLUGIN_INTERFACE)
             );
-            assert!(
-                after.retry_at.is_some_and(|at| at.0 > chrono::Utc::now()),
-                "the next dispatch try is delayed"
-            );
+            assert_first_delay(&after, dispatched_at);
             assert_eq!(after.claimed_by, None, "the claim is released");
             assert_eq!(packets_sent(&stack).await, 0);
             assert!(
