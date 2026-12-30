@@ -1010,7 +1010,14 @@ mod spawn {
         let end = loop {
             tokio::select! {
                 status = worker.child.wait() => {
-                    break RunnerEnd::Exited(exit_message(status));
+                    // What the worker left in its process group can hold the
+                    // result pipe open.
+                    kill_child_group(pid);
+                    let reason = late_event(&mut worker.events, |event| {
+                        runner_event(event).map(&mut *on_event).err()
+                    })
+                    .await;
+                    break RunnerEnd::Exited(reason.unwrap_or_else(|| exit_message(status)));
                 }
                 event = worker.events.recv(), if events_open => match event.map(runner_event) {
                     Some(Ok(event)) => {
@@ -1870,7 +1877,11 @@ mod spawn {
         // A result written just before the exit may still be on its way.
         if stop.is_none()
             && events_open
-            && let Some(outcome) = late_result(&mut worker.events).await
+            && let Some(outcome) = late_event(&mut worker.events, |event| match event {
+                WorkerEvent::Done { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .await
         {
             return JobEnd::Done {
                 outcome,
@@ -2048,15 +2059,17 @@ mod spawn {
         ))
     }
 
-    /// Waits up to 2 seconds for a result that the worker wrote just before
-    /// it exited.
-    async fn late_result(
+    /// Reads what the worker wrote just before it exited, for up to 2
+    /// seconds. Gives the first thing that `take` gives for an event.
+    async fn late_event<T>(
         events: &mut mpsc::UnboundedReceiver<WorkerEvent>,
-    ) -> Option<AgentOutcome> {
+        mut take: impl FnMut(WorkerEvent) -> Option<T>,
+    ) -> Option<T> {
         let drain = async {
             while let Some(event) = events.recv().await {
-                if let WorkerEvent::Done { outcome, .. } = event {
-                    return Some(outcome);
+                let taken = take(event);
+                if taken.is_some() {
+                    return taken;
                 }
             }
             None
