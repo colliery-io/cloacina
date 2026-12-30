@@ -16,6 +16,10 @@ name: "Release Artifacts"
 # (scripts/check_linked_libraries.py):
 #   - the file loads only libraries that each system has;
 #   - the file starts on a machine with no libpq.
+#
+# The Linux files are built in an image with an old glibc, because a program
+# does not start on a system with an older glibc than that of its build
+# (CLOACINA-T-1749). The two checks then also cover the glibc.
 
 on:
   workflow_call:
@@ -68,7 +72,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew list --formula | grep -E '^(libpq|postgresql)' | xargs -n 1 brew uninstall --ignore-dependencies
 
-      - name: Install maturin
+      # The image of the Linux build installs its own.
+      - name: Install maturin (macOS)
+        if: runner.os == 'macOS'
         # Outside the checkout: see .github/actions/install-angreal.
         working-directory: ${{ runner.temp }}
         run: pip install maturin
@@ -79,7 +85,9 @@ jobs:
         # --features replaces the feature list of pyproject.toml, so it names
         # that list and `bundled-libpq`.
         run: >-
+          ${{ runner.os == 'Linux' && 'bash .github/scripts/build-on-old-glibc.sh' || '' }}
           maturin build --release --strip --locked --target ${{ matrix.target }}
+          ${{ runner.os == 'Linux' && '--compatibility manylinux_2_28' || '' }}
           --features postgres,sqlite,macros,extension-module,bundled-libpq
           --manifest-path crates/cloacina-python/Cargo.toml
 
@@ -94,12 +102,10 @@ jobs:
         if: runner.os == 'macOS'
         run: python scripts/check_linked_libraries.py --start target/wheels/cloaca-*.whl
 
-      # The runner has a libpq; the container has none.
-      - name: The wheel starts with no libpq (Linux)
+      # The runner has a libpq; the containers have none.
+      - name: The wheel starts with no libpq on Debian 12, Ubuntu 22.04 and RHEL 9
         if: runner.os == 'Linux'
-        run: >-
-          docker run --rm -v "$PWD:/src:ro" -w /src python:3.12-slim
-          sh -c 'python scripts/check_linked_libraries.py --start target/wheels/cloaca-*.whl'
+        run: bash .github/scripts/start-on-each-linux.sh target/wheels/cloaca-*.whl
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
@@ -155,6 +161,7 @@ jobs:
       # leg builds natively on a runner that has a Python interpreter.
       - name: Build
         run: >-
+          ${{ runner.os == 'Linux' && 'bash .github/scripts/build-on-old-glibc.sh' || '' }}
           cargo build --release --locked --target ${{ matrix.target }} -p cloacinactl
           --no-default-features --features postgres,sqlite,bundled-libpq --bin cloacinactl
 
@@ -187,12 +194,10 @@ jobs:
         if: runner.os == 'macOS'
         run: python scripts/check_linked_libraries.py --start dist/cloacinactl-*.tar.gz
 
-      # The runner has a libpq; the container has none.
-      - name: The binary starts with no libpq (Linux)
+      # The runner has a libpq; the containers have none.
+      - name: The binary starts with no libpq on Debian 12, Ubuntu 22.04 and RHEL 9
         if: runner.os == 'Linux'
-        run: >-
-          docker run --rm -v "$PWD:/src:ro" -w /src python:3.12-slim
-          sh -c 'python scripts/check_linked_libraries.py --start dist/cloacinactl-*.tar.gz'
+        run: bash .github/scripts/start-on-each-linux.sh dist/cloacinactl-*.tar.gz
 
       - name: Upload artifact (intra-workflow)
         uses: actions/upload-artifact@v4
