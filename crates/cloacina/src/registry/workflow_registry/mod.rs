@@ -1318,6 +1318,40 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         )
     }
 
+    async fn versions_in_use(
+        &self,
+    ) -> Result<Vec<crate::registry::traits::VersionInUse>, RegistryError> {
+        self.versions_in_use().await
+    }
+
+    async fn revoked_signer_of(
+        &self,
+        package_hash: &str,
+        org_ids: &[crate::UniversalUuid],
+        trust_database: Option<&crate::Database>,
+    ) -> Result<Option<String>, RegistryError> {
+        use crate::security::{DbKeyManager, DbPackageSigner};
+
+        let failed = |e: String| RegistryError::Internal(format!("signer of a package: {e}"));
+        let signer = DbPackageSigner::new(crate::dal::DAL::new(self.database.clone()));
+        let trust = trust_database.unwrap_or(&self.database).clone();
+        let key_manager = DbKeyManager::new(crate::dal::DAL::new(trust));
+        let rows = signer
+            .find_signatures_for_orgs(package_hash, org_ids)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        for (row, _stored_for) in rows {
+            if key_manager
+                .had_trust(org_ids, &row.key_fingerprint)
+                .await
+                .map_err(|e| failed(e.to_string()))?
+            {
+                return Ok(Some(row.key_fingerprint));
+            }
+        }
+        Ok(None)
+    }
+
     async fn cancel_package_runs(
         &self,
         package_name: &str,

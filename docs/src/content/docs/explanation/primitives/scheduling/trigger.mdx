@@ -68,6 +68,15 @@ failure is only logged. Each subscriber gets its own `Context`, built from one
 JSON copy of the input, so none can change another's. A cron schedule with no
 trigger name binds one workflow and fans out to no one.
 
+A subscriber can be unloaded when a poll trigger fires, for example while a new
+version of its package loads. A pause can also hold it. The server then keeps
+the fire for that subscriber, and starts its execution after the load or the
+resume, in the order of the fires. The primary workflow and the other
+subscribers do not wait. A kept fire ends with no execution when the trigger is
+gone, or when the workflow does not subscribe to it any more. The server keeps
+the fires in memory, at most 1000 for each subscriber of a trigger, so a stop of
+the server loses them.
+
 This is not reactor
 [subscription fan-out](../../../engine/subscription-fan-out/), which has a
 durable firing log and at-least-once delivery.
