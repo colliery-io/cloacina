@@ -186,6 +186,32 @@ class PlanTests(ScriptCase):
         self.assertEqual((plan["build_jobs_e2e"], plan["helm_lint"], plan["repo_checks"]),
                          ("true", "true", "true"))
 
+    def test_a_root_manifest_runs_each_job_that_builds_the_crates(self):
+        """CLOACINA-T-1685: in the heavy tier. The fast tier stays as it is."""
+        # The filters that a change to the root Cargo.toml matches.
+        others = ["rust", "api", "compiler", "release-artifacts"]
+        manifest = json.dumps(["root-manifests", *others])
+        for run in ({"BASE_REF": "main", "EVENT_LABELS": '["full-ci"]'},
+                    {"BASE_REF": "colliery-i-0735", "EVENT_LABELS": '["full-ci"]'},
+                    {"EVENT": "merge_group"}):
+            plan = self.plan(CHANGED=manifest, **run)
+            for job in ("helm_e2e", "build_jobs_e2e", "provider_tests", "http_provider_tests",
+                        "fleet_e2e", "cli_e2e", "signing_e2e", "aws_emulator", "images",
+                        "tests_heavy", "examples", "release_artifacts", "release_images",
+                        # Helm chart e2e and Build Jobs e2e wait for the lint.
+                        "debug_binaries", "helm_lint", "repo_checks"):
+                self.assertEqual(plan[job], "true", (job, run))
+        for run in ({"BASE_REF": "main", "EVENT_LABELS": "[]"},
+                    {"EVENT": "push", "REF": "refs/heads/main"}):
+            self.assertEqual(self.plan(CHANGED=manifest, **run),
+                             self.plan(CHANGED=json.dumps(others), **run), run)
+
+    def test_the_root_manifests_are_one_filter(self):
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        found = re.search(r"\n            root-manifests:\n((?: {14}- '.*'\n)+)", ci)
+        self.assertEqual(re.findall(r"'(.*)'", found[1]),
+                         ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"])
+
     def test_another_label_changes_nothing(self):
         self.assertEqual(
             self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS='["bug"]'),
