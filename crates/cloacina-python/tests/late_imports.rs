@@ -557,3 +557,156 @@ async fn a_module_with_the_name_of_a_library_does_not_replace_it() {
     );
     assert_eq!(shadow.run("read", NONE).await, json!(false));
 }
+
+/// The entry module of a package that tries to import `name`, which it does
+/// not have. The task `read` gives, for the import at the top and for the one
+/// in the function, the `VALUE` of what it got or the name in the error.
+fn tasks_that_try(name: &str) -> String {
+    format!(
+        r#"
+import cloaca
+
+try:
+    from {name}.values import VALUE as AT_LOAD
+except ModuleNotFoundError as error:
+    AT_LOAD = error.name
+
+@cloaca.task(id="read", dependencies=[])
+def read(context):
+    out = [AT_LOAD]
+    for statement in ("import {name}.values as found", "from {name} import values as found"):
+        try:
+            names = {{}}
+            exec(statement, globals(), names)
+            out.append(names["found"].VALUE)
+        except ModuleNotFoundError as error:
+            out.append(error.name)
+    context.set("out", out)
+    return context
+"#
+    )
+}
+
+/// The entry module of a package that uses its own module `values`.
+fn tasks_with_values(name: &str) -> String {
+    tasks_that_try(name).replace("cloaca\n", "cloaca\nfrom . import values\n")
+}
+
+/// CLOACINA-T-1753: no other package gets the package folder of a package.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_package_folder_is_in_no_other_package() {
+    let owner = load_files(
+        "tenant_a",
+        "t1753_owner",
+        "t1753_alpha",
+        &[
+            ("tasks", &tasks_with_values("t1753_alpha")),
+            ("values", &value("tenant_a")),
+        ],
+        &[],
+    );
+    for tenant in ["tenant_b", "tenant_a"] {
+        let other = load_files(
+            tenant,
+            "t1753_other",
+            "t1753_beta",
+            &[("tasks", &tasks_that_try("t1753_alpha"))],
+            &[],
+        );
+        assert_eq!(
+            other.run("read", NONE).await,
+            json!(vec!["t1753_alpha"; 3]),
+            "{tenant}"
+        );
+    }
+    assert_eq!(owner.run("read", NONE).await, json!(vec!["tenant_a"; 3]));
+}
+
+/// A package that vendors a library with the name of the package folder of
+/// another package gets its library, in each order of the two loads.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_package_folder_does_not_replace_a_library_of_its_name() {
+    let owner = |package: &str| {
+        load_files(
+            "tenant_a",
+            package,
+            "t1753_lib",
+            &[
+                ("tasks", &tasks_with_values("t1753_lib")),
+                ("values", &value("own")),
+            ],
+            &[],
+        )
+    };
+    let user = |name: &str| {
+        load_files(
+            "tenant_b",
+            name,
+            name,
+            &[("tasks", &tasks_that_try("t1753_lib"))],
+            &[
+                ("vendor/t1753_lib/__init__.py", ""),
+                ("vendor/t1753_lib/values.py", &value("library")),
+            ],
+        )
+    };
+    let before = owner("t1753_before");
+    let first = user("t1753_first_user");
+    let after = owner("t1753_after");
+    let second = user("t1753_second_user");
+    for package in [&before, &after] {
+        assert_eq!(package.run("read", NONE).await, json!(vec!["own"; 3]));
+    }
+    for package in [&first, &second] {
+        assert_eq!(package.run("read", NONE).await, json!(vec!["library"; 3]));
+    }
+}
+
+/// A package folder with no `__init__.py` can be a part of a namespace that an
+/// installed library is in too. The other packages keep the library.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_package_folder_in_a_shared_namespace_keeps_the_library() {
+    pyo3::Python::initialize();
+    let installed = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(installed.path().join("t1753_space")).unwrap();
+    std::fs::write(
+        installed.path().join("t1753_space/values.py"),
+        value("library"),
+    )
+    .unwrap();
+    pyo3::Python::attach(|py| {
+        use pyo3::types::PyAnyMethods;
+        py.import("sys")
+            .unwrap()
+            .getattr("path")
+            .unwrap()
+            .call_method1("insert", (0, installed.path().to_str().unwrap()))
+            .unwrap();
+    });
+    let files = tempfile::TempDir::new().unwrap();
+    let folder = files.path().join("workflow/t1753_space");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("t1753_tasks.py"),
+        "import cloaca\n\n@cloaca.task(id=\"t1753\", dependencies=[])\n\
+         def t1753(context):\n    return context\n",
+    )
+    .unwrap();
+    import_and_register_python_workflow(
+        &files.path().join("workflow"),
+        &files.path().join("vendor"),
+        "t1753_space.t1753_tasks",
+        "t1753_part",
+        "tenant_a",
+        Arc::new(Runtime::empty()),
+    )
+    .expect("the load");
+    let other = load(
+        "t1753_space_user",
+        &[("tasks", &tasks_that_try("t1753_space"))],
+    );
+    assert_eq!(other.run("read", NONE).await, json!(vec!["library"; 3]));
+}
