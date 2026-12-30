@@ -323,7 +323,7 @@ The workflow `.github/workflows/release-artifacts.yml` builds the wheels of `clo
 
 The release files have libpq and OpenSSL in them (the cargo feature `bundled-libpq`). The feature is off in each other build.
 
-The workflow builds the Linux files in the image `manylinux_2_28`, with the script `.github/scripts/build-on-old-glibc.sh`. A Linux program does not start on a system with an older glibc than that of its build. The job then starts each Linux file on Debian 12, Ubuntu 22.04 and RHEL 9.
+The workflow builds the Linux files in the image `manylinux_2_28`, with the script `.github/scripts/build-on-old-glibc.sh`. The image uses the Rust toolchain of the runner, with the version in `rust-toolchain.toml`. It installs no toolchain. A Linux program does not start on a system with an older glibc than that of its build. The job then starts each Linux file on Debian 12, Ubuntu 22.04 and RHEL 9.
 
 The script `scripts/check_linked_libraries.py` fails when a file loads a library that a system can be without, or needs a newer glibc than 2.28. With `--start`, it starts the file on a machine that has no libpq:
 
