@@ -21,7 +21,7 @@ use super::*;
 
 use crate::tenant_provision::{ProvisionError, provision_tenant};
 use cloacina::dal::unified::audit_events::AuditEventFilter;
-use cloacina::database::{AdminError, DatabaseAdmin, build_role_name, server_role_name};
+use cloacina::database::{AdminError, DatabaseAdmin};
 use cloacina_service_dal::ServiceDal;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
@@ -73,8 +73,8 @@ async fn side_effects(state: &AppState, tenant: &str) -> SideEffects {
             .iter()
             .any(|s| s == tenant),
         user_role: role_count(tenant),
-        build_role: role_count(&build_role_name(tenant)),
-        server_role: role_count(&server_role_name(tenant)),
+        build_role: role_count(&build_role(tenant)),
+        server_role: role_count(&server_role(tenant)),
         desired_count: dal
             .agent_desired()
             .get_desired(tenant)
@@ -214,8 +214,8 @@ async fn the_roles_of_a_dropped_database_are_named_and_a_delete_removes_them() {
         .batch_execute(&format!(
             "CREATE ROLE {name} LOGIN; CREATE ROLE \"{}\" LOGIN NOINHERIT; \
              CREATE ROLE \"{}\" NOLOGIN NOINHERIT",
-            build_role_name(&name),
-            server_role_name(&name)
+            build_role(&name),
+            server_role(&name)
         ))
         .expect("the roles that a dropped database leaves");
     let create = || {

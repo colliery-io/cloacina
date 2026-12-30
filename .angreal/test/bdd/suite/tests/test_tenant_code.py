@@ -190,16 +190,16 @@ class BuildJobTest(unittest.TestCase):
 
     def test_the_role_of_the_build_is_judged_on_each_sample(self):
         build = self.build("")
-        build["roles"] = {"pod-a": [["team_d$build"], ["team_d$build"]]}
+        build["roles"] = {"pod-a": [["team_d$build$cloacina"], ["team_d$build$cloacina"]]}
         world = FakeWorld(build=build)
-        chapter.then_compiler_role(world, "team D", "team_d$build")
-        build["roles"] = {"pod-a": [["team_d$build"], ["cloacina", "team_d$build"]]}
+        chapter.then_compiler_role(world, "team D", "team_d$build$cloacina")
+        build["roles"] = {"pod-a": [["team_d$build$cloacina"], ["cloacina", "team_d$build$cloacina"]]}
         with self.assertRaisesRegex(AssertionError, "not only with"):
-            chapter.then_compiler_role(world, "team D", "team_d$build")
+            chapter.then_compiler_role(world, "team D", "team_d$build$cloacina")
 
     def test_no_connection_seen_is_a_false_absence(self):
         with self.assertRaisesRegex(AssertionError, "false absence"):
-            chapter.then_compiler_role(FakeWorld(build=self.build("")), "team D", "team_d$build")
+            chapter.then_compiler_role(FakeWorld(build=self.build("")), "team D", "team_d$build$cloacina")
 
 
 class BuildRoleRuleTest(unittest.TestCase):
@@ -211,17 +211,17 @@ class BuildRoleRuleTest(unittest.TestCase):
     def test_a_right_on_another_tenants_table(self):
         data = healthy()
         rows = data["admin"]["db"]["build_role_reach"]["rows"]
-        rows.append({"role": "team_a$build", "tenant": "team_a", "schema": "team_b",
+        rows.append({"role": "team_a$build$cloacina", "tenant": "team_a", "schema": "team_b",
                      "name": "workflow_packages"})
         verdict = judge(data)["tenant_code.build_role_reach"]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("team_a$build has a right on team_b.workflow_packages, outside its tenant",
+        self.assertIn("team_a$build$cloacina has a right on team_b.workflow_packages, outside its tenant",
                       verdict.details)
 
     def test_a_right_on_the_servers_own_table(self):
         data = healthy()
         data["admin"]["db"]["build_role_reach"]["rows"].append(
-            {"role": "public$build", "tenant": "public", "schema": "public", "name": "api_keys"})
+            {"role": "public$build$cloacina", "tenant": "public", "schema": "public", "name": "api_keys"})
         verdict = judge(data)["tenant_code.build_role_reach"]
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("which a build does not need", verdict.details[0])
@@ -243,7 +243,7 @@ class PoolRoleRuleTest(unittest.TestCase):
     def test_it_holds_when_each_tenant_has_a_server_role_on_its_schema(self):
         verdict = judge(healthy())["tenant_code.tenant_pool_role"]
         self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
-        self.assertIn("team_a$server", verdict.evidence)
+        self.assertIn("team_a$server$cloacina", verdict.evidence)
 
     def test_a_tenant_with_no_server_role_is_broken(self):
         data = healthy()
@@ -251,7 +251,7 @@ class PoolRoleRuleTest(unittest.TestCase):
         rows[:] = [row for row in rows if row["tenant"] != "team_c"]
         verdict = judge(data)["tenant_code.tenant_pool_role"]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("no role team_c$server with rights on the schema team_c", verdict.details)
+        self.assertIn("no server role with rights on the schema team_c", verdict.details)
 
     def test_connections_are_not_read(self):
         # The pools take the role with SET ROLE; pg_stat_activity shows the
@@ -264,16 +264,16 @@ class PoolRoleRuleTest(unittest.TestCase):
     def test_a_tenant_role_with_rights_on_another_tenant(self):
         data = healthy()
         data["admin"]["db"]["tenant_role_reach"]["rows"].append(
-            {"role": "team_a$server", "tenant": "team_a", "schema": "team_b", "tables": 2})
+            {"role": "team_a$server$cloacina", "tenant": "team_a", "schema": "team_b", "tables": 2})
         verdict = judge(data)["tenant_code.tenant_pool_role"]
         self.assertEqual(verdict.state, engine.BROKEN)
-        self.assertIn("the role team_a$server has rights on 2 table(s) of the tenant team_b",
+        self.assertIn("the role team_a$server$cloacina has rights on 2 table(s) of the tenant team_b",
                       verdict.details)
 
     def test_rights_in_public_are_not_another_tenant(self):
         data = copy.deepcopy(healthy())
         data["admin"]["db"]["tenant_role_reach"]["rows"].append(
-            {"role": "team_a$server", "tenant": "team_a", "schema": "public", "tables": 3})
+            {"role": "team_a$server$cloacina", "tenant": "team_a", "schema": "public", "tables": 3})
         self.assertEqual(judge(data)["tenant_code.tenant_pool_role"].state, engine.HOLDS)
 
 
@@ -396,7 +396,7 @@ class SqlTest(unittest.TestCase):
             self.assertNotIn("{schema}", sql)
             self.assertTrue(sql.startswith("SELECT"))
         self.assertIn("has_table_privilege", tenant_code.BUILD_ROLE_REACH_SQL)
-        self.assertIn("'%$build'", tenant_code.BUILD_ROLE_REACH_SQL)
+        self.assertIn("'$build$' || current_database()", tenant_code.BUILD_ROLE_REACH_SQL)
 
 
 if __name__ == "__main__":

@@ -26,9 +26,7 @@
 
 use super::*;
 
-use cloacina::database::{
-    AdminError, DatabaseAdmin, TenantConfig, build_role_name, server_role_name,
-};
+use cloacina::database::{AdminError, DatabaseAdmin, TenantConfig};
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
@@ -158,7 +156,7 @@ where
 async fn two_servers_make_one_server_role_at_once() {
     let cleanup = Cleanup::new();
     let schema = cleanup.tenant(&unique("srole"));
-    let role = server_role_name(&schema);
+    let role = server_role(&schema);
     let failures = race_role_step(&schema, &role, |admin| {
         let schema = schema.clone();
         async move { admin.ensure_server_role(&schema).await }
@@ -174,7 +172,7 @@ async fn two_servers_make_one_server_role_at_once() {
 async fn two_servers_make_one_build_role_at_once() {
     let cleanup = Cleanup::new();
     let schema = cleanup.tenant(&unique("brole"));
-    let role = build_role_name(&schema);
+    let role = build_role(&schema);
     let failures = race_role_step(&schema, &role, |admin| {
         let schema = schema.clone();
         async move { admin.ensure_build_role(&schema).await }

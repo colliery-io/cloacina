@@ -130,8 +130,9 @@ read and write access to its `--home` and its `--cargo-target-dir`, and read
 access to the `--vendor-dir`.
 
 Give it the [build role](#the-build-role-of-a-tenant) of its tenant
-(`<tenant>$build`, or `public$build`), with `--tenant-schema <tenant>`. For a
-compiler that you run yourself, set a password with `ALTER ROLE "<tenant>$build" WITH PASSWORD '…'`.
+(`<tenant>$build$<database>`, or `public$build$<database>`), with
+`--tenant-schema <tenant>`. For a compiler that you run yourself, set a password
+with `ALTER ROLE "<tenant>$build$<database>" WITH PASSWORD '…'`.
 
 :::caution
 Do not give the compiler the admin database role of the server. A build does
@@ -573,11 +574,19 @@ health or metrics port.
 
 ### The build role of a tenant
 
-Each tenant has a second PostgreSQL role, for builds only: `<tenant>$build`,
-in lower case (`public$build` for `public`). A tenant name cannot hold `$`,
-so no tenant role has that name. A name longer than 57 characters becomes its
-first 40 characters, `$build$` and 16 hex digits of its SHA-256. The server
-makes the role, and it has these rights and no others:
+Each tenant has a second PostgreSQL role, for builds only:
+`<tenant>$build$<database>`, for example `acme$build$cloacina`. The tenant is in
+lower case, and `public` has `public$build$cloacina`. The database is what
+`SELECT current_database()` gives. A tenant name cannot hold `$`, so no tenant
+role has that name.
+
+The name has a short form when it is longer than 63 bytes. It also has one when
+the database name holds a character other than `a-z`, `0-9`, `_` and `-`. The short form is
+the first 40 characters of the tenant, `$build$` and 16 hex digits. The digits
+are the start of the SHA-256 of the tenant, a zero byte and the database. The
+server writes the name to its log when it makes the role (`build role made`).
+
+The server makes the role, and it has these rights and no others:
 
 | Table, in the own schema of the tenant | Rights |
 |---|---|
@@ -590,16 +599,16 @@ makes the role, and it has these rights and no others:
 
 The role also has `USAGE` on the schema. The last two tables are for the
 schema check at start. The role has no right on another schema, on any table
-of `public`, or to create a table. `public$build` has these tables of
-`public` and nothing else there.
+of `public`, or to create a table. The build role of `public` has these tables
+of `public` and nothing else there.
 
-The role belongs to the PostgreSQL server. It has these rights in each
-Cloacina database of that server that has the tenant. Thus give each
-deployment its own PostgreSQL server: see
+The role belongs to the PostgreSQL server, and its name holds the database. It
+has rights in that database only. The role `<tenant>$build` of 0.15 or earlier
+does not hold the database: see
 [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 
 - **When the server makes it.** At tenant create; for each tenant at each
-  server start, after the migrations of the tenant; and `public$build` at each
+  server start, after the migrations of the tenant; and for `public` at each
   server start. Each time it holds the migration lock.
 - **Grants after a migration.** The server gives the grants again after each
   migration of the tenant schema.

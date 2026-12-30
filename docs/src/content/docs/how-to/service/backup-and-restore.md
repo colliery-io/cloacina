@@ -37,10 +37,11 @@ stored secrets of a restored database.
 ### Restore on a new PostgreSQL server
 
 A dump does not hold PostgreSQL roles: they belong to the server, not to the
-database. Each tenant has a user (`acme`), a build role (`"acme$build"`) and a
-server role (`"acme$server"`). On a new server, `pg_restore` restores all
+database. Each tenant has a user (`acme`), a build role
+(`"acme$build$cloacina"` in the database `cloacina`) and a server role
+(`"acme$server$cloacina"`). On a new server, `pg_restore` restores all
 tables and rows. It then shows one error for each grant, such as
-`role "acme$server" does not exist`, and ends with exit code 1.
+`role "acme$server$cloacina" does not exist`, and ends with exit code 1.
 
 To restore with no error, copy the roles first:
 
@@ -68,9 +69,10 @@ the database as the tenant needs that user. To make it, run
 `cloacinactl tenant create acme`: the command keeps the tables of the tenant,
 and gives the user a new password.
 
-Do not restore a copy of a deployment, for example for staging, into a second
-database on the PostgreSQL server of that deployment. The two databases then
-share their roles. See
+Restore a copy of a deployment, for example for staging, on a PostgreSQL server
+of its own. On the server of the original, the two databases share the user of
+each tenant. The build login of the original also opens the build tables of the
+copy until a server starts on the copy. See
 [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 
 If you drop a database and do not restore it, its roles stay on the PostgreSQL

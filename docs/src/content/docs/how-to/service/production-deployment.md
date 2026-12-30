@@ -93,7 +93,7 @@ Do these checks before real traffic reaches a server.
 
 **Data and isolation**
 - [ ] The server uses PostgreSQL. See [Database Backends](../../../explanation/service/database-backends/).
-- [ ] No other Cloacina deployment uses the PostgreSQL server. Staging and production have one each. See [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+- [ ] Staging and production have a PostgreSQL server each. When they share one, no tenant name is in the two, and you dropped the database roles of 0.15. See [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 - [ ] You review the tenant isolation. Make sure that executions run against the schema of their own tenant. A runner with a wrong configuration can run against the wrong schema. See [Configure a Multi-Tenant Deployment](../configure-multi-tenant-deployment/).
 - [ ] You have database backups and you tested a restore. See [Back Up and Restore](../backup-and-restore/).
 - [ ] You chose a run history retention period. It is off by default: the server keeps run history for ever, and the database grows with each execution. See [Run history retention](#run-history-retention).

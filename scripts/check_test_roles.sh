@@ -20,10 +20,12 @@ psql_bin="${PSQL:-psql}"
 
 # The roles of the `public` tenant belong to the server, not to one test: the
 # first server start on a fresh database makes them (CLOACINA-T-1063,
-# CLOACINA-T-1080) and they stay.
+# CLOACINA-T-1080) and they stay. Their names hold the database: the roles of
+# `public` of a scratch database are in the list (CLOACINA-T-1714).
 list_roles() {
     "$psql_bin" "$url" -Atc "SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'
-        AND rolname NOT IN ('public\$build', 'public\$server')" |
+        AND rolname NOT IN ('public\$build\$' || current_database(),
+                            'public\$server\$' || current_database())" |
         LC_ALL=C sort
 }
 

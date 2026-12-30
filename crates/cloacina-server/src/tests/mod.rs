@@ -105,7 +105,7 @@ fn test_a_new_route_with_no_row_stops_the_start() {
 
 /// The clean-up of the tenants and roles a test makes (CLOACINA-T-1193).
 mod role_cleanup;
-use role_cleanup::Cleanup;
+use role_cleanup::{Cleanup, build_role, server_role};
 
 /// The helpers that more than one test module uses (CLOACINA-T-1453).
 mod support;
