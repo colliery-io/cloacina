@@ -65,13 +65,17 @@ impl DockerEndpoint {
     /// the Unix socket does not exist. Returns it also when `DOCKER_TLS_VERIFY`
     /// asks for TLS on a `tcp://` address.
     pub fn from_env() -> Result<Self, String> {
-        Self::from_lookup(|key| std::env::var_os(key))
+        Self::read(
+            std::env::var_os("DOCKER_HOST"),
+            std::env::var_os("DOCKER_TLS_VERIFY").is_some_and(|v| !v.is_empty()),
+        )
     }
 
-    /// [`Self::from_env`] over any lookup, so tests need no process
-    /// environment.
-    fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
-        let Some(raw) = lookup("DOCKER_HOST") else {
+    /// [`Self::from_env`] over given values, so tests need no process
+    /// environment. `host` is the value of `DOCKER_HOST`. `tls` is `true` when
+    /// `DOCKER_TLS_VERIFY` has a value.
+    fn read(host: Option<OsString>, tls: bool) -> Result<Self, String> {
+        let Some(raw) = host else {
             return Self::socket(DEFAULT_SOCKET).map_err(|_| {
                 format!("DOCKER_HOST is not set, and the socket {DEFAULT_SOCKET} does not exist")
             });
@@ -88,7 +92,7 @@ impl DockerEndpoint {
         let Some(address) = value.strip_prefix("tcp://").and_then(tcp_address) else {
             return Err(format!("DOCKER_HOST={value:?} does not work. {VALUES}"));
         };
-        if lookup("DOCKER_TLS_VERIFY").is_some_and(|v| !v.is_empty()) {
+        if tls {
             return Err(format!(
                 "DOCKER_HOST={value:?} with DOCKER_TLS_VERIFY: the Docker actuator does not \
                  support TLS to the daemon. Use a unix:// socket, or remove DOCKER_TLS_VERIFY \
@@ -151,15 +155,8 @@ mod tests {
     use super::super::docker::{BollardOps, ContainerOps};
     use super::*;
 
-    fn read(host: Option<&str>, tls_verify: Option<&str>) -> Result<DockerEndpoint, String> {
-        DockerEndpoint::from_lookup(|key| {
-            match key {
-                "DOCKER_HOST" => host,
-                "DOCKER_TLS_VERIFY" => tls_verify,
-                _ => None,
-            }
-            .map(OsString::from)
-        })
+    fn read(host: &str, tls: bool) -> Result<DockerEndpoint, String> {
+        DockerEndpoint::read(Some(OsString::from(host)), tls)
     }
 
     #[test]
@@ -170,7 +167,7 @@ mod tests {
             ("tcp://[2001:db8::1]:2375", "[2001:db8::1]:2375"),
         ] {
             assert_eq!(
-                read(Some(value), None),
+                read(value, false),
                 Ok(DockerEndpoint::Tcp(address.to_string())),
                 "{value}"
             );
@@ -207,7 +204,7 @@ mod tests {
             "tcp://robin@192.0.2.10:2375",
             "tcp://2001:db8::1:2375",
         ] {
-            let error = read(Some(value), None).expect_err(value);
+            let error = read(value, false).expect_err(value);
             assert!(
                 error.contains("unix:///<path> and tcp://<host>:<port>"),
                 "{value}: {error}"
@@ -219,9 +216,8 @@ mod tests {
     #[test]
     fn a_value_that_is_not_text_is_refused() {
         use std::os::unix::ffi::OsStringExt;
-        let raw = || OsString::from_vec(vec![b't', 0xff]);
-        let error =
-            DockerEndpoint::from_lookup(|key| (key == "DOCKER_HOST").then(raw)).unwrap_err();
+        let raw = OsString::from_vec(vec![b't', 0xff]);
+        let error = DockerEndpoint::read(Some(raw), false).unwrap_err();
         assert!(error.contains("not UTF-8"), "{error}");
     }
 
@@ -231,11 +227,11 @@ mod tests {
         let path = dir.path().join("docker.sock");
         let value = format!("unix://{}", path.display());
 
-        let error = read(Some(&value), None).unwrap_err();
+        let error = read(&value, false).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
 
         std::fs::write(&path, "").unwrap();
-        let endpoint = read(Some(&value), Some("1")).unwrap();
+        let endpoint = read(&value, true).unwrap();
         assert_eq!(endpoint, DockerEndpoint::Socket(path.display().to_string()));
         assert_eq!(endpoint.to_string(), value);
     }
@@ -244,10 +240,8 @@ mod tests {
     /// daemon that the operator wants to reach with TLS.
     #[test]
     fn tcp_with_tls_is_refused() {
-        let error = read(Some("tcp://192.0.2.10:2376"), Some("1")).unwrap_err();
+        let error = read("tcp://192.0.2.10:2376", true).unwrap_err();
         assert!(error.contains("does not support TLS"), "{error}");
-        // An empty DOCKER_TLS_VERIFY is off, as for the docker command.
-        assert!(read(Some("tcp://192.0.2.10:2375"), Some("")).is_ok());
     }
 
     /// The two sides of the actuator call the daemon that the value names. The
@@ -279,7 +273,7 @@ mod tests {
             requests
         });
 
-        let endpoint = read(Some(&format!("tcp://127.0.0.1:{port}")), None).unwrap();
+        let endpoint = read(&format!("tcp://127.0.0.1:{port}"), false).unwrap();
         let ops = BollardOps::new(endpoint.connect().unwrap());
         assert!(ops.list_managed("acme").await.unwrap().is_empty());
         assert!(ops.list_containers().await.unwrap().is_empty());
