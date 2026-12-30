@@ -121,6 +121,10 @@ version in the process:
   package gets the version in service. When two packages have a module of one
   name, the table has the module of the package that loaded last. A vendored
   library with that name keeps its place in the table.
+- An `import` statement does not find the modules of another package, also of
+  another tenant. It fails with `ModuleNotFoundError`, or it finds an installed
+  or vendored library with that name. `importlib.import_module` has no such
+  limit: it can give a package the modules of another package in the process.
 - A vendored library has one version for the process: the one that was imported
   first.
 

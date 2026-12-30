@@ -181,7 +181,9 @@ To move two packages to a new version of a shared library, publish both with the
 
 When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function.
 
-The modules of your package are all modules in `workflow/`, also one next to the package folder, such as `workflow/helpers.py`. No other package gets them. If an installed library has the name of such a module, the package gets the library. `importlib.import_module` and `pickle` get the version in service.
+The modules of your package are all modules in `workflow/`, also one next to the package folder, such as `workflow/helpers.py`. If an installed library has the name of such a module, the package gets the library. `importlib.import_module` and `pickle` get the version in service.
+
+An `import` statement in another package does not find your modules: it fails with `ModuleNotFoundError`. Put a module that two packages use into each of them, or into a library that each one vendors. `importlib.import_module` can still find the modules of another package in the same process. Do not use it for that: the result depends on the order in which the packages load.
 
 A function can be the first to import a module of your package or a vendored library. It can also read a data file of the package. Find the file from the path of the module:
 

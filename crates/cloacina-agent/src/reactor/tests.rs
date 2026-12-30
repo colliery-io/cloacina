@@ -1329,6 +1329,103 @@ async fn a_reactor_that_cannot_load_is_reported_with_the_reason() {
         .unwrap();
 }
 
+// ── CLOACINA-T-1752: the exit of a worker and its last message ────────
+
+/// Runs a reactor whose worker is the shell script `script`. The script finds
+/// the result pipe in `$out`. The agent reads nothing for 200 ms after each
+/// event, so what the worker does next is there when the agent looks again.
+#[cfg(unix)]
+async fn run_scripted_worker(label: &str, script: &str) -> (Vec<RunnerEvent>, RunnerEnd) {
+    let mut settings = worker::tests::test_settings(
+        label,
+        Watchdog::with_interval(AgentMemory::Unknown, Duration::from_millis(50)),
+    );
+    settings.program = "/bin/sh".into();
+    settings.args = vec![
+        "-c".to_string(),
+        format!(
+            "read -r job; out=/dev/fd/${}\n{script}",
+            worker::RESULT_FD_ENV
+        ),
+    ];
+    let job = ReactorJob {
+        packet: start_packet(label, 1),
+        packages: vec![given_package(label)],
+        work_dir: PathBuf::new(),
+        log_format: "text".to_string(),
+        max_unpacked_bytes: 0,
+        checkpoint: None,
+        test_graph: true,
+    };
+    let (_stop, mut cancel) = tokio::sync::oneshot::channel::<()>();
+    let (_control, mut lines) = mpsc::unbounded_channel::<String>();
+    let mut events = Vec::new();
+    let mut on_event = |event| {
+        events.push(event);
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let end = worker::run_reactor_worker(
+        job,
+        &settings,
+        &mut cancel,
+        &mut lines,
+        Vec::new(),
+        &mut on_event,
+    )
+    .await;
+    (events, end)
+}
+
+/// The agent finds the exit and the last messages of the worker at the same
+/// time. The choice between the two is random, so the test does it 10 times.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_reason_of_a_worker_counts_before_its_exit() {
+    let done = serde_json::to_string(&worker::WorkerEvent::Done {
+        outcome: cloacina_fleet_protocol::AgentOutcome::Failure {
+            message: "no rates today".to_string(),
+            classification: cloacina_fleet_protocol::FailureClassification::TaskError,
+            retry_hint: None,
+        },
+        reusable: false,
+    })
+    .unwrap();
+    let script = format!(
+        r#"{{
+echo '{{"event":"started"}}'
+echo '{{"event":"status","report":"last"}}'
+echo '{done}'
+}} > "$out"
+exit 1"#
+    );
+    for _ in 0..10 {
+        let (events, end) = run_scripted_worker("reason-and-exit", &script).await;
+        assert_eq!(end, RunnerEnd::Exited("no rates today".to_string()));
+        assert_eq!(
+            events,
+            [
+                RunnerEvent::Started,
+                RunnerEvent::Status("last".to_string())
+            ]
+        );
+    }
+}
+
+/// A process that the worker left holds the result pipe open. The agent does
+/// not wait for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_that_exits_with_no_reason_gives_its_exit_status() {
+    let begin = std::time::Instant::now();
+    let (events, end) = run_scripted_worker("exit-alone", "sleep 60 &\nexit 3").await;
+    assert_eq!(
+        end,
+        RunnerEnd::Exited("the worker exited with exit status: 3".to_string())
+    );
+    assert_eq!(events, []);
+    assert!(begin.elapsed() < Duration::from_secs(20));
+}
+
 #[test]
 fn the_wait_after_a_failed_load_grows_to_five_minutes() {
     let seconds = |wait: &mut RestartWait, ran: Option<u64>, had_packages, times| {
