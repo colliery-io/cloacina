@@ -27,8 +27,9 @@ LABEL = SCRIPTS / "full-ci-label.sh"
 WORKFLOWS = SCRIPTS.parent / "workflows"
 
 # `gh api [--paginate] [-X POST] PATH [--jq FILTER]`. A GET prints the file of
-# the path in $FAKE_ROOT, with no filter. The status of the run is `completed` after a cancel. Each call
-# is a line of $FAKE_ROOT/calls.
+# the path in $FAKE_ROOT, with no filter. After a cancel, a path that has a file
+# with the suffix `.cancelled` gives that one. Each call is a line of
+# $FAKE_ROOT/calls.
 FAKE_GH = r"""#!/usr/bin/env bash
 method=GET; path=""
 shift
@@ -285,6 +286,11 @@ class LabelTests(ScriptCase):
             "POLL_COUNT": "3",
         })
         self.answer(f"{self.API}/runs/900", {"created_at": self.LABELED})
+        self.head("abc123")
+
+    def head(self, sha: str, suffix: str = "") -> None:
+        """The head commit that the pull request has now."""
+        self.answer("repos/example/cloacina/pulls/7", {"head": {"sha": sha}}, suffix)
 
     def ci_run(self, status: str, planned_at: str | None, pr: int = 7) -> None:
         """One CI run, 41, of the head commit."""
@@ -332,6 +338,24 @@ class LabelTests(ScriptCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.posts(), [f"POST {self.API}/runs/41/cancel",
                                         f"POST {self.API}/runs/41/rerun"])
+
+    def test_a_push_after_the_label_leaves_the_old_head(self):
+        """CLOACINA-T-1716: a new run of the old head cancels the run of the push."""
+        for status in ("completed", "in_progress"):
+            self.ci_run(status, "2026-12-25T10:00:20Z")
+            self.head("def456")
+            result = self.run_script()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("def456", result.stdout)
+            self.assertEqual(self.posts(), [], status)
+
+    def test_a_push_while_the_old_run_stops_leaves_the_old_head(self):
+        self.ci_run("in_progress", "2026-12-25T10:00:20Z")
+        self.answer(f"{self.API}/runs/41", {"status": "completed"}, suffix=".cancelled")
+        self.head("def456", suffix=".cancelled")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.posts(), [f"POST {self.API}/runs/41/cancel"])
 
     def test_a_run_that_does_not_stop_fails_and_does_not_run_again(self):
         self.ci_run("in_progress", "2026-12-25T10:00:20Z")

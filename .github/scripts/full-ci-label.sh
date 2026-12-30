@@ -8,13 +8,19 @@
 # commit and, if that run made its plan before the label, runs it again. It
 # starts no second workflow: a pull request keeps one check `CI result`.
 #
+# A push after the label starts a CI run of its own, which reads the label. A
+# new run of the old head cancels that run: the two share a concurrency group.
+# So the script reads the head of the pull request just before it cancels a run
+# and just before it starts one, and stops when the head is a different commit
+# (CLOACINA-T-1716).
+#
 # Input (environment):
 #   GITHUB_REPOSITORY  owner/name
 #   PR_NUMBER          the number of the pull request
-#   HEAD_SHA           the head commit of the pull request
+#   HEAD_SHA           the head commit of the pull request at the label
 #   GITHUB_RUN_ID      the id of the run of this script; the time at which
 #                      GitHub made it is the time of the label
-#   GH_TOKEN           a token with `actions: write`
+#   GH_TOKEN           a token with `actions: write` and `pull-requests: read`
 #   POLL_SECONDS       the wait between two reads of a run that stops (10)
 #   POLL_COUNT         the number of reads (60)
 #
@@ -41,6 +47,16 @@ if [ -z "$run_id" ]; then
   exit 0
 fi
 
+# Ends the script when a push came after the label.
+stop_if_head_moved() {
+  local head
+  head=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" | jq -r '.head.sha')
+  if [ "$head" != "$HEAD_SHA" ]; then
+    echo "The head is ${head} and not ${HEAD_SHA}. The run of the push reads the label. Nothing to do."
+    exit 0
+  fi
+}
+
 run_status() { gh api "$api/runs/${run_id}" | jq -r '.status'; }
 
 # `after`, `before` or `none`: the start of the plan step against the label.
@@ -66,6 +82,7 @@ if [ "$planned" = none ] && [ "$status" != completed ]; then
   exit 0
 fi
 
+stop_if_head_moved
 if [ "$status" != completed ]; then
   echo "The run made its plan before the label. Cancel it, then run it again."
   # The run can end between the read and the cancel: then the cancel fails.
@@ -79,6 +96,7 @@ if [ "$status" != completed ]; then
     fi
     sleep "$POLL_SECONDS"
   done
+  stop_if_head_moved
 fi
 
 gh api -X POST "$api/runs/${run_id}/rerun" >/dev/null

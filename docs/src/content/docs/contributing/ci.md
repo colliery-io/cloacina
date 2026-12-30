@@ -64,7 +64,7 @@ GitHub does not start a job after a skipped job, unless the `if` of the job has 
 
 Add the label `full-ci` to a pull request to run the heavy tier before the merge queue. Use it for a change that you think can break a heavy job, for example a change to a Helm chart or to a provider.
 
-The job `Detect Changes` reads the labels when it starts. You can add the label to an open pull request. Then the workflow `.github/workflows/full-ci-label.yml` starts the CI run of the head commit again. The new attempt has the full plan. If the run is in progress and made its plan before the label, the workflow cancels it first. A label that is not `full-ci` starts no CI run.
+The job `Detect Changes` reads the labels when it starts. You can add the label to an open pull request. Then the workflow `.github/workflows/full-ci-label.yml` starts the CI run of the head commit again. The new attempt has the full plan. If the run is in progress and made its plan before the label, the workflow cancels it first. If you push after you add the label, the workflow does nothing: the CI run of the push reads the label. A label that is not `full-ci` starts no CI run.
 
 The workflow cannot start a run again for a pull request from a fork. There, a maintainer selects **Re-run all jobs** on the page of the run.
 
