@@ -594,6 +594,62 @@ impl DbKeyManager {
         &self,
         org_ids: &[UniversalUuid],
     ) -> Result<RevokedKeyMarker, KeyError> {
+        let (orgs, revoked_acls) = self.owners_of_trust(org_ids).await?;
+        let revoked: Vec<Option<UniversalTimestamp>> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                trusted_keys::table
+                    .filter(trusted_keys::org_id.eq_any(orgs))
+                    .filter(trusted_keys::revoked_at.is_not_null())
+                    .select(trusted_keys::revoked_at)
+                    .load(conn)
+            })
+            .map_err(|e| KeyError::Database(e.to_string()))?;
+        let latest = revoked
+            .iter()
+            .flatten()
+            .chain(revoked_acls.iter())
+            .max_by_key(|t| t.0)
+            .copied();
+        Ok(RevokedKeyMarker {
+            revoked_keys: revoked.len(),
+            revoked_trust_acls: revoked_acls.len(),
+            last_revoked_at: latest,
+        })
+    }
+
+    /// Tells if the key `fingerprint` had the trust of `org_ids` at some time
+    /// (CLOACINA-T-1745): one of them has a row of the key, or a child owner of
+    /// one of their trust ACLs has it. Revoked rows and revoked ACLs count. So
+    /// for a key with no trust now, `true` means that a revoke took the trust,
+    /// and `false` means that nobody gave it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `KeyError::Database` when a database query fails.
+    pub(crate) async fn had_trust(
+        &self,
+        org_ids: &[UniversalUuid],
+        fingerprint: &str,
+    ) -> Result<bool, KeyError> {
+        let (orgs, _) = self.owners_of_trust(org_ids).await?;
+        let fingerprint = fingerprint.to_string();
+        let rows: i64 = crate::interact_on_backend!(self.dal, |conn| {
+            trusted_keys::table
+                .filter(trusted_keys::org_id.eq_any(orgs))
+                .filter(trusted_keys::key_fingerprint.eq(fingerprint))
+                .count()
+                .get_result(conn)
+        })
+        .map_err(|e| KeyError::Database(e.to_string()))?;
+        Ok(rows > 0)
+    }
+
+    /// `org_ids` with the child owner of each of their trust ACLs, the revoked
+    /// ACLs included, and the times of the revoked ACLs.
+    async fn owners_of_trust(
+        &self,
+        org_ids: &[UniversalUuid],
+    ) -> Result<(Vec<UniversalUuid>, Vec<UniversalTimestamp>), KeyError> {
         let parents = org_ids.to_vec();
         let acls: Vec<(UniversalUuid, Option<UniversalTimestamp>)> =
             crate::interact_on_backend!(self.dal, |conn| {
@@ -609,27 +665,8 @@ impl DbKeyManager {
                 orgs.push(*child);
             }
         }
-        let revoked: Vec<Option<UniversalTimestamp>> =
-            crate::interact_on_backend!(self.dal, |conn| {
-                trusted_keys::table
-                    .filter(trusted_keys::org_id.eq_any(orgs))
-                    .filter(trusted_keys::revoked_at.is_not_null())
-                    .select(trusted_keys::revoked_at)
-                    .load(conn)
-            })
-            .map_err(|e| KeyError::Database(e.to_string()))?;
-        let revoked_acls: Vec<UniversalTimestamp> = acls.iter().filter_map(|(_, at)| *at).collect();
-        let latest = revoked
-            .iter()
-            .flatten()
-            .chain(revoked_acls.iter())
-            .max_by_key(|t| t.0)
-            .copied();
-        Ok(RevokedKeyMarker {
-            revoked_keys: revoked.len(),
-            revoked_trust_acls: revoked_acls.len(),
-            last_revoked_at: latest,
-        })
+        let revoked = acls.into_iter().filter_map(|(_, at)| at).collect();
+        Ok((orgs, revoked))
     }
 
     async fn list_direct_trusted_keys(

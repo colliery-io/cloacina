@@ -65,6 +65,23 @@ pub struct SignerRevokeMarker {
     pub last_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// A package version that the check after a revoke looks at
+/// (CLOACINA-T-1745). See [`WorkflowRegistry::versions_in_use`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionInUse {
+    /// The package row.
+    pub id: WorkflowPackageId,
+    /// The package name.
+    pub package_name: String,
+    /// The package version.
+    pub version: String,
+    /// The workflow of the version. It is `None` for a version that another
+    /// one replaced: a run of the workflow with no pin is not a run of it.
+    pub workflow_name: Option<String>,
+    /// SHA-256 hex of the package bytes, which the signature is for.
+    pub package_hash: String,
+}
+
 /// The main trait of the workflow registry.
 ///
 /// `WorkflowRegistry` defines the core operations on packaged workflows. An
@@ -538,10 +555,38 @@ pub trait WorkflowRegistry: Send + Sync {
         ))
     }
 
+    /// CLOACINA-T-1745: the package versions that a run can use: each version
+    /// that no other version replaced, in each build state, and each replaced
+    /// version with a pinned run that has not ended. The check after a revoke
+    /// goes over them. So it finds a version that this process did not load.
+    ///
+    /// The default implementation returns none. It is for registries that
+    /// store no signatures.
+    async fn versions_in_use(&self) -> Result<Vec<VersionInUse>, RegistryError> {
+        Ok(Vec::new())
+    }
+
+    /// CLOACINA-T-1745: the fingerprint of a key that signed the package and
+    /// had the trust of `org_ids` at some time. The caller asks it for a
+    /// package with no live signer, so a revoke took the trust. `None`: the
+    /// trust never was, and a person can still give it. The databases are
+    /// those of [`Self::verify_package_signature`]. The default implementation
+    /// returns `None`.
+    async fn revoked_signer_of(
+        &self,
+        package_hash: &str,
+        org_ids: &[crate::UniversalUuid],
+        trust_database: Option<&crate::Database>,
+    ) -> Result<Option<String>, RegistryError> {
+        let _ = (package_hash, org_ids, trust_database);
+        Ok(None)
+    }
+
     /// CLOACINA-T-1119: cancels the executions of a package version that have
     /// not ended. These are the executions pinned to `(package_name, version)`,
     /// and the executions of `workflow_name` with no pin to a version of the
-    /// package yet. Each one ends `Cancelled`, with `reason` as its error.
+    /// package yet, while no other version of it is active. Each one ends
+    /// `Cancelled`, with `reason` as its error.
     /// Returns the number of cancelled executions. The default implementation
     /// cancels none.
     async fn cancel_package_runs(

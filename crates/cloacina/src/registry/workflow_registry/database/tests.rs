@@ -1633,6 +1633,138 @@ async fn a_return_to_the_earlier_version_after_a_refused_load() {
     );
 }
 
+/// Runs statements on the SQLite database of the registry.
+#[cfg(feature = "sqlite")]
+async fn sqlite_batch(
+    registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
+    statements: &'static str,
+) {
+    use diesel::connection::SimpleConnection as _;
+    let conn = registry.database.get_sqlite_connection().await.unwrap();
+    conn.interact(move |conn| conn.batch_execute(statements))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// CLOACINA-T-1745: the check after a revoke, in a process that has loaded
+/// nothing, on SQLite. A replaced version and the active one have the signature
+/// of the same key. After the revoke, the first cancel fails, and the next pass
+/// cancels each run of the two.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_is_cancelled() {
+    use crate::models::workflow_execution::NewWorkflowExecution;
+    use crate::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
+    use crate::registry::traits::VersionInUse;
+    use crate::security::{DbKeyManager, DbPackageSigner, KeyManager as _, PackageSigner as _};
+
+    let registry = std::sync::Arc::new(create_test_registry().await);
+    let dal = crate::dal::DAL::new(registry.database.clone());
+    let config = ReconcilerConfig {
+        require_signatures: true,
+        ..ReconcilerConfig::default()
+    };
+    let org = config.signature_org_ids()[0];
+    let keypair = crate::crypto::generate_signing_keypair();
+    let keys = DbKeyManager::new(dal.clone());
+    let key = keys
+        .trust_public_key(org, &keypair.public_key, None)
+        .await
+        .unwrap();
+    let signer = DbPackageSigner::new(dal.clone());
+    let run = async |pin: Option<(Uuid, &str)>| {
+        let id = dal
+            .workflow_execution()
+            .create(NewWorkflowExecution {
+                workflow_name: "pkg-r".to_string(),
+                workflow_version: "1".to_string(),
+                status: "Running".to_string(),
+                context_id: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        if let Some((package_id, version)) = pin {
+            dal.workflow_packages()
+                .pin_execution_to_version(id, "pkg-r", crate::UniversalUuid(package_id), version)
+                .await
+                .unwrap();
+        }
+        id
+    };
+    let status = async |id| dal.workflow_execution().get_by_id(id).await.unwrap().status;
+
+    let mut hashes = Vec::new();
+    let mut ids = Vec::new();
+    for version in ["1", "2"] {
+        let row = signer
+            .sign_package_data(
+                version.as_bytes(),
+                &keypair.private_key,
+                &keypair.public_key,
+            )
+            .unwrap();
+        signer.store_signature_for_org(org, &row).await.unwrap();
+        ids.push(upload_and_build(&registry, "pkg-r", version, &row.package_hash).await);
+        hashes.push(row.package_hash);
+    }
+    let on_replaced = run(Some((ids[0], "1"))).await;
+    let on_active = run(Some((ids[1], "2"))).await;
+    let no_pin = run(None).await;
+
+    let version = |n: usize, workflow: Option<&str>| VersionInUse {
+        id: ids[n],
+        package_name: "pkg-r".to_string(),
+        version: (n + 1).to_string(),
+        workflow_name: workflow.map(str::to_string),
+        package_hash: hashes[n].clone(),
+    };
+    assert_eq!(
+        registry.versions_in_use().await.unwrap(),
+        vec![version(1, Some("pkg-r")), version(0, None)]
+    );
+    // A run with no pin belongs to the version in service.
+    let cancelled = dal
+        .workflow_execution()
+        .cancel_package_runs("pkg-r", "1", Some("pkg-r"), "no")
+        .await
+        .unwrap();
+    assert_eq!(cancelled, 1);
+    assert_eq!(status(on_replaced).await, "Cancelled");
+    assert_eq!(status(no_pin).await, "Running");
+    // With no open run, the replaced version is not in use.
+    assert_eq!(
+        registry.versions_in_use().await.unwrap(),
+        vec![version(1, Some("pkg-r"))]
+    );
+    let on_replaced = run(Some((ids[0], "1"))).await;
+
+    keys.revoke_trusted_key(org, key.id).await.unwrap();
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let reconciler = RegistryReconciler::new(registry.clone(), config, rx).unwrap();
+    sqlite_batch(
+        &registry,
+        "CREATE TRIGGER refuse BEFORE UPDATE ON workflow_executions \
+         WHEN NEW.status = 'Cancelled' \
+         BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    )
+    .await;
+    reconciler.reconcile().await.unwrap();
+    for id in [on_replaced, on_active, no_pin] {
+        assert_eq!(status(id).await, "Running");
+    }
+    for id in &ids {
+        assert_eq!(registry.build_status(*id).await.unwrap().unwrap(), "failed");
+    }
+
+    sqlite_batch(&registry, "DROP TRIGGER refuse;").await;
+    reconciler.reconcile().await.unwrap();
+    for id in [on_replaced, on_active, no_pin] {
+        assert_eq!(status(id).await, "Cancelled");
+    }
+}
+
 // ========================================================================
 // Build queue tests (COLLIERY-I-0096)
 // ========================================================================
