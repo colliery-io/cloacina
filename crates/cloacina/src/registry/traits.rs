@@ -555,9 +555,9 @@ pub trait WorkflowRegistry: Send + Sync {
         ))
     }
 
-    /// CLOACINA-T-1745: the package versions that a run can use: each version
-    /// that no other version replaced, in each build state, and each replaced
-    /// version with a pinned run that has not ended. The check after a revoke
+    /// CLOACINA-T-1745: the package versions that a run can use. These are each
+    /// version that no other version replaced, in each build state. A replaced
+    /// version is one of them while a run with a pin to it has not ended. The check after a revoke
     /// goes over them. So it finds a version that this process did not load.
     ///
     /// The default implementation returns none. It is for registries that
@@ -583,9 +583,9 @@ pub trait WorkflowRegistry: Send + Sync {
     }
 
     /// CLOACINA-T-1119: cancels the executions of a package version that have
-    /// not ended. These are the executions pinned to `(package_name, version)`,
-    /// and the executions of `workflow_name` with no pin to a version of the
-    /// package yet, while no other version of it is active. Each one ends
+    /// not ended. These are the executions pinned to `(package_name, version)`.
+    /// While no other version of the package is active, they are also the
+    /// executions of `workflow_name` with no pin to a version of it yet. Each one ends
     /// `Cancelled`, with `reason` as its error.
     /// Returns the number of cancelled executions. The default implementation
     /// cancels none.

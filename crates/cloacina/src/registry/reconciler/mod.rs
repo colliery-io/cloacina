@@ -571,9 +571,9 @@ const REVOKE_REFUSAL_CODES: [&str; 2] = ["revoked_signer", "untrusted_signer"];
 /// The audit action for a package that the reconciler refuses after a revoke (CLOACINA-T-1119).
 pub(crate) const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
 
-/// The audit action for runs that the reconciler cancels after a revoke when
-/// the refusal of their package is on record already, or did not go on record
-/// (CLOACINA-T-1745).
+/// The audit action for runs that the reconciler cancels after a revoke with no
+/// new record of the refusal (CLOACINA-T-1745). The refusal is on record
+/// already, or its write failed.
 pub(crate) const ACTION_PACKAGE_REVOKED_RUNS_CANCELLED: &str = "package.revoked_runs_cancelled";
 
 impl RegistryReconciler {
@@ -1407,7 +1407,7 @@ impl RegistryReconciler {
     /// A failure of one step does not stop the others. Returns `false` when
     /// step 2 or 3 failed (CLOACINA-T-1745). The next pass then finds the
     /// version in the registry and does the steps again. Each step changes
-    /// nothing when it was done before.
+    /// nothing the second time.
     ///
     /// The replica whose update changed the row writes the warn line and the
     /// audit row of the refusal, so there is one of each. Each other call

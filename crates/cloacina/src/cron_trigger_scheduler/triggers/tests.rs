@@ -1648,10 +1648,11 @@ mod trigger_cursor {
         }
     }
 
-    /// CLOACINA-T-1729. A subscriber in another package is unloaded when the
-    /// trigger fires two times, with a new cursor each time. Its fires wait for
-    /// the load, then start one run each, in order. The workflow of the trigger
-    /// and the subscriber that is loaded start at once, and only one time.
+    /// CLOACINA-T-1729. The trigger fires two times, with a new cursor each
+    /// time, while the runtime does not have a subscriber of another package.
+    /// Its fires wait for the load, then start one run each, in order. The
+    /// workflow of the trigger and the other subscriber start at once, and only
+    /// one time.
     /// Before the fix, the unloaded subscriber got no run.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_fires_for_an_unloaded_subscriber_wait_for_its_load() {
@@ -1687,8 +1688,8 @@ mod trigger_cursor {
         h.stop().await;
     }
 
-    /// CLOACINA-T-1729. The subscriber is removed, or the trigger is, while
-    /// the fire waits. The fire ends with no run, also when the runtime gets the
+    /// CLOACINA-T-1729. A delete of the subscriber or of the trigger comes
+    /// while the fire waits. The fire ends with no run, also when the runtime gets the
     /// workflow again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fire_for_a_subscriber_ends_with_its_subscription() {

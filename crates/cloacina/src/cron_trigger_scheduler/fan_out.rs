@@ -21,8 +21,8 @@
 //! can be in another package than the trigger. A new version of its package
 //! unloads it for a time, and a pause stops its runs. A fire that comes then
 //! waits here, in memory, and starts its run after the load or the resume
-//! (CLOACINA-T-1729). The trigger does not wait: it is polled again, and its
-//! own workflow and the other subscribers have their runs already.
+//! (CLOACINA-T-1729). The trigger does not wait: its polls go on, and its own
+//! workflow and the other subscribers have their runs already.
 
 use super::Scheduler;
 use super::triggers::KEPT_FIRE_CHECK_INTERVAL;
@@ -70,7 +70,7 @@ enum SubscriberState {
 impl Scheduler {
     /// Starts a run of each workflow that subscribes to the trigger, but not
     /// of its own workflow, which has its run. `context` is the context of the
-    /// fire, as JSON. A failure is only logged.
+    /// fire, as JSON. It logs a failure and returns no error.
     pub(super) async fn fan_out(&self, schedule: &Schedule, trigger_name: &str, context: &str) {
         let subscribers = match self.trigger_subscribers(trigger_name).await {
             Ok(subscribers) => subscribers,
@@ -118,7 +118,7 @@ impl Scheduler {
     }
 
     /// Starts one run of a subscriber. Returns `false` when the runtime does
-    /// not have the workflow. Each other failure is logged and ends the fire.
+    /// not have the workflow. Each other failure ends the fire with a log line.
     async fn start_subscriber(&self, trigger_name: &str, workflow: &str, context: &str) -> bool {
         let context = match Context::from_json(context.to_string()) {
             Ok(context) => context,
@@ -179,9 +179,9 @@ impl Scheduler {
         }
     }
 
-    /// Waits for a subscriber, and starts one run for each fire that is kept
-    /// for it, oldest first. It ends when no fire is left, when the
-    /// subscription is gone, or when the scheduler stops.
+    /// Waits for a subscriber, and starts one run for each of its kept fires,
+    /// oldest first. It ends after the last fire, after the end of the
+    /// subscription, or when the scheduler stops.
     async fn wait_for_subscriber(&self, subscriber: &Subscriber, trigger_name: &str) {
         let workflow = &subscriber.1;
         let mut shutdown = self.shutdown.clone();
@@ -223,7 +223,7 @@ impl Scheduler {
         }
     }
 
-    /// Starts the runs of the fires that are kept for a subscriber. Returns
+    /// Starts the runs of the kept fires of a subscriber. Returns
     /// `false` when the workflow left the runtime before the last one.
     async fn start_kept_fires(&self, subscriber: &Subscriber, trigger_name: &str) -> bool {
         loop {

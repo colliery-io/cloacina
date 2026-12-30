@@ -618,7 +618,7 @@ impl DbKeyManager {
     }
 
     /// Tells if the key `fingerprint` had the trust of `org_ids` at some time
-    /// (CLOACINA-T-1745): one of them has a row of the key, or a child owner of
+    /// (CLOACINA-T-1745). One of them has a row of the key, or a child owner of
     /// one of their trust ACLs has it. Revoked rows and revoked ACLs count. So
     /// for a key with no trust now, `true` means that a revoke took the trust,
     /// and `false` means that nobody gave it.

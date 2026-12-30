@@ -1081,7 +1081,7 @@ const NO_REFUSAL: (&str, &str) = ("workflow_packages", "NEW.build_status = 'fail
 
 /// CLOACINA-T-1745: the database refuses the cancel after a revoke for two
 /// passes. The package is out of service, the runs are open, and the audit row
-/// does not say that they are cancelled. The pass after that cancels them, the
+/// does not say that the server cancelled them. The pass after that cancels them, the
 /// run with no pin too, and a second audit row says so.
 #[tokio::test]
 #[serial]
