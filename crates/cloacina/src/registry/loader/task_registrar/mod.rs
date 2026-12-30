@@ -29,12 +29,12 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use tempfile::TempDir;
 
-use dynamic_task::DynamicLibraryTask;
+use dynamic_task::{DynamicLibraryTask, LoadedWorkflowPlugin};
 
 use crate::Runtime;
 use crate::registry::error::LoaderError;
+use crate::registry::loader::library_cache::PluginHandleCache;
 use crate::registry::loader::package_loader::{LibrarySource, PackageMetadata};
 use crate::task::{Task, TaskNamespace};
 
@@ -44,49 +44,30 @@ use crate::task::{Task, TaskNamespace};
 /// of a runtime, each under its own namespace. It keeps the plugin handles of
 /// the libraries, so no library unloads while a task can still call it.
 pub struct TaskRegistrar {
-    /// Temporary directory for the library files.
-    pub(super) temp_dir: TempDir,
     /// Map from package ID to the registered task namespaces, for the cleanup.
     registered_tasks: Arc<RwLock<HashMap<String, Vec<TaskNamespace>>>>,
-    /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
-    /// The docs of `PluginHandleCache` give the full reason.
-    handle_cache: crate::registry::loader::package_loader::PluginHandleCache,
+    /// The open libraries. The package loader of the reconciler shares them.
+    handle_cache: PluginHandleCache,
 }
 
 impl TaskRegistrar {
-    /// Create a task registrar with its own temporary directory and handle cache.
+    /// Create a task registrar with a handle cache of its own.
     ///
     /// # Errors
     ///
     /// Returns `LoaderError::TempDirectory` when the function cannot make the
     /// temporary directory.
     pub fn new() -> Result<Self, LoaderError> {
-        let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
-            error: e.to_string(),
-        })?;
-
-        Ok(Self {
-            temp_dir,
-            registered_tasks: Arc::new(RwLock::new(HashMap::new())),
-            handle_cache: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        })
+        Self::with_handle_cache(PluginHandleCache::new()?)
     }
 
     /// Create a task registrar with a shared handle cache.
     ///
     /// # Errors
     ///
-    /// Returns `LoaderError::TempDirectory` when the function cannot make the
-    /// temporary directory.
-    pub fn with_handle_cache(
-        cache: crate::registry::loader::package_loader::PluginHandleCache,
-    ) -> Result<Self, LoaderError> {
-        let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
-            error: e.to_string(),
-        })?;
-
+    /// This function always returns `Ok`.
+    pub fn with_handle_cache(cache: PluginHandleCache) -> Result<Self, LoaderError> {
         Ok(Self {
-            temp_dir,
             registered_tasks: Arc::new(RwLock::new(HashMap::new())),
             handle_cache: cache,
         })
@@ -169,14 +150,11 @@ impl TaskRegistrar {
         // This returns owned data - all strings are copied before the library is unloaded.
         let task_metadata = self.extract_task_metadata_from_library(library).await?;
 
-        // Load the plugin library once — all tasks from this package share the handle.
-        let plugin = Arc::new(
-            DynamicLibraryTask::load_plugin(library, &task_metadata.package_name).map_err(|e| {
-                LoaderError::MetadataExtraction {
-                    reason: format!("Failed to load plugin for task execution: {}", e),
-                }
-            })?,
-        );
+        // All tasks from this package share the handle.
+        let plugin = Arc::new(LoadedWorkflowPlugin::new(
+            self.handle_cache
+                .open(library, crate::fleet::PLUGIN_INTERFACE_VERSION)?,
+        ));
 
         // Register tasks in HOST global registry using metadata.
         let mut registered_namespaces = Vec::new();
@@ -339,7 +317,7 @@ impl TaskRegistrar {
 
     /// Get the path of the temporary directory.
     pub fn temp_dir(&self) -> &Path {
-        self.temp_dir.path()
+        self.handle_cache.folder()
     }
 }
 

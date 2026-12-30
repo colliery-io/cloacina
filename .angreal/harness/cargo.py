@@ -28,7 +28,11 @@ TIMEOUT_PREFIX = "TIMEOUT:"
 
 # Test programs of `crates/cloacina/tests` beside `integration`. They use a
 # SQLite file and no service, so they belong to the SQLite backend.
-EMBEDDED_RUNNER_TESTS = ("sqlite_runner_restart", "trigger_cursor_embedded")
+EMBEDDED_RUNNER_TESTS = (
+    "sqlite_runner_restart",
+    "trigger_cursor_embedded",
+    "sqlite_many_package_versions",
+)
 
 
 def pin_toolchain() -> None:
