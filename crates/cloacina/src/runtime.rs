@@ -63,15 +63,15 @@
 //!
 //! # The load of a package (CLOACINA-T-1756)
 //!
-//! The handle of the package reconciler has a [`LoadStage`]. While a package
+//! The handle of the package reconciler has a `LoadStage`. While a package
 //! loads, each registration through that handle goes into the stage. The
 //! handle sees the stage and the registries. The handles of the planner, the
 //! executor and the schedulers see the registries only. So they do not see a
-//! part of a package before [`Runtime::publish_load`] puts all parts into the
+//! part of a package before `Runtime::publish_load` puts all parts into the
 //! registries: the tasks first and the workflows last.
 //!
 //! A load that fails leaves nothing in the registries, because
-//! [`Runtime::take_load`] takes the stage away. No thread holds the lock of
+//! `Runtime::take_load` takes the stage away. No thread holds the lock of
 //! the slot when it takes the lock of a registry.
 //!
 //! # Lock order

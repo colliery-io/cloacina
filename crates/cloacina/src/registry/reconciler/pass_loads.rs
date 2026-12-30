@@ -17,13 +17,13 @@
 //! The loads of one reconcile pass.
 //!
 //! A workflow can subscribe to a trigger of another package. The pass loads
-//! the packages in the order of their rows, and that package can come later. So a
-//! load that misses only such a trigger waits (CLOACINA-T-1757). It has done
-//! each step but the last ones, and nothing else sees it.
+//! the packages in the order of their rows, and that package can come later.
+//! So a load that misses only such a trigger waits (CLOACINA-T-1757). It has
+//! done each step but the last ones, and nothing else sees it.
 //!
-//! After the last load
-//! of the pass, each one whose triggers are now there goes into service. Then
-//! the ones that wait for each other go together. Each other one fails.
+//! After the last load of the pass, each one whose triggers are now there goes
+//! into service. Then the ones that wait for each other go together. Each
+//! other one fails.
 
 use std::collections::{HashMap, HashSet};
 
@@ -220,29 +220,30 @@ impl RegistryReconciler {
             built_for,
             &format!("the rebuilt library still fails to load: {error}"),
         );
-        match self
+        let result = self
             .registry
             .request_interface_rebuild(package.id, built_for, &reason)
-            .await
-        {
-            Ok(InterfaceRebuild::Requested) => warn!(
-                "Package {} v{} was built for another plugin interface or fidius ABI; asked \
-                 for one rebuild from its kept source",
-                package.package_name, package.version
-            ),
-            Ok(InterfaceRebuild::Marked) => warn!(
-                "Package {} v{} needs a new publish: {}",
-                package.package_name, package.version, reason
-            ),
-            Ok(InterfaceRebuild::Unchanged) => debug!(
-                "Stale artifact for {} v{}, but this registry cannot schedule a rebuild",
-                package.package_name, package.version
-            ),
-            Err(e) => warn!(
-                "Failed to record the interface check of {} v{}: {}",
-                package.package_name, package.version, e
-            ),
-        }
+            .await;
+        let what = match result {
+            Ok(InterfaceRebuild::Requested) => {
+                "was built for another plugin interface or fidius ABI; asked for one rebuild \
+                 from its kept source"
+                    .to_string()
+            }
+            Ok(InterfaceRebuild::Marked) => format!("needs a new publish: {reason}"),
+            Ok(InterfaceRebuild::Unchanged) => {
+                debug!(
+                    "Stale library of {} v{}, but this registry cannot schedule a rebuild",
+                    package.package_name, package.version
+                );
+                return;
+            }
+            Err(e) => format!("has a stale library, and its rebuild was not recorded: {e}"),
+        };
+        warn!(
+            "Package {} v{} {}",
+            package.package_name, package.version, what
+        );
     }
 }
 
