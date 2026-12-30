@@ -55,6 +55,7 @@ A lane takes shared code from `harness/`, and never from a second lane.
 | `cloacinactl`                  | run the CLI: profile, upload, build, run                  |
 | `fixtures`                     | stage a package of `examples/fixtures`                    |
 | `services`                     | start a server or a compiler                              |
+| `signing`                      | make a key pair that signs a package                      |
 | `fleet_stack`, `demo_stack`    | a server with agents; the compose stack of the demo       |
 | `k3s`                          | a k3s cluster in Docker, its images and the chart         |
 | `scenarios`                    | run one Python scenario, with its known interpreter exits |

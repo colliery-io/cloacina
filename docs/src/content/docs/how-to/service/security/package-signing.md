@@ -107,7 +107,7 @@ cloacinactl trusted-key revoke 7c9e6679-7425-40de-944b-e07fc1f90ae7
 A revoke has an effect at the next upload, because the server does not cache keys. The server refuses an upload that the key signed, with `403 signer_revoked`. You cannot add a revoked key again: trust a new key. If the server-wide verification org also trusts a key that the tenant revoked, the key continues to pass.
 
 :::caution
-With `--require-signatures`, a revoke also stops the loaded packages whose only valid signature the key made, on all replicas, in about 10 seconds. Their executions end `Cancelled`, and the server refuses that version permanently. Plan the revoke before you do it. See [How the server checks a package at load](../../require-signed-packages/#how-the-server-checks-a-package-at-load).
+With `--require-signatures`, a revoke also stops the loaded packages whose only valid signature the key made, on all replicas, in about 10 seconds. Their executions end `Cancelled`, each agent stops their tasks, and the server refuses that version permanently. Plan the revoke before you do it. See [How the server checks a package at load](../../require-signed-packages/#how-the-server-checks-a-package-at-load).
 :::
 
 A revoke of a key of the server-wide verification org has an effect on each tenant whose packages the key signed. A tenant can also trust the keys of a child org through a trust ACL (access control list). A revoke of such a key, or of the trust ACL, has the same effect. To bring back a refused package, publish a new version with a signature from a key that the tenant trusts.

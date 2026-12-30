@@ -30,6 +30,7 @@ use tracing::{debug, info, trace, warn};
 use super::traits::{Dispatcher, TaskExecutor};
 use super::types::{DispatchError, ExecutionStatus, TaskReadyEvent};
 use crate::dal::DAL;
+use crate::dal::unified::workflow_execution::StoppedDispatch;
 
 /// Default dispatcher implementation.
 ///
@@ -221,6 +222,17 @@ impl Dispatcher for DefaultDispatcher {
 
     fn has_executor(&self, key: &str) -> bool {
         self.executors.read().contains_key(key)
+    }
+
+    async fn stop_dispatches(&self, stopped: &[StoppedDispatch], reason: &str) {
+        let executor = self
+            .executors
+            .read()
+            .get(&self.default_executor_key)
+            .cloned();
+        if let Some(executor) = executor {
+            executor.stop_dispatches(stopped, reason).await;
+        }
     }
 }
 

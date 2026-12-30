@@ -164,11 +164,11 @@ async fn the_cancel_of_the_runs_of_a_package_waits_for_another_writer() {
     let runs = dal.workflow_execution();
     let cancelled = while_another_writes(
         &dir,
-        runs.cancel_package_runs("busy-package", "1", Some("busy"), "the key is revoked"),
+        runs.cancel_package_runs(&[run_id], "busy-package", "1", "the key is revoked"),
     )
     .await
     .expect("the cancel waits");
-    assert_eq!(cancelled, 1);
+    assert!(cancelled[0].cancelled);
     assert_eq!(runs.get_by_id(run_id).await.unwrap().status, "Cancelled");
 }
 

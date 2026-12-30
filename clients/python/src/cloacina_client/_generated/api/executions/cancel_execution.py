@@ -86,9 +86,9 @@ def sync_detailed(
     """Cancel an execution
 
      The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
-    running a task is told to stop it. A task running in the server process runs to its end, and its
-    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
-    false`.
+    running a task is told to stop it. A task running in the server process stops at its next `await`
+    after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An
+    execution that has ended is left as it is: the answer has `cancelled: false`.
 
     Args:
         tenant_id (str):
@@ -123,9 +123,9 @@ def sync(
     """Cancel an execution
 
      The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
-    running a task is told to stop it. A task running in the server process runs to its end, and its
-    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
-    false`.
+    running a task is told to stop it. A task running in the server process stops at its next `await`
+    after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An
+    execution that has ended is left as it is: the answer has `cancelled: false`.
 
     Args:
         tenant_id (str):
@@ -155,9 +155,9 @@ async def asyncio_detailed(
     """Cancel an execution
 
      The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
-    running a task is told to stop it. A task running in the server process runs to its end, and its
-    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
-    false`.
+    running a task is told to stop it. A task running in the server process stops at its next `await`
+    after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An
+    execution that has ended is left as it is: the answer has `cancelled: false`.
 
     Args:
         tenant_id (str):
@@ -190,9 +190,9 @@ async def asyncio(
     """Cancel an execution
 
      The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent
-    running a task is told to stop it. A task running in the server process runs to its end, and its
-    result changes nothing. An execution that has ended is left as it is: the answer has `cancelled:
-    false`.
+    running a task is told to stop it. A task running in the server process stops at its next `await`
+    after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An
+    execution that has ended is left as it is: the answer has `cancelled: false`.
 
     Args:
         tenant_id (str):

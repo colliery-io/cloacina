@@ -23,6 +23,8 @@
 use async_trait::async_trait;
 use std::sync::Arc;
 
+use crate::dal::unified::workflow_execution::StoppedDispatch;
+
 use super::types::{DispatchError, ExecutionResult, ExecutorMetrics, TaskReadyEvent};
 
 /// Dispatcher hands task-ready events to the configured executor.
@@ -101,6 +103,11 @@ pub trait Dispatcher: Send + Sync {
     /// A typo then fails at once. Without the check, all work goes quietly
     /// to an executor that does not exist (CLOACINA-T-0640).
     fn has_executor(&self, key: &str) -> bool;
+
+    /// Gives the dispatches that a cancel of their runs ended to the executor
+    /// ([`TaskExecutor::stop_dispatches`]). The default implementation does
+    /// nothing.
+    async fn stop_dispatches(&self, _stopped: &[StoppedDispatch], _reason: &str) {}
 }
 
 /// Executor receives task-ready events and executes them.
@@ -172,4 +179,12 @@ pub trait TaskExecutor: Send + Sync {
     ///
     /// Logs and debug output use it.
     fn name(&self) -> &str;
+
+    /// Stops the work of dispatches that a cancel of their runs ended
+    /// (CLOACINA-T-1748). The database has the end of their tasks already.
+    ///
+    /// An executor that sends its tasks to other processes tells them here.
+    /// The default implementation does nothing: an executor that renews its
+    /// claim on the task row sees there that the task ended.
+    async fn stop_dispatches(&self, _stopped: &[StoppedDispatch], _reason: &str) {}
 }
