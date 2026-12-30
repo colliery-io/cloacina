@@ -68,7 +68,7 @@ C4Container
 Each call between an agent and the server starts at the agent: the server
 opens no connection to an agent. Kubernetes is there with the `kubernetes`
 actuator only. With the `docker` actuator the server starts the same agents
-as containers on a local Docker daemon, and with `none` you start them.
+as containers on a Docker daemon, and with `none` you start them.
 
 ### The server: how many agents run
 
@@ -507,11 +507,12 @@ many agents each pool should have; an actuator makes it so:
 | Actuator (`CLOACINA_FLEET_ACTUATOR`) | What it does |
 |---|---|
 | `none` (default) | Nothing: you run agents yourself. |
-| `docker` | Starts and stops labelled agent containers on the local Docker daemon. For one user only: no namespaces, no network policy. |
+| `docker` | Starts and stops labelled agent containers on the Docker daemon that `DOCKER_HOST` names (default: the local one). For one user only: no namespaces, no network policy. |
 | `kubernetes` | Runs one agent Deployment per pool in the tenant's namespace, `cloacina-tenant-<t>`, with a NetworkPolicy and hardened pods. |
 
 The actuator is checked at start and fails closed: `docker` refuses to start
-inside Kubernetes or with no Docker socket, `kubernetes` refuses outside a
+inside Kubernetes, with no Docker socket, or with a `DOCKER_HOST` that does
+not work, `kubernetes` refuses outside a
 cluster. A wrong actuator stops the server instead of scaling the wrong
 thing.
 
