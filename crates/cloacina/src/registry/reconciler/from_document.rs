@@ -293,9 +293,7 @@ impl RegistryReconciler {
     }
 
     /// Registers a package from its metadata document (CLOACINA-T-1075). See
-    /// the module docs. The schedule ids that it makes go into
-    /// `created_schedule_ids`, as for the in-process load. So a later failure
-    /// in the load rolls them back.
+    /// the module docs.
     // Cognitive complexity 33 (limit 25), 19 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -303,7 +301,6 @@ impl RegistryReconciler {
         &self,
         metadata: &WorkflowMetadata,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let document = self.stored_document(metadata).await?;
         for warning in &document.warnings {
@@ -331,8 +328,6 @@ impl RegistryReconciler {
             graph: document.graph.clone(),
         };
 
-        // Cron schedules: data.
-        created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &view).await?);
         // CLOACINA-T-1317, CLOACINA-A-0024: the reactors run on agents of the
         // tenant, in the graph runner. Nothing of them is loaded here. With
         // no graph runner a package with a reactor or a graph is refused.
@@ -383,16 +378,8 @@ impl RegistryReconciler {
         }
 
         // Poll triggers (CLOACINA-T-1077): a trigger with no code here, whose
-        // polls run on the tenant's agents, and the schedule row the
-        // scheduler polls at the interval of the document. The rows go into
-        // `created_schedule_ids`, so a failure rolls them back.
-        let registered = match self.step_persist_poll_schedules(metadata, &view).await {
-            Ok(ids) => {
-                created_schedule_ids.extend(ids);
-                self.register_dispatched_triggers(metadata, &document, &runtime)
-            }
-            Err(e) => Err(e),
-        };
+        // polls run on the tenant's agents.
+        let registered = self.register_dispatched_triggers(metadata, &document, &runtime);
         let trigger_names = match registered {
             Ok(names) => names,
             Err(e) => {
@@ -439,13 +426,13 @@ impl RegistryReconciler {
 
         info!(
             "Package {} v{} loaded from its metadata document: {} task(s), workflow {:?}, \
-             {} schedule(s), {} poll trigger(s) polled on agents, {} reactor(s), graph {:?}; \
+             {} trigger(s), {} of them polled on agents, {} reactor(s), graph {:?}; \
              no tenant code was opened",
             metadata.package_name,
             metadata.version,
             task_namespaces.len(),
             workflow_name,
-            created_schedule_ids.len(),
+            document.triggers.len(),
             trigger_names.len(),
             document.reactors.len(),
             graph_name,
@@ -471,22 +458,21 @@ impl RegistryReconciler {
             return Err(e);
         }
 
-        let state = PackageState {
-            metadata: metadata.clone(),
-            task_namespaces,
-            workflow_name,
-            builder_workflows: Vec::new(),
-            trigger_names,
-            graph_name,
-            reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),
-            cron_schedule_ids: created_schedule_ids.clone(),
-            triggerless_graph_names: Vec::new(),
-        };
-        self.record_task_versions(&state);
-        self.loaded_packages
-            .write()
-            .await
-            .insert(metadata.id, state);
+        self.put_into_service(
+            PackageState {
+                metadata: metadata.clone(),
+                task_namespaces,
+                workflow_name,
+                builder_workflows: Vec::new(),
+                trigger_names,
+                graph_name,
+                reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),
+                schedule_ids: Vec::new(),
+                triggerless_graph_names: Vec::new(),
+            },
+            &document.triggers,
+        )
+        .await;
         Ok(())
     }
 

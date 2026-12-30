@@ -26,22 +26,22 @@ waits until the first import ends.
 
 ## The load order
 
-1. **Cron schedules.** Each cron trigger becomes a schedule row. Poll
-   triggers get their schedule rows here too.
-2. **Poll triggers.** Each one is registered with the trigger scheduler.
-3. **Reactors.** Each reactor is started with its accumulators in the graph
+1. **Poll triggers.** Each one is registered with the trigger scheduler.
+2. **Reactors.** Each reactor is started with its accumulators in the graph
    scheduler.
-4. **Graphs with no trigger**, which a task invokes
+3. **Graphs with no trigger**, which a task invokes
    (`#[task(invokes = "...")]`).
-5. **The reactor-bound graph.** It binds to its reactor, which must be
+4. **The reactor-bound graph.** It binds to its reactor, which must be
    loaded already. Constructor nodes the package declares are resolved here
    too.
-6. **Tasks and the workflow.** The tasks are registered, then the workflow,
+5. **Tasks and the workflow.** The tasks are registered, then the workflow,
    and the workflow's trigger subscriptions are checked.
+6. **Schedules.** Each cron trigger and each poll trigger gets its schedule
+   row. This step is the last one, and it does not fail the load.
 
-That is the order in process. From the metadata document it is: cron
-schedules, reactors and the graph, tasks and the workflow, then poll triggers
-(whose code runs on agents). The server does not start a reactor or load a
+That is the order in process. From the metadata document it is: reactors and
+the graph, tasks and the workflow, poll triggers (whose code runs on agents),
+then the schedules. The server does not start a reactor or load a
 graph: the reconciler hands the reactors and the graph of the package to the
 server's reactor assigner, which gives each reactor to an agent of the tenant
 (see [Reactors on agents](../execution-agent-fleet/#reactors-on-agents)).
@@ -59,8 +59,8 @@ Each step depends only on steps before it:
 ## Unload
 
 Unload goes the other way: the workflow, graphs with no trigger, the graph
-(unbound from its reactor), the package's own reactors, triggers and cron
-schedule rows, then the tasks and the constructor nodes.
+(unbound from its reactor), the package's own reactors, the triggers, then the
+tasks and the constructor nodes. The schedule rows go at the end of the pass.
 
 A new version of a package is an unload and a load in one pass: the
 reconciler unloads the old version, then loads the new one. The schedule rows
@@ -85,6 +85,10 @@ of the old version stay in the database until the end of the pass:
 - A trigger that the new version does not declare loses its row at the end of
   the pass. A cron trigger with a new expression or a new timezone gets a new
   row, and its first fire counts from the load.
+- The registry decides which rows go. When the version in service is one that
+  this server has not loaded, the rows stay until the next pass. This occurs
+  when a newer version comes into service during the pass, and when a second
+  server went back to the earlier version after a failed load.
 
 No restart is necessary.
 
@@ -167,9 +171,9 @@ An agent keeps the files of a package in its own work folder.
 
 ## Failures
 
-A load that fails at any step is not recorded as loaded. The schedule rows
-it made are removed, so a failed load leaves no schedule firing. A row that
-existed before the load keeps its `next_run_at` and `last_run_at`. One
+A load that fails at any step is not recorded as loaded. It writes no schedule
+row, so a failed load leaves no schedule firing. A row that existed before the
+load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
 
 The import of a Python package registers its tasks, its workflow, its

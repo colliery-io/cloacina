@@ -100,10 +100,6 @@ impl CronWorkflowRegistrar for Schedules {
         Ok(())
     }
 
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        Ok(self.live.lock().unwrap().keys().cloned().collect())
-    }
-
     async fn register_poll_trigger(
         &self,
         trigger_name: &str,
@@ -1459,4 +1455,212 @@ async fn a_trigger_that_moves_to_another_package_keeps_its_schedule() {
     let rows = running.rows().await;
     assert_eq!(rows.keys().collect::<Vec<_>>(), vec!["watch"]);
     assert_eq!(rows["watch"].id, before);
+}
+
+/// The workflow of the package that a [`Gate`] stops.
+const GATE_WORKFLOW: &str = "t1755_gate";
+
+/// A registrar that stops the first load of the package `t1755-gate` until the
+/// test opens it. The versions that load after it in the pass wait.
+struct Gate {
+    inner: Arc<dyn CronWorkflowRegistrar>,
+    shut: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+}
+
+impl Gate {
+    fn new(inner: Arc<dyn CronWorkflowRegistrar>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            shut: true.into(),
+            reached: tokio::sync::Notify::new(),
+            open: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// Runs `during` while the first load of the gate package waits.
+    async fn while_shut(&self, during: impl Future<Output = ()>) {
+        self.reached.notified().await;
+        during.await;
+        self.open.notify_one();
+    }
+
+    /// The package that the gate stops.
+    fn package(tmp: &Path) -> Vec<u8> {
+        let module = format!(
+            "{TASK}\n@cloaca.trigger(name=\"gate\", on=\"{GATE_WORKFLOW}\", cron=\"0 2 * * *\")\ndef gate():\n    pass\n"
+        );
+        pack_package(
+            tmp,
+            "t1755-gate",
+            "1.0.0",
+            &format!("workflow_name = \"{GATE_WORKFLOW}\""),
+            GATE_WORKFLOW,
+            &module,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl CronWorkflowRegistrar for Gate {
+    async fn register_cron_workflow(
+        &self,
+        workflow_name: &str,
+        cron_expression: &str,
+        timezone: &str,
+    ) -> Result<String, String> {
+        if workflow_name == GATE_WORKFLOW
+            && self.shut.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.reached.notify_one();
+            self.open.notified().await;
+        }
+        self.inner
+            .register_cron_workflow(workflow_name, cron_expression, timezone)
+            .await
+    }
+
+    async fn name_cron_schedule(&self, id: &str, trigger_name: &str) -> Result<(), String> {
+        self.inner.name_cron_schedule(id, trigger_name).await
+    }
+
+    async fn unregister_cron_workflow(&self, id: &str) -> Result<(), String> {
+        self.inner.unregister_cron_workflow(id).await
+    }
+
+    async fn unregister_replaced_schedule(
+        &self,
+        id: &str,
+        package_name: &str,
+        loaded: &[uuid::Uuid],
+    ) -> Result<bool, String> {
+        self.inner
+            .unregister_replaced_schedule(id, package_name, loaded)
+            .await
+    }
+
+    async fn register_poll_trigger(
+        &self,
+        trigger_name: &str,
+        workflow_name: &str,
+        poll_interval_ms: i32,
+        allow_concurrent: bool,
+    ) -> Result<String, String> {
+        self.inner
+            .register_poll_trigger(
+                trigger_name,
+                workflow_name,
+                poll_interval_ms,
+                allow_concurrent,
+            )
+            .await
+    }
+}
+
+/// The id and the cursor of each schedule row of the package `t1631-py`, by
+/// the name of its trigger.
+async fn rows_in_use(running: &RunningServer) -> Vec<(String, String, Option<String>)> {
+    running
+        .rows()
+        .await
+        .into_iter()
+        .filter(|(name, _)| name != "gate")
+        .map(|(name, row)| (name, row.id.to_string(), row.trigger_cursor))
+        .collect()
+}
+
+/// A runner database with the version 1.0.0 of `t1631-py`, which has a cron
+/// trigger and a poll trigger with a cursor. Returns the module of the version.
+async fn server_with_cursor(tmp: &Path) -> (RunningServer, String) {
+    let running = RunningServer::start(false).await;
+    let module = format!(
+        "{TASK}{}{}",
+        named_cron("hourly", "0 * * * *", ""),
+        named_poll("watch")
+    );
+    assert_eq!(
+        running.server.upload(pack(tmp, "1.0.0", &module)).await,
+        None
+    );
+    let watch = running.rows().await["watch"].id;
+    running
+        .dal()
+        .schedule()
+        .set_trigger_cursor(watch, Some("7".to_string()))
+        .await
+        .expect("the cursor");
+    (running, module)
+}
+
+/// CLOACINA-T-1755: a newer version supersedes a version that a pass is about
+/// to load. The pass loads no version of the package. Its schedules and its
+/// cursor stay, and the newer version takes them. A trigger that the newer
+/// version does not declare loses its schedule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_version_superseded_before_its_load_leaves_the_schedules() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (mut running, module) = server_with_cursor(tmp.path()).await;
+    let before = rows_in_use(&running).await;
+    assert_eq!(before.len(), 2);
+
+    let gate = Gate::new(running.runner.cron_registrar());
+    running.server.restart(gate.clone());
+    running.server.reconciler.reconcile().await.expect("load");
+    let server = &running.server;
+    server.publish(Gate::package(tmp.path())).await;
+    server.publish(pack(tmp.path(), "1.1.0", &module)).await;
+    let (pass, ()) = tokio::join!(
+        server.reconciler.reconcile(),
+        gate.while_shut(async {
+            server.publish(pack(tmp.path(), "1.2.0", &module)).await;
+        })
+    );
+    assert_eq!(pass.expect("reconcile").packages_failed.len(), 1);
+    assert_eq!(server.loaded().await, vec!["t1755-gate 1.0.0".to_string()]);
+    assert_eq!(rows_in_use(&running).await, before, "after the pass");
+
+    server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(server.loaded().await.len(), 2);
+    assert_eq!(rows_in_use(&running).await, before, "after the next pass");
+
+    let one = format!("{TASK}{}", named_poll("watch"));
+    assert_eq!(server.upload(pack(tmp.path(), "1.3.0", &one)).await, None);
+    assert_eq!(rows_in_use(&running).await, before[1..], "one removed");
+}
+
+/// CLOACINA-T-1755: two servers on one database load a version that fails. One
+/// goes back to the version before it. The other one finds that the registry
+/// went back already, and must not delete the schedules of that version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_version_on_two_servers_leaves_the_schedules() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (running, _) = server_with_cursor(tmp.path()).await;
+    let first = &running.server;
+    let gate = Gate::new(running.runner.cron_registrar());
+    let runtime = Arc::new(cloacina::Runtime::empty());
+    let (second, _stop) = reconciler(&first.db, runtime, gate.clone());
+    second.reconcile().await.expect("load on the second server");
+    let before = rows_in_use(&running).await;
+    assert_eq!(before.len(), 2);
+
+    first.publish(Gate::package(tmp.path())).await;
+    first
+        .publish(pack(tmp.path(), "1.1.0", "raise RuntimeError('no')\n"))
+        .await;
+    let (pass, ()) = tokio::join!(
+        second.reconcile(),
+        gate.while_shut(async {
+            first.reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(first.versions().await[0].1, "active", "1.0.0 again");
+        })
+    );
+    assert_eq!(pass.expect("reconcile").packages_failed.len(), 1);
+    assert_eq!(rows_in_use(&running).await, before, "after the pass");
+
+    second.reconcile().await.expect("reconcile");
+    assert_eq!(second.get_status().await.packages_loaded, 2);
+    assert_eq!(rows_in_use(&running).await, before, "after the next pass");
 }

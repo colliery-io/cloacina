@@ -675,7 +675,7 @@ async fn build_view_python_honors_authored_accumulator_specs() {
 // `PythonTriggerWrapper`). These tests drive the host-side path that
 // consumes that: `build_view_python` must emit a `TriggerPackageMetadata`
 // carrying `cron_expression: Some(...)` + the `workflow_name` binding, and
-// `step_load_cron_triggers` must select only cron-bearing triggers and
+// `step_write_cron_schedules` must select only cron-bearing triggers and
 // register them against their TARGET workflow.
 // -----------------------------------------------------------------------
 
@@ -727,7 +727,7 @@ impl cloacina_workflow::Trigger for MockCronTrigger {
 }
 
 /// A custom-poll trigger (no cron expression). It tests the `None` branch,
-/// to show that `step_load_cron_triggers` ignores it.
+/// to show that `step_write_cron_schedules` ignores it.
 #[derive(Debug)]
 struct MockPollTrigger {
     name: String,
@@ -842,7 +842,7 @@ async fn build_view_python_emits_cron_metadata_for_runtime_trigger() {
 
 #[tokio::test]
 #[serial]
-async fn step_load_cron_triggers_selects_cron_bearing_triggers() {
+async fn step_write_cron_schedules_selects_cron_bearing_triggers() {
     let registrar = Arc::new(RecordingCronRegistrar::default());
     let reconciler = make_test_reconciler().with_cron_registrar(registrar.clone());
     let runtime = runtime_of(&reconciler);
@@ -875,9 +875,8 @@ async fn step_load_cron_triggers_selects_cron_bearing_triggers() {
 
     let metadata = make_test_metadata();
     let ids = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("step_load_cron_triggers should succeed");
+        .step_write_cron_schedules(&metadata, &view.triggers)
+        .await;
 
     // Exactly one cron schedule registered (the custom-poll one is skipped).
     assert_eq!(
@@ -904,7 +903,7 @@ async fn step_load_cron_triggers_selects_cron_bearing_triggers() {
 /// timezone of its trigger, not always in UTC.
 #[tokio::test]
 #[serial]
-async fn step_load_cron_triggers_uses_the_trigger_timezone() {
+async fn step_write_cron_schedules_uses_the_trigger_timezone() {
     let registrar = Arc::new(RecordingCronRegistrar::default());
     let reconciler = make_test_reconciler().with_cron_registrar(registrar.clone());
     let runtime = runtime_of(&reconciler);
@@ -930,9 +929,8 @@ async fn step_load_cron_triggers_uses_the_trigger_timezone() {
 
     let metadata = make_test_metadata();
     let ids = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("step_load_cron_triggers should succeed");
+        .step_write_cron_schedules(&metadata, &view.triggers)
+        .await;
     assert_eq!(ids.len(), 1);
 
     let calls = registrar.calls.lock().unwrap();
@@ -951,7 +949,7 @@ async fn step_load_cron_triggers_uses_the_trigger_timezone() {
 /// none sends none, and a wrong value registers nothing.
 #[tokio::test]
 #[serial]
-async fn step_load_cron_triggers_carries_the_declared_catchup_policy() {
+async fn step_write_cron_schedules_carries_the_declared_catchup_policy() {
     use crate::models::schedule::{CatchupPolicy, CronScheduleOptions};
 
     let registrar = Arc::new(RecordingCronRegistrar::default());
@@ -999,9 +997,8 @@ async fn step_load_cron_triggers_carries_the_declared_catchup_policy() {
     );
 
     let ids = reconciler
-        .step_load_cron_triggers(&make_test_metadata(), &view)
-        .await
-        .expect("step_load_cron_triggers should succeed");
+        .step_write_cron_schedules(&make_test_metadata(), &view.triggers)
+        .await;
     assert_eq!(
         ids.len(),
         2,
@@ -1329,7 +1326,7 @@ async fn unload_package_rejects_when_subscribers_remain_bound() {
         trigger_names: vec![],
         graph_name: None,
         reactor_names: vec!["owned_rx".to_string()],
-        cron_schedule_ids: vec![],
+        schedule_ids: vec![],
         triggerless_graph_names: vec![],
     };
     reconciler
@@ -1447,7 +1444,7 @@ async fn unload_package_succeeds_after_subscribers_unbound() {
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec!["lone_rx".to_string()],
-            cron_schedule_ids: vec![],
+            schedule_ids: vec![],
             triggerless_graph_names: vec![],
         },
     );
@@ -1522,7 +1519,7 @@ async fn unload_package_drops_reactor_from_runtime_registry() {
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec!["ephemeral_rx".to_string()],
-            cron_schedule_ids: vec![],
+            schedule_ids: vec![],
             triggerless_graph_names: vec![],
         },
     );
@@ -1541,117 +1538,8 @@ async fn unload_package_drops_reactor_from_runtime_registry() {
 }
 
 // -----------------------------------------------------------------------
-// CLOACINA-T-0918: partial-load schedule rollback + manifest input_strategy
+// CLOACINA-T-0918: schedule rows of a load + manifest input_strategy
 // -----------------------------------------------------------------------
-
-/// `rollback_schedule_rows` must delete each schedule id that a failed load
-/// made. `load_package` calls this cleanup on each inner failure. So a
-/// partial load cannot leave orphan cron or poll schedule rows.
-#[tokio::test]
-#[serial]
-async fn rollback_schedule_rows_unregisters_every_created_id() {
-    let registrar = Arc::new(RecordingCronRegistrar::default());
-    let reconciler = make_test_reconciler().with_cron_registrar(registrar.clone());
-    let metadata = make_test_metadata();
-
-    let created = vec!["schedule-1".to_string(), "schedule-2".to_string()];
-    reconciler
-        .rollback_schedule_rows(&metadata, &created, &std::collections::HashSet::new())
-        .await;
-
-    let unregisters = registrar.unregisters.lock().unwrap();
-    assert_eq!(
-        *unregisters,
-        vec!["schedule-1".to_string(), "schedule-2".to_string()],
-        "every schedule row created by the failed load must be dropped"
-    );
-}
-
-/// A reconciler whose registrar writes schedule rows to a new SQLite
-/// database, as `DefaultRunner` sets it up.
-#[cfg(feature = "sqlite")]
-async fn make_reconciler_with_schedule_rows() -> (RegistryReconciler, crate::dal::DAL) {
-    let db = crate::database::test_database().await;
-    let registrar = Arc::new(
-        crate::runner::default_runner::cron_api::DalCronRegistrar::new(
-            db.clone(),
-            Arc::new(tokio::sync::Notify::new()),
-        ),
-    );
-    let reconciler = make_test_reconciler().with_cron_registrar(registrar);
-    runtime_of(&reconciler).register_trigger("nightly_cron".to_string(), || {
-        Arc::new(MockCronTrigger {
-            name: "nightly_cron".to_string(),
-            workflow: "etl_workflow".to_string(),
-            cron: "0 0 * * *".to_string(),
-            timezone: None,
-            catchup: None,
-            max_active_runs: None,
-        })
-    });
-    (reconciler, crate::dal::DAL::new(db))
-}
-
-/// CLOACINA-T-1057: a load that fails keeps a schedule row that existed
-/// before it, with its `last_run_at`. The register step of a new load of
-/// the package gives back the id of the existing row. The rollback of the
-/// failed load must not delete it.
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-#[serial]
-async fn failed_load_keeps_a_schedule_row_that_existed_before_it() {
-    let (reconciler, dal) = make_reconciler_with_schedule_rows().await;
-    let metadata = make_test_metadata();
-    let (pre_r, pre_t, pre_g) = empty_pre_snapshots();
-    let view = reconciler.build_view_python("cron-pkg", &pre_r, &pre_t, &pre_g, &[]);
-
-    // An earlier good load made the row, and the schedule has run: its
-    // last fire was two days ago and the next one was due a day ago.
-    let first_load = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("first load registers the schedule");
-    assert_eq!(first_load.len(), 1);
-    let schedule_id: crate::database::universal_types::UniversalUuid =
-        first_load[0].parse::<Uuid>().unwrap().into();
-    let last_run = chrono::Utc::now() - chrono::Duration::days(2);
-    let due = chrono::Utc::now() - chrono::Duration::days(1);
-    dal.schedule()
-        .update_schedule_times(schedule_id, last_run, due)
-        .await
-        .unwrap();
-
-    // The next load registers the same schedule, then a later step
-    // fails: the steps of `load_package` around `load_package_inner`.
-    let existing = reconciler
-        .schedule_ids_before_load(&metadata)
-        .await
-        .expect("the existing rows are read");
-    let reloaded = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("the re-load registers the schedule");
-    assert_eq!(reloaded, first_load, "the re-load finds the existing row");
-    reconciler
-        .rollback_schedule_rows(&metadata, &reloaded, &existing)
-        .await;
-
-    let rows = dal.schedule().list(None, false, 100, 0).await.unwrap();
-    let row = rows
-        .iter()
-        .find(|s| s.id == schedule_id)
-        .expect("a failed load must keep the schedule row that existed before it");
-    assert_eq!(
-        row.last_run_at.map(|t| t.0.timestamp()),
-        Some(last_run.timestamp()),
-        "a failed load must keep last_run_at"
-    );
-    assert_eq!(
-        row.next_run_at.map(|t| t.0.timestamp()),
-        Some(due.timestamp()),
-        "a failed load must keep next_run_at, so the missed fire stays due"
-    );
-}
 
 /// A task that counts its runs, for the workflow of the cron trigger of
 /// [`make_test_metadata`].
@@ -1679,10 +1567,9 @@ impl crate::Task for CountedTask {
 }
 
 /// CLOACINA-T-1057: the missed fire runs after the next good load. The
-/// test has a schedule with a due fire, and a load that fails (its register
-/// step, then the rollback). No fire occurs while the workflow is not in
-/// the runtime. Then a good load gives one run, for the due fire (`skip`,
-/// the default policy).
+/// test has a schedule with a due fire. No fire occurs while the workflow is
+/// not in the runtime. Then a good load gives one run, for the due fire
+/// (`skip`, the default policy).
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
@@ -1731,9 +1618,8 @@ async fn missed_fire_runs_after_the_next_good_load() {
 
     // An earlier good load made the row; its next fire was due a day ago.
     let first_load = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("first load registers the schedule");
+        .step_write_cron_schedules(&metadata, &view.triggers)
+        .await;
     let schedule_id: crate::database::universal_types::UniversalUuid =
         first_load[0].parse::<Uuid>().unwrap().into();
     let last_run = chrono::Utc::now() - chrono::Duration::days(2);
@@ -1743,18 +1629,6 @@ async fn missed_fire_runs_after_the_next_good_load() {
         .await
         .unwrap();
 
-    // A load that fails after its register step.
-    let existing = reconciler
-        .schedule_ids_before_load(&metadata)
-        .await
-        .expect("the existing rows are read");
-    let reloaded = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("the re-load registers the schedule");
-    reconciler
-        .rollback_schedule_rows(&metadata, &reloaded, &existing)
-        .await;
     runner.notify_cron_change();
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let fires = dal
@@ -1770,9 +1644,8 @@ async fn missed_fire_runs_after_the_next_good_load() {
     // The next good load: the schedule is registered again and the
     // workflow is in the runtime.
     reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("the good load registers the schedule");
+        .step_write_cron_schedules(&metadata, &view.triggers)
+        .await;
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let task: Arc<dyn crate::Task> = Arc::new(CountedTask(runs.clone()));
     let workflow = crate::Workflow::builder("etl_workflow")
@@ -1814,40 +1687,8 @@ async fn missed_fire_runs_after_the_next_good_load() {
     );
 }
 
-/// With the real registrar, the rollback still deletes a row that the
-/// failed load made (CLOACINA-T-0918).
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-#[serial]
-async fn failed_load_rolls_back_a_schedule_row_it_made() {
-    let (reconciler, dal) = make_reconciler_with_schedule_rows().await;
-    let metadata = make_test_metadata();
-    let (pre_r, pre_t, pre_g) = empty_pre_snapshots();
-    let view = reconciler.build_view_python("cron-pkg", &pre_r, &pre_t, &pre_g, &[]);
-
-    let existing = reconciler
-        .schedule_ids_before_load(&metadata)
-        .await
-        .expect("the existing rows are read");
-    assert!(existing.is_empty(), "no schedule row before the first load");
-    let created = reconciler
-        .step_load_cron_triggers(&metadata, &view)
-        .await
-        .expect("the load registers the schedule");
-    assert_eq!(created.len(), 1);
-    reconciler
-        .rollback_schedule_rows(&metadata, &created, &existing)
-        .await;
-
-    let rows = dal.schedule().list(None, false, 100, 0).await.unwrap();
-    assert!(
-        rows.is_empty(),
-        "a failed load must remove the schedule row it made"
-    );
-}
-
-/// When an operator removes a package, its schedules go too:
-/// `unload_package` deletes each schedule id that the package holds.
+/// When an operator removes a package, its schedules go too, at the end of
+/// the pass.
 #[tokio::test]
 #[serial]
 async fn unload_package_removes_the_schedules_of_the_package() {
@@ -1864,7 +1705,7 @@ async fn unload_package_removes_the_schedules_of_the_package() {
             trigger_names: vec![],
             graph_name: None,
             reactor_names: vec![],
-            cron_schedule_ids: vec!["schedule-1".to_string(), "schedule-2".to_string()],
+            schedule_ids: vec!["schedule-1".to_string(), "schedule-2".to_string()],
             triggerless_graph_names: vec![],
         },
     );
@@ -1873,6 +1714,7 @@ async fn unload_package_removes_the_schedules_of_the_package() {
         .unload_package(package_id)
         .await
         .expect("unload should succeed");
+    reconciler.delete_replaced_schedules().await;
 
     assert_eq!(
         *registrar.unregisters.lock().unwrap(),
@@ -3315,7 +3157,7 @@ mod load_phases {
             .expect("the load passes");
 
         let state = reconciler.loaded_packages.read().await[&metadata.id].clone();
-        assert_eq!(state.cron_schedule_ids, vec!["schedule-1".to_string()]);
+        assert_eq!(state.schedule_ids, vec!["schedule-1".to_string()]);
         assert_eq!(state.workflow_name.as_deref(), Some("wf"));
         assert!(
             reconciler
@@ -3331,16 +3173,17 @@ mod load_phases {
             .await
             .expect("unload");
         assert!(reconciler.loaded_signatures.read().await.is_empty());
+        reconciler.delete_replaced_schedules().await;
         assert_eq!(
             *schedules.unregisters.lock().unwrap(),
             vec!["schedule-1".to_string()]
         );
     }
 
-    /// A load that fails after it made a schedule row deletes the row,
-    /// drops the signature and tracks nothing (CLOACINA-T-0918).
+    /// A load that fails writes and deletes no schedule row, drops the
+    /// signature and tracks nothing (CLOACINA-T-0918, CLOACINA-T-1755).
     #[tokio::test]
-    async fn a_failed_load_rolls_back_its_schedule_rows_and_its_signature() {
+    async fn a_failed_load_writes_no_schedule_row_and_drops_its_signature() {
         let registry = OnePackageRegistry {
             archive: Some(pack("language = \"rust\"\nworkflow_name = \"wf\"\n")),
             document: Some(document(true)),
@@ -3349,11 +3192,9 @@ mod load_phases {
         let (reconciler, schedules) = metadata_only(registry);
         let message = load_error(&reconciler, &make_test_metadata()).await;
         assert!(message.contains("graph runner"), "{message}");
-        assert_eq!(schedules.calls.lock().unwrap().len(), 1);
-        assert_eq!(
-            *schedules.unregisters.lock().unwrap(),
-            vec!["schedule-1".to_string()]
-        );
+        assert!(schedules.calls.lock().unwrap().is_empty());
+        assert!(schedules.unregisters.lock().unwrap().is_empty());
+        assert!(reconciler.loaded_signatures.read().await.is_empty());
     }
 }
 
@@ -3398,7 +3239,7 @@ async fn unload_removes_each_part_of_the_package_from_the_runtime() {
             trigger_names: vec!["tick".to_string()],
             graph_name: None,
             reactor_names: vec![],
-            cron_schedule_ids: vec![],
+            schedule_ids: vec![],
             triggerless_graph_names: vec![],
         },
     );

@@ -251,13 +251,13 @@ pub(super) struct PackageState {
     /// different package is not in this list.
     pub(super) reactor_names: Vec<String>,
 
-    /// The schedule IDs that the reconciler made for the trigger declarations
+    /// The schedule ids that the reconciler got for the trigger declarations
     /// of this package, through the attached `CronWorkflowRegistrar`. These are
     /// the cron rows of `#[trigger(cron = ...)]` and the poll rows of
     /// `#[trigger(poll_interval = ...)]` (COLLIERY-I-0123 / WS-6). The list is
-    /// empty when the reconciler has no registrar. `unload_package` deletes these
-    /// schedules by id when it removes the package.
-    pub(super) cron_schedule_ids: Vec<String>,
+    /// empty when the reconciler has no registrar. The unload puts them into
+    /// [`RegistryReconciler::replaced_schedules`].
+    pub(super) schedule_ids: Vec<String>,
 
     /// The names of the trigger-less graphs that the reconciler registered
     /// through the FFI bridge for this package (CLOACINA-T-0553). `step_load_triggerless_cgs`
@@ -317,14 +317,33 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// [`register_cron_workflow`](Self::register_cron_workflow) returned.
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String>;
 
-    /// Returns the ids of all schedule rows that exist now, cron and poll.
-    /// The reconciler reads them before a load (CLOACINA-T-1057). The register
-    /// calls are upserts, so a new load of a package gets back the id of a row
-    /// that exists. A failed load must delete only the rows that it made.
+    /// Deletes the schedule `schedule_id` of the package `package_name`, when
+    /// no version of the package uses it (CLOACINA-T-1755). The reconciler
+    /// calls this function at the end of a pass, for a schedule that no
+    /// package holds in this process. `loaded` has the versions of the
+    /// package that are loaded here.
     ///
-    /// The default is the empty set, so an older registrar still compiles.
-    /// With the default, a failed load deletes each id that the load got.
-    /// `DalCronRegistrar` reads the rows.
+    /// Returns `false`, and keeps the schedule, when the registry has a
+    /// different version of the package in service. Another process can have
+    /// that version loaded, with this schedule. The reconciler then asks again
+    /// at the end of the next pass.
+    ///
+    /// The default deletes the schedule, so an older registrar still compiles.
+    /// `DalCronRegistrar` reads the versions in the transaction of the delete.
+    async fn unregister_replaced_schedule(
+        &self,
+        schedule_id: &str,
+        package_name: &str,
+        loaded: &[WorkflowPackageId],
+    ) -> Result<bool, String> {
+        let _ = (package_name, loaded);
+        self.unregister_cron_workflow(schedule_id).await?;
+        Ok(true)
+    }
+
+    /// The reconciler does not call this function. A load writes its schedule
+    /// rows after each step that can fail, so it has no row to take back.
+    #[deprecated(note = "the reconciler does not call it")]
     async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
         Ok(std::collections::HashSet::new())
     }
@@ -514,12 +533,12 @@ pub struct RegistryReconciler {
     /// its rows and their watermark.
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
 
-    /// CLOACINA-T-1697: the schedules of the versions that this pass replaces
-    /// with another version of their package. Their rows stay while the new
-    /// version loads, and a trigger that it declares takes its row. At the end
-    /// of the pass, the reconciler deletes each one that no loaded package
-    /// holds.
-    pub(super) replaced_schedule_ids: tokio::sync::Mutex<Vec<String>>,
+    /// CLOACINA-T-1697, CLOACINA-T-1755: the schedules of the versions that
+    /// were unloaded. Their rows stay while the other versions of the pass
+    /// load, and a trigger that a new version declares takes its row. At the
+    /// end of the pass, [`Self::delete_replaced_schedules`] deletes each one
+    /// that no version in service uses.
+    replaced_schedules: tokio::sync::Mutex<Vec<earlier_version::ReplacedSchedule>>,
 
     /// CLOACINA-T-1639: the tasks of the versions that another version
     /// replaced, for the runs that started on them. It is the last lock that a
@@ -608,7 +627,7 @@ impl RegistryReconciler {
             cron_registrar: None,
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
-            replaced_schedule_ids: tokio::sync::Mutex::new(Vec::new()),
+            replaced_schedules: tokio::sync::Mutex::new(Vec::new()),
             earlier_versions: parking_lot::Mutex::new(HashMap::new()),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
