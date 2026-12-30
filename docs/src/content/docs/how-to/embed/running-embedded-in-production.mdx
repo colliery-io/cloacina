@@ -41,7 +41,7 @@ runner = cloaca.DefaultRunner(
 )
 ```
 
-The runner gives the query parameters of a PostgreSQL URL to libpq, so the standard libpq connection parameters work. Examples are `sslmode`, `connect_timeout` and `application_name`. If the URL has no `gssencmode` parameter, the runner adds `gssencmode=disable`. To use GSSAPI encryption, set `gssencmode` in the URL.
+The runner gives the query parameters of a PostgreSQL URL to libpq, so the standard libpq connection parameters work. Examples are `sslmode`, `connect_timeout` and `application_name`. If the URL has no `gssencmode` parameter, the runner adds `gssencmode=disable`. To use GSSAPI encryption, set `gssencmode` in the URL. The published `cloaca` wheel has a libpq with no GSSAPI: build it from source to use GSSAPI.
 
 The size of the connection pool is not a URL parameter. It is the `db_pool_size` field of `DefaultRunnerConfig` (default 10). `DefaultRunner.with_schema(url, schema)` takes no config, so each schema runner uses a pool of 10. In a multi-tenant deployment, plan `max_connections` of the database for 10 connections for each tenant runner.
 

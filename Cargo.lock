@@ -993,7 +993,9 @@ dependencies = [
  "cloacina-workflow-plugin",
  "fidius-core",
  "once_cell",
+ "openssl-sys",
  "parking_lot",
+ "pq-sys",
  "pyo3",
  "pythonize",
  "serde_json",
@@ -1226,6 +1228,8 @@ dependencies = [
  "futures-util",
  "libc",
  "notify",
+ "openssl-sys",
+ "pq-sys",
  "reqwest 0.13.5",
  "rustls",
  "serde",
@@ -4120,6 +4124,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
+name = "openssl-src"
+version = "400.1.1+4.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7dbf75536463b8819db223632b7feac23407bdb4297487b19973883726e4de"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "openssl-sys"
+version = "0.9.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
+dependencies = [
+ "cc",
+ "libc",
+ "openssl-src",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "opentelemetry"
 version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4614,6 +4640,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-src"
+version = "0.3.15+libpq-19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d29f57f03d6de963083c65bbe24f94353f6046bb206b0a1df4adbe1e4aeb8d"
+dependencies = [
+ "cc",
+ "openssl-sys",
+]
+
+[[package]]
 name = "pq-sys"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4621,6 +4657,7 @@ checksum = "9152654059e4fb5b66a4052acf3ee43a7a7132332e44cdb72a81ee93bd038950"
 dependencies = [
  "libc",
  "pkg-config",
+ "pq-src",
  "vcpkg",
 ]
 

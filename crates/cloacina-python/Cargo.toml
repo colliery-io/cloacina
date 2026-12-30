@@ -16,12 +16,21 @@ readme = "README.md"
 name = "cloacina_python"
 crate-type = ["lib"]
 
+# Used by the feature `bundled-libpq` only, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["openssl-sys", "pq-sys"]
+
 [features]
 # Default includes postgres + sqlite + macros so the maturin-built `cloaca`
 # wheel retains the same feature surface it had when Python lived inside
 # `cloacina`. `extension-module` is the pyo3 switch maturin flips on.
 default = ["postgres", "sqlite", "macros"]
 postgres = ["cloacina/postgres"]
+# CLOACINA-T-1602: libpq and its TLS library (OpenSSL), compiled from source and
+# linked into the artifact. The release builds turn it on, so the artifact
+# starts with no libpq on the machine. Off by default: a build from source links
+# the libpq of the system and compiles no C library for it.
+bundled-libpq = ["postgres", "dep:pq-sys", "dep:openssl-sys"]
 sqlite = ["cloacina/sqlite"]
 macros = ["cloacina/macros"]
 
@@ -52,6 +61,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 parking_lot = { version = "0.12" }
 url = { version = "2.5" }
 uuid = { version = "1.0", features = ["serde", "v4", "v5"] }
+
+# No code names these two: they turn on features of the libpq that diesel links
+# (feature `bundled-libpq`).
+openssl-sys = { workspace = true, optional = true }
+pq-sys = { workspace = true, optional = true }
 
 [build-dependencies]
 cloacina-build = { workspace = true }

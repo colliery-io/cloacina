@@ -378,14 +378,16 @@ them, or cancel them.
 
 1. The wheel uses the stable ABI for Python 3.9 and later (`abi3-py39`).
    Python 3.8 or earlier does not work.
-2. With the `postgres` feature, the library links to the system OpenSSL. If
-   the Python environment loads another OpenSSL, the symbols conflict.
+2. A wheel that you build from source with the `postgres` feature loads the
+   libpq and the OpenSSL of the system. If the Python environment loads
+   another OpenSSL, the symbols conflict. The published wheel has its own
+   copy of the two libraries, and no other library uses it.
 3. A `fork()` after the connection pool has started OpenSSL can cause a
    SIGSEGV ([diesel#3441](https://github.com/diesel-rs/diesel/issues/3441)).
 
-**Fix:** use Python 3.9 or later. Check the OpenSSL that the module links
-(`ldd` on Linux, `otool -L` on macOS, on `cloaca.__file__`): it must be the
-one that libpq expects. After `fork()`, use
+**Fix:** use Python 3.9 or later. If you built the wheel, check the OpenSSL that
+the module links (`ldd` on Linux, `otool -L` on macOS, on `cloaca.__file__`).
+It must be the one that libpq expects. After `fork()`, use
 `multiprocessing.set_start_method("spawn")`. If you build from source, do not
 set `OPENSSL_STATIC=1`.
 
