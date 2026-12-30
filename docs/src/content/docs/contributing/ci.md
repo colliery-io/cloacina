@@ -52,9 +52,11 @@ The base branch of a pull request also decides some jobs. Some jobs run only for
 
 ## The check `CI result`
 
-The last job of the workflow is `CI result`. It needs each job of the two tiers. It fails when a job failed or when GitHub cancelled a job. A job that the workflow skipped passes. `CI result` is the only check that the ruleset on `main` requires.
+The last job of the workflow is `CI result`. It needs each job of the two tiers. `CI result` is the only check that the ruleset on `main` requires.
 
-When you add a job to `ci.yml`, add it to the `needs` list of `CI result`. If you do not, a failure of the new job does not stop a merge.
+A job passes with the result `success`. A job with the result `skipped` passes only when the plan did not select it. Each other result fails the check. For example, GitHub gives a called workflow the result `abandoned` when one of its jobs gets no runner. Run the failed jobs again in that case. The script is `.github/scripts/ci-result.sh`.
+
+When you add a job to `ci.yml`, add it to the `needs` list of `CI result`. If you do not, a failure of the new job does not stop a merge. The script finds the output of the job in the plan by the job id, with `_` for `-`. If the output has a different name, add the name to the table in the script.
 
 GitHub does not start a job after a skipped job, unless the `if` of the job has a status check such as `!cancelled()`. GitHub skips the job `CI images` in most runs. Thus each job that has `ci-images` in its `needs` has `!cancelled()` in its `if`. Its `if` also names the result that it needs of each other job, for example `needs.debug-binaries.result == 'success'`. The jobs of the workflows that `ci.yml` calls have `!cancelled()` for the same reason.
 
@@ -321,7 +323,7 @@ The workflow `.github/workflows/release-artifacts.yml` builds the wheels of `clo
 
 The release files have libpq and OpenSSL in them (the cargo feature `bundled-libpq`). The feature is off in each other build.
 
-The Linux files are built in the image `manylinux_2_28`, with the script `.github/scripts/build-on-old-glibc.sh`. A Linux program does not start on a system with an older glibc than that of its build. The job then starts each Linux file on Debian 12, Ubuntu 22.04 and RHEL 9.
+The workflow builds the Linux files in the image `manylinux_2_28`, with the script `.github/scripts/build-on-old-glibc.sh`. A Linux program does not start on a system with an older glibc than that of its build. The job then starts each Linux file on Debian 12, Ubuntu 22.04 and RHEL 9.
 
 The script `scripts/check_linked_libraries.py` fails when a file loads a library that a system can be without, or needs a newer glibc than 2.28. With `--start`, it starts the file on a machine that has no libpq:
 

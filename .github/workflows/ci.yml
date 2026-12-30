@@ -780,8 +780,9 @@ jobs:
           python3 -I scripts/tests/test_check_package_authors.py
           python3 scripts/check_package_authors.py
 
-      # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh) and
-      # the script that runs a CI run again when the label `full-ci` is added.
+      # CLOACINA-T-1627: the plan of a run (.github/scripts/ci-plan.sh), the
+      # check `CI result` (ci-result.sh) and the script that runs a CI run
+      # again when the label `full-ci` is added.
       - name: CI plan tests
         run: python3 -I scripts/tests/test_ci_plan.py
 
@@ -2616,9 +2617,9 @@ jobs:
     uses: ./.github/workflows/build-caches.yml
 
   # CLOACINA-T-1373: the one check that a ruleset on `main` requires. It
-  # needs every job of the two tiers. A skipped job passes; a job that
-  # failed or was cancelled fails this job. A new job of this workflow must
-  # be in `needs`.
+  # needs every job of the two tiers. A job passes with the result `success`,
+  # or with `skipped` when the plan did not select it (CLOACINA-T-1750). A
+  # new job of this workflow must be in `needs`.
   ci-result:
     name: CI result
     needs:
@@ -2651,17 +2652,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
       - name: Result of each job
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS" | sort
-          bad=$(jq -r '[to_entries[]
-            | select(.value.result == "failure" or .value.result == "cancelled")
-            | .key] | join(" ")' <<<"$NEEDS")
-          if [ -n "$bad" ]; then
-            echo "::error::failed or cancelled: ${bad}"
-            exit 1
-          fi
-          echo "No job failed."
+        run: bash .github/scripts/ci-result.sh
