@@ -218,6 +218,8 @@ provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
 http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
 aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
 images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")
+# CLOACINA-T-1602: the wheels and the cloacinactl archives of a release.
+release_artifacts=$(yes_if all $heavy $pr_or_queue "$(yes_if any release-artifacts)")
 # CLOACINA-T-1673: one build of the release images, for the jobs that load
 # them.
 release_images=false
@@ -234,6 +236,7 @@ emit signing_e2e "$signing_e2e"
 emit debug_binaries "$debug_binaries"
 emit aws_emulator "$aws_emulator"
 emit images "$images"
+emit release_artifacts "$release_artifacts"
 emit release_images "$release_images"
 
 # --- the prebuilt CI images (CLOACINA-T-1374) ---------------------------------

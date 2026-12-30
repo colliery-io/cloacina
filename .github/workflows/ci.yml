@@ -37,7 +37,7 @@ concurrency:
 #          feature builds, integration tests, server sqlite tests, metrics
 #          format, provider tests, HTTP provider tests, examples and
 #          tutorials, Helm chart e2e, Build Jobs e2e, fleet e2e, CLI e2e,
-#          signing e2e, AWS Emulator, images.
+#          signing e2e, AWS Emulator, images, release artifacts.
 # .github/scripts/ci-plan.sh decides the tier and which jobs run. `CI result`
 # is the one check that a ruleset requires.
 # CLOACINA-T-1627: this workflow has no `labeled` trigger. When the label
@@ -91,6 +91,7 @@ jobs:
       signing_e2e: ${{ steps.plan.outputs.signing_e2e }}
       aws_emulator: ${{ steps.plan.outputs.aws_emulator }}
       images: ${{ steps.plan.outputs.images }}
+      release_artifacts: ${{ steps.plan.outputs.release_artifacts }}
       release_images: ${{ steps.plan.outputs.release_images }}
       build_caches: ${{ steps.plan.outputs.build_caches }}
       debug_binaries: ${{ steps.plan.outputs.debug_binaries }}
@@ -397,6 +398,17 @@ jobs:
               - '.dockerignore'
               - 'docker/Dockerfile.agent'
               - 'deploy/docker/compiler.Dockerfile'
+            # CLOACINA-T-1602: what the wheels and the cloacinactl archives of
+            # a release link.
+            release-artifacts:
+              - '.github/workflows/release-artifacts.yml'
+              - 'scripts/check_linked_libraries.py'
+              - 'crates/*/build.rs'
+              - 'crates/*/Cargo.toml'
+              - 'crates/cloacina-python/pyproject.toml'
+              - 'crates/cloacina-python/licenses/**'
+              - 'Cargo.*'
+              - 'rust-toolchain.toml'
             # The docs site (the pull request build that docs.yml had).
             docs:
               - 'docs/**'
@@ -740,6 +752,11 @@ jobs:
         run: |
           python3 -I scripts/tests/test_check_wheel_description.py
           python3 scripts/check_wheel_description.py
+
+      # CLOACINA-T-1602: the check of the libraries that a release file loads.
+      # The check itself runs in the workflow `Release Artifacts`.
+      - name: Linked libraries tests
+        run: python3 -I scripts/tests/test_check_linked_libraries.py
 
       # CLOACINA-T-1647: no file names an extra of `cloaca` that the
       # manifest of the package does not declare.
@@ -2425,6 +2442,15 @@ jobs:
       publish: false
       prebuilt_amd64: true
 
+  # CLOACINA-T-1602: the wheels and the cloacinactl archives, built as the
+  # release builds them, load only libraries of the system and start with no
+  # libpq. Nothing is published.
+  release-artifacts:
+    name: Release Artifacts
+    needs: changes
+    if: needs.changes.outputs.release_artifacts == 'true'
+    uses: ./.github/workflows/release-artifacts.yml
+
   # CLOACINA-T-1673: one build of the three release images for a run (amd64),
   # one job for each. Helm chart e2e, Build Jobs e2e and the amd64 builds of
   # Images load them. They are artifacts and not packages, so a pull request
@@ -2620,6 +2646,7 @@ jobs:
       - signing-e2e
       - aws-emulator
       - images
+      - release-artifacts
       - release-images
       - build-caches
       - debug-binaries

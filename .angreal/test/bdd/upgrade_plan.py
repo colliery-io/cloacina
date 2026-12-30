@@ -252,7 +252,7 @@ def rewrite_pins(cargo_toml, pin):
 
 def cli_asset(tag, system, machine):
     """The name of the `cloacinactl` tarball of a release for this host,
-    as `unified_release.yml` names it."""
+    as `release-artifacts.yml` names it."""
     system = system.lower()
     machine = machine.lower()
     if system == "linux" and machine in ("x86_64", "amd64"):

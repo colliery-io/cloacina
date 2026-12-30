@@ -123,7 +123,7 @@ class TreeTest(unittest.TestCase):
                          "cloacinactl-v0.13.0-x86_64-unknown-linux-gnu.tar.gz")
         self.assertEqual(upgrade_plan.cli_asset("v0.13.0", "Darwin", "arm64"),
                          "cloacinactl-v0.13.0-aarch64-apple-darwin.tar.gz")
-        path = os.path.join(ROOT, ".github", "workflows", "unified_release.yml")
+        path = os.path.join(ROOT, ".github", "workflows", "release-artifacts.yml")
         with open(path, encoding="utf-8") as handle:
             self.assertIn('asset="cloacinactl-${tag}-${{ matrix.target }}.tar.gz"', handle.read())
 

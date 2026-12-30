@@ -164,6 +164,17 @@ class PlanTests(ScriptCase):
         self.assertEqual(json.loads(plan["images_compiled"]), ["deps"])
         self.assertEqual(plan["image_aws_emulator"], "true")
 
+    def test_the_release_artifacts_are_built_in_the_heavy_tier(self):
+        """CLOACINA-T-1602: for a change to what they link."""
+        changed = '["release-artifacts"]'
+        for base, labels, expected in (("main", '["full-ci"]', "true"), ("main", "[]", "false"),
+                                       ("colliery-i-0735", '["full-ci"]', "true")):
+            plan = self.plan(BASE_REF=base, EVENT_LABELS=labels, CHANGED=changed)
+            self.assertEqual(plan["release_artifacts"], expected, (base, labels))
+        self.assertEqual(self.plan(EVENT="merge_group", CHANGED=changed)["release_artifacts"], "true")
+        rust = self.plan(BASE_REF="main", EVENT_LABELS='["full-ci"]', CHANGED='["rust"]')
+        self.assertEqual(rust["release_artifacts"], "false")
+
     def test_another_label_changes_nothing(self):
         self.assertEqual(
             self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS='["bug"]'),

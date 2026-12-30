@@ -15,6 +15,9 @@ authors = [
 # The license of the workspace (CLOACINA-T-1646). scripts/check_package_license.py
 # fails when this line, a classifier or the readme names a different one.
 license = {text = "Apache-2.0"}
+# CLOACINA-T-1602: the released wheel has libpq and OpenSSL in it (the feature
+# `bundled-libpq`), so it carries their license texts.
+license-files = ["licenses/*.txt"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
