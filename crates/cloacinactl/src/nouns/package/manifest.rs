@@ -259,6 +259,8 @@ pub(crate) fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
 /// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
 ///   trigger binds through `on`, not through the poll-trigger list of the
 ///   workflow.
+///
+/// It warns of each graph of a Python package that the load drops.
 pub(crate) fn lint_footguns(
     dir: &Path,
     lang: PackageLanguage,
@@ -339,6 +341,10 @@ fn lint_python_source(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliErro
              a computation-graph package must declare graph_name."
                 .to_string(),
         ));
+    }
+    // CLOACINA-T-1732: a graph that never runs gets a warning, not a refusal.
+    for warning in super::python_graphs::dropped_graph_warnings(dir, meta) {
+        eprintln!("warning: {warning}");
     }
     Ok(())
 }

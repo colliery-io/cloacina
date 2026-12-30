@@ -138,6 +138,9 @@ The module of a graph package can declare triggers with
 [`@cloaca.trigger`](../trigger/). A trigger fires the workflow of another
 package, which `on` names. To fire the graph, use its reactor.
 
+A package runs one graph. The build and the load warn of each other graph: see
+[One graph in each package](../../../how-to/embed/packaging-python-workflows/#one-graph-in-each-package).
+
 A graph package has no workflow. If its module calls
 `cloaca.workflow(triggers=[...])`, the build of the package fails, and the
 message names the reactor. Put the subscription and its tasks in a workflow

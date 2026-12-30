@@ -180,6 +180,11 @@ fn table_lines(items: &[Value]) -> Vec<String> {
                 lines.push(format!("  reason: {reason}"));
             }
         }
+        // CLOACINA-T-1732: what the build found and did not refuse.
+        let warnings = item.get("warnings").and_then(|v| v.as_array());
+        for warning in warnings.into_iter().flatten().filter_map(|w| w.as_str()) {
+            lines.push(format!("  warning: {warning}"));
+        }
     }
     lines
 }
@@ -308,6 +313,23 @@ mod tests {
             lines[2],
             "  reason: package pricing v2.0.0 is refused: computation graph 'g' cannot be \
              loaded: graph 'g' already loaded"
+        );
+    }
+
+    /// CLOACINA-T-1732: the warnings of a build are under the row of the version.
+    #[test]
+    fn a_version_shows_the_warnings_of_its_build() {
+        let items = vec![json!({
+            "id": "0a1b2c3d-0000-0000-0000-000000000000",
+            "version": "2.0.0", "active": true, "superseded": false,
+            "build_status": "success", "created_at": "2026-01-02T00:00:00+00:00",
+            "warnings": ["the computation graph 'b' does not run."],
+        })];
+        let lines = table_lines(&items);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[2],
+            "  warning: the computation graph 'b' does not run."
         );
     }
 }

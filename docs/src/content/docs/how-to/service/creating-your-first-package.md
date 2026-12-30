@@ -153,6 +153,9 @@ It finds these errors:
 - a cron trigger in `#[workflow(triggers = [...])]` (a cron trigger binds
   with `on`).
 
+It prints a warning for each graph of a Python package that does not run. See
+[One graph in each package](../../embed/packaging-python-workflows/#one-graph-in-each-package).
+
 ## Step 4: Pack
 
 ```bash

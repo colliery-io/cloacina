@@ -282,6 +282,9 @@ pub(crate) async fn describe_stored(
         )
         .await?
     };
+    for warning in &document.warnings {
+        warn!(package = %package_name, %version, "{warning}");
+    }
     Ok(document)
 }
 

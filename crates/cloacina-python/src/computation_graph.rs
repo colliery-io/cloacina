@@ -959,6 +959,7 @@ impl PyComputationGraphBuilder {
 
         // Register the executor globally (similar to workflow registration)
         register_graph_executor(self.name.clone(), executor, py)?;
+        crate::dropped_graphs::declared(&self.name, self.reactor_binding.is_some());
 
         Ok(false)
     }

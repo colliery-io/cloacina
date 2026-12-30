@@ -179,7 +179,9 @@ To move two packages to a new version of a shared library, publish both with the
 
 ### Imports and data files in a function
 
-When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function. `importlib.import_module` and `pickle` get the version in service.
+When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function.
+
+The modules of your package are all modules in `workflow/`, also one next to the package folder, such as `workflow/helpers.py`. No other package gets them. If an installed library has the name of such a module, the package gets the library. `importlib.import_module` and `pickle` get the version in service.
 
 A function can be the first to import a module of your package or a vendored library. It can also read a data file of the package. Find the file from the path of the module:
 
@@ -278,6 +280,17 @@ Set `reaction_mode` to the `mode=` of your `@cloaca.reactor`. [Reaction criteria
 cloacinactl --tenant my_tenant graph list
 cloacinactl --tenant my_tenant graph status market_maker
 ```
+
+### One graph in each package
+
+A package runs one computation graph: the one that `graph_name` names. These graphs do not run:
+
+- each other graph of a graph package;
+- each graph with a reactor in a package that has `workflow_name` and no `graph_name`.
+
+Put each graph into a package of its own. A graph with no reactor can be in a workflow package: a task runs it with `@cloaca.task(invokes=...)`.
+
+A package with such a graph builds and loads, and a warning names the graph. `cloacinactl package pack` and `package validate` print the warning on stderr. They read the source, so they see a graph whose name is a string. The build imports the package and sees each graph. After the build, `cloacinactl package versions` shows the warning below the row of the version.
 
 ## Troubleshooting
 

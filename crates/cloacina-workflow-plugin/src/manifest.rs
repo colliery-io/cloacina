@@ -159,6 +159,34 @@ pub fn resolve_manifest_str(raw: &str, dir: &Path) -> Result<toml::Value, String
     Ok(doc)
 }
 
+/// The warning for the computation graph `graph` of a Python package that the
+/// load drops (CLOACINA-T-1732). `loaded` is the graph that the package loads:
+/// the `graph_name` of its manifest. `None` for a workflow package.
+///
+/// `cloacinactl package pack` reads the source, and the loader sees the import.
+/// The two give this text.
+#[doc(hidden)] // Not API.
+pub fn dropped_graph_warning(graph: &str, loaded: Option<&str>) -> String {
+    let own_package = format!(
+        "Put '{graph}' into a package of its own, with graph_name = \"{graph}\" in its package.toml"
+    );
+    match loaded {
+        Some(loaded) if loaded == graph => format!(
+            "the package has more than one computation graph with the name '{graph}', and only \
+             the last one runs. Give each graph a name of its own, and put each one into a \
+             package of its own"
+        ),
+        Some(loaded) => format!(
+            "the computation graph '{graph}' does not run. The package loads the graph '{loaded}' \
+             (graph_name in package.toml) and no other graph. {own_package}"
+        ),
+        None => format!(
+            "the computation graph '{graph}' does not run. It has a reactor, and a package with \
+             no graph_name in package.toml loads no such graph. {own_package}"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

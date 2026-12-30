@@ -15101,6 +15101,13 @@
                 "version": {
                   "type": "string",
                   "description": "The version of this row."
+                },
+                "warnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "What the build found in this version and did not refuse. An example is\na computation graph of a Python package that does not run. Absent when\nthere is none, and for a version that an older compiler built."
                 }
               }
             },
@@ -16346,6 +16353,13 @@
           "version": {
             "type": "string",
             "description": "The version of this row."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the build found in this version and did not refuse. An example is\na computation graph of a Python package that does not run. Absent when\nthere is none, and for a version that an older compiler built."
           }
         }
       },

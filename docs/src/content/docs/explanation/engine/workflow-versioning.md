@@ -109,10 +109,16 @@ version in the process:
   of a module and inside a function, also a relative import. The process keeps
   the files of a version as long as its tasks. So a function can be the first to
   import a module, and it reads the data files of its own version.
+- The same is true for a module next to the package folder, such as
+  `workflow/helpers.py`. It is of one version of one package. Two packages, also
+  of two tenants, can each have a module of that name, and each gets its own.
+  An installed library with that name comes before the module.
 - `importlib.import_module` and `pickle` read the module table of the
   interpreter (`sys.modules`). It has the modules of the version in service.
   So a task of an old version that uses one of the two for a module of its
-  package gets the version in service.
+  package gets the version in service. When two packages have a module of one
+  name, the table has the module of the package that loaded last. A vendored
+  library with that name keeps its place in the table.
 - A vendored library has one version for the process: the one that was imported
   first.
 
