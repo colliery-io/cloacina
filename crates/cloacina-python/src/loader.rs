@@ -26,7 +26,7 @@
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyModule};
+use pyo3::types::{PyList, PyModule};
 use std::path::{Path, PathBuf};
 
 use super::task::{pop_workflow_context, push_workflow_context};
@@ -382,22 +382,21 @@ impl WorkflowImport {
             // Publish this thread's Python ident BEFORE any user code runs,
             // so a module-scope hang is interruptible (CLOACINA-T-0919).
             thread_ident.record(py);
-            let in_service = if self.earlier_version {
-                Some(PackageModules::of(py, self.top_level())?)
-            } else {
-                None
-            };
+            let path = py
+                .import("sys")?
+                .getattr("path")?
+                .cast_into::<PyList>()
+                .map_err(PyErr::from)?;
+            let path_in_service = path.get_slice(0, path.len());
             let imported = self
                 .import_entry_module(py)
                 .and_then(|context| self.register(&context));
-            if let Some(in_service) = in_service {
-                in_service.put_back(py, self.top_level())?;
+            if self.earlier_version {
+                path.set_slice(0, path.len(), path_in_service.as_any())?;
                 // The vendor folder of the earlier version comes last: its
                 // functions can import a library that no other version has.
                 if self.files.is_some() && self.vendor_dir.exists() {
-                    py.import("sys")?
-                        .getattr("path")?
-                        .call_method1("append", (path_text(&self.vendor_dir)?,))?;
+                    path.append(path_text(&self.vendor_dir)?)?;
                 }
             }
             imported
@@ -420,7 +419,7 @@ impl WorkflowImport {
             crate::vendor_conflicts::check_and_register(py, &owner, &self.vendor_dir)?;
         }
 
-        prepare_module_import(
+        prepare_sys_path(
             py,
             self.top_level(),
             &self.workflow_dir,
@@ -435,8 +434,11 @@ impl WorkflowImport {
         push_workflow_context(context.clone());
         let import_result = import_entry_module(
             py,
+            &owner,
             &self.entry_module,
             &self.workflow_dir,
+            &self.vendor_dir,
+            self.earlier_version,
             self.files.is_some(),
         );
         pop_workflow_context();
@@ -522,21 +524,31 @@ fn top_level_of(entry_module: &str) -> &str {
 
 /// Imports the entry module of a package. The modules of the package get an
 /// `__import__` of their own, so an import inside a task function finds the
-/// version of the task (CLOACINA-T-1724). See `version_modules.py`.
+/// version of the task (CLOACINA-T-1724). See `version_modules.py`. An earlier
+/// version of the package is not in `sys.modules` during the import, so the
+/// decorators run again (CLOACINA-T-0840).
 ///
 /// With `files_stay`, `workflow_dir` goes off `sys.path` after the import. The
 /// functions of the package do not need it there, and its files must not
 /// answer an import of another package (CLOACINA-T-1740).
 fn import_entry_module(
     py: Python<'_>,
+    owner: &str,
     entry_module: &str,
     workflow_dir: &Path,
+    vendor_dir: &Path,
+    earlier_version: bool,
     files_stay: bool,
 ) -> PyResult<()> {
     version_modules(py)?
         .getattr("VersionModules")?
-        .call1((top_level_of(entry_module), path_text(workflow_dir)?))?
-        .call_method1("load", (entry_module,))?;
+        .call1((
+            owner,
+            top_level_of(entry_module),
+            path_text(workflow_dir)?,
+            path_text(vendor_dir)?,
+        ))?
+        .call_method1("load", (entry_module, earlier_version))?;
     if files_stay {
         py.import("sys")?
             .getattr("path")?
@@ -561,18 +573,16 @@ pub(crate) fn version_modules(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .map(|module| module.bind(py).clone())
 }
 
-/// Prepares `sys.modules` and `sys.path` for the import of a package. The
-/// import then runs the code of this version and not of an earlier one.
-fn prepare_module_import(
+/// Prepares `sys.path` for the import of a package. The import then finds the
+/// code of this version and not of an earlier one.
+fn prepare_sys_path(
     py: Python<'_>,
     top_level: &str,
     workflow_dir: &Path,
     vendor_dir: &Path,
     owner: &str,
 ) -> Result<(), PythonLoaderError> {
-    let sys = py.import("sys")?;
-    let path = sys.getattr("path")?;
-    evict_cached_modules(&sys, top_level)?;
+    let path = py.import("sys")?.getattr("path")?;
     prune_stale_path_roots(&path, top_level, workflow_dir, vendor_dir)?;
     append_package_paths(&path, workflow_dir, vendor_dir, owner)
 }
@@ -586,88 +596,6 @@ fn forget_declarations() {
     drop(crate::workflow::take_package_builders());
     let _ = crate::workflow::drain_workflow_reactor_subscriptions();
     drop(crate::trigger::drain_python_triggers());
-}
-
-/// Removes the cached modules of the package `top_level` from `sys.modules`
-/// (CLOACINA-T-0840).
-///
-/// A PREVIOUS version of this package may have imported the same module tree
-/// in this interpreter. A bare import again does nothing, because of
-/// `sys.modules`, and registers NOTHING: the decorators do not run again.
-/// Tasks in flight of the old version continue: their Python objects stay
-/// alive outside `sys.modules`.
-fn evict_cached_modules(sys: &Bound<'_, PyModule>, top_level: &str) -> PyResult<()> {
-    let modules = module_table(sys)?;
-    for key in cached_modules(&modules, top_level) {
-        tracing::debug!(
-            module = %key,
-            "evicting cached module before package (re)import (CLOACI-T-0840)"
-        );
-        modules.del_item(key)?;
-    }
-    Ok(())
-}
-
-/// The dictionary `sys.modules`.
-fn module_table<'py>(sys: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyDict>> {
-    sys.getattr("modules")?
-        .cast_into::<PyDict>()
-        .map_err(PyErr::from)
-}
-
-/// The names of the modules of the package `top_level` in `sys.modules`.
-fn cached_modules(modules: &Bound<'_, PyDict>, top_level: &str) -> Vec<String> {
-    // Read the keys as a list, not through the Python iterator protocol: with
-    // pyo3 0.29 on Linux that iteration errors, and an iterator that keeps
-    // erroring never ends while holding the GIL (CLOACINA-T-0966).
-    let prefix = format!("{top_level}.");
-    modules
-        .keys()
-        .iter()
-        .filter_map(|k| k.extract::<String>().ok())
-        .filter(|key| key == top_level || key.starts_with(&prefix))
-        .collect()
-}
-
-/// The modules of the version of a package that is in service, and
-/// `sys.path`, before the import of an earlier version (CLOACINA-T-1639).
-struct PackageModules {
-    modules: Vec<(String, Py<PyAny>)>,
-    path: Vec<String>,
-}
-
-impl PackageModules {
-    fn of(py: Python<'_>, top_level: &str) -> PyResult<Self> {
-        let sys = py.import("sys")?;
-        let table = module_table(&sys)?;
-        let mut modules = Vec::new();
-        for name in cached_modules(&table, top_level) {
-            if let Some(module) = table.get_item(&name)? {
-                modules.push((name, module.unbind()));
-            }
-        }
-        Ok(Self {
-            modules,
-            path: sys.getattr("path")?.extract()?,
-        })
-    }
-
-    /// Removes the modules of the earlier version, and puts those of the
-    /// version in service back. The tasks of the earlier version hold their
-    /// own modules.
-    fn put_back(self, py: Python<'_>, top_level: &str) -> PyResult<()> {
-        let sys = py.import("sys")?;
-        evict_cached_modules(&sys, top_level)?;
-        let table = module_table(&sys)?;
-        for (name, module) in self.modules {
-            table.set_item(name, module)?;
-        }
-        let path = sys
-            .getattr("path")?
-            .cast_into::<PyList>()
-            .map_err(PyErr::from)?;
-        path.set_slice(0, path.len(), PyList::new(py, self.path)?.as_any())
-    }
 }
 
 /// Removes the `sys.path` roots, other than the directories of this load,
@@ -883,7 +811,7 @@ impl GraphImport {
         crate::import_guard::ensure_python_runtime_usable(&graph_name)?;
         validate_no_stdlib_shadowing(&workflow_dir, &vendor_dir)?;
 
-        let vendor_owner = crate::vendor_conflicts::owner_label(
+        let owner = crate::vendor_conflicts::owner_label(
             registration_scope.tenant_id.as_deref(),
             registration_scope
                 .package
@@ -916,21 +844,30 @@ impl GraphImport {
 
                 // CLOACINA-T-1048: the same conflict rule as the workflow path.
                 if vendor_dir.exists() {
-                    crate::vendor_conflicts::check_and_register(py, &vendor_owner, &vendor_dir)?;
+                    crate::vendor_conflicts::check_and_register(py, &owner, &vendor_dir)?;
                 }
 
-                prepare_module_import(
+                prepare_sys_path(
                     py,
                     top_level_of(&entry_module),
                     &workflow_dir,
                     &vendor_dir,
-                    &vendor_owner,
+                    &owner,
                 )?;
                 forget_declarations();
                 crate::computation_graph::forget_graph_executor(&graph_name);
 
                 // Import the module — ComputationGraphBuilder.__exit__ registers the executor
-                import_entry_module(py, &entry_module, &workflow_dir, files_stay).map_err(|e| {
+                import_entry_module(
+                    py,
+                    &owner,
+                    &entry_module,
+                    &workflow_dir,
+                    &vendor_dir,
+                    false,
+                    files_stay,
+                )
+                .map_err(|e| {
                     PythonLoaderError::ImportError(format!(
                         "Failed to import computation graph module '{}': {}",
                         entry_module, e

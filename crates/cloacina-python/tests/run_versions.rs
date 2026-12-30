@@ -561,6 +561,56 @@ async fn a_paused_run_ends_on_its_version_after_a_restart() {
     server.runner.shutdown().await.expect("shutdown");
 }
 
+/// CLOACINA-T-1746: the version is in a module next to the package folder. A
+/// run that is open at the change ends on its module, also after a restart,
+/// when its version loads after the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_in_flight_keeps_the_module_next_to_its_package_folder() {
+    let mut server = Server::start("t1746_beside").await;
+    let tasks = module("").replace("VERSION = \"\"", "from t1746_version import VERSION");
+    let publish = async |server: &Server, version: &str| {
+        let text = format!("VERSION = '{version}'\n");
+        server
+            .publish_with(
+                version,
+                &tasks,
+                &[("workflow/t1746_version.py", text.as_str())],
+            )
+            .await;
+        server.loaded(version).await;
+    };
+    publish(&server, "0.1.0").await;
+    let paused = server.run_in_flight().await;
+    server
+        .runner
+        .pause_execution(paused, None)
+        .await
+        .expect("pause");
+    server.open(paused);
+    wait_until("end of the first task", async || {
+        server.first(paused).await.0 == "Completed"
+    })
+    .await;
+    let old = server.run_in_flight().await;
+    publish(&server, "0.2.0").await;
+    server.open(old);
+    assert_eq!(server.ends_with(old, WRITTEN).await, each_of("0.1.0"));
+
+    server.restart().await;
+    server.loaded("0.2.0").await;
+    server
+        .runner
+        .resume_execution(paused)
+        .await
+        .expect("resume");
+    assert_eq!(server.ends_with(paused, WRITTEN).await, each_of("0.1.0"));
+    let new = server.run().await;
+    server.open(new);
+    assert_eq!(server.ends_with(new, WRITTEN).await, each_of("0.2.0"));
+    server.keeps_no_earlier_version().await;
+    server.runner.shutdown().await.expect("shutdown");
+}
+
 /// The load of the new version takes some time and then fails. A task of the
 /// run becomes ready in that time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

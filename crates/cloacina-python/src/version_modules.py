@@ -10,6 +10,10 @@ have an ``__import__`` of their own that reads this table. Python takes
 ``src/loader.rs`` makes one ``VersionModules`` for each load of a package. The
 files of a version stay while its code can run (``src/package_files.rs``), so a
 function can import a module that the load did not import (CLOACINA-T-1740).
+
+The modules of a version are those of its folder ``workflow/``: the package of
+the entry module, and each module next to it (CLOACINA-T-1746). An installed
+library with the name of such a module comes first, as on ``sys.path``.
 """
 
 import builtins
@@ -21,14 +25,27 @@ from importlib.machinery import PathFinder
 from importlib.util import module_from_spec, resolve_name
 
 
+# The folders ``workflow/`` and the vendor folders of the packages of this
+# process. All other entries of ``sys.path`` are of the host.
+workflow_folders = set()
+vendor_folders = set()
+# The modules next to a package folder that are in ``sys.modules``: the first
+# part of the name, and the version that it is of. The loader runs one import
+# of a package at a time, so one thread at a time writes here.
+in_service = {}
+
+
 class VersionModules:
-    def __init__(self, root, folder):
-        # The first part of the name of each module of the package.
+    def __init__(self, owner, root, folder, vendor):
+        # The package, for all of its versions.
+        self.owner = owner
+        # The first part of the name of the entry module.
         self.root = root
-        # The folder ``workflow/`` of the version, and the modules next to the
-        # package in it that a function was the first to import.
+        # The folder ``workflow/`` of the version, and its vendor folder.
         self.folder = folder
-        self.beside = set()
+        self.vendor = vendor
+        # The first part of the name of each module next to the root.
+        self.beside = frozenset()
         # The modules of this version by full name. None during the load: then
         # ``sys.modules`` has this version, and Python does each import.
         self.modules = None
@@ -40,8 +57,26 @@ class VersionModules:
         # builtin through any other mapping is 2 to 3 times slower.
         self.builtins = {}
 
-    def load(self, entry_module):
-        """Imports the entry module, and keeps what the import loaded."""
+    def load(self, entry_module, earlier_version):
+        """Imports the entry module, and keeps what the import loaded.
+
+        ``earlier_version``: another version of the package is in service, and
+        its modules stay in ``sys.modules``.
+        """
+        workflow_folders.add(self.folder)
+        vendor_folders.add(self.vendor)
+        # On an agent the folders of the other packages stay on ``sys.path``.
+        # They come last, so they do not hide a library of a vendor folder.
+        others = workflow_folders - {self.folder}
+        sys.path[:] = sorted(sys.path, key=others.__contains__)
+        self.beside = self.find_beside()
+        # The decorators run again only when no other version is there.
+        heads = {self.root, *self.beside}
+        for head, version in in_service.items():
+            if version.owner == self.owner or is_module(head, [self.vendor]):
+                heads.add(head)
+        versions = {head: in_service.pop(head) for head in heads & in_service.keys()}
+        replaced = {head: take_out(head) for head in heads}
         try:
             at = sys.meta_path.index(PathFinder)
         except ValueError:
@@ -49,6 +84,9 @@ class VersionModules:
         sys.meta_path.insert(at, self)
         try:
             importlib.import_module(entry_module)
+        except BaseException:
+            self.settle(replaced, versions, False)
+            raise
         finally:
             sys.meta_path.remove(self)
         self.copy_builtins()
@@ -63,6 +101,61 @@ class VersionModules:
             if getattr(module, "__path__", None) is not None:
                 module.__path__ = list(module.__path__)
         self.modules = modules
+        self.settle(replaced, versions, not earlier_version)
+
+    def find_beside(self):
+        """The modules in ``workflow/`` that are of this version only."""
+        try:
+            entries = os.listdir(self.folder)
+        except OSError:
+            return frozenset()
+        names = {entry.partition(".")[0] for entry in entries}
+        names -= {self.root, "__pycache__"}
+        return frozenset(filter(self.is_beside, names))
+
+    def is_beside(self, name):
+        own = name.isidentifier() and PathFinder.find_spec(name, [self.folder])
+        if not own or name in sys.builtin_module_names:
+            return False
+        packages = workflow_folders | vendor_folders
+        module = sys.modules.get(name)
+        if module is not None and not any(comes_from(module, f) for f in packages):
+            return False
+        host = [entry for entry in sys.path if entry not in packages]
+        if own.loader is not None:
+            return not is_module(name, host)
+        # A folder with no ``__init__.py`` comes after each other module, and
+        # Python joins it with a folder of the same name.
+        return PathFinder.find_spec(name, [*host, self.vendor]) is None
+
+    def settle(self, replaced, versions, serve):
+        """Gives ``sys.modules`` the modules that it keeps after a load.
+
+        ``replaced`` has the modules that the load took out, by the first part
+        of the name, and ``versions`` what ``in_service`` had for them. With
+        ``serve``, this version is in service from now on. Else the load
+        failed, or it was of an earlier version.
+        """
+        for head, modules in replaced.items():
+            if self.owns(head) and head in sys.modules:
+                # A vendored library has one version for the process, and the
+                # other packages use it: it keeps its name.
+                if serve and (head == self.root or not is_vendored(head, modules)):
+                    if head != self.root:
+                        in_service[head] = self
+                    continue
+                take_out(head)
+            elif head in sys.modules:
+                # The load imported the library of its vendor folder.
+                continue
+            version = versions.get(head)
+            if version is not None:
+                if serve and version.owner == self.owner:
+                    continue
+                if is_vendored(head, {}):
+                    continue
+                in_service[head] = version
+            sys.modules.update(modules)
 
     def owns(self, name):
         head = name.partition(".")[0]
@@ -75,6 +168,8 @@ class VersionModules:
         """The finder of Python, for a module that gets our ``__builtins__``."""
         if not self.owns(name):
             return None
+        if name in self.beside:
+            path = [self.folder]
         spec = PathFinder.find_spec(name, path)
         if spec is not None and spec.loader is not None:
             run = spec.loader.exec_module
@@ -93,14 +188,12 @@ class VersionModules:
         if level > 0 and globals and globals.get("__package__"):
             full = resolve_name("." * level + name, globals["__package__"])
         if self.modules is None or not self.owns(full):
-            try:
-                return builtins.__import__(name, globals, locals, fromlist, level)
-            except ModuleNotFoundError as error:
-                head = full.partition(".")[0]
-                if self.modules is None or error.name != head:
-                    raise
-                if not self.load_beside(head):
-                    raise
+            head = full.partition(".")[0]
+            if head in in_service and not self.owns(full):
+                # ``sys.modules`` has it, but it is of another package, or of
+                # another version of this one.
+                raise ModuleNotFoundError(f"No module named {head!r}", name=head)
+            return builtins.__import__(name, globals, locals, fromlist, level)
         module = self.get(full)
         if not fromlist:
             # ``import a.b`` gives ``a``.
@@ -131,10 +224,8 @@ class VersionModules:
         if module is not None:
             return module
         parent_name, _, child = name.rpartition(".")
-        if not parent_name:
-            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
         with self.lock:
-            parent = self.get(parent_name)
+            parent = self.get(parent_name) if parent_name else None
             module = self.modules.get(name) or self.partial.get(name)
             if module is not None:
                 return module
@@ -145,25 +236,6 @@ class VersionModules:
                 module = self.run(name, parent, child)
             self.modules[name] = module
             return module
-
-    def load_beside(self, name):
-        """Loads a module of ``workflow/`` that is not in the package folder.
-
-        ``workflow/`` is on ``sys.path`` only during the load, because other
-        packages use ``sys.path`` too. The module is for this version only.
-        """
-        with self.lock:
-            if self.owns(name):
-                return True
-            if PathFinder.find_spec(name, [self.folder]) is None:
-                return False
-            self.beside.add(name)
-            try:
-                self.modules[name] = self.run(name, None, name)
-            except BaseException:
-                self.beside.discard(name)
-                raise
-            return True
 
     def run(self, name, parent, child):
         path = [self.folder] if parent is None else getattr(parent, "__path__", None)
@@ -192,9 +264,9 @@ class VersionModules:
 
     def shares(self, name):
         """The name in ``sys.modules`` is of this version."""
-        return name.startswith(self.root + ".") and (
-            sys.modules.get(self.root) is self.modules[self.root]
-        )
+        head, dot, _ = name.partition(".")
+        module = self.modules.get(head)
+        return bool(dot) and module is not None and sys.modules.get(head) is module
 
     def share(self, name, module):
         """Puts the module into ``sys.modules`` when this version is in service.
@@ -202,12 +274,13 @@ class VersionModules:
         ``pickle`` and ``importlib.import_module`` look for it there.
         """
         modules = sys.modules
-        if not name.startswith(self.root + "."):
+        head, dot, _ = name.partition(".")
+        if not dot:
             return False
         try:
             # No call between the check and the store: Python can change the
             # thread at a call, and another version can load there.
-            if modules[self.root] is self.modules[self.root]:
+            if modules[head] is self.modules[head]:
                 modules[name] = module
                 return True
         except KeyError:
@@ -215,14 +288,44 @@ class VersionModules:
         return False
 
 
+def is_module(name, path):
+    """A folder of ``path`` has the module, not only a folder of that name."""
+    spec = PathFinder.find_spec(name, path)
+    return spec is not None and spec.loader is not None
+
+
+def is_vendored(name, modules):
+    """A package has a vendored library ``name``. ``modules``: those of it that
+    ``sys.modules`` had."""
+    module = modules.get(name)
+    if module is not None and any(comes_from(module, f) for f in vendor_folders):
+        return True
+    return is_module(name, [e for e in sys.path if e in vendor_folders])
+
+
+def take_out(head):
+    """Takes a module and the modules below it out of ``sys.modules``."""
+    names = [n for n in list(sys.modules) if n == head or n.startswith(head + ".")]
+    return {name: sys.modules.pop(name) for name in names}
+
+
 def leave(folder, workflow, vendor):
-    """Takes the folders of a package out of the import system.
+    """Takes the modules and the folders of a package out of the import system.
 
     Gives True when a module of ``vendor`` is in ``sys.modules``. Then the
     vendor folder stays.
     """
     folder, workflow, vendor = str(folder), str(workflow), str(vendor)
+    for head, version in list(in_service.items()):
+        if version.folder == workflow:
+            del in_service[head]
+    for name, module in list(sys.modules.items()):
+        if comes_from(module, workflow):
+            sys.modules.pop(name, None)
+    workflow_folders.discard(workflow)
     in_use = any(comes_from(module, vendor) for module in list(sys.modules.values()))
+    if not in_use:
+        vendor_folders.discard(vendor)
     gone = {workflow} if in_use else {workflow, vendor}
     sys.path[:] = [entry for entry in sys.path if entry not in gone]
     for entry in list(sys.path_importer_cache):

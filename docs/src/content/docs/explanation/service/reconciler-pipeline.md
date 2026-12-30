@@ -151,6 +151,14 @@ import one more module or read a data file at any time.
 - **A stop.** The process holds a lock on its folder. After a kill, the lock is
   free, and the next process that loads packages removes the folder.
 
+- **A system that empties the temporary folder.** macOS removes a file there
+  that nothing used for 3 days, also one of a process that runs. The modules
+  that the process imported continue to run. The first import of another module
+  fails, and so does a read of a data file, until the process loads the package
+  again. On macOS, give a process that runs for days a `TMPDIR` that the system
+  does not empty. `systemd-tmpfiles` on Linux does not touch the folder,
+  because of the lock.
+
 An agent keeps the files of a package in its own work folder.
 
 ## Failures

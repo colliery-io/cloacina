@@ -39,8 +39,25 @@ fn load(name: &str, modules: &[(&str, &str)]) -> Version {
 
 /// Loads the package `package`, whose modules are in the folder `name`.
 fn load_package(package: &str, name: &str, modules: &[(&str, &str)]) -> Version {
+    load_files("public", package, name, modules, &[])
+}
+
+/// Loads a package of `tenant`. `others` are the other files of the package,
+/// such as `workflow/helpers.py`: a path and its text.
+fn load_files(
+    tenant: &str,
+    package: &str,
+    name: &str,
+    modules: &[(&str, &str)],
+    others: &[(&str, &str)],
+) -> Version {
     pyo3::Python::initialize();
     let files = tempfile::TempDir::new().unwrap();
+    for (path, text) in others {
+        let path = files.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let folder = files.path().join("workflow").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("__init__.py"), "").unwrap();
@@ -53,7 +70,7 @@ fn load_package(package: &str, name: &str, modules: &[(&str, &str)]) -> Version 
         &files.path().join("vendor"),
         &format!("{name}.tasks"),
         package,
-        "public",
+        tenant,
         runtime.clone(),
     )
     .expect("the load");
@@ -324,4 +341,219 @@ async fn a_name_that_a_module_adds_to_builtins_is_found() {
         ],
     );
     assert_eq!(package.run("read", NONE).await, json!(["added", "added"]));
+}
+
+/// The entry module of a package that uses the module `beside`, which is next
+/// to its package folder. The task `read` gives the name `VALUE` of the module
+/// by each form of an import.
+fn tasks_with(beside: &str) -> String {
+    format!(
+        r#"
+import cloaca
+import {beside}
+from {beside} import VALUE
+
+@cloaca.task(id="read", dependencies=[])
+def read(context):
+    import {beside} as late
+    from {beside} import VALUE as late_value
+    context.set("out", [{beside}.VALUE, VALUE, late.VALUE, late_value])
+    return context
+
+@cloaca.task(id="same", dependencies=[])
+def same(context):
+    import importlib, pickle
+    thing = {beside}.Thing()
+    context.set("out", [
+        importlib.import_module("{beside}") is {beside},
+        type(pickle.loads(pickle.dumps(thing))) is {beside}.Thing,
+    ])
+    return context
+"#
+    )
+}
+
+fn value(value: &str) -> String {
+    format!("VALUE = '{value}'\n\nclass Thing:\n    pass\n")
+}
+
+/// CLOACINA-T-1746: a module next to the package folder is of its version,
+/// and so is the module that it imports.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_module_next_to_the_package_folder_is_of_its_version() {
+    let version = |value: &str| {
+        load_files(
+            "public",
+            "t1746-version",
+            "t1746_version",
+            &[("tasks", &tasks_with("t1746_helpers"))],
+            &[
+                (
+                    "workflow/t1746_helpers.py",
+                    "from t1746_folder.values import VALUE\n\nclass Thing:\n    pass\n",
+                ),
+                (
+                    "workflow/t1746_folder/values.py",
+                    &format!("VALUE = '{value}'\n"),
+                ),
+            ],
+        )
+    };
+    let old = version("1");
+    let new = version("2");
+    assert_eq!(new.run("read", NONE).await, json!(vec!["2"; 4]));
+    assert_eq!(old.run("read", NONE).await, json!(vec!["1"; 4]));
+    assert_eq!(new.run("same", NONE).await, json!([true, true]));
+}
+
+/// Two packages of two tenants with a module of one name.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_module_next_to_the_package_folder_is_of_its_tenant() {
+    let package = |tenant: &str, name: &str| {
+        load_files(
+            tenant,
+            name,
+            name,
+            &[("tasks", &tasks_with("t1746_common"))],
+            &[("workflow/t1746_common.py", &value(tenant))],
+        )
+    };
+    let first = package("tenant_a", "t1746_first");
+    let second = package("tenant_b", "t1746_second");
+    assert_eq!(second.run("read", NONE).await, json!(vec!["tenant_b"; 4]));
+    assert_eq!(first.run("read", NONE).await, json!(vec!["tenant_a"; 4]));
+}
+
+/// A new version that removed the module does not get that of the old version,
+/// and no other package gets it.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_module_next_to_the_package_folder_is_in_no_other_version_or_package() {
+    let old = load_files(
+        "public",
+        "t1746_removed",
+        "t1746_removed",
+        &[("tasks", &tasks_with("t1746_gone"))],
+        &[("workflow/t1746_gone.py", &value("1"))],
+    );
+    let import = "try:\n    import t1746_gone\n    AT_LOAD = t1746_gone.VALUE\n\
+                  except ModuleNotFoundError as error:\n    AT_LOAD = error.name\n";
+    let tasks = format!(
+        "import cloaca\n{import}\n\
+         @cloaca.task(id=\"late\", dependencies=[])\n\
+         def late(context):\n    \
+             {}    context.set(\"out\", [globals()[\"AT_LOAD\"], AT_LOAD])\n    \
+             return context\n",
+        import.replace('\n', "\n    ").trim_end_matches(' ')
+    );
+    for name in ["t1746_other", "t1746_removed"] {
+        let new = load(name, &[("tasks", &tasks)]);
+        assert_eq!(
+            new.run("late", NONE).await,
+            json!(["t1746_gone", "t1746_gone"]),
+            "{name}"
+        );
+        assert_eq!(old.run("read", NONE).await, json!(vec!["1"; 4]));
+    }
+}
+
+/// A failed load leaves the modules of the version in service in their place.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_failed_load_leaves_the_modules_of_the_version_in_service() {
+    let old = load_files(
+        "public",
+        "t1746_failed",
+        "t1746_failed",
+        &[("tasks", &tasks_with("t1746_kept"))],
+        &[("workflow/t1746_kept.py", &value("1"))],
+    );
+    let files = tempfile::TempDir::new().unwrap();
+    let folder = files.path().join("workflow/t1746_failed");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("__init__.py"), "").unwrap();
+    std::fs::write(folder.join("tasks.py"), "import t1746_kept\n1 / 0\n").unwrap();
+    std::fs::write(files.path().join("workflow/t1746_kept.py"), value("2")).unwrap();
+    import_and_register_python_workflow(
+        &files.path().join("workflow"),
+        &files.path().join("vendor"),
+        "t1746_failed.tasks",
+        "t1746_failed",
+        "public",
+        Arc::new(Runtime::empty()),
+    )
+    .expect_err("a module that raises");
+    assert_eq!(old.run("read", NONE).await, json!(vec!["1"; 4]));
+    assert_eq!(old.run("same", NONE).await, json!([true, true]));
+}
+
+/// A library has one version for the process, and a module next to a package
+/// folder with its name does not replace it for the other packages.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn a_module_with_the_name_of_a_library_does_not_replace_it() {
+    let library = |name: &str| {
+        // The library `name` is there at the load, and `<name>_late` at the
+        // first import in a function.
+        load_files(
+            "tenant_a",
+            name,
+            name,
+            &[(
+                "tasks",
+                "import cloaca\nimport t1746_lib\n\n\
+                 @cloaca.task(id=\"read\", dependencies=[])\n\
+                 def read(context):\n    \
+                     import colorsys, t1746_lib as late, t1746_lib_late\n    \
+                     context.set(\"out\", [t1746_lib.VALUE, late.VALUE, \
+                         t1746_lib_late.VALUE, hasattr(colorsys, \"VALUE\")])\n    \
+                     return context\n",
+            )],
+            &[
+                ("vendor/t1746_lib.py", &value("library")),
+                ("vendor/t1746_lib_late.py", &value("library")),
+            ],
+        )
+    };
+    let own = |name: &str, beside: &str| {
+        load_files(
+            "tenant_b",
+            name,
+            name,
+            &[("tasks", &tasks_with(beside))],
+            &[(&format!("workflow/{beside}.py"), &value("own"))],
+        )
+    };
+    let read = json!(["library", "library", "library", false]);
+
+    // Each order of the two loads.
+    let before = own("t1746_before", "t1746_lib");
+    let user = library("t1746_user");
+    let after = own("t1746_after", "t1746_lib");
+    let late = own("t1746_late", "t1746_lib_late");
+    assert_eq!(user.run("read", NONE).await, read);
+    for package in [&before, &after, &late] {
+        assert_eq!(package.run("read", NONE).await, json!(vec!["own"; 4]));
+    }
+    let second = library("t1746_second_user");
+    assert_eq!(second.run("read", NONE).await, read);
+
+    // A module of the standard library stays, as before.
+    let shadow = load_files(
+        "tenant_b",
+        "t1746_shadow",
+        "t1746_shadow",
+        &[(
+            "tasks",
+            "import cloaca, colorsys\n\n\
+             @cloaca.task(id=\"read\", dependencies=[])\n\
+             def read(context):\n    \
+                 context.set(\"out\", hasattr(colorsys, \"VALUE\"))\n    \
+                 return context\n",
+        )],
+        &[("workflow/colorsys.py", &value("own"))],
+    );
+    assert_eq!(shadow.run("read", NONE).await, json!(false));
 }
