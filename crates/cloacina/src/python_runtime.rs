@@ -28,7 +28,7 @@
 //! [`python_runtime`]. If the process has no registration, Python packages
 //! fail at reconcile time with a clear `not attached` error.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -72,6 +72,20 @@ pub trait PythonRuntime: Send + Sync {
     /// (CLOACINA-T-1048). `None`: the runtime does not report one.
     fn python_version(&self) -> Option<String> {
         None
+    }
+
+    /// Makes a folder for the files of one package version, for a process that
+    /// loads packages itself (CLOACINA-T-1740). Give it as `staging_dir` to the
+    /// next load. The runtime removes it when nothing can run code of that
+    /// version, or when the load fails.
+    ///
+    /// `None`, the default: the runtime makes no folder. The caller gives a
+    /// folder of its own and removes it.
+    ///
+    /// # Errors
+    /// Returns an error text when the implementation cannot make the folder.
+    fn package_folder(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
     }
 
     /// Extracts a `.cloacina` archive and imports the entry module. Then it

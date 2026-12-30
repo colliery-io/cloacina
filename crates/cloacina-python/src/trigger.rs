@@ -420,6 +420,9 @@ fn member_decl(
 /// The Rust wrapper that implements the `Trigger` trait. It calls a Python
 /// function.
 pub struct PythonTriggerWrapper {
+    /// The files of the package, for the imports of the function
+    /// (CLOACINA-T-1740).
+    files: Option<std::sync::Arc<crate::package_files::PackageFiles>>,
     name: String,
     poll_interval: Duration,
     allow_concurrent: bool,
@@ -439,10 +442,12 @@ unsafe impl Sync for PythonTriggerWrapper {}
 
 impl PythonTriggerWrapper {
     /// Makes a wrapper from a trigger definition. It copies the fields and a new reference to the
-    /// function.
+    /// function. The loader calls it on the import thread, so the wrapper holds the files of the
+    /// package.
     pub fn new(def: &PythonTriggerDef) -> Self {
         let function = Python::attach(|py| def.python_function.clone_ref(py));
         Self {
+            files: crate::package_files::imported_files(),
             name: def.name.clone(),
             poll_interval: def.poll_interval,
             allow_concurrent: def.allow_concurrent,
@@ -512,8 +517,10 @@ impl Trigger for PythonTriggerWrapper {
     ) -> Result<(RustTriggerResult, Option<serde_json::Value>), TriggerError> {
         let function = Python::attach(|py| self.python_function.clone_ref(py));
         let trigger_name = self.name.clone();
+        let files = self.files.clone();
 
         let result = tokio::task::spawn_blocking(move || {
+            let _files = files;
             Python::attach(
                 |py| -> Result<(RustTriggerResult, Option<serde_json::Value>), TriggerError> {
                     let raised = |e: PyErr| TriggerError::PollError {

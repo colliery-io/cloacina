@@ -128,6 +128,31 @@ reactor that crashed (see
 [Supervision](../../engine/architecture/#supervision)). A restart keeps the
 running entry and replaces only the parts that failed.
 
+## The files of a Python package
+
+A process that imports Python packages unpacks each version into a folder of
+its own. The files stay after the import, because a function of the package can
+import one more module or read a data file at any time.
+
+- **How long.** The files stay while the version is in service, and while an
+  open execution that started with it uses it. A task, a trigger, a graph or a
+  poll function that runs at that moment also keeps them. Then the process
+  removes them. With the limit of 16 old versions for each tenant, an old
+  version can go before its execution ends. It is unpacked again when a task
+  needs it.
+- **Where.** The folders are in `cloacina-packages-<random>` in the temporary
+  folder (`TMPDIR`, else `/tmp`). Give that folder space for the unpacked size
+  of the packages in service, with their vendored libraries, and for the old
+  versions that open executions use.
+- **Vendored libraries.** A library has one version for the process. When a
+  version goes and Python has a library from its vendor folder, that vendor
+  folder stays until the process stops. A later version with the same libraries
+  uses it and leaves no folder of its own.
+- **A stop.** The process holds a lock on its folder. After a kill, the lock is
+  free, and the next process that loads packages removes the folder.
+
+An agent keeps the files of a package in its own work folder.
+
 ## Failures
 
 A load that fails at any step is not recorded as loaded. The schedule rows
