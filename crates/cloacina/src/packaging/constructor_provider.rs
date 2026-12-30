@@ -70,8 +70,10 @@
 //! [`ProviderManifest`]: <cloacina_constructor_contract::ProviderManifest>
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::build_child::{ChildPolicy, ChildStep, build_child_command, run_build_child};
+use super::target_folder::{LOCK_RETRY, TargetFolderLock};
 
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -344,6 +346,11 @@ pub(crate) fn package_constructor_provider_with(
         }
     };
 
+    // CLOACINA-T-1759: builds of other providers can use the same folder. This
+    // build holds the lock until it has staged its component and its manifest.
+    let target_dir = target_dir_of(crate_dir, policy);
+    let target_lock = lock_target_folder(&target_dir, policy.timeout())?;
+
     // 1. Build the component: a wasm32-wasip2 or wasm32-wasip3 component (WASM,
     //    by the crate's `wasm-target` key, CLOACINA-T-1305) or a host cdylib
     //    (NATIVE, CLOACINA-T-0903). Both yield the file staged into the package +
@@ -352,6 +359,9 @@ pub(crate) fn package_constructor_provider_with(
         ProviderRuntime::Wasm => Some(wasm_target_for_crate(crate_dir)?),
         ProviderRuntime::Native => None,
     };
+    if policy.is_confined() {
+        forget_last_build(crate_dir, wasm_target, opts.release, policy)?;
+    }
     let component = match wasm_target {
         Some(target) => build_wasm_component(crate_dir, target, opts.release, policy)?,
         None => build_native_cdylib(crate_dir, opts.release, policy)?,
@@ -393,6 +403,7 @@ pub(crate) fn package_constructor_provider_with(
 
     std::fs::copy(&component, pkg_dir.join(&component_file))
         .map_err(|e| ProviderPackageError::Io(format!("copy provider component: {e}")))?;
+    drop(target_lock);
 
     provider.component = component_file.clone();
     // Stamp the cloacina-side runtime discriminator the loader dispatches on
@@ -644,6 +655,87 @@ fn lexical_join(base: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// The folder where cargo writes the build of `crate_dir`: the
+/// `CARGO_TARGET_DIR` of the child, or else `<crate>/target`. A relative path
+/// is relative to `crate_dir`, the folder where the build runs.
+fn target_dir_of(crate_dir: &Path, policy: &ChildPolicy) -> PathBuf {
+    match policy.env_value("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => crate_dir.join(dir),
+        _ => crate_dir.join("target"),
+    }
+}
+
+/// Wait for the lock of the target folder (CLOACINA-T-1759), up to `limit`.
+fn lock_target_folder(
+    target_dir: &Path,
+    limit: Option<Duration>,
+) -> Result<TargetFolderLock, ProviderPackageError> {
+    let started = Instant::now();
+    loop {
+        match TargetFolderLock::try_take(target_dir) {
+            Ok(Some(lock)) => return Ok(lock),
+            Ok(None) if limit.is_some_and(|limit| started.elapsed() >= limit) => {
+                return Err(ProviderPackageError::Build(format!(
+                    "another build used the target folder {} for {:?}",
+                    target_dir.display(),
+                    started.elapsed()
+                )));
+            }
+            Ok(None) => std::thread::sleep(LOCK_RETRY),
+            Err(e) => {
+                return Err(ProviderPackageError::Io(format!(
+                    "lock the target folder {}: {e}",
+                    target_dir.display()
+                )));
+            }
+        }
+    }
+}
+
+/// Remove the last build of the provider crate from the target folder with
+/// `cargo clean --package`, so that cargo compiles the crate again
+/// (CLOACINA-T-1759). The builds of its dependencies stay.
+///
+/// Cargo knows the crate by its name and its version. A crate from git or from
+/// a folder can have other source with the same version. When its files are
+/// older than the last build, cargo gives the component of the other source.
+fn forget_last_build(
+    crate_dir: &Path,
+    wasm_target: Option<WasmTarget>,
+    release: bool,
+    policy: &ChildPolicy,
+) -> Result<(), ProviderPackageError> {
+    let name = package_name(crate_dir).ok_or_else(|| {
+        ProviderPackageError::Io(format!(
+            "no package name in the Cargo.toml of {}",
+            crate_dir.display()
+        ))
+    })?;
+    // The manifest binary builds for the host, so its last build goes too.
+    let mut targets = vec![None];
+    targets.extend(wasm_target.map(Some));
+    for target in targets {
+        let mut cmd = build_child_command("cargo", policy, ChildStep::Resolve);
+        cmd.args(["clean", "--package", &name])
+            .current_dir(crate_dir);
+        if let Some(target) = target {
+            cmd.args(["--target", target.triple()]);
+        }
+        if release {
+            cmd.arg("--release");
+        }
+        let out = run_build_child(cmd, policy, true)
+            .map_err(|e| ProviderPackageError::Build(format!("cargo clean: {e}")))?;
+        if !out.status.success() {
+            return Err(ProviderPackageError::Build(format!(
+                "cargo clean --package {name} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Run `cargo build --lib --target <target> [--release]` in `crate_dir`, then
 /// find the `.wasm` component of the build.
 ///
@@ -681,22 +773,7 @@ fn build_wasm_component(
         )));
     }
 
-    // Where cargo actually wrote the artifact: the CARGO_TARGET_DIR the child
-    // had, if any (relative → against the build cwd, i.e. `crate_dir`), else
-    // `<crate>/target`.
-    let target_root = match policy.env_value("CARGO_TARGET_DIR") {
-        Some(dir) if !dir.is_empty() => {
-            let p = PathBuf::from(dir);
-            if p.is_absolute() {
-                p
-            } else {
-                crate_dir.join(p)
-            }
-        }
-        _ => crate_dir.join("target"),
-    };
-
-    let out_dir = target_root.join(triple).join(profile);
+    let out_dir = target_dir_of(crate_dir, policy).join(triple).join(profile);
 
     // Prefer the artifact named after the crate; fall back to the sole `.wasm`.
     let preferred = crate_name(crate_dir).map(|n| out_dir.join(format!("{n}.wasm")));
@@ -764,18 +841,7 @@ fn build_native_cdylib(
         )));
     }
 
-    let target_root = match policy.env_value("CARGO_TARGET_DIR") {
-        Some(dir) if !dir.is_empty() => {
-            let p = PathBuf::from(dir);
-            if p.is_absolute() {
-                p
-            } else {
-                crate_dir.join(p)
-            }
-        }
-        _ => crate_dir.join("target"),
-    };
-    let out_dir = target_root.join(profile);
+    let out_dir = target_dir_of(crate_dir, policy).join(profile);
 
     // Prefer the artifact named after the crate for each platform's convention.
     if let Some(stem) = crate_name(crate_dir) {
@@ -821,10 +887,14 @@ fn build_native_cdylib(
 /// The crate name (`[package].name`, with `-` as `_`) that names the artifact.
 /// `None` when the function cannot read it.
 fn crate_name(crate_dir: &Path) -> Option<String> {
+    Some(package_name(crate_dir)?.replace('-', "_"))
+}
+
+/// `[package].name` of the crate. `None` when the function cannot read it.
+fn package_name(crate_dir: &Path) -> Option<String> {
     let toml = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
     let value = toml::Value::Table(toml.parse::<toml::Table>().ok()?);
-    let name = value.get("package")?.get("name")?.as_str()?;
-    Some(name.replace('-', "_"))
+    Some(value.get("package")?.get("name")?.as_str()?.to_string())
 }
 
 /// The cargo arguments that run the host binary of the crate that writes the
@@ -919,6 +989,109 @@ mod tests {
             description: None,
             author: None,
         }
+    }
+
+    /// A native provider crate `t1759-provider` 0.1.0 with no dependencies, in
+    /// a folder of its own. Its library and its manifest hold `mark`.
+    fn marked_provider(root: &Path, mark: &str) -> PathBuf {
+        let dir = root.join(mark).join("t1759-provider");
+        std::fs::create_dir_all(dir.join("src/bin")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\n\n[package]\nname = \"t1759-provider\"\nversion = \"0.1.0\"\n\
+             edition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[features]\nnative = []\n",
+        )
+        .unwrap();
+        let text = format!("t1759 provider {mark}");
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            format!(
+                "#[unsafe(no_mangle)]\npub static T1759_MARK: [u8; {}] = *b\"{text}\";\n",
+                text.len()
+            ),
+        )
+        .unwrap();
+        let mut head = member("probe");
+        head.description = Some(text);
+        let manifest = ProviderManifest {
+            name: "t1759-provider".into(),
+            version: "0.1.0".into(),
+            runtime: ProviderRuntime::Native,
+            component: String::new(),
+            constructors: vec![head],
+        };
+        std::fs::write(
+            dir.join("src/bin/emit_manifest.rs"),
+            format!(
+                "fn main() {{ println!(\"{{}}\", {:?}); }}\n",
+                manifest.to_json().unwrap()
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// Pack the provider as the compiler does, into the shared `target_dir`.
+    /// Gives the library and the manifest of the package.
+    fn pack_marked(crate_dir: &Path, target_dir: &Path) -> (Vec<u8>, String) {
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("p.cloacina");
+        let limits = crate::packaging::build_child::ChildRlimits {
+            cpu_s: 600,
+            mem_bytes: 8 << 30,
+            files: 4096,
+            procs: 4096,
+        };
+        let policy = ChildPolicy::confined(std::time::Duration::from_secs(300), limits)
+            .env("CARGO_TARGET_DIR", target_dir);
+        let opts = ProviderPackageOptions {
+            crate_dir: crate_dir.to_path_buf(),
+            output: Some(archive.clone()),
+            sign_key: None,
+            manifest_bin: "emit_manifest".into(),
+            release: false,
+            runtime: ProviderRuntime::Native,
+        };
+        package_constructor_provider_with(&opts, &policy).unwrap();
+        let options = fidius_core::package::UnpackOptions {
+            max_ratio: 1000,
+            ..Default::default()
+        };
+        let dir = fidius_core::package::unpack_package_with_options(&archive, out.path(), &options)
+            .unwrap();
+        let manifest = std::fs::read_to_string(dir.join(PROVIDER_MANIFEST_FILE)).unwrap();
+        let component = ProviderManifest::from_json(&manifest).unwrap().component;
+        (std::fs::read(dir.join(component)).unwrap(), manifest)
+    }
+
+    /// CLOACINA-T-1759: two provider crates have one name, one version and
+    /// different source. Their builds share a target folder, one after the
+    /// other and then at the same time. Each package has the library and the
+    /// manifest of its own source.
+    #[test]
+    fn provider_builds_that_share_a_target_folder_keep_their_own_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let check = |mark: &str, (library, manifest): (Vec<u8>, String)| {
+            let text = format!("t1759 provider {mark}");
+            assert!(
+                library.windows(text.len()).any(|w| w == text.as_bytes()),
+                "the package of {mark} has the library of another provider"
+            );
+            assert!(manifest.contains(&text), "{mark}: {manifest}");
+        };
+        // The files of `second` are older than the build of `first`.
+        let marks = ["first", "second", "left", "right"];
+        let dirs = marks.map(|m| marked_provider(tmp.path(), m));
+        check("first", pack_marked(&dirs[0], &target));
+        check("second", pack_marked(&dirs[1], &target));
+        let (left, right) = std::thread::scope(|s| {
+            let left = s.spawn(|| pack_marked(&dirs[2], &target));
+            let right = s.spawn(|| pack_marked(&dirs[3], &target));
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        check("left", left);
+        check("right", right);
     }
 
     /// A folder tree `<root>/crates/core-crate` and
