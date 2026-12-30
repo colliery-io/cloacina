@@ -205,7 +205,7 @@ impl DefaultRunner {
         let reconciler_config = self.config.reconciler_config();
 
         // CLOACINA-T-1748: the cancel after a revoke tells the executor.
-        let dispatcher = self.scheduler.dispatcher().cloned();
+        let dispatcher = self.scheduler.dispatcher();
 
         let workflow_registry_result = match self.config.registry_storage_backend() {
             "filesystem" => {

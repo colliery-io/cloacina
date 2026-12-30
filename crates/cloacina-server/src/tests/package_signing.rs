@@ -719,6 +719,11 @@ fn fleet_dispatcher(tenant: &str) -> Arc<cloacina::dispatcher::DefaultDispatcher
     Arc::new(cloacina::dispatcher::DefaultDispatcher::new(dal, "fleet"))
 }
 
+/// The dispatchers of the replicas. The registry of a replica has a weak
+/// reference, and a server has the strong one in its runner.
+static DISPATCHERS: std::sync::Mutex<Vec<Arc<dyn cloacina::dispatcher::Dispatcher>>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Gives the dispatcher its fleet executor, as the start of the server does.
 fn register_fleet(
     state: &AppState,
@@ -783,11 +788,13 @@ fn replica_on(
         cloacina::registry::PackageLoadMode::MetadataOnly,
     );
     config.set_tenant_id(tenant);
+    let dispatcher: Arc<dyn cloacina::dispatcher::Dispatcher> = dispatcher;
+    DISPATCHERS.lock().unwrap().push(dispatcher.clone());
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
             .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
-            .with_dispatcher(Some(dispatcher)),
+            .with_dispatcher(Some(&dispatcher)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = Arc::new(cloacina::Runtime::empty());

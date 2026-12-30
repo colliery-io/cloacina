@@ -34,7 +34,7 @@ pub use database::{
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 use crate::database::Database;
@@ -73,8 +73,10 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     /// `None`: no cap; the registry checks only that `[metadata.build]` reads.
     build_policy: Option<cloacina_workflow_plugin::BuildPolicy>,
     /// CLOACINA-T-1748: gets the dispatches that a cancel of the runs of a
-    /// package ended. `None`: this process sends no task out.
-    dispatcher: Option<Arc<dyn Dispatcher>>,
+    /// package ended. `None`: this process sends no task out. Weak: the
+    /// executor of the dispatcher holds the reconciler, which holds this
+    /// registry.
+    dispatcher: Option<Weak<dyn Dispatcher>>,
 }
 
 /// How many runs of a package one transaction cancels. Other writers wait for
@@ -84,8 +86,9 @@ const CANCEL_BATCH: usize = 50;
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// CLOACINA-T-1748: the dispatcher of the runner. The cancel of the runs
     /// of a package gives it the dispatches that must stop.
-    pub fn with_dispatcher(mut self, dispatcher: Option<Arc<dyn Dispatcher>>) -> Self {
-        self.dispatcher = dispatcher;
+    /// The registry does not keep the dispatcher alive.
+    pub fn with_dispatcher(mut self, dispatcher: Option<&Arc<dyn Dispatcher>>) -> Self {
+        self.dispatcher = dispatcher.map(Arc::downgrade);
         self
     }
 
@@ -1379,7 +1382,15 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         // At a start, a pass can run before the server registers its executor.
         // A cancel then ends the dispatches in the database, and no agent
         // hears of it. The next pass does the cancel (CLOACINA-T-1748).
-        if let Some(dispatcher) = &self.dispatcher {
+        let dispatcher = match &self.dispatcher {
+            Some(dispatcher) => Some(dispatcher.upgrade().ok_or_else(|| {
+                RegistryError::Internal(
+                    "cancel the runs of a package: the runner has stopped".to_string(),
+                )
+            })?),
+            None => None,
+        };
+        if let Some(dispatcher) = &dispatcher {
             let executor = dispatcher.resolve_executor_key("");
             if !dispatcher.has_executor(&executor) {
                 return Err(RegistryError::Internal(format!(
@@ -1406,7 +1417,7 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
                 .into_iter()
                 .flat_map(|run| run.stopped_dispatches)
                 .collect();
-            if let Some(dispatcher) = &self.dispatcher
+            if let Some(dispatcher) = &dispatcher
                 && !stopped.is_empty()
             {
                 dispatcher.stop_dispatches(&stopped, reason).await;
