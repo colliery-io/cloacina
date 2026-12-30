@@ -13,7 +13,8 @@ function can import a module that the load did not import (CLOACINA-T-1740).
 
 The modules of a version are those of its folder ``workflow/``: the package of
 the entry module, and each module next to it (CLOACINA-T-1746). An installed
-library with the name of such a module comes first, as on ``sys.path``.
+library with the name of such a module comes first, as on ``sys.path``. An
+``import`` in another package does not find them (CLOACINA-T-1753).
 """
 
 import builtins
@@ -29,9 +30,9 @@ from importlib.util import module_from_spec, resolve_name
 # process. All other entries of ``sys.path`` are of the host.
 workflow_folders = set()
 vendor_folders = set()
-# The modules next to a package folder that are in ``sys.modules``: the first
-# part of the name, and the version that it is of. The loader runs one import
-# of a package at a time, so one thread at a time writes here.
+# The modules of the packages that are in ``sys.modules``: the first part of the
+# name, and the version that it is of. The loader runs one import of a package
+# at a time, so one thread at a time writes here.
 in_service = {}
 
 
@@ -70,6 +71,9 @@ class VersionModules:
         others = workflow_folders - {self.folder}
         sys.path[:] = sorted(sys.path, key=others.__contains__)
         self.beside = self.find_beside()
+        # False for a package folder that shares its name with a library: a
+        # folder with no ``__init__.py`` in a namespace.
+        root_is_own = self.is_own(self.root)
         # The decorators run again only when no other version is there.
         heads = {self.root, *self.beside}
         for head, version in in_service.items():
@@ -85,7 +89,7 @@ class VersionModules:
         try:
             importlib.import_module(entry_module)
         except BaseException:
-            self.settle(replaced, versions, False)
+            self.settle(replaced, versions)
             raise
         finally:
             sys.meta_path.remove(self)
@@ -101,7 +105,11 @@ class VersionModules:
             if getattr(module, "__path__", None) is not None:
                 module.__path__ = list(module.__path__)
         self.modules = modules
-        self.settle(replaced, versions, not earlier_version)
+        if earlier_version:
+            self.settle(replaced, versions)
+        else:
+            own = self.beside | {self.root} if root_is_own else self.beside
+            self.settle(replaced, versions, own)
 
     def find_beside(self):
         """The modules in ``workflow/`` that are of this version only."""
@@ -111,9 +119,10 @@ class VersionModules:
             return frozenset()
         names = {entry.partition(".")[0] for entry in entries}
         names -= {self.root, "__pycache__"}
-        return frozenset(filter(self.is_beside, names))
+        return frozenset(filter(self.is_own, names))
 
-    def is_beside(self, name):
+    def is_own(self, name):
+        """The module in ``workflow/`` is of this version only."""
         own = name.isidentifier() and PathFinder.find_spec(name, [self.folder])
         if not own or name in sys.builtin_module_names:
             return False
@@ -128,20 +137,21 @@ class VersionModules:
         # Python joins it with a folder of the same name.
         return PathFinder.find_spec(name, [*host, self.vendor]) is None
 
-    def settle(self, replaced, versions, serve):
+    def settle(self, replaced, versions, serve=None):
         """Gives ``sys.modules`` the modules that it keeps after a load.
 
         ``replaced`` has the modules that the load took out, by the first part
         of the name, and ``versions`` what ``in_service`` had for them. With
-        ``serve``, this version is in service from now on. Else the load
-        failed, or it was of an earlier version.
+        ``serve``, this version is in service from now on, and ``serve`` has
+        the names that are of this version only. With None, the load failed, or
+        it was of an earlier version.
         """
         for head, modules in replaced.items():
             if self.owns(head) and head in sys.modules:
                 # A vendored library has one version for the process, and the
                 # other packages use it: it keeps its name.
-                if serve and (head == self.root or not is_vendored(head, modules)):
-                    if head != self.root:
+                if serve is not None and not is_vendored(head, modules):
+                    if head in serve:
                         in_service[head] = self
                     continue
                 take_out(head)
@@ -150,7 +160,7 @@ class VersionModules:
                 continue
             version = versions.get(head)
             if version is not None:
-                if serve and version.owner == self.owner:
+                if serve is not None and version.owner == self.owner:
                     continue
                 if is_vendored(head, {}):
                     continue
