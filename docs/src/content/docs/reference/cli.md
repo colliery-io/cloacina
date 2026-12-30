@@ -574,9 +574,9 @@ Sends a `.cloacina` archive as a multipart POST to
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has
   build status `failed` and stays out of service.
-- A row has a `warning:` line under it for each thing that the build found and
-  did not refuse, such as a graph of a Python package that does not run. A
-  version that an older compiler built has no such line.
+- A `warning:` line under a row of `package versions` is a fault that the build
+  found and did not refuse. An example is a graph of a Python package that does
+  not run. A version that an older compiler built has no such line.
 - The `SOURCE` column of `package versions` shows the first 12 characters of
   the commit of the version. `+dirty` follows when the working tree had
   changes that are not in a commit. A version with no source shows `-`.

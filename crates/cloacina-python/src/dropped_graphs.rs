@@ -60,7 +60,7 @@ pub(crate) fn declared(name: &str, has_reactor: bool) {
 
 /// Warns of each graph that the load of this package drops. `loaded` is the
 /// graph of a graph package, and `None` for a workflow package. There, a
-/// graph with no reactor is not dropped: a task runs it with `invokes=`.
+/// graph with no reactor stays: a task runs it with `invokes=`.
 pub(crate) fn warn(loaded: Option<&str>) {
     let Some(package) = imported_package() else {
         return;
