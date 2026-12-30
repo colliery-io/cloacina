@@ -91,7 +91,7 @@ The operator + developer CLI (bundling the daemon as `cloacinactl daemon`):
 curl -fsSL https://raw.githubusercontent.com/colliery-io/cloacina/main/scripts/install.sh | bash
 ```
 
-See [Installing cloacinactl](https://colliery-io.github.io/cloacina/start/install/) for prerequisites (libpq), version pinning, system-wide installs, and supported platforms.
+See [Installing cloacinactl](https://colliery-io.github.io/cloacina/start/install/) for version pinning, system-wide installs, and supported platforms.
 
 ## Quick Start
 

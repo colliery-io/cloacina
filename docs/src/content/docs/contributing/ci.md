@@ -12,7 +12,7 @@ The CI checks of a pull request are in the workflow `.github/workflows/ci.yml`. 
 | Tier | Jobs |
 |---|---|
 | Fast | Detect Changes, Quick Checks (format, lint and the source checks), Repository Checks (Helm chart lint, the [release gate](../release-gate/), the provider guard, the checks of outside addresses), OpenAPI Spec Drift, UI Checks, Unit Tests, Macro Tests, Compiler Tests, Crate Tests, the docs build |
-| Heavy | Debug Binaries, Release Images, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images |
+| Heavy | Debug Binaries, Release Images, Feature Builds, Integration Tests, Server Tests (sqlite feature), Metrics Format, Provider Tests, HTTP Provider Tests, the examples and the tutorials (with Python Wheel), Helm chart e2e, Build Jobs e2e, Fleet E2E, CLI E2E, Signing E2E, AWS Emulator, Images, Release Artifacts |
 
 The heavy tier runs in three cases:
 
@@ -314,6 +314,17 @@ To use the images in a new job:
 
 1. In `ci.yml`, add `release-images` to the `needs` list of the job. In the script `ci-plan.sh`, add the output of the job to the condition of `release_images`.
 2. Add the step `uses: ./.github/actions/release-images`. The step loads the images into Docker with the names `<name>:e2e`. The input `images` gives a shorter list.
+
+### The job `Release Artifacts`
+
+The workflow `.github/workflows/release-artifacts.yml` builds the wheels of `cloaca` and the archives of `cloacinactl`, as a release does. It publishes nothing. The release workflow calls it, and each job that publishes waits for it. `ci.yml` calls it when a change can change the libraries of these files. Such a change is in a `Cargo.toml`, the `Cargo.lock`, a `build.rs`, the workflow or its check.
+
+The release files have libpq and OpenSSL in them (the cargo feature `bundled-libpq`). The feature is off in each other build. The script `scripts/check_linked_libraries.py` fails when a file loads a library that a system can be without. With `--start`, it starts the file on a machine that has no libpq:
+
+```sh
+python3 scripts/check_linked_libraries.py dist/cloacinactl-*.tar.gz
+python3 scripts/check_linked_libraries.py --start dist/cloacinactl-*.tar.gz
+```
 
 ### The job `Python Wheel`
 

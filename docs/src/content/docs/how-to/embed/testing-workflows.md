@@ -326,7 +326,7 @@ A plain `cargo test` fails. The compiler service adds the `packaged` feature whe
 
 ## Test a Python workflow
 
-On macOS, the wheel needs [libpq](../../../tutorials/embed/01-first-workflow/#before-you-start). Install `cloaca` and `pytest`. The examples test this workflow, which is the same as the Rust one:
+Install `cloaca` and `pytest`. The examples test this workflow, which is the same as the Rust one:
 
 ```python title="orders-python/orders.py"
 import cloaca
