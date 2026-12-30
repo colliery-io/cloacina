@@ -21,9 +21,9 @@ guards can run it directly:
     python scripts/provider_wave.py matrix [--json]
     python scripts/provider_wave.py boundary <provider-dir-name>
     python scripts/provider_wave.py dev-patch on|off|status
-    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> [--dry-run]
+    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> --matrix <json> [--dry-run]
     python scripts/provider_wave.py pin-core <provider-dir-name> <core-minor>
-    python scripts/provider_wave.py gate --verdicts <dir>
+    python scripts/provider_wave.py gate --verdicts <dir> --matrix <json>
     python scripts/provider_wave.py support [--json] [--candidates]
     python scripts/provider_wave.py support-patch <provider-dir-name> --cargo-config <path>
     python scripts/provider_wave.py support-check <provider-dir-name>
@@ -712,18 +712,27 @@ def _certified_state(v) -> str:
     return "certified (no new version)"
 
 
-def read_verdicts(verdict_dir: Path) -> dict:
+def read_verdicts(verdict_dir: Path, matrix=()) -> dict:
     """{provider name: verdict} from the `*.json` verdict files of the legs.
 
     A provider has one certify verdict per core of its window (`core`). It is
     certified only when every leg certified (CLOACINA-T-1365); `cores` maps each
     core to its outcome, and `failed_step` is the step of the first failed leg,
     which names its core. A publish verdict (`"stage": "publish"`) then sets
-    `published`."""
+    `published`.
+
+    `matrix` has the rows of the legs of the wave (`matrix --json`). A leg of
+    it with no verdict file is a failed leg (CLOACINA-T-1751): a leg that gets
+    no runner writes none."""
     files = [v for v in all_verdict_files(verdict_dir) if v.get("stage") != "support"]
     out = {}
-    legs = sorted((v for v in files if v.get("stage") != "publish"),
-                  key=lambda v: core_sort(v.get("core")))
+    legs = [v for v in files if v.get("stage") != "publish"]
+    seen = {(v["name"], v.get("core") or "") for v in legs}
+    legs += [{"name": r["name"], "dir": r["dir"], "version": r["version"],
+              "candidate": r["candidate"], "core": r["core"], "certified": False,
+              "failed_step": f"certify against core {r['core'] or 'none'} (no verdict)"}
+             for r in matrix if (r["name"], r["core"]) not in seen]
+    legs.sort(key=lambda v: core_sort(v.get("core")))
     for v in legs:
         p = out.setdefault(v["name"], {"name": v["name"], "cores": {}, "certified": True,
                                        "published": "no", "failed_step": ""})
@@ -900,8 +909,13 @@ def cmd_pin_core(args) -> int:
 
 
 def cmd_gate(args) -> int:
-    rows = gate_rows(read_verdicts(Path(args.verdicts)))
+    verdicts = read_verdicts(Path(args.verdicts), json.loads(args.matrix))
+    rows = gate_rows(verdicts)
     print(json.dumps(rows))
+    # On stderr: stdout is the publish matrix.
+    for name, v in sorted(verdicts.items()):
+        if v.get("candidate") and not v.get("certified"):
+            print(f"::warning::{name} is {provider_state(v)}", file=sys.stderr)
     return 0
 
 
@@ -971,7 +985,8 @@ def cmd_dev_patch(args) -> int:
 
 def cmd_notes(args) -> int:
     d = Path(args.verdicts)
-    print(wave_notes(args.wave, read_verdicts(d), args.dry_run, read_support_verdicts(d)), end="")
+    verdicts = read_verdicts(d, json.loads(args.matrix))
+    print(wave_notes(args.wave, verdicts, args.dry_run, read_support_verdicts(d)), end="")
     return 0
 
 
@@ -1062,9 +1077,11 @@ def main(argv) -> int:
     pin.add_argument("core", help="the core minor, e.g. 0.13")
     gt = sub.add_parser("gate")
     gt.add_argument("--verdicts", required=True)
+    gt.add_argument("--matrix", required=True, help="the legs of the wave (`matrix --json`)")
     n = sub.add_parser("notes")
     n.add_argument("--wave", required=True)
     n.add_argument("--verdicts", required=True)
+    n.add_argument("--matrix", required=True, help="the legs of the wave (`matrix --json`)")
     n.add_argument("--dry-run", action="store_true")
     su = sub.add_parser("support")
     su.add_argument("--json", action="store_true")
