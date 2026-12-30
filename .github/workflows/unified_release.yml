@@ -94,12 +94,27 @@ jobs:
         run: python -I scripts/check_release_compat.py --release "${GITHUB_REF#refs/tags/}"
 
   # -----------------------------------------------------------------------
+  # Step 2b: The wheels and the cloacinactl archives (CLOACINA-T-1602)
+  #
+  # Built and checked before any publish job: a file that needs a library of
+  # the build machine stops the release.
+  # -----------------------------------------------------------------------
+
+  release-artifacts:
+    name: Release Artifacts
+    needs: [verify-version]
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/release-artifacts.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  # -----------------------------------------------------------------------
   # Step 3: Publish to crates.io
   # -----------------------------------------------------------------------
 
   publish-cargo:
     name: Publish to crates.io
-    needs: [verify-version]
+    needs: [release-artifacts]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     environment:
@@ -208,69 +223,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # -----------------------------------------------------------------------
-  # Step 4: Build Python wheels (abi3 — one wheel per platform)
+  # Step 4: Build the source distribution (the wheels: release-artifacts)
   # -----------------------------------------------------------------------
-
-  build-wheels:
-    name: Build Wheel (${{ matrix.target }})
-    needs: [verify-version]
-    if: startsWith(github.ref, 'refs/tags/')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.100.0
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install libpq (Linux)
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/apt-install
-        with:
-          packages: libpq-dev
-
-      - name: Install libpq (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libpq
-          echo "PQ_LIB_DIR=$(brew --prefix libpq)/lib" >> $GITHUB_ENV
-          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig:$PKG_CONFIG_PATH" >> $GITHUB_ENV
-
-      - name: Install maturin
-        # Outside the checkout: see .github/actions/install-angreal.
-        working-directory: ${{ runner.temp }}
-        run: pip install maturin
-
-      - name: Build wheel
-        # --strip: pyproject sets strip=false so dev/CI wheels keep symbols for
-        # crash forensics (CLOACI-I-0140); shipped wheels stay stripped/lean.
-        run: maturin build --release --strip --target ${{ matrix.target }} --manifest-path crates/cloacina-python/Cargo.toml
-
-      # CLOACINA-T-1628: no wheel with an empty description goes to PyPI.
-      - name: The wheel has a description
-        run: python scripts/check_wheel_description.py target/wheels
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ matrix.target }}
-          path: target/wheels/cloaca-*.whl
-          retention-days: 14
 
   build-sdist:
     name: Build Source Distribution
@@ -310,7 +264,7 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI
-    needs: [build-wheels, build-sdist]
+    needs: [release-artifacts, build-sdist]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     environment:
@@ -362,7 +316,7 @@ jobs:
 
   publish-pypi-client:
     name: Publish cloacina-client to PyPI
-    needs: [verify-version]
+    needs: [release-artifacts]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -390,101 +344,30 @@ jobs:
           skip-existing: true
 
   # -----------------------------------------------------------------------
-  # Step 5b: Build + upload cloacinactl release binaries (CLOACI-I-0111 / T-0603)
+  # Step 5b: Upload the cloacinactl archives (CLOACI-I-0111 / T-0603)
   #
-  # Cross-compiles `cloacinactl` for the four supported targets, packages
-  # each as a tarball with a SHA256 sidecar, and uploads them to the
-  # GitHub Release for the tag. Powers `scripts/install.sh`.
+  # The archives and their SHA256 sidecars, built by release-artifacts, go to
+  # the GitHub Release for the tag. Powers `scripts/install.sh`.
   # -----------------------------------------------------------------------
 
-  build-release-binaries:
-    name: Build Binary (${{ matrix.target }})
-    needs: [verify-version]
+  publish-binaries:
+    name: Publish cloacinactl archives
+    needs: [release-artifacts]
     if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
     # Creating the GitHub Release and uploading the cloacinactl tarballs needs
     # contents:write. The workflow-level default is contents:read, so grant it
     # here — without it the upload step 403s ("Resource not accessible by
     # integration") and the binaries / Release never appear.
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            cross: false
-          # Native ARM64 Linux (CLOACI-T-0807) — was Docker `cross`, whose image
-          # has no Python interpreter for pyo3-build-config (pulled transitively
-          # via cloacina-workflow-plugin), failing the build.
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            cross: false
-          # x86_64-apple-darwin (Intel macOS) intentionally dropped — EOL target
-          # + scarce macos-13 runners; aarch64 (Apple Silicon) covers modern Macs.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            cross: false
-    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+      - name: Download the archives
+        uses: actions/download-artifact@v4
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Install libpq (Linux native)
-        if: runner.os == 'Linux' && matrix.cross == false
-        uses: ./.github/actions/apt-install
-        with:
-          packages: libpq-dev
-
-      - name: Install libpq (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libpq
-          echo "PQ_LIB_DIR=$(brew --prefix libpq)/lib" >> $GITHUB_ENV
-          echo "PKG_CONFIG_PATH=$(brew --prefix libpq)/lib/pkgconfig:$PKG_CONFIG_PATH" >> $GITHUB_ENV
-
-      # CLOACI-T-0650 / T-0807: the distributed CLI drops `kafka` (a runtime
-      # accumulator backend it doesn't need); postgres+sqlite cover its DB needs.
-      # It still pulls pyo3 transitively via cloacina-workflow-plugin, so every
-      # leg now builds natively on a runner that has a Python interpreter + the
-      # matching-arch libpq (no Docker `cross`).
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p cloacinactl --no-default-features --features postgres,sqlite --bin cloacinactl
-
-      - name: Strip binary
-        if: runner.os == 'Linux' && matrix.cross == false
-        run: strip target/${{ matrix.target }}/release/cloacinactl
-      - name: Strip binary (macOS)
-        if: runner.os == 'macOS'
-        run: strip -x target/${{ matrix.target }}/release/cloacinactl
-
-      - name: Package tarball + sha256 sidecar
-        id: pack
-        env:
-          TAG_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          tag="${TAG_REF#refs/tags/}"
-          asset="cloacinactl-${tag}-${{ matrix.target }}.tar.gz"
-          mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/${asset}" cloacinactl
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "${asset}" > "${asset}.sha256")
-          else
-            (cd dist && shasum -a 256 "${asset}" > "${asset}.sha256")
-          fi
-          echo "asset=${asset}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload artifact (intra-workflow)
-        uses: actions/upload-artifact@v4
-        with:
-          name: binary-${{ matrix.target }}
-          path: dist/cloacinactl-*
-          retention-days: 14
+          path: dist/
+          pattern: binary-*
+          merge-multiple: true
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -511,7 +394,7 @@ jobs:
 
   publish-images:
     name: Publish images
-    needs: [verify-version]
+    needs: [release-artifacts]
     if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/images.yml
     with:
@@ -677,7 +560,7 @@ jobs:
 
   prune-tag-caches:
     name: Prune Tag-Scoped Caches
-    needs: [publish-cargo, publish-pypi, build-release-binaries, publish-images, publish-helm]
+    needs: [publish-cargo, publish-pypi, publish-binaries, publish-images, publish-helm]
     if: always() && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
