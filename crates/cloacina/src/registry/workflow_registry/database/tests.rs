@@ -1656,6 +1656,35 @@ async fn test_claim_next_build_returns_pending_row() {
     assert!(registry.claim_next_build().await.unwrap().is_none());
 }
 
+/// CLOACINA-T-1705: a change of the version in service waits for another
+/// writer on SQLite. Before, it read first and then failed at once with
+/// `SQLITE_BUSY`.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_activation_on_sqlite_waits_for_another_writer() {
+    use diesel::{Connection, RunQueryDsl};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let file = dir.path().join("activate.db");
+    let db = Database::new(&format!("sqlite://{}", file.display()), "", 5);
+    db.run_migrations().await.expect("migrations");
+    let registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db.clone()).unwrap();
+    upload_and_build(&registry, "pkg-busy", "1", "hash-1").await;
+    upload_and_build(&registry, "pkg-busy", "2", "hash-2").await;
+
+    let mut other = diesel::SqliteConnection::establish(file.to_str().unwrap()).unwrap();
+    diesel::sql_query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .unwrap();
+    let free = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        diesel::sql_query("COMMIT").execute(&mut other).unwrap();
+    };
+    let (activated, ()) = tokio::join!(registry.activate_package_version("pkg-busy", "1"), free);
+    activated.expect("the activation waits");
+}
+
 /// CLOACINA-T-1633: a claim on SQLite waits for another writer. A second
 /// connection writes to the table without a stop, as the services of a
 /// runner write to their tables. Each of 200 claims gets its row. Before the

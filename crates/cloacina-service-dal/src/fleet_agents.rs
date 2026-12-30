@@ -40,6 +40,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedFleetAgent, UnifiedFleetAgent};
+use cloacina::database::WriteTransaction;
 use cloacina::database::schema::unified::fleet_agents;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::error::ValidationError;
@@ -199,7 +200,7 @@ impl<'a> FleetAgentDAL<'a> {
                 .and_then(|v| i32::try_from(v).ok()),
         };
         let outcome = cloacina::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Result<(), Refusal>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Result<(), Refusal>, diesel::result::Error, _>(|conn| {
                 let existing: Option<(Option<String>, Option<UniversalUuid>)> = fleet_agents::table
                     .filter(fleet_agents::agent_id.eq(&row.agent_id))
                     .select((fleet_agents::tenant_id, fleet_agents::owner_key_id))

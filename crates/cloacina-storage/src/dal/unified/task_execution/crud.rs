@@ -44,10 +44,10 @@ impl<'a> TaskExecutionDAL<'a> {
         &self,
         new_task: NewTaskExecution,
     ) -> Result<TaskExecution, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let task: UnifiedTaskExecution = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let id = UniversalUuid::new_v4();
                 let now = UniversalTimestamp::now();
 

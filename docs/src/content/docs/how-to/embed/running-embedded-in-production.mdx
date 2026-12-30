@@ -29,7 +29,7 @@ runner = cloaca.DefaultRunner("sqlite://:memory:")   # testing only
 
 For `:memory:`, the runner makes a temporary file for each runner, so that all the connections in the pool share one database. The runner deletes the file when you drop it.
 
-The runner sets `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on each SQLite connection. In WAL mode, readers can read while a writer writes. The busy timeout (30 seconds) prevents an immediate `SQLITE_BUSY` error when connections compete. You cannot change these values. If a `sqlite://` URL has query parameters, the runner ignores them and logs a warning.
+The runner sets `PRAGMA journal_mode=WAL` and `PRAGMA busy_timeout=30000` on each SQLite connection. In WAL mode, readers can read while a writer writes. The busy timeout (30 seconds) prevents an immediate `SQLITE_BUSY` error when connections compete. Each transaction of Cloacina that writes takes the write lock at its start, so it waits there for another writer. You cannot change these values. If a `sqlite://` URL has query parameters, the runner ignores them and logs a warning.
 
 The SQLite connection pool always has 4 connections. The runner ignores `db_pool_size` for SQLite.
 
