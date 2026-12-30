@@ -361,12 +361,18 @@ jobs:
               - 'crates/cloacina-storage/src/tenant_org.rs'
               - 'crates/cloacina/src/crypto/**'
               - 'crates/cloacina/src/registry/reconciler/**'
+              # CLOACINA-T-1748: the cancel after a revoke, to the agent.
+              - 'crates/cloacina/src/registry/workflow_registry/mod.rs'
+              - 'crates/cloacina-storage/src/dal/unified/workflow_execution.rs'
+              - 'crates/cloacina-server-fleet/src/fleet_executor.rs'
               - 'crates/cloacina-server/src/routes/workflows.rs'
               - 'crates/cloacina-server/src/routes/trusted_keys.rs'
               - 'crates/cloacinactl/src/nouns/package/**'
               - 'crates/cloacinactl/src/nouns/trusted_key/**'
               - 'examples/fixtures/compiler-happy-rust/**'
+              - 'examples/fixtures/fleet-long-task-rust/**'
               - '.angreal/test/e2e/signed_publish.py'
+              - '.angreal/test/e2e/signed_revoke.py'
               - '.angreal/harness/**'
               - '.github/workflows/signing-e2e.yml'
             aws:

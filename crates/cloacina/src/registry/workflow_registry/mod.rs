@@ -34,9 +34,11 @@ pub use database::{
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 use crate::database::Database;
+use crate::dispatcher::Dispatcher;
 use crate::registry::error::RegistryError;
 use crate::registry::loader::TaskRegistrar;
 use crate::registry::traits::{RegistryStorage, WorkflowRegistry};
@@ -70,9 +72,26 @@ pub struct WorkflowRegistryImpl<S: RegistryStorage> {
     /// CLOACINA-T-1485: the operator's default and cap of the build limits.
     /// `None`: no cap; the registry checks only that `[metadata.build]` reads.
     build_policy: Option<cloacina_workflow_plugin::BuildPolicy>,
+    /// CLOACINA-T-1748: gets the dispatches that a cancel of the runs of a
+    /// package ended. `None`: this process sends no task out. Weak: the
+    /// executor of the dispatcher holds the reconciler, which holds this
+    /// registry.
+    dispatcher: Option<Weak<dyn Dispatcher>>,
 }
 
+/// How many runs of a package one transaction cancels. Other writers wait for
+/// one batch at most.
+const CANCEL_BATCH: usize = 50;
+
 impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
+    /// CLOACINA-T-1748: the dispatcher of the runner. The cancel of the runs
+    /// of a package gives it the dispatches that must stop.
+    /// The registry does not keep the dispatcher alive.
+    pub fn with_dispatcher(mut self, dispatcher: Option<&Arc<dyn Dispatcher>>) -> Self {
+        self.dispatcher = dispatcher.map(Arc::downgrade);
+        self
+    }
+
     /// CLOACINA-T-1372: makes the registration refuse a package from a
     /// working tree with uncommitted changes (`[metadata] source` with
     /// `dirty = true`). It is off by default. The server sets it from the
@@ -117,6 +136,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             loaded_packages: HashMap::new(),
             refuse_dirty: false,
             build_policy: None,
+            dispatcher: None,
         })
     }
 
@@ -1359,11 +1379,51 @@ impl<S: RegistryStorage + Send + Sync> WorkflowRegistry for WorkflowRegistryImpl
         workflow_name: Option<&str>,
         reason: &str,
     ) -> Result<usize, RegistryError> {
-        crate::dal::DAL::new(self.database.clone())
-            .workflow_execution()
-            .cancel_package_runs(package_name, version, workflow_name, reason)
+        // At a start, a pass can run before the server registers its executor.
+        // A cancel then ends the dispatches in the database, and no agent
+        // hears of it. The next pass does the cancel (CLOACINA-T-1748).
+        let dispatcher = match &self.dispatcher {
+            Some(dispatcher) => Some(dispatcher.upgrade().ok_or_else(|| {
+                RegistryError::Internal(
+                    "cancel the runs of a package: the runner has stopped".to_string(),
+                )
+            })?),
+            None => None,
+        };
+        if let Some(dispatcher) = &dispatcher {
+            let executor = dispatcher.resolve_executor_key("");
+            if !dispatcher.has_executor(&executor) {
+                return Err(RegistryError::Internal(format!(
+                    "cancel the runs of a package: the executor '{executor}' is not \
+                     registered yet"
+                )));
+            }
+        }
+        let failed = |e| RegistryError::Database(format!("cancel the runs of a package: {e}"));
+        let dal = crate::dal::DAL::new(self.database.clone());
+        let runs = dal.workflow_execution();
+        let open = runs
+            .open_package_runs(package_name, version, workflow_name)
             .await
-            .map_err(|e| RegistryError::Database(format!("cancel the runs of a package: {e}")))
+            .map_err(failed)?;
+        let mut cancelled = 0;
+        for batch in open.chunks(CANCEL_BATCH) {
+            let outcomes = runs
+                .cancel_package_runs(batch, package_name, version, reason)
+                .await
+                .map_err(failed)?;
+            cancelled += outcomes.iter().filter(|run| run.cancelled).count();
+            let stopped: Vec<_> = outcomes
+                .into_iter()
+                .flat_map(|run| run.stopped_dispatches)
+                .collect();
+            if let Some(dispatcher) = &dispatcher
+                && !stopped.is_empty()
+            {
+                dispatcher.stop_dispatches(&stopped, reason).await;
+            }
+        }
+        Ok(cancelled)
     }
 
     async fn write_audit_event(

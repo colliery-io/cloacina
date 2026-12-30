@@ -7,6 +7,9 @@ name: Signing E2E
 # package builds, loads and runs to Completed; an unsigned one and one signed
 # by an untrusted key are refused.
 #
+# CLOACINA-T-1748: a second lane adds an agent. A cancel by a person and a
+# revoke of the key each stop a task that the agent runs.
+#
 # It runs on each pull request that touches the signing path, on demand, and
 # from the nightly suite, which is the release gate (unified_release.yml
 # calls nightly.yml).
@@ -77,3 +80,6 @@ jobs:
       # The task starts its own Postgres with docker compose and resets it.
       - name: Signing e2e (publish --sign to a server that requires signatures)
         run: angreal test e2e signed-publish
+
+      - name: Revoke e2e (a revoke stops a task that runs on an agent)
+        run: angreal test e2e signed-revoke

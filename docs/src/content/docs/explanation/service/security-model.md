@@ -173,7 +173,7 @@ With `--require-signatures`, the server verifies the signature that comes with e
 
 **The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
-**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled and the version is refused for good. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
+**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled, the agents stop the tasks of those runs, and the version is refused for good. A task marked `inline` is the exception: it runs to its end on the agent, and its result is not used. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 Trust is per tenant: each tenant's `admin` manages its own trusted keys, and a package signed for one tenant is not accepted by another. The server-wide org is the operator's own key set, trusted for every tenant; for strict per-tenant trust, set no `--verification-org-id`.
 

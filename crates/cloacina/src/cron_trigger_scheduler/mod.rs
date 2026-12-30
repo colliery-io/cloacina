@@ -221,6 +221,9 @@ pub struct Scheduler {
     /// The fires that wait for a subscriber of their trigger (CLOACINA-T-1729,
     /// see the `fan_out` module). The clones of the scheduler share this map.
     kept_fires: fan_out::KeptFires,
+    /// How long the database can refuse the start of a kept fire before the
+    /// fire ends (CLOACINA-T-1747).
+    failed_start_limit: Duration,
 }
 
 /// A set of schedule ids: the held cron schedules, the held backfills, or the
@@ -264,6 +267,7 @@ impl Scheduler {
             predicate_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             polls_in_flight: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
             kept_fires: fan_out::KeptFires::default(),
+            failed_start_limit: fan_out::FAILED_START_LIMIT,
         }
     }
 

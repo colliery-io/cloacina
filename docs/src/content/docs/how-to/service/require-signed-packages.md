@@ -85,7 +85,9 @@ revoked key starts no new execution, in about two passes (10 seconds with the
 default interval). Then:
 
 - The server cancels its executions that have not ended (`Cancelled`; the
-  error names the fingerprint of the key).
+  error names the fingerprint of the key). This is the same cancel as
+  `POST /executions/{exec_id}/cancel`. The server tells each agent to stop the
+  tasks of these executions.
 - Its schedules go with the unload.
 - The server refuses that version permanently, with the build status
   `failed`. The build error, one `package.signer_revoked` audit row and one
@@ -95,6 +97,12 @@ When the database refuses one of these steps, or when the server stops before
 them, the next pass does them. Until then, the executions stay open, and the
 audit row has `cancelled_runs: null`. When the server cancels the executions
 later, it writes one `package.revoked_runs_cancelled` audit row.
+
+**Some task code runs on after the cancel.** A task marked `inline` runs to
+its end on the agent. A task on an agent runs to its end or its time limit
+when the server stops before it tells the agent. The server does not use the
+results. To stop such code at once, stop the agent. For a task in the server
+process, see [Cancel semantics](../../../reference/http-api/#cancel-semantics).
 
 A package with a different valid signature from a live trusted key continues
 to run. **A revoke stops the other packages. This is by design.** Before you

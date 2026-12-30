@@ -21,7 +21,6 @@ Requires Docker, cargo and openssl. Run with: `angreal test e2e signed-publish`.
 
 import json
 import os
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -52,6 +51,7 @@ from harness.services import (
     wait_compiler,
     wait_server,
 )
+from harness.signing import make_key
 
 test = angreal.command_group(
     name="test", about="Cloacina test suites (unit, integration, e2e, soak)"
@@ -65,25 +65,6 @@ SERVER_URL = f"http://{SERVER_BIND}"
 TENANT = "signed_e2e"
 FIXTURE = "compiler-happy-rust"
 WORKFLOW = "compiler_happy_workflow"
-
-
-def _make_key(home: Path, name: str) -> tuple[Path, Path]:
-    """An Ed25519 key pair: the private key (PKCS#8 PEM, mode 600) and its
-    public key (PEM)."""
-    private = home / f"{name}.pem"
-    public = home / f"{name}.pub.pem"
-    subprocess.run(
-        ["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)],
-        check=True,
-        capture_output=True,
-    )
-    os.chmod(private, 0o600)
-    subprocess.run(
-        ["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)],
-        check=True,
-        capture_output=True,
-    )
-    return private, public
 
 
 def _tctl(home: Path, *args, check=True, env=None):
@@ -163,8 +144,8 @@ def _signed_publish_scenario(database: RunDatabase):
         wait_compiler(COMPILER_BIND, compiler_proc)
         print(f"  ok: compiler up for tenant {TENANT}")
 
-        trusted_key, trusted_pub = _make_key(home, "trusted-key")
-        other_key, _ = _make_key(home, "other-key")
+        trusted_key, trusted_pub = make_key(home, "trusted-key")
+        other_key, _ = make_key(home, "other-key")
         _tctl(home, "trusted-key", "add", "--pem-file", str(trusted_pub), "--name", "signed-e2e")
         _, out, _ = _tctl(home, "-o", "json", "trusted-key", "list")
         keys = json.loads(out)

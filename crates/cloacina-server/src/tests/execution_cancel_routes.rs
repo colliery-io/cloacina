@@ -24,7 +24,6 @@
 use super::*;
 
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
-use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina_service_dal::ServiceDal;
@@ -109,48 +108,8 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
             .unwrap()
     );
 
-    // A task in a fleet dispatch, as the fleet executor leaves it.
-    let on_agent = new_task(&dal, run, "on_agent", "Ready").await;
-    let agent_id = format!("t1166-agent-{}", uuid::Uuid::new_v4().simple());
-    let recipient = format!(
-        "{}{agent_id}",
-        cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX
-    );
-    let runner = UniversalUuid::new_v4();
-    dal.task_execution()
-        .claim_for_runner(on_agent, runner)
-        .await
-        .unwrap();
-    assert!(
-        dal.task_execution()
-            .place_on_fleet_agent(on_agent, runner, &agent_id, None, None)
-            .await
-            .unwrap()
-    );
-    let packet = dal
-        .delivery_outbox()
-        .enqueue(NewDeliveryOutbox {
-            recipient: recipient.clone(),
-            kind: cloacina_fleet_protocol::WORK_PACKET_KIND.to_string(),
-            tenant_id: Some("public".into()),
-            payload: b"{}".to_vec(),
-        })
-        .await
-        .unwrap();
-    assert!(
-        dal.task_execution()
-            .mark_started_in_fleet_dispatch(on_agent, runner, "t1166-dispatch", packet.id)
-            .await
-            .unwrap()
-    );
-    let wait = state.fleet_coordinator.register_dispatch(
-        on_agent,
-        cloacina::security::ownership::DispatchTarget {
-            tenant_id: Some("public".into()),
-            agent_id: agent_id.clone(),
-            dispatch_id: Some("t1166-dispatch".into()),
-        },
-    );
+    let placed = support::task_on_agent(&state, &dal, "public", run).await;
+    let on_agent = placed.task;
 
     let uri = format!("/v1/tenants/public/executions/{}/cancel", run.0);
     let (status, body) =
@@ -164,26 +123,17 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
 
     // The server's wait for the agent ended at once.
     assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        tokio::time::timeout(std::time::Duration::from_secs(5), placed.wait)
             .await
             .expect("the wait ended")
             .is_err(),
         "the wait ends with no report"
     );
     // The agent that has the packet is told to stop the dispatch.
-    let open = dal
-        .delivery_outbox()
-        .list_open_for_recipient(&recipient, 10)
-        .await
-        .unwrap();
-    let cancel = open
-        .iter()
-        .find(|row| row.kind == cloacina_fleet_protocol::CANCEL_PACKET_KIND)
-        .expect("a cancel packet");
-    let packet: cloacina_fleet_protocol::CancelPacket =
-        serde_json::from_slice(&cancel.payload).unwrap();
-    assert_eq!(packet.dispatch_id, "t1166-dispatch");
-    assert_eq!(packet.task_execution_id, on_agent.0.to_string());
+    let packets = support::cancel_packets(&state, &placed.recipient).await;
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].dispatch_id, placed.dispatch_id);
+    assert_eq!(packets[0].task_execution_id, on_agent.0.to_string());
 
     // The task API shows the run and its tasks cancelled.
     let (status, detail) = send_request(
@@ -220,7 +170,7 @@ async fn a_write_key_cancels_a_run_and_its_agent_is_told() {
     // A late report of the agent changes nothing: the result write is fenced.
     assert!(
         !dal.task_execution()
-            .mark_completed(on_agent, Some(runner))
+            .mark_completed(on_agent, Some(placed.runner))
             .await
             .unwrap()
     );
