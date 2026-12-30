@@ -156,7 +156,7 @@ pub struct PackageDescription {
     pub node_docs: Vec<GraphNodeDoc>,
     /// What the build found in the package and did not refuse, such as a graph
     /// that does not run (CLOACINA-T-1732). A document from before this field
-    /// has none, and is not described again for it.
+    /// has none, and the compiler does not describe that version again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
