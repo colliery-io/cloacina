@@ -314,6 +314,37 @@ pub async fn split_global_at_start(
     Ok(split)
 }
 
+/// Logs a warning for each member of a build role or a server role of 0.15
+/// (CLOACINA-A-0030, point 6). It leaves out the user of this server. The new
+/// roles do not get such a membership: all databases of the PostgreSQL server
+/// share an old role. Thus nothing tells which deployment a membership was
+/// for. Returns the members.
+///
+/// # Errors
+///
+/// Returns [`StartMigrationError`] when the function cannot list the schemas
+/// or the members.
+pub async fn warn_old_role_members(
+    database: &Database,
+    tenants: TenantSchemas<'_>,
+) -> Result<Vec<cloacina::database::OldRoleMember>, StartMigrationError> {
+    let schemas = schemas_with_public(database, tenants).await?;
+    let members = DatabaseAdmin::new(database.clone())
+        .list_old_role_members(&schemas)
+        .await
+        .map_err(|e| StartMigrationError::Public(e.to_string()))?;
+    for found in &members {
+        warn!(
+            role = %found.role,
+            member = %found.member,
+            "a role is a member of a database role of an earlier release; this release uses \
+             new roles, with the database in the name, and does not copy the membership. \
+             The next minor release removes the old role: see the upgrade notes"
+        );
+    }
+    Ok(members)
+}
+
 /// What the start check of stored secrets found (CLOACINA-T-1139).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SecretsChecked {

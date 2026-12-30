@@ -83,6 +83,7 @@ async fn the_cleanup_of_one_tenant_leaves_the_other() {
     let cutoff = UniversalTimestamp(chrono::Utc::now() - chrono::Duration::days(90));
     let outcome = async {
         let db = cloacina::database::open_tenant_database(TEST_DB_URL, &cleaned, 2)
+            .await
             .map_err(|e| format!("open: {e}"))?;
         let dal = cloacina::dal::DAL::new(db.clone());
         let counted = dal

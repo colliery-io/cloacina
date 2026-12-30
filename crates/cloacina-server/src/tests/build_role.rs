@@ -35,7 +35,7 @@ use super::support::{admin_database, all_migrations, make_tenant};
 use super::*;
 
 use cloacina::dal::UnifiedRegistryStorage;
-use cloacina::database::{DatabaseAdmin, build_role_name};
+use cloacina::database::DatabaseAdmin;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use diesel::connection::SimpleConnection;
 use diesel::migration::Migration;
@@ -112,7 +112,7 @@ async fn drop_tenants(admin: &DatabaseAdmin, tenants: &[&str]) {
         // A schema made by hand has no tenant role; drop what is left.
         let _ = admin_connection().batch_execute(&format!(
             "DROP SCHEMA IF EXISTS {tenant} CASCADE; DROP ROLE IF EXISTS \"{}\";",
-            build_role_name(tenant)
+            build_role(tenant)
         ));
     }
 }
@@ -396,13 +396,13 @@ async fn the_start_makes_the_build_role_of_public() {
     .await
     .expect("start migrations");
     assert_eq!(
-        role_count("public$build"),
+        role_count(&build_role("public")),
         1,
-        "the start makes public$build"
+        "the start makes the build role of public"
     );
 
     let url = build_url(&admin, "public").await;
-    let mut conn = PgConnection::establish(&url).expect("public$build logs in");
+    let mut conn = PgConnection::establish(&url).expect("the build role of public logs in");
     let outcome = (|| {
         for table in [
             "workflow_packages",
@@ -429,11 +429,14 @@ async fn the_start_makes_the_build_role_of_public() {
     drop(conn);
     // The password goes: the next start of public's compiler sets a new one.
     admin_connection()
-        .batch_execute("ALTER ROLE \"public$build\" WITH PASSWORD NULL")
+        .batch_execute(&format!(
+            "ALTER ROLE \"{}\" WITH PASSWORD NULL",
+            build_role("public")
+        ))
         .expect("clear the password");
     drop_tenants(&admin, &[&tenant]).await;
     admin_db.close();
-    outcome.expect("public$build");
+    outcome.expect("the build role of public");
 }
 
 /// A tenant that a version before `package_providers` (migration 039) made
@@ -465,7 +468,7 @@ async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
                 .expect("older migration");
         }
     }
-    assert_eq!(role_count(&build_role_name(&tenant)), 0);
+    assert_eq!(role_count(&build_role(&tenant)), 0);
 
     // Before the migration: the role, made with the grants on the tables
     // that exist, has no `package_providers` to reach.
@@ -506,7 +509,7 @@ async fn tenant_create_makes_the_build_role_and_tenant_delete_drops_it() {
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
     let tenant = make_tenant(&cleanup, &admin, &unique("gone")).await;
-    let role = build_role_name(&tenant);
+    let role = build_role(&tenant);
     let made = role_count(&role);
 
     // No password yet: no login (read as the superuser of the dev database).

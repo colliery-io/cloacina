@@ -77,6 +77,10 @@ GRAPH_MARK = "TENANT_CODE_GRAPH_MARK"
 ACCUMULATOR_MARK = "TENANT_CODE_ACCUMULATOR_MARK"
 MARK_OF = {"Rust package": LOAD_MARK, "Python package": IMPORT_MARK}
 
+# The database of the standing cluster (the value of the chart). The names of
+# the roles of a tenant hold it (CLOACINA-A-0030).
+DATABASE = "cloacina"
+
 ORCHESTRATOR_PROCESSES = ("cloacina-server", "cloacina-compiler")
 
 # The tables of a tenant's build role (running-the-compiler.md, "The build role
@@ -677,7 +681,7 @@ def then_no_foreign_library(world):
     assert not found, f"the server process has libraries open that are not of its image: {found}"
 
 
-@steps.then(r"the build of (team D|public) connects to Postgres with the role ([a-z0-9_]+\$build)")
+@steps.then(r"the build of (team D|public) connects to Postgres with the role ([a-z0-9_]+\$build\$[a-z0-9_]+)")
 def then_compiler_role(world, who, role):
     # The roles were read from `pg_stat_activity` by the pod's IP while the
     # build ran (`_follow_build`): after the build its pod is gone.
@@ -1066,7 +1070,7 @@ def then_wasm_refused(world):
 
 @steps.then(r"that role can read team D's build tables")
 def then_build_role_reads_own(world):
-    role = f"{TEAM_D}$build"
+    role = f"{TEAM_D}$build${DATABASE}"
     refused, said = _refused(world, role, f"SELECT count(*) FROM {TEAM_D}.workflow_packages")
     world.note(f"{role} reads {TEAM_D}.workflow_packages: {'refused: ' + said if refused else 'yes'}")
     assert not refused, f"{role} cannot read its own build table: {said}"
@@ -1074,7 +1078,7 @@ def then_build_role_reads_own(world):
 
 @steps.then("Postgres refuses that role a read of another tenant's tables")
 def then_build_role_other_tenant(world):
-    role = f"{TEAM_D}$build"
+    role = f"{TEAM_D}$build${DATABASE}"
     wrong = []
     for other in ("team_a", "team_b"):
         for table in ("workflow_packages", "workflow_executions"):
@@ -1087,7 +1091,7 @@ def then_build_role_other_tenant(world):
 
 @steps.then("Postgres refuses that role a read of the server's own tables in public and cloacina_global")
 def then_build_role_public(world):
-    role = f"{TEAM_D}$build"
+    role = f"{TEAM_D}$build${DATABASE}"
     wrong = []
     # The global tables are in the schema `cloacina_global` (CLOACINA-T-1080);
     # `public` keeps the public tenant's own tables.
@@ -1170,9 +1174,9 @@ def _try_run(world):
 
 # --- Scenario 10: the server's tenant pools ------------------------------------------------------
 
-# The role of a tenant's server pool is `<tenant>$server` (CLOACINA-T-1080,
+# The role of a tenant's server pool (CLOACINA-T-1080,
 # `server_role_name` in `database/admin.rs`).
-TEAM_D_SERVER = f"{TEAM_D}$server"
+TEAM_D_SERVER = f"{TEAM_D}$server${DATABASE}"
 
 
 @steps.then("team D has a server role that the server's database user may take")

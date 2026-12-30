@@ -99,27 +99,27 @@
         {"tenant_id": "team_c", "agents": 2, "last_heartbeat": "2026-11-27T12:19:51.004"}
       ]},
       "build_role_reach": {"rows": [
-        {"role": "public$build", "tenant": "public", "schema": "public", "name": "package_artifacts"},
-        {"role": "public$build", "tenant": "public", "schema": "public", "name": "package_providers"},
-        {"role": "public$build", "tenant": "public", "schema": "public", "name": "workflow_packages"},
-        {"role": "public$build", "tenant": "public", "schema": "public", "name": "workflow_registry"},
-        {"role": "team_a$build", "tenant": "team_a", "schema": "team_a", "name": "package_artifacts"},
-        {"role": "team_a$build", "tenant": "team_a", "schema": "team_a", "name": "package_providers"},
-        {"role": "team_a$build", "tenant": "team_a", "schema": "team_a", "name": "workflow_packages"},
-        {"role": "team_a$build", "tenant": "team_a", "schema": "team_a", "name": "workflow_registry"},
-        {"role": "team_b$build", "tenant": "team_b", "schema": "team_b", "name": "package_artifacts"},
-        {"role": "team_b$build", "tenant": "team_b", "schema": "team_b", "name": "package_providers"},
-        {"role": "team_b$build", "tenant": "team_b", "schema": "team_b", "name": "workflow_packages"},
-        {"role": "team_b$build", "tenant": "team_b", "schema": "team_b", "name": "workflow_registry"},
-        {"role": "team_c$build", "tenant": "team_c", "schema": "team_c", "name": "package_artifacts"},
-        {"role": "team_c$build", "tenant": "team_c", "schema": "team_c", "name": "package_providers"},
-        {"role": "team_c$build", "tenant": "team_c", "schema": "team_c", "name": "workflow_packages"},
-        {"role": "team_c$build", "tenant": "team_c", "schema": "team_c", "name": "workflow_registry"}
+        {"role": "public$build$cloacina", "tenant": "public", "schema": "public", "name": "package_artifacts"},
+        {"role": "public$build$cloacina", "tenant": "public", "schema": "public", "name": "package_providers"},
+        {"role": "public$build$cloacina", "tenant": "public", "schema": "public", "name": "workflow_packages"},
+        {"role": "public$build$cloacina", "tenant": "public", "schema": "public", "name": "workflow_registry"},
+        {"role": "team_a$build$cloacina", "tenant": "team_a", "schema": "team_a", "name": "package_artifacts"},
+        {"role": "team_a$build$cloacina", "tenant": "team_a", "schema": "team_a", "name": "package_providers"},
+        {"role": "team_a$build$cloacina", "tenant": "team_a", "schema": "team_a", "name": "workflow_packages"},
+        {"role": "team_a$build$cloacina", "tenant": "team_a", "schema": "team_a", "name": "workflow_registry"},
+        {"role": "team_b$build$cloacina", "tenant": "team_b", "schema": "team_b", "name": "package_artifacts"},
+        {"role": "team_b$build$cloacina", "tenant": "team_b", "schema": "team_b", "name": "package_providers"},
+        {"role": "team_b$build$cloacina", "tenant": "team_b", "schema": "team_b", "name": "workflow_packages"},
+        {"role": "team_b$build$cloacina", "tenant": "team_b", "schema": "team_b", "name": "workflow_registry"},
+        {"role": "team_c$build$cloacina", "tenant": "team_c", "schema": "team_c", "name": "package_artifacts"},
+        {"role": "team_c$build$cloacina", "tenant": "team_c", "schema": "team_c", "name": "package_providers"},
+        {"role": "team_c$build$cloacina", "tenant": "team_c", "schema": "team_c", "name": "workflow_packages"},
+        {"role": "team_c$build$cloacina", "tenant": "team_c", "schema": "team_c", "name": "workflow_registry"}
       ]},
       "tenant_role_reach": {"rows": [
-        {"role": "team_a$server", "tenant": "team_a", "schema": "team_a", "tables": 31},
-        {"role": "team_b$server", "tenant": "team_b", "schema": "team_b", "tables": 31},
-        {"role": "team_c$server", "tenant": "team_c", "schema": "team_c", "tables": 31}
+        {"role": "team_a$server$cloacina", "tenant": "team_a", "schema": "team_a", "tables": 31},
+        {"role": "team_b$server$cloacina", "tenant": "team_b", "schema": "team_b", "tables": 31},
+        {"role": "team_c$server$cloacina", "tenant": "team_c", "schema": "team_c", "tables": 31}
       ]},
       "run_once_global_inbox": {"rows": []},
       "reactor_assignments": {"rows": [

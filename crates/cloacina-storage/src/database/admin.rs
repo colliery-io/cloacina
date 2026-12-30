@@ -380,8 +380,17 @@ mod postgres_impl {
                                 })?;
 
                             // 5. The tenant's build role (CLOACINA-T-1063),
-                            // still under the migration lock.
-                            ensure_build_role_in(conn, &schema_name)?;
+                            // still under the migration lock. A role that is
+                            // there comes from a dropped database, or from a
+                            // tenant that a server of 0.15 removed: it can
+                            // have a password (CLOACINA-A-0030, point 4).
+                            let build = ensure_build_role_in(conn, &schema_name)?;
+                            if !build.made {
+                                run_sql(
+                                    conn,
+                                    &format!("ALTER ROLE \"{}\" PASSWORD NULL", build.name),
+                                )?;
+                            }
 
                             // 6. The role of the server's pool for the tenant
                             // (CLOACINA-T-1080).
@@ -507,9 +516,10 @@ mod postgres_impl {
                             // 3. Drop the build role (CLOACINA-T-1063) and the
                             // server role (CLOACINA-T-1080). Their grants went
                             // with the schema.
+                            let database = current_database(conn)?;
                             for role in [
-                                build_role_name(&schema_name),
-                                server_role_name(&schema_name),
+                                build_role_name(&schema_name, &database),
+                                server_role_name(&schema_name, &database),
                             ] {
                                 let sql = format!("DROP ROLE IF EXISTS \"{}\"", role);
                                 diesel::sql_query(&sql).execute(conn).map_err(|e| {
@@ -518,6 +528,9 @@ mod postgres_impl {
                                     }
                                 })?;
                             }
+
+                            // 4. The roles that 0.15 made for the tenant.
+                            drop_old_roles_in(conn, &schema_name);
 
                             Ok(())
                         },
@@ -762,64 +775,129 @@ mod postgres_impl {
         ("cloacina_schema_release", "SELECT"),
     ];
 
-    /// The name of a tenant's build role (CLOACINA-T-1063): `<tenant>$build`,
-    /// lower case. A tenant name cannot hold `$`, so no tenant role has this
-    /// name. A name that would pass Postgres' 63 bytes is its first 40
-    /// characters, `$build$` and 16 hex digits of the SHA-256 of the name.
-    /// `public` gets `public$build`.
-    ///
-    /// The caller passes a schema name that is already checked.
-    pub fn build_role_name(schema_name: &str) -> String {
-        suffixed_role_name(schema_name, "build")
+    /// One of the two roles that a tenant has beside its user.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TenantRole {
+        /// The login of the tenant's builds (CLOACINA-T-1063).
+        Build,
+        /// The role of the server's pool for the tenant (CLOACINA-T-1080).
+        Server,
     }
 
-    /// The name of the role of a tenant's server pool (CLOACINA-T-1080):
-    /// `<tenant>$server`, lower case, shortened as [`build_role_name`] is.
-    /// No tenant role has this name: a tenant name cannot hold `$`.
+    impl TenantRole {
+        /// The part of the role name that tells the two apart.
+        fn suffix(self) -> &'static str {
+            match self {
+                Self::Build => "build",
+                Self::Server => "server",
+            }
+        }
+
+        /// The start of a tenant name in the short form of a role name: what
+        /// `$<suffix>$` and 16 hex digits leave of 63 bytes. That is 40
+        /// characters for the build role and 39 for the server role.
+        fn short_start(self, name: &str) -> &str {
+            let keep = MAX_ROLE_NAME - 2 - self.suffix().len() - 16;
+            &name[..name.len().min(keep)]
+        }
+
+        /// The short form: the start of the tenant name, `$<suffix>$` and 16
+        /// hex digits of the SHA-256 of `hashed`.
+        fn short_name(self, name: &str, hashed: &[u8]) -> String {
+            use sha2::Digest;
+            let digest = hex::encode(&sha2::Sha256::digest(hashed)[..8]);
+            format!("{}${}${digest}", self.short_start(name), self.suffix())
+        }
+
+        /// The name of the role in the database `database` (CLOACINA-A-0030).
+        fn name(self, schema_name: &str, database: &str) -> String {
+            let name = schema_name.to_lowercase();
+            let plain = format!("{name}${}${database}", self.suffix());
+            if plain.len() <= MAX_ROLE_NAME && database.chars().all(is_plain_database_char) {
+                return plain;
+            }
+            let hashed = [name.as_bytes(), &[0], database.as_bytes()].concat();
+            self.short_name(&name, &hashed)
+        }
+
+        /// The name of the role in 0.15 and before: with no database
+        /// (CLOACINA-A-0030, point 4). A server of that release uses it, so
+        /// it stays with its rights.
+        fn old_name(self, schema_name: &str) -> String {
+            let name = schema_name.to_lowercase();
+            let plain = format!("{name}${}", self.suffix());
+            if plain.len() <= MAX_ROLE_NAME {
+                plain
+            } else {
+                self.short_name(&name, name.as_bytes())
+            }
+        }
+    }
+
+    /// The longest role name that PostgreSQL keeps, in bytes.
+    const MAX_ROLE_NAME: usize = 63;
+
+    /// A character that a database name can have in the plain form of a role
+    /// name (CLOACINA-A-0030, point 1).
+    fn is_plain_database_char(c: char) -> bool {
+        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'
+    }
+
+    /// The name of a tenant's build role (CLOACINA-T-1063) in one database:
+    /// `<tenant>$build$<database>`, with the tenant in lower case. A tenant
+    /// name cannot hold `$`, so no tenant role has this name. `public` gets
+    /// `public$build$<database>`.
+    ///
+    /// A role belongs to the PostgreSQL server and not to one database. The
+    /// database in the name keeps two databases of a server apart
+    /// (CLOACINA-A-0030). `database` is what `current_database()` answers,
+    /// see [`Database::database_name`].
+    ///
+    /// The name has a short form when it is longer than 63 bytes. It also has
+    /// one when the database name holds a character other than `a-z`, `0-9`,
+    /// `_` and `-`. The short form is the first 40 characters of the tenant,
+    /// `$build$` and 16 hex digits. The digits are the start of the SHA-256 of
+    /// the tenant, a zero byte and the database.
     ///
     /// The caller passes a schema name that is already checked.
-    pub fn server_role_name(schema_name: &str) -> String {
-        suffixed_role_name(schema_name, "server")
+    pub fn build_role_name(schema_name: &str, database: &str) -> String {
+        TenantRole::Build.name(schema_name, database)
+    }
+
+    /// The name of the role of a tenant's server pool (CLOACINA-T-1080) in
+    /// one database: `<tenant>$server$<database>`. The rules are those of
+    /// [`build_role_name`]. The short form has the first 39 characters of the
+    /// tenant. No tenant role has this name: a tenant name cannot hold `$`.
+    ///
+    /// The caller passes a schema name that is already checked.
+    pub fn server_role_name(schema_name: &str, database: &str) -> String {
+        TenantRole::Server.name(schema_name, database)
     }
 
     /// Opens the pool of a tenant's schema the same way as the server
     /// (CLOACINA-T-1223). The pool uses the admin URL and the search path of
     /// the tenant's schema. At each checkout it runs
-    /// `SET ROLE "<tenant>$server"` (CLOACINA-T-1080). Thus a query reaches
-    /// only the tenant's tables.
+    /// `SET ROLE "<tenant>$server$<database>"` (CLOACINA-T-1080). Thus a query
+    /// reaches only the tenant's tables.
     ///
-    /// The function checks the tenant name as a schema name. The pool does
-    /// not migrate the schema.
+    /// The function connects one time, to ask the database for its name: the
+    /// role name holds it (CLOACINA-A-0030). It checks the tenant name as a
+    /// schema name. The pool does not migrate the schema.
     ///
     /// # Errors
     ///
     /// Returns a `DatabaseError` when the URL does not parse, or names no backend of this build.
     /// It also returns a `DatabaseError` when `tenant` is not a valid schema name, or when the pool cannot start.
+    /// Returns `DatabaseError::PoolCreation` when the database does not give its name.
     /// Returns `DatabaseError::InvalidRole` when the server role name is not valid.
-    pub fn open_tenant_database(
+    pub async fn open_tenant_database(
         database_url: &str,
         tenant: &str,
         max_size: u32,
     ) -> Result<Database, crate::database::connection::DatabaseError> {
-        Database::try_new_with_schema(database_url, "cloacina", max_size, Some(tenant))?
-            .with_session_role(&server_role_name(tenant))
-    }
-
-    /// Returns `<schema>$<suffix>` in lower case. A name of more than 63
-    /// bytes becomes the start of the name, `$<suffix>$` and 16 hex digits
-    /// of the SHA-256 of the name. That is 63 bytes in all. The
-    /// start is 40 characters for `build` and 39 for `server`.
-    fn suffixed_role_name(schema_name: &str, suffix: &str) -> String {
-        use sha2::Digest;
-        let name = schema_name.to_lowercase();
-        if name.len() + 1 + suffix.len() <= 63 {
-            format!("{name}${suffix}")
-        } else {
-            let digest = sha2::Sha256::digest(name.as_bytes());
-            let short = hex::encode(&digest[..8]);
-            let keep = 63 - 2 - suffix.len() - short.len();
-            format!("{}${suffix}${}", &name[..keep], short)
-        }
+        let pool = Database::try_new_with_schema(database_url, "cloacina", max_size, Some(tenant))?;
+        let database = pool.database_name().await?;
+        pool.with_session_role(&server_role_name(tenant, &database))
     }
 
     /// A schema that can have a build role: a tenant schema, or `public`.
@@ -914,12 +992,14 @@ mod postgres_impl {
     /// Makes the build role of `schema_name` if it is absent and gives it the
     /// grants of [`BUILD_ROLE_GRANTS`] on each of those tables that exists
     /// (CLOACINA-T-1063). Safe to run again. Runs inside a transaction that
-    /// holds the migration lock, so two servers never grant at once.
+    /// holds the migration lock, so two servers never grant at once. Then
+    /// [`clear_other_names_in`] runs for the build role.
     fn ensure_build_role_in(
         conn: &mut diesel::PgConnection,
         schema_name: &str,
-    ) -> Result<(), AdminError> {
-        let role = build_role_name(schema_name);
+    ) -> Result<EnsuredRole, AdminError> {
+        let database = current_database(conn)?;
+        let role = build_role_name(schema_name, &database);
         let existing = diesel::sql_query("SELECT COUNT(*) AS n FROM pg_roles WHERE rolname = $1")
             .bind::<diesel::sql_types::Text, _>(&role)
             .get_result::<RoleCount>(conn)
@@ -934,6 +1014,7 @@ mod postgres_impl {
                 .map_err(|e| AdminError::SqlExecution {
                     message: format!("Failed to create role '{}': {}", role, e),
                 })?;
+            tracing::info!(tenant = %schema_name, %role, "build role made");
         }
         let mut grants = vec![format!(
             "GRANT USAGE ON SCHEMA {} TO \"{}\"",
@@ -959,7 +1040,217 @@ mod postgres_impl {
                     message: format!("Failed to grant to role '{}': {}", role, e),
                 })?;
         }
+        clear_other_names_in(conn, TenantRole::Build, schema_name, &database)?;
+        Ok(EnsuredRole {
+            name: role,
+            made: existing.n == 0,
+        })
+    }
+
+    /// What [`ensure_build_role_in`] found or made.
+    struct EnsuredRole {
+        /// The name of the role in this database.
+        name: String,
+        /// True when the call made the role.
+        made: bool,
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct RoleName {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        name: String,
+    }
+
+    /// The name of the database of the connection. The role names hold it
+    /// (CLOACINA-A-0030). It is not the name in the URL: a pooler can use a
+    /// different one.
+    fn current_database(conn: &mut diesel::PgConnection) -> Result<String, AdminError> {
+        diesel::sql_query("SELECT current_database()::text AS name")
+            .get_result::<RoleName>(conn)
+            .map(|row| row.name)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to read the name of the database: {e}"),
+            })
+    }
+
+    /// The rows of `pg_shdepend` for the role `r` in the database of the
+    /// connection. They hold its rights and its objects there, and its rights
+    /// on the database.
+    const ROLE_USE_HERE: &str = "FROM pg_catalog.pg_shdepend s \
+         WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass AND s.refobjid = r.oid \
+           AND (s.dbid = (SELECT oid FROM pg_catalog.pg_database \
+                          WHERE datname = current_database()) \
+                OR (s.classid = 'pg_catalog.pg_database'::regclass \
+                    AND s.objid = (SELECT oid FROM pg_catalog.pg_database \
+                                   WHERE datname = current_database())))";
+
+    /// Takes the rights in this database away from each role of `kind` of
+    /// `schema_name` that holds the name of a different database
+    /// (CLOACINA-A-0030, point 2). Then it tries to drop that role.
+    ///
+    /// Such a role has rights here after a rename of the database, or in a
+    /// copy of it (`CREATE DATABASE ... TEMPLATE`, a restore under a
+    /// different name). PostgreSQL refuses the drop when a different database
+    /// uses the role, and the role stays. The function does not touch a role
+    /// with no right here. It also does not touch the names with no database,
+    /// which a server of 0.15 uses.
+    fn clear_other_names_in(
+        conn: &mut diesel::PgConnection,
+        kind: TenantRole,
+        schema_name: &str,
+        database: &str,
+    ) -> Result<(), AdminError> {
+        let sql_error = |e: diesel::result::Error| AdminError::SqlExecution {
+            message: format!("Failed to look up the other roles of '{schema_name}': {e}"),
+        };
+        let tenant = schema_name.to_lowercase();
+        let own = kind.name(schema_name, database);
+        let starts = [
+            format!("{tenant}${}$", kind.suffix()),
+            format!("{}${}$", kind.short_start(&tenant), kind.suffix()),
+        ];
+        let mut others = diesel::sql_query(format!(
+            "SELECT r.rolname::text AS name FROM pg_catalog.pg_roles r \
+             WHERE (starts_with(r.rolname::text, $1) OR starts_with(r.rolname::text, $2)) \
+               AND r.rolname::text <> $3 AND EXISTS (SELECT 1 {ROLE_USE_HERE}) ORDER BY 1"
+        ))
+        .bind::<diesel::sql_types::Text, _>(&starts[0])
+        .bind::<diesel::sql_types::Text, _>(&starts[1])
+        .bind::<diesel::sql_types::Text, _>(&own)
+        .load::<RoleName>(conn)
+        .map_err(sql_error)?;
+        if others.is_empty() {
+            return Ok(());
+        }
+        // Two long tenant names can have one start, and an old long name has
+        // the shape of a new one. So the names that this release or 0.15
+        // gives to a schema of this database are not other names.
+        let known: std::collections::HashSet<String> =
+            diesel::sql_query("SELECT nspname::text AS name FROM pg_catalog.pg_namespace")
+                .load::<RoleName>(conn)
+                .map_err(sql_error)?
+                .iter()
+                .flat_map(|schema| {
+                    [
+                        kind.name(&schema.name, database),
+                        kind.old_name(&schema.name),
+                    ]
+                })
+                .collect();
+        others.retain(|role| {
+            let end = role.name.rsplit('$').next().unwrap_or_default();
+            !known.contains(&role.name) && end.chars().all(is_plain_database_char)
+        });
+        for role in others {
+            clear_role_in(conn, &role.name)?;
+        }
         Ok(())
+    }
+
+    #[derive(diesel::QueryableByName)]
+    struct Grantee {
+        /// The object as `REVOKE ALL ON` takes it. `None` for a right of a
+        /// kind that the product never gives.
+        #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+        object: Option<String>,
+    }
+
+    /// The objects of this database on which `role` has a right, and those that
+    /// it owns.
+    fn uses_of_role_in(
+        conn: &mut diesel::PgConnection,
+        role: &str,
+    ) -> Result<Vec<Grantee>, AdminError> {
+        let uses = format!(
+            "SELECT DISTINCT CASE s.classid \
+               WHEN 'pg_catalog.pg_class'::regclass THEN (SELECT \
+                 CASE c.relkind WHEN 'S' THEN 'SEQUENCE ' ELSE 'TABLE ' END \
+                 || format('%I.%I', n.nspname, c.relname) \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = s.objid) \
+               WHEN 'pg_catalog.pg_namespace'::regclass THEN (SELECT \
+                 'SCHEMA ' || quote_ident(nspname) \
+                 FROM pg_catalog.pg_namespace WHERE oid = s.objid) \
+               WHEN 'pg_catalog.pg_proc'::regclass THEN \
+                 'ROUTINE ' || s.objid::regprocedure::text \
+               WHEN 'pg_catalog.pg_type'::regclass THEN 'TYPE ' || s.objid::regtype::text \
+               WHEN 'pg_catalog.pg_database'::regclass THEN (SELECT \
+                 'DATABASE ' || quote_ident(datname) \
+                 FROM pg_catalog.pg_database WHERE oid = s.objid) \
+               END AS object \
+             FROM pg_catalog.pg_roles r, LATERAL (SELECT s.* {ROLE_USE_HERE}) s \
+             WHERE r.rolname = $1"
+        );
+        diesel::sql_query(uses)
+            .bind::<diesel::sql_types::Text, _>(role)
+            .load::<Grantee>(conn)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to read the rights of role '{role}': {e}"),
+            })
+    }
+
+    /// Takes each right of `role` in this database away, then tries to drop
+    /// the role. A right or a role that PostgreSQL does not let go stays, and
+    /// a log line says so: it does not fail the caller.
+    fn clear_role_in(conn: &mut diesel::PgConnection, role: &str) -> Result<(), AdminError> {
+        for object in uses_of_role_in(conn, role)?
+            .into_iter()
+            .filter_map(|row| row.object)
+        {
+            revoke_all_on(conn, &object, role);
+        }
+        let left = uses_of_role_in(conn, role)?.len();
+        if left > 0 {
+            tracing::warn!(
+                %role,
+                objects = left,
+                "a role of a different database still has rights or objects in this database: \
+                 take them away by hand"
+            );
+            return Ok(());
+        }
+        match try_statement(conn, &format!("DROP ROLE \"{role}\"")) {
+            Ok(()) => tracing::info!(%role, "role of a different name of this database dropped"),
+            Err(reason) => tracing::info!(
+                %role,
+                %reason,
+                "a role of a different database has no rights in this database now; the role stays"
+            ),
+        }
+        Ok(())
+    }
+
+    fn revoke_all_on(conn: &mut diesel::PgConnection, object: &str, role: &str) {
+        let sql = format!("REVOKE ALL ON {object} FROM \"{role}\" CASCADE");
+        if let Err(error) = try_statement(conn, &sql) {
+            tracing::warn!(%role, %object, %error, "a right of a role of a different database stays");
+        }
+    }
+
+    /// Runs one statement in a savepoint, so a failure leaves the
+    /// transaction of the caller usable.
+    fn try_statement(
+        conn: &mut diesel::PgConnection,
+        sql: &str,
+    ) -> Result<(), diesel::result::Error> {
+        conn.write_transaction(|conn| diesel::sql_query(sql).execute(conn).map(|_| ()))
+    }
+
+    /// Drops the roles that 0.15 made for the tenant, when no database uses
+    /// them (CLOACINA-A-0030, point 4). A role that PostgreSQL does not drop
+    /// stays, and a log line gives the reason.
+    fn drop_old_roles_in(conn: &mut diesel::PgConnection, schema_name: &str) {
+        for kind in [TenantRole::Build, TenantRole::Server] {
+            let role = kind.old_name(schema_name);
+            if let Err(reason) = try_statement(conn, &format!("DROP ROLE IF EXISTS \"{role}\"")) {
+                tracing::warn!(
+                    tenant = %schema_name,
+                    %role,
+                    %reason,
+                    "the role of an earlier release stays after the tenant is removed"
+                );
+            }
+        }
     }
 
     /// The tables that a tenant's server pool reads and writes, in the
@@ -1095,11 +1386,14 @@ mod postgres_impl {
     /// server's pool connects as the admin user and runs `SET ROLE` at each checkout.
     /// The membership needs the admin option on the role: Postgres 16 gives
     /// it to the user that makes the role (with `CREATEROLE`).
+    ///
+    /// Then [`clear_other_names_in`] runs for the server role.
     fn ensure_server_role_in(
         conn: &mut diesel::PgConnection,
         schema_name: &str,
     ) -> Result<(), AdminError> {
-        let role = server_role_name(schema_name);
+        let database = current_database(conn)?;
+        let role = server_role_name(schema_name, &database);
         let sql_error = |what: &str, e: diesel::result::Error| AdminError::SqlExecution {
             message: format!("{what} (role '{role}'): {e}"),
         };
@@ -1112,6 +1406,7 @@ mod postgres_impl {
             diesel::sql_query(&sql)
                 .execute(conn)
                 .map_err(|e| sql_error("Failed to create the server role", e))?;
+            tracing::info!(tenant = %schema_name, %role, "server role made");
         }
 
         let mut grants = vec![format!(
@@ -1179,7 +1474,7 @@ mod postgres_impl {
                 .execute(conn)
                 .map_err(|e| sql_error("Failed to grant", e))?;
         }
-        Ok(())
+        clear_other_names_in(conn, TenantRole::Server, schema_name, &database)
     }
 
     /// What [`DatabaseAdmin::split_global_schema`] did.
@@ -1595,7 +1890,7 @@ mod postgres_impl {
             conn.interact(move |conn| {
                 conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
                     take_migration_lock(conn)?;
-                    ensure_build_role_in(conn, &schema_name)
+                    ensure_build_role_in(conn, &schema_name).map(|_| ())
                 })
             })
             .await
@@ -1622,37 +1917,102 @@ mod postgres_impl {
             validate_build_schema(schema_name)?;
             let schema_name = schema_name.to_string();
             let password = generate_secure_password(32);
-            let role = build_role_name(&schema_name);
             let conn = self
                 .database
                 .get_postgres_connection()
                 .await
                 .map_err(|e| AdminError::Pool(e.to_string()))?;
-            let sql_role = role.clone();
-            let sql = format!(
-                "ALTER ROLE \"{}\" WITH LOGIN PASSWORD '{}'",
-                role,
-                escape_password(&password)
-            );
-            conn.interact(move |conn| {
-                conn.write_transaction::<(), AdminError, _>(|conn: &mut diesel::PgConnection| {
-                    take_migration_lock(conn)?;
-                    ensure_build_role_in(conn, &schema_name)?;
-                    // The statement holds the password: its error text is
-                    // not passed on.
-                    diesel::sql_query(&sql).execute(conn).map_err(|_| {
-                        AdminError::SqlExecution {
-                            message: format!("Failed to set the password of role '{}'", sql_role),
-                        }
-                    })?;
-                    Ok(())
+            let escaped = escape_password(&password);
+            let role = conn
+                .interact(move |conn| {
+                    conn.write_transaction::<String, AdminError, _>(
+                        |conn: &mut diesel::PgConnection| {
+                            take_migration_lock(conn)?;
+                            let role = ensure_build_role_in(conn, &schema_name)?.name;
+                            let sql =
+                                format!("ALTER ROLE \"{role}\" WITH LOGIN PASSWORD '{escaped}'");
+                            // The statement holds the password: its error text is
+                            // not passed on.
+                            diesel::sql_query(&sql).execute(conn).map_err(|_| {
+                                AdminError::SqlExecution {
+                                    message: format!(
+                                        "Failed to set the password of role '{}'",
+                                        role
+                                    ),
+                                }
+                            })?;
+                            Ok(role)
+                        },
+                    )
                 })
+                .await
+                .map_err(|e| AdminError::SqlExecution {
+                    message: format!("Transaction failed: {}", e),
+                })??;
+            Ok(BuildCredential { role, password })
+        }
+    }
+
+    /// A role that is a member of a role of 0.15, see
+    /// [`DatabaseAdmin::list_old_role_members`].
+    #[derive(Debug, Clone, PartialEq, Eq, diesel::QueryableByName)]
+    pub struct OldRoleMember {
+        /// The role of 0.15: `<tenant>$build` or `<tenant>$server`.
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        pub role: String,
+        /// The member.
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        pub member: String,
+    }
+
+    impl DatabaseAdmin {
+        /// The members of the roles that 0.15 made for `schemas`, without the
+        /// connected user (CLOACINA-A-0030, point 6). Somebody granted such a
+        /// membership by hand, or a different deployment of the PostgreSQL
+        /// server uses the role. The new roles do not get it. The server logs
+        /// a warning for each one at its start.
+        ///
+        /// # Errors
+        ///
+        /// Returns `AdminError::Pool` when it cannot get a database connection.
+        /// Returns `AdminError::SqlExecution` when the query fails.
+        pub async fn list_old_role_members(
+            &self,
+            schemas: &[String],
+        ) -> Result<Vec<OldRoleMember>, AdminError> {
+            let roles: Vec<String> = schemas
+                .iter()
+                .flat_map(|schema| {
+                    [
+                        TenantRole::Build.old_name(schema),
+                        TenantRole::Server.old_name(schema),
+                    ]
+                })
+                .collect();
+            let conn = self
+                .database
+                .get_postgres_connection()
+                .await
+                .map_err(|e| AdminError::Pool(e.to_string()))?;
+            conn.interact(move |conn| {
+                diesel::sql_query(
+                    "SELECT DISTINCT r.rolname::text AS role, m.rolname::text AS member \
+                     FROM pg_catalog.pg_auth_members a \
+                     JOIN pg_catalog.pg_roles r ON r.oid = a.roleid \
+                     JOIN pg_catalog.pg_roles m ON m.oid = a.member \
+                     WHERE r.rolname::text = ANY($1) AND m.rolname <> current_user \
+                     ORDER BY 1, 2",
+                )
+                .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(roles)
+                .load::<OldRoleMember>(conn)
             })
             .await
             .map_err(|e| AdminError::SqlExecution {
-                message: format!("Transaction failed: {}", e),
-            })??;
-            Ok(BuildCredential { role, password })
+                message: format!("Failed to list the members of the old roles: {e}"),
+            })?
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to list the members of the old roles: {e}"),
+            })
         }
     }
 
@@ -1882,40 +2242,80 @@ mod postgres_impl {
             assert!(matches!(e, AdminError::SqlExecution { .. }));
         }
 
-        /// CLOACINA-T-1063: the build role's name never is a tenant role's
-        /// name, and fits Postgres' 63 bytes.
+        /// CLOACINA-T-1063, CLOACINA-T-1714: a build role name holds the
+        /// database, never is the name of a tenant role, and fits in the 63
+        /// bytes of PostgreSQL.
         #[test]
-        fn build_role_name_is_no_tenant_name_and_fits() {
-            assert_eq!(build_role_name("acme"), "acme$build");
-            assert_eq!(build_role_name("Acme"), "acme$build");
-            assert_eq!(build_role_name("public"), "public$build");
-            assert!(validate_username(&build_role_name("acme")).is_err());
-
-            let long_a = format!("{}a", "x".repeat(60));
-            let long_b = format!("{}b", "x".repeat(60));
-            let a = build_role_name(&long_a);
-            let b = build_role_name(&long_b);
-            assert!(a.len() <= 63, "{a}");
-            assert_ne!(a, b, "two long names with one prefix differ");
-            assert!(a.starts_with(&"x".repeat(40)));
-            // 57 characters still fit with the plain suffix.
-            let fits = "y".repeat(57);
-            assert_eq!(build_role_name(&fits), format!("{fits}$build"));
+        fn a_role_name_holds_the_database() {
+            for (name, expected) in [
+                (build_role_name("acme", "staging"), "acme$build$staging"),
+                (build_role_name("Acme", "staging"), "acme$build$staging"),
+                (build_role_name("public", "my-db_2"), "public$build$my-db_2"),
+                (server_role_name("acme", "staging"), "acme$server$staging"),
+            ] {
+                assert_eq!(name, expected);
+                assert!(validate_username(&name).is_err(), "{name}");
+                crate::database::connection::validate_role_name(&name).expect("a role name");
+            }
         }
 
+        /// CLOACINA-T-1714: a tenant name of 63 bytes, a database name of 63
+        /// bytes, and a database name with upper case and a space.
         #[test]
-        fn server_role_name_is_no_tenant_name_and_fits() {
-            assert_eq!(server_role_name("acme"), "acme$server");
-            assert_eq!(server_role_name("Acme"), "acme$server");
-            assert!(validate_username(&server_role_name("acme")).is_err());
+        fn a_role_name_that_does_not_fit_has_a_hash() {
             let long = "a".repeat(63);
-            let role = server_role_name(&long);
-            assert_eq!(role.len(), 63, "{role}");
-            assert!(role.starts_with(&format!("{}$server$", "a".repeat(39))));
-            assert_ne!(role, build_role_name(&long));
-            crate::database::connection::validate_role_name(&role).expect("a role name");
-            crate::database::connection::validate_role_name(&server_role_name("acme"))
-                .expect("a role name");
+            for (tenant, database) in [
+                (long.as_str(), "staging"),
+                ("acme", long.as_str()),
+                (long.as_str(), long.as_str()),
+                ("acme", "My DB"),
+                ("acme", "donn\u{e9}es"),
+                ("acme", "a$b"),
+                ("acme", "a\"b"),
+            ] {
+                for (kind, keep) in [(TenantRole::Build, 40), (TenantRole::Server, 39)] {
+                    let role = kind.name(tenant, database);
+                    let start = format!("{}${}$", &tenant[..tenant.len().min(keep)], kind.suffix());
+                    let hash = role
+                        .strip_prefix(&start)
+                        .unwrap_or_else(|| panic!("{role}"));
+                    assert_eq!(hash.len(), 16, "{role}");
+                    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{role}");
+                    assert!(role.len() <= MAX_ROLE_NAME, "{role}");
+                    crate::database::connection::validate_role_name(&role).expect("a role name");
+                    // The hash holds the two names, and is not the old name.
+                    assert_ne!(role, kind.name(tenant, "other db"));
+                    assert_ne!(role, kind.old_name(tenant));
+                }
+            }
+            assert_ne!(
+                build_role_name(&format!("{}a", "x".repeat(60)), "staging"),
+                build_role_name(&format!("{}b", "x".repeat(60)), "staging"),
+                "two long names with one start differ"
+            );
+            // 63 bytes fit in the plain form, 64 do not.
+            let fits = "d".repeat(63 - "acme$build$".len());
+            assert_eq!(build_role_name("acme", &fits), format!("acme$build${fits}"));
+            assert!(!build_role_name("acme", &format!("{fits}d")).contains(&fits));
+        }
+
+        /// The names that a server of 0.15 uses. The two hashes are from the
+        /// release: the SHA-256 of 63 times `a`.
+        #[test]
+        fn the_old_names_are_those_of_the_release_before() {
+            assert_eq!(TenantRole::Build.old_name("Acme"), "acme$build");
+            assert_eq!(TenantRole::Server.old_name("acme"), "acme$server");
+            let fits = "y".repeat(57);
+            assert_eq!(TenantRole::Build.old_name(&fits), format!("{fits}$build"));
+            let long = "a".repeat(63);
+            assert_eq!(
+                TenantRole::Build.old_name(&long),
+                format!("{}$build$7d3e74a05d7db15b", "a".repeat(40))
+            );
+            assert_eq!(
+                TenantRole::Server.old_name(&long),
+                format!("{}$server$7d3e74a05d7db15b", "a".repeat(39))
+            );
         }
 
         #[test]
@@ -1937,7 +2337,7 @@ mod postgres_impl {
         #[test]
         fn a_build_credential_prints_no_password() {
             let c = BuildCredential {
-                role: "acme$build".into(),
+                role: "acme$build$staging".into(),
                 password: "not-for-logs".into(),
             };
             assert!(!format!("{c:?}").contains("not-for-logs"));

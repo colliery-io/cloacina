@@ -32,7 +32,10 @@ PORT = 15432
 USER = "cloacina"
 PASSWORD = "cloacina"
 CONTAINER = "cloacina-postgres"
-# The roles that every database on the server shares.
+# The roles that every database on the server shares: the user, and the roles
+# of `public` that a server of 0.15 makes. The roles of this release hold the
+# database in their name, so they go with the database of a run
+# (CLOACINA-T-1714).
 SHARED_ROLES = (USER, "public$build", "public$server")
 
 
