@@ -155,8 +155,8 @@ async fn writes_of_the_scheduler_and_the_executor_wait_for_another_writer() {
     );
 }
 
-/// The cancel after the revoke of a signing key. The caller logs a failure and
-/// does not try again, so a failed cancel leaves the runs of the package at work.
+/// The cancel after the revoke of a signing key. A failed cancel leaves the runs
+/// of the package at work until the next pass of the reconciler.
 #[tokio::test]
 async fn the_cancel_of_the_runs_of_a_package_waits_for_another_writer() {
     let (dir, dal) = file_database().await;

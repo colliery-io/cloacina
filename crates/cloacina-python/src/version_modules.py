@@ -7,11 +7,14 @@ no error. Here each version keeps a table of its own modules, and its modules
 have an ``__import__`` of their own that reads this table. Python takes
 ``__import__`` from the ``__builtins__`` of the module that has the import.
 
-``src/loader.rs`` makes one ``VersionModules`` for each load of a package.
+``src/loader.rs`` makes one ``VersionModules`` for each load of a package. The
+files of a version stay while its code can run (``src/package_files.rs``), so a
+function can import a module that the load did not import (CLOACINA-T-1740).
 """
 
 import builtins
 import importlib
+import os
 import sys
 import threading
 from importlib.machinery import PathFinder
@@ -19,9 +22,13 @@ from importlib.util import module_from_spec, resolve_name
 
 
 class VersionModules:
-    def __init__(self, root):
+    def __init__(self, root, folder):
         # The first part of the name of each module of the package.
         self.root = root
+        # The folder ``workflow/`` of the version, and the modules next to the
+        # package in it that a function was the first to import.
+        self.folder = folder
+        self.beside = set()
         # The modules of this version by full name. None during the load: then
         # ``sys.modules`` has this version, and Python does each import.
         self.modules = None
@@ -58,7 +65,8 @@ class VersionModules:
         self.modules = modules
 
     def owns(self, name):
-        return name == self.root or name.startswith(self.root + ".")
+        head = name.partition(".")[0]
+        return head == self.root or head in self.beside
 
     def copy_builtins(self):
         self.builtins.update({**vars(builtins), "__import__": self.import_name})
@@ -85,7 +93,14 @@ class VersionModules:
         if level > 0 and globals and globals.get("__package__"):
             full = resolve_name("." * level + name, globals["__package__"])
         if self.modules is None or not self.owns(full):
-            return builtins.__import__(name, globals, locals, fromlist, level)
+            try:
+                return builtins.__import__(name, globals, locals, fromlist, level)
+            except ModuleNotFoundError as error:
+                head = full.partition(".")[0]
+                if self.modules is None or error.name != head:
+                    raise
+                if not self.load_beside(head):
+                    raise
         module = self.get(full)
         if not fromlist:
             # ``import a.b`` gives ``a``.
@@ -123,7 +138,7 @@ class VersionModules:
             module = self.modules.get(name) or self.partial.get(name)
             if module is not None:
                 return module
-            if name in sys.modules and self.in_service():
+            if name in sys.modules and self.shares(name):
                 # ``importlib.import_module`` loaded it before.
                 module = importlib.import_module(name)
             else:
@@ -131,20 +146,43 @@ class VersionModules:
             self.modules[name] = module
             return module
 
+    def load_beside(self, name):
+        """Loads a module of ``workflow/`` that is not in the package folder.
+
+        ``workflow/`` is on ``sys.path`` only during the load, because other
+        packages use ``sys.path`` too. The module is for this version only.
+        """
+        with self.lock:
+            if self.owns(name):
+                return True
+            if PathFinder.find_spec(name, [self.folder]) is None:
+                return False
+            self.beside.add(name)
+            try:
+                self.modules[name] = self.run(name, None, name)
+            except BaseException:
+                self.beside.discard(name)
+                raise
+            return True
+
     def run(self, name, parent, child):
-        path = getattr(parent, "__path__", None)
+        path = [self.folder] if parent is None else getattr(parent, "__path__", None)
         spec = None if path is None else self.find_spec(name, path)
         if spec is None:
             raise ModuleNotFoundError(f"No module named {name!r}", name=name)
         module = module_from_spec(spec)
+        if getattr(module, "__path__", None) is not None:
+            module.__path__ = list(module.__path__)
         self.partial[name] = module
-        setattr(parent, child, module)
+        if parent is not None:
+            setattr(parent, child, module)
         shared = self.share(name, module)
         try:
             if spec.loader is not None:
                 spec.loader.exec_module(module)
         except BaseException:
-            vars(parent).pop(child, None)
+            if parent is not None:
+                vars(parent).pop(child, None)
             if shared and sys.modules.get(name) is module:
                 sys.modules.pop(name, None)
             raise
@@ -152,8 +190,11 @@ class VersionModules:
             del self.partial[name]
         return module
 
-    def in_service(self):
-        return sys.modules.get(self.root) is self.modules[self.root]
+    def shares(self, name):
+        """The name in ``sys.modules`` is of this version."""
+        return name.startswith(self.root + ".") and (
+            sys.modules.get(self.root) is self.modules[self.root]
+        )
 
     def share(self, name, module):
         """Puts the module into ``sys.modules`` when this version is in service.
@@ -161,6 +202,8 @@ class VersionModules:
         ``pickle`` and ``importlib.import_module`` look for it there.
         """
         modules = sys.modules
+        if not name.startswith(self.root + "."):
+            return False
         try:
             # No call between the check and the store: Python can change the
             # thread at a call, and another version can load there.
@@ -170,3 +213,35 @@ class VersionModules:
         except KeyError:
             pass
         return False
+
+
+def leave(folder, workflow, vendor):
+    """Takes the folders of a package out of the import system.
+
+    Gives True when a module of ``vendor`` is in ``sys.modules``. Then the
+    vendor folder stays.
+    """
+    folder, workflow, vendor = str(folder), str(workflow), str(vendor)
+    in_use = any(comes_from(module, vendor) for module in list(sys.modules.values()))
+    gone = {workflow} if in_use else {workflow, vendor}
+    sys.path[:] = [entry for entry in sys.path if entry not in gone]
+    for entry in list(sys.path_importer_cache):
+        if below(entry, folder) and not (in_use and below(entry, vendor)):
+            sys.path_importer_cache.pop(entry, None)
+    return in_use
+
+
+def comes_from(module, folder):
+    # The dict of the module, because a module can run code when an attribute
+    # is missing.
+    names = getattr(module, "__dict__", None) or {}
+    places = [names.get("__file__")]
+    try:
+        places += names.get("__path__") or ()
+    except TypeError:
+        pass
+    return any(isinstance(place, str) and below(place, folder) for place in places)
+
+
+def below(place, folder):
+    return place == folder or place.startswith(folder + os.sep)

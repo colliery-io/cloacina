@@ -78,7 +78,9 @@ other than the upload route.
 **A revoke unloads the packages that the key signed, on all replicas.** On
 each pass, the reconciler reads the time of the last revoke of a trusted key
 of the tenant or of the verification org. When that time changes, it checks
-the loaded packages again. A package whose only valid signature came from the
+again the loaded packages, the other current versions, and each replaced
+version that an open execution uses. It does the same at the start of the
+server. A package whose only valid signature came from the
 revoked key starts no new execution, in about two passes (10 seconds with the
 default interval). Then:
 
@@ -88,6 +90,11 @@ default interval). Then:
 - The server refuses that version permanently, with the build status
   `failed`. The build error, one `package.signer_revoked` audit row and one
   warning in the server log name the fingerprint.
+
+When the database refuses one of these steps, or when the server stops before
+them, the next pass does them. Until then, the executions stay open, and the
+audit row has `cancelled_runs: null`. When the server cancels the executions
+later, it writes one `package.revoked_runs_cancelled` audit row.
 
 A package with a different valid signature from a live trusted key continues
 to run. **A revoke stops the other packages. This is by design.** Before you

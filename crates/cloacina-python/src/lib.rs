@@ -75,6 +75,7 @@ pub mod bindings;
 // Unpacks `.cloacina` archives for the Python loader. Previously lived in
 // cloacina core under `registry/loader/python_loader`; moved here in
 // CLOACINA-T-0529 phase B because it's Python-specific.
+mod package_files;
 pub mod package_loader;
 pub mod vendor_conflicts;
 

@@ -42,7 +42,6 @@ use diesel::prelude::*;
 /// rows with it.
 pub const ACTION_PACKAGE_UPLOAD: &str = "package.upload";
 
-#[cfg(feature = "server-internal")]
 /// Outcome of an action that ran.
 pub const OUTCOME_OK: &str = "ok";
 /// Outcome of an action that authorization refused.
