@@ -462,6 +462,31 @@ pub trait WorkflowExecutor: Send + Sync {
             .await
     }
 
+    /// [`execute_async_saving_cursor`](Self::execute_async_saving_cursor) for a
+    /// fire that the caller can send again (CLOACINA-T-1747). `run_id` is the
+    /// id of the execution. When an execution with this id is there already,
+    /// the method returns its handle and starts nothing. So a fire whose
+    /// first start got recorded and then failed starts one execution.
+    ///
+    /// The scheduler sends a fire again only after a
+    /// [`WorkflowExecutionError::Validation`] with a database error, or after
+    /// a [`WorkflowExecutionError::WorkflowNotFound`].
+    ///
+    /// The default implementation ignores `run_id`: each call starts an
+    /// execution. An executor that overrides it must keep the rule of the id.
+    async fn execute_async_as(
+        &self,
+        _run_id: Uuid,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        priority: crate::execution_planner::RunPriority,
+        cursor: Option<crate::trigger::CursorSave>,
+    ) -> Result<WorkflowExecution, WorkflowExecutionError> {
+        self.execute_async_saving_cursor(workflow_name, context, priority, cursor)
+            .await
+            .map(|(execution, _)| execution)
+    }
+
     /// Gets the current status of an execution that runs.
     ///
     /// # Arguments

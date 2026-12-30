@@ -987,7 +987,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel an execution
-         * @description The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.
+         * @description The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process stops at its next `await` after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.
          */
         post: operations["cancel_execution"];
         delete?: never;

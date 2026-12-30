@@ -1656,7 +1656,7 @@ async fn sqlite_batch(
 async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_is_cancelled() {
     use crate::models::workflow_execution::NewWorkflowExecution;
     use crate::registry::reconciler::{ReconcilerConfig, RegistryReconciler};
-    use crate::registry::traits::VersionInUse;
+    use crate::registry::traits::{VersionInUse, WorkflowRegistry as _};
     use crate::security::{DbKeyManager, DbPackageSigner, KeyManager as _, PackageSigner as _};
 
     let registry = std::sync::Arc::new(create_test_registry().await);
@@ -1725,8 +1725,7 @@ async fn the_check_after_a_revoke_goes_over_the_stored_versions_until_each_run_i
         vec![version(1, Some("pkg-r")), version(0, None)]
     );
     // A run with no pin belongs to the version in service.
-    let cancelled = dal
-        .workflow_execution()
+    let cancelled = registry
         .cancel_package_runs("pkg-r", "1", Some("pkg-r"), "no")
         .await
         .unwrap();

@@ -557,9 +557,10 @@ execution that has not ended (`NotStarted`, `Ready`, `Running`) to
 - For a task that runs on an agent, the server stops its wait for the result
   at once. It tells the agent to stop the task. A later report of the agent
   changes nothing.
-- A task that runs in the process of the server (a server with no agent
-  fleet) runs to its end. Its result changes nothing: the task and the
-  execution stay `Cancelled`.
+- A server with no agent fleet runs the task in its own process. The task
+  stops at its next `await` after its next heartbeat (each 10 seconds). Code that does not wait, for example a long calculation or a
+  Python function, runs to its end. Its result changes nothing: the task and
+  the execution stay `Cancelled`.
 
 The event log of the execution gets `workflow_cancelled`. If run-finished
 notices are on for cancelled executions, the alert webhook gets one. The audit

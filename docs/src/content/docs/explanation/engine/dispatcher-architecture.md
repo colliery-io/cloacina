@@ -175,7 +175,8 @@ in `NotStarted`, `Ready` or `Running` to `Cancelled`. No later write moves a
 task out of `Cancelled`: the dispatcher starts no task of a cancelled
 execution, a claim fails, a result or a retry changes nothing, and the
 execution does not become `Completed` or `Failed`. A task on an agent is told
-to stop; a task in the server process runs to its end, and its result changes
+to stop. A task in the server process stops at its next `await` after a
+heartbeat; code that does not wait runs to its end, and its result changes
 nothing. A task that depends on a cancelled task never becomes ready. In an embedded
 result, a cancelled task reads as `TaskState::Cancelled { cancel_time }`. To cancel,
 see the [HTTP API](../../../reference/http-api/) and the

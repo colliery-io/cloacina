@@ -892,13 +892,15 @@ async fn execution_packages(
 /// `Cancelled`, and a waiting task never starts. For a task that runs on an
 /// agent, the server stops its wait at once and tells the agent to stop the
 /// task. A later report of the agent changes nothing. A task that runs in the
-/// server's process runs to its end, and its result changes nothing. A run
-/// that has ended does not change: the answer has `cancelled: false`.
+/// server's process stops at its next `await` after a heartbeat. Code that does
+/// not wait runs to its end, and its result changes nothing.
+///
+/// A run that has ended does not change: the answer has `cancelled: false`.
 #[utoipa::path(
     post,
     path = "/v1/tenants/{tenant_id}/executions/{exec_id}/cancel",
     summary = "Cancel an execution",
-    description = "The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.",
+    description = "The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process stops at its next `await` after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.",
     tag = "executions",
     params(
         ("tenant_id" = String, Path, description = "Tenant identifier"),
@@ -955,25 +957,18 @@ pub async fn cancel_execution(
         }
     };
 
-    // Decision 2 of CLOACINA-T-1166: the server stops waiting for a
-    // cancelled task's agent at once, as for a time limit it gave up on
-    // (CLOACINA-T-1028), and tells the agent to stop the task. The outbox is
-    // the server's global one.
+    // Decision 2 of CLOACINA-T-1166: the server stops waiting for a cancelled
+    // task's agent, and tells the agent. The outbox is the global one.
     let outbox_dal = cloacina::dal::DAL::new(state.database.clone());
-    for dispatch in &outcome.stopped_dispatches {
-        state.fleet_coordinator.cancel(dispatch.task_execution_id);
-        crate::fleet_executor::send_cancel(
-            &outbox_dal,
-            &state.delivery_wake,
-            &dispatch.task_execution_id.0.to_string(),
-            dispatch.packet_row_id,
-            &dispatch.agent_id,
-            Some(tenant_id.clone()),
-            &dispatch.dispatch_id,
-            "the run was cancelled",
-        )
-        .await;
-    }
+    crate::fleet_executor::stop_dispatches(
+        &state.fleet_coordinator,
+        &outbox_dal,
+        &state.delivery_wake,
+        &tenant_id,
+        &outcome.stopped_dispatches,
+        "the run was cancelled",
+    )
+    .await;
 
     let status = if outcome.cancelled {
         "Cancelled".to_string()

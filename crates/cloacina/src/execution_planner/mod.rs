@@ -498,11 +498,35 @@ impl TaskScheduler {
     /// Returns the error of the topological sort when the workflow is not valid.
     /// Returns a `ValidationError` when a database read or write fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn schedule_workflow_execution_saving_cursor(
+        &self,
+        workflow_name: &str,
+        input_context: Context<serde_json::Value>,
+        run: RunPriority,
+        cursor: Option<CursorSave>,
+    ) -> Result<(Uuid, cloacina_api_types::PriorityGrant), ValidationError> {
+        self.schedule_workflow_execution_as(
+            UniversalUuid::new_v4(),
+            workflow_name,
+            input_context,
+            run,
+            cursor,
+        )
+        .await
+    }
+
+    /// [`schedule_workflow_execution_saving_cursor`](Self::schedule_workflow_execution_saving_cursor)
+    /// with the id of the execution. It fails when an execution has this id
+    /// (CLOACINA-T-1747).
+    ///
+    /// # Errors
+    /// Returns the errors of `schedule_workflow_execution_saving_cursor`.
     // Cognitive complexity 52 (limit 25), 17 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub(crate) async fn schedule_workflow_execution_saving_cursor(
+    pub(crate) async fn schedule_workflow_execution_as(
         &self,
+        workflow_execution_id: UniversalUuid,
         workflow_name: &str,
         input_context: Context<serde_json::Value>,
         run: RunPriority,
@@ -520,7 +544,6 @@ impl TaskScheduler {
         // version pin of each package its tasks were loaded from is read
         // now, next to the workflow, and written with the rows.
         let task_ids = workflow.topological_sort()?;
-        let workflow_execution_id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
         let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
 
