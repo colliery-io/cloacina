@@ -114,10 +114,9 @@ impl RegistryReconciler {
     /// A schedule that a loaded package holds stays. That package can be the
     /// new version, the earlier version after a failed load, or another
     /// package that took the trigger. For each other schedule, the registry
-    /// decides, not the memory of this process (CLOACINA-T-1755). When it has
-    /// in service a version of the package that is new to this process, the
-    /// schedule stays in the list for the next pass. It also stays after a
-    /// failure.
+    /// decides, not the memory of this process (CLOACINA-T-1755). The
+    /// version in service can be new to this process. The schedule then stays
+    /// in the list for the next pass. It also stays after a failure.
     pub(super) async fn delete_replaced_schedules(&self) {
         let mut replaced = self.replaced_schedules.lock().await;
         let Some(registrar) = self.cron_registrar.as_ref() else {
