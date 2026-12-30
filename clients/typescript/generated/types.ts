@@ -5060,6 +5060,12 @@ export interface components {
                 superseded: boolean;
                 /** @description The version of this row. */
                 version: string;
+                /**
+                 * @description What the build found in this version and did not refuse. An example is
+                 *     a computation graph of a Python package that does not run. Absent when
+                 *     there is none, and for a version that an older compiler built.
+                 */
+                warnings?: string[];
             }[];
             /** @description The tenant of the list. */
             tenant_id: string;
@@ -5770,6 +5776,12 @@ export interface components {
             superseded: boolean;
             /** @description The version of this row. */
             version: string;
+            /**
+             * @description What the build found in this version and did not refuse. An example is
+             *     a computation graph of a Python package that does not run. Absent when
+             *     there is none, and for a version that an older compiler built.
+             */
+            warnings?: string[];
         };
         /**
          * @description `POST /auth/ws-ticket` response: a single-use, short-lived ticket for the

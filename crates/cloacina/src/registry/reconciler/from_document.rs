@@ -306,6 +306,14 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let document = self.stored_document(metadata).await?;
+        for warning in &document.warnings {
+            warn!(
+                package = %metadata.package_name,
+                version = %metadata.version,
+                "package '{}': {warning}",
+                metadata.package_name
+            );
+        }
 
         let runtime = self
             .runtime

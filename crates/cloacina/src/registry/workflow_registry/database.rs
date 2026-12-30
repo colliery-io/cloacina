@@ -68,6 +68,8 @@ pub struct PackageVersion {
     pub compiled_at: Option<chrono::DateTime<chrono::Utc>>,
     /// CLOACINA-T-1665: what the last load of this version gave.
     pub load: LoadState,
+    /// CLOACINA-T-1732: what the build found and did not refuse.
+    pub warnings: Vec<String>,
     /// CLOACINA-T-1372: where this version came from.
     pub source: Option<cloacina_api_types::PackageSource>,
 }
@@ -1057,6 +1059,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             String,
             Option<UniversalTimestamp>,
             Option<String>,
+            Option<String>,
         );
 
         let name = package_name.to_string();
@@ -1078,6 +1081,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     workflow_packages::metadata,
                     workflow_packages::loaded_at,
                     workflow_packages::load_error,
+                    workflow_packages::metadata_document,
                 ))
                 .load(conn)
         })
@@ -1099,6 +1103,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     metadata,
                     loaded_at,
                     load_error,
+                    document,
                 )| {
                     let superseded = superseded.is_true();
                     PackageVersion {
@@ -1117,6 +1122,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             loaded_at: loaded_at.map(|t| t.0),
                             load_error,
                         },
+                        warnings: document
+                            .as_deref()
+                            .map(crate::registry::package_description::warnings_of_document_json)
+                            .unwrap_or_default(),
                         source: crate::registry::loader::package_loader::source_of_metadata_json(
                             &metadata,
                         ),

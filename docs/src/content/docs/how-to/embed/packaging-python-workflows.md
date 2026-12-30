@@ -279,6 +279,17 @@ cloacinactl --tenant my_tenant graph list
 cloacinactl --tenant my_tenant graph status market_maker
 ```
 
+### One graph in each package
+
+A package runs one computation graph: the one that `graph_name` names. These graphs do not run:
+
+- each other graph of a graph package;
+- each graph with a reactor in a package that has `workflow_name` and no `graph_name`.
+
+Put each graph into a package of its own. A graph with no reactor can be in a workflow package: a task runs it with `@cloaca.task(invokes=...)`.
+
+A package with such a graph builds and loads, and a warning names the graph. `cloacinactl package pack` and `package validate` print the warning on stderr. They read the source, so they see a graph whose name is a string. The build imports the package and sees each graph. After the build, `cloacinactl package versions` shows the warning below the row of the version.
+
 ## Troubleshooting
 
 | Error | Fix |

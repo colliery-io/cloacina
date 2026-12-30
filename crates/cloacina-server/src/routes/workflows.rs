@@ -1352,6 +1352,7 @@ pub async fn list_workflow_versions(
                     build_status: v.build_status,
                     build_error: v.build_error,
                     describe_error: v.describe_error,
+                    warnings: v.warnings,
                     content_hash: v.content_hash,
                     created_at: v.created_at.to_rfc3339(),
                     compiled_at: v.compiled_at.map(|t| t.to_rfc3339()),

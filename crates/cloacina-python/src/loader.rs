@@ -466,6 +466,7 @@ impl WorkflowImport {
             )
         })?;
         register_python_triggers(&rt);
+        crate::dropped_graphs::warn(None);
 
         // CLOACINA-T-1224: the reactor subscriptions the module declared with
         // `cloaca.workflow(triggers=[...])`.
@@ -589,11 +590,13 @@ fn prepare_sys_path(
 
 /// Drops the declarations that an earlier import left in the lists of the
 /// process. These are the triggers (CLOACINA-T-1642), the reactor subscriptions
-/// (CLOACINA-T-1224) and the uses of `WorkflowBuilder` (CLOACINA-T-1731).
+/// (CLOACINA-T-1224), the uses of `WorkflowBuilder` (CLOACINA-T-1731) and the
+/// graphs (CLOACINA-T-1732).
 /// That import failed, or was outside a load. Without this, they go to the
 /// package that loads now.
 fn forget_declarations() {
     drop(crate::workflow::take_package_builders());
+    crate::dropped_graphs::forget();
     let _ = crate::workflow::drain_workflow_reactor_subscriptions();
     drop(crate::trigger::drain_python_triggers());
 }
@@ -886,6 +889,7 @@ impl GraphImport {
 
                 refuse_subscriptions_of_graph(&graph_name, &entry_module)?;
                 register_python_triggers(&runtime);
+                crate::dropped_graphs::warn(Some(&graph_name));
 
                 tracing::info!("Python computation graph imported: '{}'", graph_name);
 

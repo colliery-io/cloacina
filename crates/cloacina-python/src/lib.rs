@@ -35,6 +35,7 @@ mod computation_graph_tests;
 // Concrete PyO3 bindings
 pub mod constructor;
 pub mod context;
+mod dropped_graphs;
 mod gil;
 pub mod import_guard;
 pub mod loader;
@@ -48,6 +49,7 @@ pub mod workflow_context;
 
 // Re-exports: PyO3 bindings
 pub use context::PyContext;
+pub use dropped_graphs::take_package_warnings;
 pub use namespace::PyTaskNamespace;
 pub use task::{PyTaskHandle, PythonTaskWrapper, TaskDecorator, task as task_decorator};
 pub use workflow::{PyWorkflow, PyWorkflowBuilder, py_register_workflow, take_package_builders};

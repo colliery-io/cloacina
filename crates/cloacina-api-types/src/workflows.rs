@@ -398,6 +398,11 @@ pub struct WorkflowVersionSummary {
     /// `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_error: Option<String>,
+    /// What the build found in this version and did not refuse. An example is
+    /// a computation graph of a Python package that does not run. Absent when
+    /// there is none, and for a version that an older compiler built.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// SHA-256 of the uploaded archive.
     pub content_hash: String,
     /// Upload time (RFC 3339).
