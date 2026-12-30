@@ -666,8 +666,9 @@ unit of scheduling. A reactor is a trigger node in a graph, and it can also be
 in a package with no graph. For a manual fire or inject, the server converts
 the typed JSON to the boundary encoding.
 
-- `reactor list` shows each reactor with its health, its fires and its owner
-  agent. When an agent cannot run a reactor, the reason and the time of the
+- `reactor list` shows each reactor with its health, its fires, its owner
+  agent, its epoch and the time of the last report. When that report is stale,
+  the last known health is under the row. When an agent cannot run a reactor, the reason and the time of the
   next try are under its row
   ([Reactor health states](../../how-to/computation-graphs/computation-graph-health/#reactor-health-states)).
 - `reactor force-fire` fires the reactor with its **current** cache.
