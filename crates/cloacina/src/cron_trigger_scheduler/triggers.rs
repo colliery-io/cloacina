@@ -24,12 +24,10 @@
 
 use super::{CronHeldSet, Scheduler};
 use crate::context::Context;
-use crate::dal::UnifiedRegistryStorage;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::ValidationError;
 use crate::executor::WorkflowExecutionError;
 use crate::models::schedule::{NewSchedule, NewScheduleExecution, Schedule};
-use crate::registry::workflow_registry::WorkflowRegistryImpl;
 use crate::trigger::{CursorSave, Trigger, TriggerError, TriggerResult};
 use chrono::{DateTime, Utc};
 use std::time::{Duration, Instant};
@@ -45,7 +43,7 @@ const TRIGGER_COMPLETION_MAX_READ_ERRORS: u32 = 20;
 
 /// How often a kept fire looks for its workflow again
 /// (CLOACINA-T-1713).
-const KEPT_FIRE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+pub(super) const KEPT_FIRE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// A trigger that is due and waits for the load of its workflow or of its
 /// code (CLOACINA-T-1641).
@@ -792,38 +790,7 @@ impl Scheduler {
         // failure is logged, never fails the primary. Skipped for cron schedules
         // (no trigger_name) — they bind exactly one workflow.
         if schedule.trigger_name.is_some() {
-            let storage = UnifiedRegistryStorage::new(self.dal.database().clone());
-            if let Ok(registry) = WorkflowRegistryImpl::new(storage, self.dal.database().clone()) {
-                match registry.find_trigger_subscribers(trigger_name).await {
-                    Ok(subscribers) => {
-                        for wf in subscribers {
-                            if wf == schedule.workflow_name {
-                                continue;
-                            }
-                            match Context::from_json(ctx_json.clone()) {
-                                Ok(ctx) => match self.executor.execute_async(&wf, ctx).await {
-                                    Ok(r) => debug!(
-                                        "trigger '{}' fan-out: fired '{}' (execution_id: {})",
-                                        trigger_name, wf, r.execution_id
-                                    ),
-                                    Err(e) => warn!(
-                                        "trigger '{}' fan-out: failed to fire '{}': {}",
-                                        trigger_name, wf, e
-                                    ),
-                                },
-                                Err(e) => warn!(
-                                    "trigger '{}' fan-out: context rebuild failed for '{}': {}",
-                                    trigger_name, wf, e
-                                ),
-                            }
-                        }
-                    }
-                    Err(e) => warn!(
-                        "trigger '{}' fan-out: subscriber lookup failed: {}",
-                        trigger_name, e
-                    ),
-                }
-            }
+            self.fan_out(schedule, trigger_name, &ctx_json).await;
         }
 
         Ok(UniversalUuid(execution_id))

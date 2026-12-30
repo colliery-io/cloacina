@@ -839,8 +839,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// (CLOACINA-T-1119). These are the executions with a pin to
     /// `(package_name, version)` (CLOACINA-T-1018). When the caller gives
     /// `workflow_name`, they are also the executions of it with no pin to
-    /// any version of the package yet. That is a run whose first task did not
-    /// go out yet. Each ends `Cancelled`, with `reason` as its error, in one
+    /// any version of the package yet. The first task of such a run did not go
+    /// out yet. While another version of the package is active, such a run
+    /// goes to that version, so the call leaves it (CLOACINA-T-1745).
+    ///
+    /// Each run ends `Cancelled`, with `reason` as its error, in one
     /// transaction. Returns how many runs the call cancelled.
     ///
     /// # Errors
@@ -854,7 +857,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
         reason: &str,
     ) -> Result<usize, ValidationError> {
         use crate::database::WriteTransaction;
-        use crate::database::schema::unified::workflow_execution_package_pins as pins;
+        use crate::database::schema::unified::{
+            workflow_execution_package_pins as pins, workflow_packages,
+        };
+        use crate::database::universal_types::UniversalBool;
 
         let (name, ver) = (package_name.to_string(), version.to_string());
         let workflow = workflow_name.map(str::to_string);
@@ -881,10 +887,21 @@ impl<'a> WorkflowExecutionDAL<'a> {
                         )
                         .select(workflow_executions::id)
                         .load(conn)?;
-                    ids.extend(
-                        open.into_iter()
-                            .filter(|id| !pinned_to_package.contains(id)),
-                    );
+                    // After the read of the runs: when no other version is
+                    // active now, none of these runs started on one.
+                    let other_active: i64 = workflow_packages::table
+                        .filter(workflow_packages::package_name.eq(&name))
+                        .filter(workflow_packages::version.ne(&ver))
+                        .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                        .filter(workflow_packages::build_status.eq("success"))
+                        .count()
+                        .get_result(conn)?;
+                    if other_active == 0 {
+                        ids.extend(
+                            open.into_iter()
+                                .filter(|id| !pinned_to_package.contains(id)),
+                        );
+                    }
                 }
                 let now = UniversalTimestamp::now();
                 let mut cancelled = 0usize;

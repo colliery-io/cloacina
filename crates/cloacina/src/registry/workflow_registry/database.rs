@@ -220,6 +220,20 @@ pub enum InterfaceRebuild {
     Unchanged,
 }
 
+/// The `workflow_name` of the `metadata` JSON of a row, or of its metadata
+/// document. `None` when there is no name.
+fn workflow_name_of_json(json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        workflow_name: String,
+    }
+    serde_json::from_str::<Named>(json)
+        .ok()
+        .map(|named| named.workflow_name)
+        .filter(|name| !name.is_empty())
+}
+
 /// The end of a long reason, at most 64 KiB, on a character boundary.
 fn truncate_reason(reason: &str) -> String {
     const MAX_ERR: usize = 64 * 1024;
@@ -1171,6 +1185,93 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    /// The versions that a run can use, for the check after a revoke
+    /// (CLOACINA-T-1745). See
+    /// [`WorkflowRegistry::versions_in_use`](crate::registry::traits::WorkflowRegistry::versions_in_use).
+    pub(super) async fn versions_in_use(
+        &self,
+    ) -> Result<Vec<crate::registry::traits::VersionInUse>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+
+        type Replaced = (UniversalUuid, String, String, String);
+        type Live = (
+            UniversalUuid,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let dal = self.dal();
+        let live: Vec<Live> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::package_name,
+                    workflow_packages::version,
+                    workflow_packages::content_hash,
+                    workflow_packages::metadata,
+                    workflow_packages::metadata_document,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let replaced: Vec<Replaced> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(true)))
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::package_name,
+                    workflow_packages::version,
+                    workflow_packages::content_hash,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut versions: Vec<_> = live
+            .into_iter()
+            .map(
+                |(id, package_name, version, package_hash, metadata, document)| {
+                    // The document decides, as at a load from it. A row has the
+                    // name of its manifest until then.
+                    let workflow_name = document
+                        .as_deref()
+                        .and_then(workflow_name_of_json)
+                        .or_else(|| workflow_name_of_json(&metadata))
+                        .unwrap_or_else(|| package_name.clone());
+                    crate::registry::traits::VersionInUse {
+                        id: id.0,
+                        package_name,
+                        version,
+                        workflow_name: Some(workflow_name),
+                        package_hash,
+                    }
+                },
+            )
+            .collect();
+        // In chunks, to keep under the bind limits.
+        for chunk in replaced.chunks(500) {
+            let ids: Vec<Uuid> = chunk.iter().map(|(id, ..)| id.0).collect();
+            let open = dal
+                .workflow_packages()
+                .versions_with_open_runs(&ids)
+                .await?;
+            versions.extend(chunk.iter().filter(|(id, ..)| open.contains(&id.0)).map(
+                |(id, package_name, version, package_hash)| crate::registry::traits::VersionInUse {
+                    id: id.0,
+                    package_name: package_name.clone(),
+                    version: version.clone(),
+                    workflow_name: None,
+                    package_hash: package_hash.clone(),
+                },
+            ));
+        }
+        Ok(versions)
     }
 
     /// The package versions that the execution `execution_id` runs on, from
