@@ -78,6 +78,10 @@ of the old version stay in the database until the end of the pass:
   the server loses it, and so does a new version without the trigger. With a
   new cursor, the server keeps nothing. The next poll gets the old cursor and
   sees the same rows.
+- A workflow of another package can subscribe to a poll trigger. When that
+  workflow is unloaded or paused at the fire, the server keeps the fire for it,
+  with or without a new cursor. See
+  [Fan-out](../../primitives/scheduling/trigger/#fan-out).
 - A trigger that the new version does not declare loses its row at the end of
   the pass. A cron trigger with a new expression or a new timezone gets a new
   row, and its first fire counts from the load.

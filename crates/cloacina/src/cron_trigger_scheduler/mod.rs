@@ -54,11 +54,13 @@
 //! - `backfill`: the backfill pass of the cron check.
 //! - `triggers`: the trigger check. It polls the due triggers and hands off
 //!   their runs.
+//! - `fan_out`: the runs of the other workflows of a trigger that fired.
 //! - `reactor_subscriptions`: the reactor check. It drains the firings of
 //!   each reactor subscription and hands off their runs.
 
 mod backfill;
 mod cron;
+mod fan_out;
 mod reactor_subscriptions;
 mod triggers;
 
@@ -216,6 +218,9 @@ pub struct Scheduler {
     /// the scheduler does not poll it again. The clones of the scheduler share
     /// this set.
     polls_in_flight: CronHeldSet,
+    /// The fires that wait for a subscriber of their trigger (CLOACINA-T-1729,
+    /// see the `fan_out` module). The clones of the scheduler share this map.
+    kept_fires: fan_out::KeptFires,
 }
 
 /// A set of schedule ids: the held cron schedules, the held backfills, or the
@@ -258,6 +263,7 @@ impl Scheduler {
             last_reactor_prune: None,
             predicate_cache: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             polls_in_flight: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
+            kept_fires: fan_out::KeptFires::default(),
         }
     }
 
