@@ -423,7 +423,7 @@ impl<'a> ScheduleDAL<'a> {
     }
 
     /// The delete of [`Self::delete`], and of [`Self::delete_of_package`] when
-    /// `user` has a package name and the versions that are loaded.
+    /// `user` has a package name and its loaded versions.
     async fn delete_when(
         &self,
         id: UniversalUuid,

@@ -37,7 +37,13 @@ waits until the first import ends.
 5. **Tasks and the workflow.** The tasks are registered, then the workflow,
    and the workflow's trigger subscriptions are checked.
 6. **Schedules.** Each cron trigger and each poll trigger gets its schedule
-   row. This step is the last one, and it does not fail the load.
+   row. No step after this one fails the load.
+7. **In service.** The schedulers and the executors now see the package, with
+   all its parts at the same time.
+
+Before step 7, only the reconciler sees what the load registered. An execution
+of the workflow cannot start, and a fire of a trigger waits. After step 7, each
+new execution gets a pin to the version that made its workflow.
 
 That is the order in process. From the metadata document it is: reactors and
 the graph, tasks and the workflow, poll triggers (whose code runs on agents),
@@ -177,9 +183,10 @@ load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
 
 The import of a Python package registers its tasks, its workflow, its
-triggers and its reactors. When the load fails, in the import or after it,
-each of them is removed. So no run starts on the code of a version that did
-not load, and the next version has only its own tasks.
+triggers and its reactors, and only the reconciler sees them. When the load
+fails, in the import or after it, each of them is removed. A graph and the
+reactors that the load started stop. So no run starts on the code of a version
+that did not load, and the next version has only its own tasks.
 
 When the load of a new version fails, the server goes back to the version
 that was in service. The registry retired that version when the new one was

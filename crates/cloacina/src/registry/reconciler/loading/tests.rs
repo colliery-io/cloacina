@@ -1848,8 +1848,7 @@ async fn the_manifest_strategy_applies_to_the_graphs_own_reactor() {
 }
 
 /// CLOACINA-T-1135: a graph that binds to a reactor of a different package
-/// with a different input strategy fails the load, with a reason. The
-/// runtime does not keep the graph.
+/// with a different input strategy fails the load, with a reason.
 #[tokio::test]
 #[serial]
 async fn a_graph_with_another_strategy_than_a_shared_reactor_fails_the_load() {
@@ -1875,15 +1874,34 @@ async fn a_graph_with_another_strategy_than_a_shared_reactor_fails_the_load() {
     assert!(msg.contains("subscriber-sequential_graph"), "{msg}");
     assert!(msg.contains("shared_rx"), "{msg}");
     assert!(msg.contains("input strategy differs"), "{msg}");
-    assert!(
-        reconciler
-            .runtime
-            .as_ref()
-            .unwrap()
-            .get_computation_graph("subscriber-sequential_graph")
-            .is_none()
-    );
     assert!(scheduler.list_graphs().await.is_empty());
+    scheduler.shutdown_all().await;
+}
+
+/// CLOACINA-T-1756: a load that fails after its graph started takes the graph
+/// and the reactors of the package out of the scheduler.
+#[tokio::test]
+#[serial]
+async fn a_failed_load_leaves_no_graph_in_the_scheduler() {
+    let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+    load_publishing_reactor_into_scheduler(&scheduler, "own_rx", &["alpha"]).await;
+    let reconciler = make_reconciler_with_scheduler(scheduler.clone());
+    let metadata = make_test_metadata();
+    let view = make_test_view_with_subscriber_graph("half", "own_rx", vec!["alpha"]);
+    let graph_name = reconciler
+        .step_load_reactor_bound_cgs(&metadata, &view, &make_cloacina_metadata(), no_code, None)
+        .await
+        .expect("the graph loads");
+    assert_eq!(scheduler.list_graphs().await.len(), 1);
+
+    let parts = LoadedParts {
+        graph_name,
+        reactor_names: vec!["own_rx".to_string()],
+        ..LoadedParts::default()
+    };
+    reconciler.take_down_graph_parts(&metadata, &parts).await;
+    assert!(scheduler.list_graphs().await.is_empty());
+    assert!(scheduler.list_reactors().await.is_empty());
     scheduler.shutdown_all().await;
 }
 
@@ -2038,11 +2056,6 @@ mod graph_load_refusal {
         );
         assert!(message.contains("already loaded"), "{message}");
         assert_eq!(refusal(&registry).0, metadata.id);
-        assert!(
-            runtime_of(&reconciler)
-                .get_computation_graph("taken_graph")
-                .is_none()
-        );
         scheduler.shutdown_all().await;
     }
 
@@ -2740,13 +2753,13 @@ mod constructor_nodes {
             .expect("constructor node registered in the runtime registry");
 
         // The DAG builder assembles a workflow containing the node.
-        let workflow = RegistryReconciler::create_workflow_from_host_registry_static(
-            &runtime,
-            "packaged-consumer-fixture",
-            "provider_consumer",
-            &reconciler.config.default_tenant_id,
-        )
-        .expect("workflow builds from the registry");
+        let workflow = reconciler
+            .create_workflow_from_host_registry(
+                "packaged-consumer-fixture",
+                "provider_consumer",
+                &reconciler.config.default_tenant_id,
+            )
+            .expect("workflow builds from the registry");
         assert!(
             workflow
                 .get_task_ids()

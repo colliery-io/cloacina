@@ -409,9 +409,13 @@ async fn load(
     metadata: &WorkflowMetadata,
     language: &str,
 ) -> Result<Vec<String>, RegistryError> {
-    reconciler
+    let runtime = reconciler.runtime.as_ref().expect("a runtime");
+    runtime.begin_load();
+    let result = reconciler
         .load_package_from_document(metadata, &manifest(language))
-        .await?;
+        .await;
+    runtime.take_load();
+    result?;
     let loaded = reconciler.loaded_packages.read().await;
     Ok(loaded[&metadata.id].schedule_ids.clone())
 }

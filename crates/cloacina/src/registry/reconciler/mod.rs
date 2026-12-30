@@ -321,7 +321,7 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// no version of the package uses it (CLOACINA-T-1755). The reconciler
     /// calls this function at the end of a pass, for a schedule that no
     /// package holds in this process. `loaded` has the versions of the
-    /// package that are loaded here.
+    /// package that this process has loaded.
     ///
     /// Returns `false`, and keeps the schedule, when the registry has a
     /// different version of the package in service. Another process can have
@@ -534,7 +534,7 @@ pub struct RegistryReconciler {
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
 
     /// CLOACINA-T-1697, CLOACINA-T-1755: the schedules of the versions that
-    /// were unloaded. Their rows stay while the other versions of the pass
+    /// a pass unloaded. Their rows stay while the other versions of the pass
     /// load, and a trigger that a new version declares takes its row. At the
     /// end of the pass, [`Self::delete_replaced_schedules`] deletes each one
     /// that no version in service uses.
@@ -675,7 +675,7 @@ impl RegistryReconciler {
     /// same view as the reconciler.
     #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_runtime(mut self, runtime: Arc<crate::Runtime>) -> Self {
-        self.runtime = Some(runtime);
+        self.runtime = Some(Arc::new(runtime.for_loads()));
         self
     }
 

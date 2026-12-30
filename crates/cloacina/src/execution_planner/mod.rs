@@ -181,37 +181,6 @@ struct ResolvedPriority {
     )>,
 }
 
-/// The version pins of a new execution (CLOACINA-T-1192). It has one pin for each
-/// package that gave a task of the workflow. Each pin has the version that the runtime
-/// records for the package (CLOACINA-T-1137). The planner makes the task rows from the
-/// workflow of that version. Thus the execution gets its pin when it starts, not
-/// at its first dispatch. A task from no package (macros, embedded
-/// use) adds no pin.
-fn start_pins(
-    runtime: &Runtime,
-    task_ids: &[TaskNamespace],
-    workflow_execution_id: UniversalUuid,
-    now: UniversalTimestamp,
-) -> Vec<WorkflowExecutionPackagePin> {
-    let mut pins: Vec<WorkflowExecutionPackagePin> = Vec::new();
-    for task_id in task_ids {
-        let Some(loaded) = runtime.task_version(task_id) else {
-            continue;
-        };
-        if pins.iter().any(|p| p.package_name == task_id.package_name) {
-            continue;
-        }
-        pins.push(WorkflowExecutionPackagePin {
-            workflow_execution_id,
-            package_name: task_id.package_name.clone(),
-            package_id: UniversalUuid(loaded.package_id),
-            version: loaded.version,
-            created_at: now,
-        });
-    }
-    pins
-}
-
 /// The main Task Scheduler, which manages workflow executions and task readiness.
 ///
 /// The `TaskScheduler` converts Workflow definitions into execution plans that it keeps
@@ -535,17 +504,25 @@ impl TaskScheduler {
         info!("Scheduling workflow execution: {}", workflow_name);
 
         // Look up workflow in scoped runtime registry
-        let workflow = match self.runtime.get_workflow(workflow_name) {
-            Some(wf) => wf,
+        let (workflow, package_version) = match self.runtime.workflow_with_version(workflow_name) {
+            Some(found) => found,
             None => return Err(ValidationError::WorkflowNotFound(workflow_name.to_string())),
         };
 
         // CLOACINA-T-1192: the task rows are made from this workflow. The
-        // version pin of each package its tasks were loaded from is read
-        // now, next to the workflow, and written with the rows.
+        // pin to its package version is written with the rows.
         let task_ids = workflow.topological_sort()?;
         let now = UniversalTimestamp::now();
-        let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
+        let pins: Vec<_> = package_version
+            .map(|loaded| WorkflowExecutionPackagePin {
+                workflow_execution_id,
+                package_name: workflow.package().to_string(),
+                package_id: UniversalUuid(loaded.package_id),
+                version: loaded.version,
+                created_at: now,
+            })
+            .into_iter()
+            .collect();
 
         let current_version = workflow.metadata().version.clone();
         let last_version = self
@@ -1176,8 +1153,8 @@ mod start_pin_tests {
         id
     }
 
-    /// A runtime with the workflow `extract`, `load`. With `loaded_from`, the runtime
-    /// records that each task came from that row, as the reconciler does.
+    /// A runtime with the workflow `extract`, `load`. With `loaded_from`, the
+    /// workflow is of that package version, as after a load of the reconciler.
     fn runtime(loaded_from: Option<(uuid::Uuid, &str)>) -> Arc<Runtime> {
         let runtime = Arc::new(Runtime::empty());
         let mut workflow = Workflow::new(WORKFLOW);
@@ -1186,17 +1163,15 @@ mod start_pin_tests {
             workflow
                 .add_task(Arc::new(Stub { id: id.to_string() }))
                 .unwrap();
-            if let Some((package_id, version)) = loaded_from {
-                runtime.set_task_version(
-                    ns(id),
-                    crate::runtime::LoadedTaskVersion {
-                        package_id,
-                        version: version.to_string(),
-                    },
-                );
-            }
         }
-        runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        let load = runtime.for_loads();
+        load.begin_load();
+        load.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+        let version = loaded_from.map(|(package_id, version)| crate::runtime::LoadedTaskVersion {
+            package_id,
+            version: version.to_string(),
+        });
+        load.publish_load(version.as_ref());
         runtime
     }
 

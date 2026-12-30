@@ -354,42 +354,16 @@ impl RegistryReconciler {
         // Tasks and the workflow.
         let (task_namespaces, workflow_name) =
             self.register_described_tasks(metadata, &document, &runtime)?;
-        let unregister = |runtime: &Arc<crate::Runtime>| {
-            for ns in &task_namespaces {
-                runtime.unregister_task(ns);
-            }
-        };
-        if let Err(refused) = self.check_task_placement(metadata, &task_namespaces).await {
-            unregister(&runtime);
-            return Err(refused);
+        self.check_task_placement(metadata, &task_namespaces)
+            .await?;
+        if let Some(workflow_name) = workflow_name.as_deref() {
+            self.register_workflow_of_package(metadata, workflow_name)?;
         }
-        if let Some(workflow_name) = workflow_name.as_deref()
-            && let Err(e) = self.register_workflow_of_package(metadata, workflow_name)
-        {
-            unregister(&runtime);
-            return Err(e);
-        }
-        if let Err(e) = self.validate_subscriptions_from_document(metadata, &document, &runtime) {
-            if let Some(workflow_name) = workflow_name.as_deref() {
-                runtime.unregister_workflow(workflow_name);
-            }
-            unregister(&runtime);
-            return Err(e);
-        }
+        self.validate_subscriptions_from_document(metadata, &document, &runtime)?;
 
         // Poll triggers (CLOACINA-T-1077): a trigger with no code here, whose
         // polls run on the tenant's agents.
-        let registered = self.register_dispatched_triggers(metadata, &document, &runtime);
-        let trigger_names = match registered {
-            Ok(names) => names,
-            Err(e) => {
-                if let Some(workflow_name) = workflow_name.as_deref() {
-                    runtime.unregister_workflow(workflow_name);
-                }
-                unregister(&runtime);
-                return Err(e);
-            }
-        };
+        let trigger_names = self.register_dispatched_triggers(metadata, &document, &runtime)?;
 
         // The task list the API and the UI show, and that a dispatch reads a
         // task's dependencies from. A Rust package's list was written with
@@ -440,23 +414,12 @@ impl RegistryReconciler {
 
         // CLOACINA-T-1224: the reactor subscriptions the workflow declares,
         // last, as for the in-process load.
-        if let Err(e) = self
-            .step_write_reactor_subscriptions(
-                metadata,
-                workflow_name.as_deref(),
-                &document.workflow_reactor_subscriptions,
-            )
-            .await
-        {
-            for name in &trigger_names {
-                runtime.unregister_trigger(name);
-            }
-            if let Some(workflow_name) = workflow_name.as_deref() {
-                runtime.unregister_workflow(workflow_name);
-            }
-            unregister(&runtime);
-            return Err(e);
-        }
+        self.step_write_reactor_subscriptions(
+            metadata,
+            workflow_name.as_deref(),
+            &document.workflow_reactor_subscriptions,
+        )
+        .await?;
 
         self.put_into_service(
             PackageState {
@@ -659,16 +622,13 @@ impl RegistryReconciler {
                 t.allow_concurrent,
                 self.poll_dispatcher.clone(),
             ));
-            if let Err(e) = runtime.try_register_trigger(&owner, t.name.clone(), move || {
-                trigger.clone() as Arc<dyn cloacina_workflow::Trigger>
-            }) {
-                for name in &names {
-                    runtime.unregister_trigger(name);
-                }
-                return Err(RegistryError::RegistrationFailed {
+            runtime
+                .try_register_trigger(&owner, t.name.clone(), move || {
+                    trigger.clone() as Arc<dyn cloacina_workflow::Trigger>
+                })
+                .map_err(|e| RegistryError::RegistrationFailed {
                     message: e.to_string(),
-                });
-            }
+                })?;
             info!(
                 "Package {} v{}: poll trigger '{}' (every {:?}) polls on the tenant's agents",
                 metadata.package_name, metadata.version, t.name, poll_interval

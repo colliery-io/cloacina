@@ -34,7 +34,7 @@ use super::{ReconcileResult, RegistryReconciler};
 use crate::registry::error::RegistryError;
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 
-/// A schedule of a package version that was unloaded.
+/// A schedule of a package version that a pass unloaded.
 pub(super) struct ReplacedSchedule {
     pub(super) id: String,
     pub(super) package_name: String,
@@ -112,9 +112,9 @@ impl RegistryReconciler {
     }
 
     /// Keeps the tasks of a loaded version for the runs that started on it
-    /// (CLOACINA-T-1639), before its unload, when `names_to_load` has its
-    /// package: another version replaces it in this pass. Returns the version,
-    /// or `None` when no version replaces it.
+    /// (CLOACINA-T-1639). It does so before the unload, when `names_to_load`
+    /// has the package: another version replaces this one in the pass. Returns
+    /// the version, or `None` when no version replaces it.
     pub(super) async fn replace_version(
         &self,
         package_id: WorkflowPackageId,
@@ -138,8 +138,8 @@ impl RegistryReconciler {
     /// new version, the earlier version after a failed load, or another
     /// package that took the trigger. For each other schedule, the registry
     /// decides, not the memory of this process (CLOACINA-T-1755). When it has
-    /// a version of the package in service that is not loaded here, the
-    /// schedule stays in the list for the next pass. It also stays after a
+    /// a version of the package in service that this process has not loaded,
+    /// the schedule stays in the list for the next pass. It also stays after a
     /// failure.
     pub(super) async fn delete_replaced_schedules(&self) {
         let mut replaced = self.replaced_schedules.lock().await;
