@@ -48,6 +48,9 @@ class WorkflowVersionSummary:
                 `loaded`, `waiting` (no server has loaded it yet) or `failed`. For
                 another version it is `failed` or absent.
             source (None | PackageSource | Unset):
+            warnings (list[str] | Unset): What the build found in this version and did not refuse. An example is
+                a computation graph of a Python package that does not run. Absent when
+                there is none, and for a version that an older compiler built.
     """
 
     active: bool
@@ -64,6 +67,7 @@ class WorkflowVersionSummary:
     load_error: None | str | Unset = UNSET
     load_status: None | str | Unset = UNSET
     source: None | PackageSource | Unset = UNSET
+    warnings: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -123,6 +127,10 @@ class WorkflowVersionSummary:
         else:
             source = self.source
 
+        warnings: list[str] | Unset = UNSET
+        if not isinstance(self.warnings, Unset):
+            warnings = self.warnings
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -149,6 +157,8 @@ class WorkflowVersionSummary:
             field_dict["load_status"] = load_status
         if source is not UNSET:
             field_dict["source"] = source
+        if warnings is not UNSET:
+            field_dict["warnings"] = warnings
 
         return field_dict
 
@@ -235,6 +245,8 @@ class WorkflowVersionSummary:
 
         source = _parse_source(d.pop("source", UNSET))
 
+        warnings = cast(list[str], d.pop("warnings", UNSET))
+
         workflow_version_summary = cls(
             active=active,
             build_status=build_status,
@@ -250,6 +262,7 @@ class WorkflowVersionSummary:
             load_error=load_error,
             load_status=load_status,
             source=source,
+            warnings=warnings,
         )
 
         workflow_version_summary.additional_properties = d

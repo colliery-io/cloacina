@@ -32,6 +32,7 @@ pub(crate) mod manifest;
 pub(crate) mod new;
 pub(crate) mod pack;
 pub(crate) mod publish;
+mod python_graphs;
 pub(crate) mod sign;
 pub(crate) mod source;
 pub(crate) mod upload;

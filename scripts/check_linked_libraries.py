@@ -9,7 +9,8 @@ the libpq of the system. Each aborted at the start on a machine without it.
 
 The check reads each program and library of a wheel (`.whl`) or of a release
 archive (`.tar.gz`). It fails when one loads a library that is not in the
-artifact and is not a part of each macOS or glibc system. It also fails when
+artifact and is not a part of each macOS or glibc system. It fails when
+a Linux file needs a newer glibc than 2.28 (CLOACINA-T-1749). It also fails when
 the artifact has a PostgreSQL client and does not have the license texts of
 libpq and OpenSSL, or when that OpenSSL reads the certificates of the system
 from a folder that is not `/etc/ssl`. The check needs `otool` for a macOS
@@ -44,6 +45,10 @@ LINUX_SYSTEM = {
     "libresolv.so.2",
     "libgcc_s.so.1", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1",
 }
+# The oldest glibc on which a Linux file starts. The image of
+# .github/scripts/build-on-old-glibc.sh has this one, and
+# docs/src/content/docs/how-to/install.md names it.
+OLDEST_GLIBC = (2, 28)
 MACHO = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 ELF = b"\x7fELF"
 
@@ -97,6 +102,18 @@ def linux_faults(libraries: list[str], folders: list[str], inside: set[str]) -> 
                if not folder.startswith("$ORIGIN")])
 
 
+def glibc_faults(readelf: str) -> list[str]:
+    """The glibc that the file needs, from the output of `readelf -V`, when
+    it is newer than OLDEST_GLIBC."""
+    versions = {tuple(map(int, version.split(".")))
+                for version in re.findall(r"\bName: GLIBC_([0-9.]+)", readelf)}
+    newest = max(versions, default=OLDEST_GLIBC)
+    if newest <= OLDEST_GLIBC:
+        return []
+    return [f"needs glibc {'.'.join(map(str, newest))}, newer than "
+            f"{'.'.join(map(str, OLDEST_GLIBC))}"]
+
+
 def content_faults(content: bytes, inside: set[str]) -> list[str]:
     """The faults of a libpq and an OpenSSL that are a part of the file."""
     faults = []
@@ -130,7 +147,8 @@ def check(artifact: Path) -> list[str]:
                 own = run("otool", "-D", str(path)).splitlines()[-1]
                 found = macos_faults(macos_libraries(run("otool", "-L", str(path)), own), inside)
             elif content.startswith(ELF):
-                found = linux_faults(*linux_libraries(run("readelf", "-d", str(path))), inside)
+                found = (linux_faults(*linux_libraries(run("readelf", "-d", str(path))), inside)
+                         + glibc_faults(run("readelf", "-V", str(path))))
             else:
                 continue
             programs += 1

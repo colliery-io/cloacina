@@ -1689,6 +1689,78 @@ static T1074_MARK: extern "C" fn() = {{
         assert!(document.tasks.iter().all(|task| task.id != "extra"));
     }
 
+    /// CLOACINA-T-1732: a graph that the load drops does not fail the build. The
+    /// stored version has the warning, and so has a version in service that the
+    /// pass describes. The package loads from its document.
+    #[tokio::test]
+    #[serial]
+    async fn a_dropped_python_graph_is_a_warning_of_the_version() {
+        let graph = "\n\nwith cloaca.ComputationGraphBuilder(\n    \
+             \"t1732_second\", reactor=_DemoReactor, graph={\"seen\": {\"inputs\": [\"py_alpha\"]}}\n\
+             ):\n\n    @cloaca.node\n    def seen(py_alpha):\n        return {}\n";
+        let two_graphs =
+            stage_fixture_with("demo-py-graph", "workflow/demo_py_graph/graph.py", graph);
+        // In a workflow package, the graph is in a module of its own: `package
+        // pack` refuses it in the entry module.
+        let with_workflow = stage_fixture_with(
+            "demo-py-workflow",
+            "workflow/demo_py_workflow/tasks.py",
+            "\n\nfrom demo_py_workflow import graphs\n",
+        );
+        std::fs::copy(
+            two_graphs.path().join("workflow/demo_py_graph/graph.py"),
+            with_workflow
+                .path()
+                .join("workflow/demo_py_workflow/graphs.py"),
+        )
+        .unwrap();
+
+        let home = tempfile::TempDir::new().unwrap();
+        let config = test_config(home.path());
+        for (stage, package, dropped) in [
+            (&two_graphs, "demo-py-graph", &["t1732_second"][..]),
+            (
+                &with_workflow,
+                "demo-py-workflow",
+                &["demo_py_graph", "t1732_second"][..],
+            ),
+        ] {
+            let archive = pack_dir(stage.path());
+            let mut registry = sqlite_registry().await;
+            build_and_record(&mut registry, archive.clone(), &config).await;
+            assert_warnings(&registry, package, dropped).await;
+
+            let mut registry = sqlite_registry().await;
+            let id = register_and_claim(&mut registry, archive).await;
+            registry.mark_build_success(id, Vec::new()).await.unwrap();
+            assert_warnings(&registry, package, &[]).await;
+            assert_eq!(describe_pass(&registry, &config).await, 1);
+            assert_warnings(&registry, package, dropped).await;
+
+            let (reconciler, _given, scheduler) =
+                reconciler_with_graphs(Arc::new(registry), PackageLoadMode::MetadataOnly);
+            let loaded = reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(loaded.packages_loaded, vec![id], "{loaded:?}");
+            scheduler.shutdown_all().await;
+        }
+    }
+
+    /// The one version of `package` has a warning for each graph of `dropped`,
+    /// and no other one.
+    async fn assert_warnings(registry: &Registry, package: &str, dropped: &[&str]) {
+        let versions = registry.list_package_versions(package).await.unwrap();
+        let warnings = &versions[0].warnings;
+        assert_eq!(warnings.len(), dropped.len(), "{warnings:?}");
+        for graph in dropped {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("graph '{graph}' does not run"))),
+                "{graph}: {warnings:?}"
+            );
+        }
+    }
+
     /// With the metadata-only load, the reconciler in this process never opens
     /// the library of a tenant. The load-time code of the library appends the
     /// process id to a file. The file holds the id of the describe child, and

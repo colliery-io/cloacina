@@ -459,6 +459,7 @@ fn describe_python(
         doc
     };
     doc.constructors = cloacina_python::constructor::take_declarations();
+    doc.warnings = cloacina_python::take_package_warnings();
     Ok(doc)
 }
 

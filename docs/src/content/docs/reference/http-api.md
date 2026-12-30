@@ -391,6 +391,10 @@ state and a `superseded` flag:
 | `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
 
+A row of the versions list has `warnings` when the build found something that
+it did not refuse. An example is a computation graph of a Python package that
+does not run.
+
 #### Load status
 
 A build and a load are two steps. After the build, each server that runs the

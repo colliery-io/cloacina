@@ -439,6 +439,7 @@ standard format, with no upload. It checks these things:
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
 - Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` or `ComputationGraphBuilder` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
 - The paths that the package names, and the keys that a `Cargo.toml` takes from a `[workspace]`. The command refuses a path or a key that needs a file outside the package folder (exit 1). An absolute path gets a warning on stderr: only the compiler knows if its operator allows the folder. [One folder](../../how-to/service/creating-your-first-package/#one-folder) gives the rule. `package build` does this check too.
+- The computation graphs in the source of a Python package. A graph that [does not run](../../how-to/embed/packaging-python-workflows/#one-graph-in-each-package) gets a warning on stderr.
 
 For a Python package, it also checks the Python environment:
 
@@ -573,6 +574,9 @@ Sends a `.cloacina` archive as a multipart POST to
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has
   build status `failed` and stays out of service.
+- A `warning:` line under a row of `package versions` is a fault that the build
+  found and did not refuse. An example is a graph of a Python package that does
+  not run. A version that an older compiler built has no such line.
 - The `SOURCE` column of `package versions` shows the first 12 characters of
   the commit of the version. `+dirty` follows when the working tree had
   changes that are not in a commit. A version with no source shows `-`.
