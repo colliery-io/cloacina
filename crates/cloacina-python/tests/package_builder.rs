@@ -383,6 +383,82 @@ with cloaca.ComputationGraphBuilder("t1731_graph", reactor=TickReactor, graph={
     assert_eq!(tenant.runtime.workflow_names(), Vec::<String>::new());
 }
 
+/// CLOACINA-T-1740: a node, a poll function and a trigger import a module of
+/// the package for the first time when they run. The files of the package go
+/// when it is deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_node_a_poll_and_a_trigger_import_a_module_of_the_package() {
+    let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+    let mut tenant = Tenant::new("public", &Runtime::empty())
+        .await
+        .with_graphs(&scheduler);
+    let written = tenant.tmp.path().join("node");
+    let module = format!(
+        r#"
+@cloaca.polling_accumulator(interval="50ms")
+def t1740_ticks():
+    from . import more
+    return {{"poll": more.CODE}}
+
+@cloaca.reactor(name="t1740_reactor", accumulators=["t1740_ticks"], mode="when_any")
+class TickReactor:
+    pass
+
+@cloaca.trigger(name="t1740_trigger", on="other", poll_interval="1h")
+def t1740_trigger():
+    from . import more
+    return more.CODE == "more"
+
+with cloaca.ComputationGraphBuilder("t1740_graph", reactor=TickReactor, graph={{
+    "entry": {{"inputs": ["t1740_ticks"]}},
+}}) as graph:
+
+    @cloaca.node
+    def entry(ticks):
+        import os
+        from . import more
+        path = r"{}"
+        with open(path + ".new", "w") as out:
+            out.write("\n".join([ticks["poll"], more.CODE, __file__]))
+        os.replace(path + ".new", path)
+        return {{"seen": True}}
+"#,
+        written.display()
+    );
+    let subject = "graph_name = \"t1740_graph\"";
+    let id = tenant
+        .load("t1740-graph", subject, &module, "CODE = \"more\"\n")
+        .await;
+
+    wait_for("the node", || written.exists()).await;
+    let text = std::fs::read_to_string(&written).unwrap();
+    let [poll, node, file] = text.lines().collect::<Vec<_>>()[..] else {
+        panic!("{text}");
+    };
+    assert_eq!([poll, node], ["more", "more"]);
+    let trigger = tenant
+        .runtime
+        .get_trigger("t1740_trigger")
+        .expect("trigger");
+    let fired = trigger.poll().await.expect("a poll");
+    assert!(matches!(fired, cloacina::trigger::TriggerResult::Fire(_)));
+
+    drop(trigger);
+    assert!(Path::new(file).exists());
+    tenant.delete(id).await;
+    wait_for("the removal of the files", || !Path::new(file).exists()).await;
+}
+
+/// Waits until `done` is true.
+async fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "no {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// CLOACINA-T-1738: two tenants of one process have a graph package of the
 /// same name, with a graph, a reactor and an accumulator of the same names.
 /// Both load, and each graph runs the code of its own tenant.
@@ -439,5 +515,80 @@ with cloaca.ComputationGraphBuilder("t1738_graph", reactor=TickReactor, graph={{
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(std::fs::read_to_string(written).unwrap(), *name);
+    }
+}
+
+/// The module of a graph package. Its polling accumulator `t1741_ticks` gives
+/// `code`, and its node writes what it got into the file `written`.
+fn polling_graph(code: &str, written: &Path) -> String {
+    format!(
+        r#"
+@cloaca.polling_accumulator(interval="50ms")
+def t1741_ticks():
+    return {{"code_of": "{code}"}}
+
+@cloaca.reactor(name="{code}_reactor", accumulators=["t1741_ticks"], mode="when_any")
+class TickReactor:
+    pass
+
+with cloaca.ComputationGraphBuilder("{code}_graph", reactor=TickReactor, graph={{
+    "entry": {{"inputs": ["t1741_ticks"]}},
+}}) as graph:
+
+    @cloaca.node
+    def entry(ticks):
+        with open(r"{}", "a") as out:
+            out.write(ticks["code_of"] + "\n")
+        return {{"seen": True}}
+"#,
+        written.display()
+    )
+}
+
+/// CLOACINA-T-1741: the packages of three tenants have a polling accumulator of
+/// the same name. Each one polls the function of its own package. An
+/// accumulator of that name and another type in a fourth tenant changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_polling_accumulator_polls_the_function_of_its_package() {
+    let shared = Runtime::empty();
+    let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut other = Tenant::new("other", &shared).await.with_graphs(&scheduler);
+    let kind = "@cloaca.passthrough_accumulator\ndef t1741_ticks(event):\n    return event\n\n\
+                @cloaca.reactor(name=\"t1741_other\", accumulators=[\"t1741_ticks\"], mode=\"when_any\")\n\
+                class OtherReactor:\n    pass\n\n";
+    other
+        .load(
+            "t1741-other",
+            "workflow_name = \"t1741_other\"",
+            &(kind.to_string() + &task("other")),
+            "",
+        )
+        .await;
+
+    let mut files = Vec::new();
+    let mut tenants = Vec::new();
+    for (tenant, package, code) in [
+        ("acme", "t1741-graph", "t1741_first"),
+        ("globex", "t1741-graph", "t1741_second"),
+        ("initech", "t1741-more", "t1741_third"),
+    ] {
+        let mut tenant = Tenant::new(tenant, &shared).await.with_graphs(&scheduler);
+        let written = tmp.path().join(code);
+        let subject = format!("graph_name = \"{code}_graph\"");
+        tenant
+            .load(package, &subject, &polling_graph(code, &written), "")
+            .await;
+        files.push((code, written));
+        tenants.push(tenant);
+    }
+    let lines = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+    for (code, written) in &files {
+        wait_for(code, || lines(written).lines().count() >= 3).await;
+    }
+    for (code, written) in &files {
+        let text = lines(written);
+        assert!(text.lines().all(|line| line == *code), "{code}: {text}");
     }
 }

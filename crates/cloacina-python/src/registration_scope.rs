@@ -124,6 +124,13 @@ pub(crate) struct ImportedPackage {
     pub(crate) workflow: Option<String>,
 }
 
+impl ImportedPackage {
+    /// The two are of one package of one tenant.
+    pub(crate) fn same_package(&self, other: &Self) -> bool {
+        self.tenant_id == other.tenant_id && self.package == other.package
+    }
+}
+
 thread_local! {
     static IMPORTED_PACKAGE: RefCell<Option<ImportedPackage>> = const { RefCell::new(None) };
 }

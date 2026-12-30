@@ -34,6 +34,11 @@ struct Version {
 /// Loads a version. `modules` are the modules of the package: a name and its
 /// text. `tasks` is the entry module.
 fn load(name: &str, modules: &[(&str, &str)]) -> Version {
+    load_package(name, name, modules)
+}
+
+/// Loads the package `package`, whose modules are in the folder `name`.
+fn load_package(package: &str, name: &str, modules: &[(&str, &str)]) -> Version {
     pyo3::Python::initialize();
     let files = tempfile::TempDir::new().unwrap();
     let folder = files.path().join("workflow").join(name);
@@ -47,7 +52,7 @@ fn load(name: &str, modules: &[(&str, &str)]) -> Version {
         &files.path().join("workflow"),
         &files.path().join("vendor"),
         &format!("{name}.tasks"),
-        name,
+        package,
         "public",
         runtime.clone(),
     )
@@ -161,6 +166,10 @@ def waits(context):
 }
 
 fn version(name: &str, version: &str) -> Version {
+    version_of(name, name, version)
+}
+
+fn version_of(package: &str, name: &str, version: &str) -> Version {
     let loaded = format!("VERSION = '{version}'\n");
     // `COUNT` is the number of times that this version ran the module.
     let unloaded = "from . import loaded\n\
@@ -184,7 +193,7 @@ fn version(name: &str, version: &str) -> Version {
         modules[0].1.push_str("\nfrom . import added\n");
     }
     let modules: Vec<(&str, &str)> = modules.iter().map(|(n, t)| (*n, t.as_str())).collect();
-    load(name, &modules)
+    load_package(package, name, &modules)
 }
 
 const NONE: Value = Value::Null;
@@ -196,6 +205,19 @@ async fn each_form_of_a_late_import_gets_the_version_of_its_task() {
     let new = version("t1724_forms", "2");
     assert_eq!(old.run("forms", NONE).await, json!(vec!["1"; 8]));
     assert_eq!(new.run("forms", NONE).await, json!(vec!["2"; 8]));
+}
+
+/// Two packages whose modules have the same top-level name. Each task gets the
+/// modules of its own package, also at a first import.
+#[tokio::test(flavor = "multi_thread")]
+#[serial_test::serial(python_import)]
+async fn two_packages_with_one_module_name_get_their_own_modules() {
+    let first = version_of("t1740-first", "t1740_common", "1");
+    let second = version_of("t1740-second", "t1740_common", "2");
+    assert_eq!(first.run("forms", NONE).await, json!(vec!["1"; 8]));
+    assert_eq!(second.run("forms", NONE).await, json!(vec!["2"; 8]));
+    assert_eq!(first.run("first_import", NONE).await, json!(["1", "1", 1]));
+    assert_eq!(second.run("first_import", NONE).await, json!(["2", "2", 1]));
 }
 
 /// A module that no import of the load needed: the function that imports it is

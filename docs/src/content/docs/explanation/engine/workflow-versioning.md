@@ -106,7 +106,9 @@ version in the process:
   all versions that it loaded stay in its address space until a restart.
 - Each version of a Python package keeps its own modules. An `import` of a
   module of the package gets the module of the version of the task, at the top
-  of a module and inside a function, also a relative import.
+  of a module and inside a function, also a relative import. The process keeps
+  the files of a version as long as its tasks. So a function can be the first to
+  import a module, and it reads the data files of its own version.
 - `importlib.import_module` and `pickle` read the module table of the
   interpreter (`sys.modules`). It has the modules of the version in service.
   So a task of an old version that uses one of the two for a module of its

@@ -188,10 +188,6 @@ pub(crate) fn check_and_register(
     vendor_dir: &Path,
 ) -> Result<(), PythonLoaderError> {
     let modules = cloacina_workflow_plugin::python_env::vendored_modules(vendor_dir);
-    if modules.is_empty() {
-        return Ok(());
-    }
-
     let sys = py.import("sys")?;
     let sys_path: Vec<PathBuf> = sys
         .getattr("path")?
@@ -227,6 +223,25 @@ pub(crate) fn check_and_register(
         modules,
     });
     Ok(())
+}
+
+/// The vendor folders of the other loaded versions of the package `owner`.
+pub(crate) fn other_folders_of(owner: &str, vendor_dir: &Path) -> Vec<PathBuf> {
+    LOADED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|l| l.owner == owner && l.dir != vendor_dir)
+        .map(|l| l.dir.clone())
+        .collect()
+}
+
+/// Forgets a vendor folder that the process removes. Python has no module from it.
+pub(crate) fn forget(vendor_dir: &Path) {
+    LOADED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|l| l.dir != vendor_dir);
 }
 
 #[cfg(test)]

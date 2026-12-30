@@ -127,6 +127,11 @@ impl Server {
     /// Stores a version as built, as after an upload and its build. The
     /// workflow has the name of the package.
     async fn publish(&self, version: &str, module: &str) {
+        self.publish_with(version, module, &[]).await;
+    }
+
+    /// [`Self::publish`], with more files: a path in the package and a text.
+    async fn publish_with(&self, version: &str, module: &str, files: &[(&str, &str)]) {
         let name = self.name;
         let source = self.dir.path().join(format!("{name}-{version}"));
         let module_dir = source.join("workflow").join(name);
@@ -153,6 +158,11 @@ entry_module = "{name}.tasks"
         .unwrap();
         std::fs::write(module_dir.join("__init__.py"), "").unwrap();
         std::fs::write(module_dir.join("tasks.py"), module).unwrap();
+        for (path, text) in files {
+            let path = source.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         let archive = self.dir.path().join(format!("{name}-{version}.cloacina"));
         fidius_core::package::pack_package(&source, Some(&archive)).unwrap();
 
@@ -359,6 +369,114 @@ async fn an_import_in_a_task_of_a_run_in_flight_gets_its_version() {
         .await
         .expect("resume");
     assert_eq!(server.ends_with(paused, WRITTEN).await, each_of("0.1.0"));
+    server.runner.shutdown().await.expect("shutdown");
+}
+
+/// CLOACINA-T-1740: the files of a version stay while its code can run. A
+/// function is the first to import a module of the package, a module next to
+/// the package folder and a vendored library, and it reads a data file. The
+/// run in flight gets those of its version, also from a version that loads
+/// again after a restart. The files of a version go when its last run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_files_of_a_version_stay_while_a_run_needs_them() {
+    let mut server = Server::start("t1740_files").await;
+    let late = |version: &str| {
+        module(version)
+            .replace(
+                "context.set(\"first\", VERSION)",
+                "from t1740_files import more\n    \
+                 import t1740_beside\n    \
+                 import t1740_library.late\n    \
+                 here = os.path.dirname(__file__)\n    \
+                 with open(os.path.join(here, \"data.txt\")) as data:\n        \
+                     read = data.read()\n    \
+                 context.set(\"first\", [\n        \
+                     more.VERSION, t1740_beside.VERSION, read, t1740_library.late.read()\n    \
+                 ])\n    \
+                 context.set(\"files\", here)",
+            )
+            .replace(
+                "context.set(\"second\", VERSION)",
+                "from . import again\n    context.set(\"second\", again.VERSION)",
+            )
+    };
+    let publish = async |server: &Server, version: &str| {
+        let text = format!("VERSION = '{version}'\n");
+        server
+            .publish_with(
+                version,
+                &late(version),
+                &[
+                    ("workflow/t1740_files/more.py", &text),
+                    ("workflow/t1740_files/again.py", &text),
+                    ("workflow/t1740_files/data.txt", version),
+                    ("workflow/t1740_beside.py", &text),
+                    ("vendor/t1740_library/__init__.py", ""),
+                    (
+                        "vendor/t1740_library/late.py",
+                        "import os\n\ndef read():\n    \
+                         here = os.path.dirname(__file__)\n    \
+                         return open(os.path.join(here, 'data.txt')).read()\n",
+                    ),
+                    ("vendor/t1740_library/data.txt", "library"),
+                ],
+            )
+            .await;
+        server.loaded(version).await;
+    };
+    let ends = async |server: &Server, run, version: &str| -> std::path::PathBuf {
+        let [first, second, files] = server.ends_with(run, ["first", "second", "files"]).await;
+        assert_eq!(first, json!([version, version, version, "library"]));
+        assert_eq!(second, json!(version));
+        files.as_str().unwrap().into()
+    };
+
+    publish(&server, "0.1.0").await;
+    let old = server.run_in_flight().await;
+    let paused = server.run().await;
+    server
+        .runner
+        .pause_execution(paused, None)
+        .await
+        .expect("pause");
+
+    publish(&server, "0.2.0").await;
+    server.open(old);
+    let first_files = ends(&server, old, "0.1.0").await;
+    let new = server.run().await;
+    server.open(new);
+    let second_files = ends(&server, new, "0.2.0").await;
+    assert!(first_files.exists(), "the paused run needs its files");
+    assert!(second_files.exists(), "the version is in service");
+
+    // The runner stops: no code of the package can run.
+    server.restart().await;
+    server.loaded("0.2.0").await;
+    wait_until("removal of the files at the stop", async || {
+        !first_files.exists() && !second_files.exists()
+    })
+    .await;
+    server.open(paused);
+    server
+        .runner
+        .resume_execution(paused)
+        .await
+        .expect("resume");
+    let first_files = ends(&server, paused, "0.1.0").await;
+    server.keeps_no_earlier_version().await;
+    wait_until("removal of the files of 0.1.0", async || {
+        !first_files.exists()
+    })
+    .await;
+
+    let new = server.run().await;
+    server.open(new);
+    let second_files = ends(&server, new, "0.2.0").await;
+    publish(&server, "0.3.0").await;
+    wait_until("removal of the files of 0.2.0", async || {
+        !second_files.exists()
+    })
+    .await;
     server.runner.shutdown().await.expect("shutdown");
 }
 
