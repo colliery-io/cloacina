@@ -26,6 +26,7 @@
 //! tenant admin.
 
 use cloacina::dal::unified::DAL;
+use cloacina::database::WriteTransaction;
 use cloacina::error::ValidationError;
 
 use argon2::password_hash::phc::PasswordHash;
@@ -325,7 +326,7 @@ impl<'a> LocalAccountDAL<'a> {
         let now = chrono::Utc::now().naive_utc();
         let revoked = conn
             .interact(move |conn| {
-                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                     // Scoped to (id AND tenant), as `set_status` is.
                     let n = diesel::update(
                         local_accounts::table

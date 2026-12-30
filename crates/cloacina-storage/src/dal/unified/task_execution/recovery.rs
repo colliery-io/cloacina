@@ -50,12 +50,12 @@ impl<'a> TaskExecutionDAL<'a> {
     /// update of the transaction fails.
     #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
     pub async fn reset_stale_claim(&self, claim: &StaleClaim) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let claim = claim.clone();
         let now = UniversalTimestamp::now();
         let applied = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 // The release locks the row before the read.
                 if release_stale_claim!(conn, claim, now)? == 0 {
                     return Ok(false);

@@ -21,6 +21,7 @@
 //! It works with the PostgreSQL and SQLite backends. It selects the backend at
 //! runtime from the database connection type.
 
+use crate::database::WriteTransaction;
 use diesel::prelude::*;
 
 use super::DAL;
@@ -237,7 +238,7 @@ impl<'a> ScheduleExecutionDAL<'a> {
         let now = UniversalTimestamp::now();
 
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 diesel::update(schedule_executions::table.find(id))
                     .set((
                         schedule_executions::workflow_execution_id.eq(Some(workflow_execution_id)),
@@ -444,10 +445,8 @@ impl<'a> ScheduleExecutionDAL<'a> {
         &self,
         id: UniversalUuid,
     ) -> Result<i32, ValidationError> {
-        use diesel::connection::Connection;
-
         let attempts: i32 = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
                 diesel::update(schedule_executions::table.find(id))
                     .set((

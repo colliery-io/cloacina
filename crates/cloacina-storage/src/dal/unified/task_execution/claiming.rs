@@ -188,11 +188,11 @@ impl<'a> TaskExecutionDAL<'a> {
         error: Option<&str>,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let error = error.map(str::to_string);
         let applied = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 let set_clause = (
@@ -483,11 +483,11 @@ impl<'a> TaskExecutionDAL<'a> {
         fetch_wait_since: Option<UniversalTimestamp>,
         reason: Option<&TaskWaitReason>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.cloned();
         let rows: usize = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
                 type Kept = (
                     Option<UniversalTimestamp>,

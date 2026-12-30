@@ -25,6 +25,7 @@ use super::audit;
 use crate::crypto::{compute_key_fingerprint, sign_package as crypto_sign, verify_signature};
 use crate::dal::unified::DAL;
 use crate::dal::unified::models::{NewUnifiedPackageSignature, UnifiedPackageSignature};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::package_signatures;
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use async_trait::async_trait;
@@ -427,7 +428,7 @@ impl DbPackageSigner {
         };
 
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction(|conn| {
+            conn.write_transaction(|conn| {
                 diesel::delete(
                     package_signatures::table
                         .filter(package_signatures::package_hash.eq(&new_sig.package_hash))

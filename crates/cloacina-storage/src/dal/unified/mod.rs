@@ -75,6 +75,8 @@ pub mod task_execution_metadata;
 pub mod workflow_execution;
 pub mod workflow_packages;
 pub mod workflow_registry_storage;
+#[cfg(all(test, feature = "sqlite"))]
+mod write_lock_tests;
 
 // Re-export DAL components
 pub(crate) use audit_events::AuditEventDAL;

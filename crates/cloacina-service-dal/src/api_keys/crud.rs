@@ -17,6 +17,7 @@
 //! PostgreSQL CRUD operations for the api_keys table.
 
 use chrono::Utc;
+use cloacina::database::WriteTransaction;
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -397,7 +398,7 @@ pub(super) async fn revoke_key_keeping_platform_admin(
     let now = Utc::now().naive_utc();
     let outcome = conn
         .interact(move |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let live_admins: Vec<Uuid> = api_keys::table
                     .filter(api_keys::is_admin.eq(true))
                     .filter(api_keys::revoked_at.is_null())
@@ -462,7 +463,7 @@ pub(super) async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationEr
     let now = Utc::now().naive_utc();
     let rows: usize = conn
         .interact(move |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 revoke_with_renewed(conn, id, now)
             })
         })
