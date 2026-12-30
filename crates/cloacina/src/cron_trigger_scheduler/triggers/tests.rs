@@ -1642,7 +1642,7 @@ mod trigger_cursor {
     /// Waits up to 20 s until no fire waits for a subscriber.
     async fn wait_for_no_kept_fire(h: &Harness) {
         let end = Instant::now() + Duration::from_secs(20);
-        while !h.scheduler.kept_fires.lock().is_empty() {
+        while h.scheduler.kept_fires.lock().len() > 0 {
             assert!(Instant::now() < end, "a fire still waits");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1752,6 +1752,234 @@ mod trigger_cursor {
             assert_eq!(h.runs().await, 2);
             h.stop().await;
         }
+    }
+
+    /// Runs statements on the database of the harness.
+    async fn sql(h: &Harness, statements: String) {
+        use diesel::connection::SimpleConnection as _;
+        let database = h.runner.dal().database().clone();
+        let conn = database.get_sqlite_connection().await.expect("connection");
+        conn.interact(move |conn| conn.batch_execute(&statements))
+            .await
+            .expect("interact")
+            .expect("statements");
+    }
+
+    /// The database refuses each new run of the workflow `name` until
+    /// [`allow_runs`].
+    async fn refuse_runs(h: &Harness, name: &str) {
+        sql(
+            h,
+            format!(
+                "CREATE TRIGGER refuse_{name} BEFORE INSERT ON workflow_executions \
+                 WHEN NEW.workflow_name = '{name}' \
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+            ),
+        )
+        .await;
+    }
+
+    async fn allow_runs(h: &Harness, name: &str) {
+        sql(h, format!("DROP TRIGGER refuse_{name}")).await;
+    }
+
+    /// CLOACINA-T-1747. The database refuses the read of the subscribers while
+    /// the trigger fires two times. Each subscriber gets one run for each
+    /// fire, in order. Before the fix, the subscribers got no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_read_of_the_subscribers_keeps_the_fires() {
+        let h = Harness::new().await;
+        for name in ["first_wf", "second_wf"] {
+            subscriber(&h, name).await;
+            load_subscriber(&h, name);
+        }
+        sql(
+            &h,
+            "ALTER TABLE workflow_packages RENAME TO packages_away".into(),
+        )
+        .await;
+        let rows = [serde_json::json!([1]), serde_json::json!([2])];
+        for (n, row) in rows.iter().enumerate() {
+            h.apply(
+                fire_with(row.clone()),
+                Some(serde_json::json!({"n": n + 2})),
+            )
+            .await
+            .expect("fire");
+        }
+        assert_eq!(rows_of(&h, "cursor_wf").await, rows);
+        assert!(rows_of(&h, "first_wf").await.is_empty());
+
+        sql(
+            &h,
+            "ALTER TABLE packages_away RENAME TO workflow_packages".into(),
+        )
+        .await;
+        for name in ["first_wf", "second_wf"] {
+            wait_for_rows(&h, name, &rows).await;
+        }
+        wait_for_no_kept_fire(&h).await;
+        assert_eq!(h.runs().await, 6, "one run of each workflow for each fire");
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1747. The database refuses the runs of one subscriber while
+    /// the trigger fires two times. That subscriber then gets one run for each
+    /// fire, in order, and the others get no second one. Before the fix, it
+    /// got no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_start_of_a_subscriber_keeps_its_fires() {
+        let h = Harness::new().await;
+        for name in ["good_wf", "refused_wf"] {
+            subscriber(&h, name).await;
+            load_subscriber(&h, name);
+        }
+        refuse_runs(&h, "refused_wf").await;
+        let rows = [serde_json::json!([1]), serde_json::json!([2])];
+        for row in &rows {
+            h.apply(fire_with(row.clone()), None).await.expect("fire");
+        }
+        assert_eq!(rows_of(&h, "good_wf").await, rows);
+        assert!(rows_of(&h, "refused_wf").await.is_empty());
+
+        allow_runs(&h, "refused_wf").await;
+        wait_for_rows(&h, "refused_wf", &rows).await;
+        wait_for_no_kept_fire(&h).await;
+        assert_eq!(h.runs().await, 6, "one run of each workflow for each fire");
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1747. The database refuses the first write of a fire with no
+    /// cursor. That is the run of the workflow of the trigger, or the record of
+    /// the fire. In one case it also refuses to close that record.
+    ///
+    /// The fire waits. Its workflow and the subscriber get one run each. Before the fix,
+    /// the two got no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_start_of_the_own_workflow_keeps_a_fire_with_no_cursor() {
+        let refuse = |table: &str, write: &str| {
+            format!(
+                "CREATE TRIGGER refuse_{table} BEFORE {write} ON {table} \
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;"
+            )
+        };
+        let allow = |table: &str| format!("DROP TRIGGER IF EXISTS refuse_{table};");
+        for refused in [
+            refuse("workflow_executions", "INSERT"),
+            refuse("schedule_executions", "INSERT"),
+            refuse("workflow_executions", "INSERT") + &refuse("schedule_executions", "UPDATE"),
+        ] {
+            let h = Harness::new().await;
+            subscriber(&h, "other_wf").await;
+            load_subscriber(&h, "other_wf");
+            sql(&h, refused).await;
+            let (scheduler, schedule) = (h.scheduler.clone(), h.schedule.clone());
+            let poll = tokio::spawn(async move {
+                let answer = TriggerPoll {
+                    result: fire(),
+                    cursor: None,
+                };
+                scheduler.apply_poll(&schedule, Ok(answer)).await
+            });
+            tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL * 3).await;
+            assert!(!poll.is_finished(), "the fire waits for the database");
+            assert_eq!(h.runs().await, 0);
+
+            sql(
+                &h,
+                allow("workflow_executions") + &allow("schedule_executions"),
+            )
+            .await;
+            poll.await.expect("the poll task").expect("fire");
+            for name in ["cursor_wf", "other_wf"] {
+                assert_eq!(rows_of(&h, name).await, [serde_json::json!([7, 8])]);
+            }
+            h.stop().await;
+        }
+    }
+
+    /// CLOACINA-T-1747. The start of a subscriber can not work: the workflow
+    /// in the runtime is not valid. The log has one error with the names, and
+    /// the next fire starts at once when the workflow is valid again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_that_can_not_work_ends_with_an_error() {
+        let h = Harness::new().await;
+        subscriber(&h, "empty_wf").await;
+        h.runtime
+            .register_workflow("empty_wf".to_string(), || Workflow::new("empty_wf"));
+
+        let capture = crate::task_logs::test_support::LogCapture::default();
+        {
+            let _log = tracing::subscriber::set_default(capture.subscriber(tracing::Level::ERROR));
+            h.apply(fire_with(serde_json::json!([1])), None)
+                .await
+                .expect("fire");
+        }
+        let text = capture.text();
+        assert!(text.contains("'watch_rows'"), "{text}");
+        assert!(text.contains("'empty_wf'"), "{text}");
+
+        load_subscriber(&h, "empty_wf");
+        h.apply(fire_with(serde_json::json!([2])), None)
+            .await
+            .expect("fire");
+        assert_eq!(rows_of(&h, "empty_wf").await, [serde_json::json!([2])]);
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1747. The database refuses each start of a fire. After the
+    /// limit, the fire ends: the one of the trigger with an error, the one of
+    /// the subscriber out of the queue. The next fire starts its runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fire_that_the_database_refuses_for_long_ends() {
+        let mut h = Harness::new().await;
+        h.scheduler.failed_start_limit = Duration::ZERO;
+        subscriber(&h, "refused_wf").await;
+        load_subscriber(&h, "refused_wf");
+
+        refuse_runs(&h, "cursor_wf").await;
+        let err = h.apply(fire(), None).await.expect_err("no run");
+        assert!(
+            matches!(err, TriggerError::WorkflowSchedulingFailed { .. }),
+            "{err:?}"
+        );
+        allow_runs(&h, "cursor_wf").await;
+
+        refuse_runs(&h, "refused_wf").await;
+        for row in [1, 2] {
+            h.apply(fire_with(serde_json::json!([row])), None)
+                .await
+                .expect("fire");
+        }
+        wait_for_no_kept_fire(&h).await;
+        allow_runs(&h, "refused_wf").await;
+        h.apply(fire_with(serde_json::json!([3])), None)
+            .await
+            .expect("fire");
+        assert_eq!(rows_of(&h, "refused_wf").await, [serde_json::json!([3])]);
+        assert_eq!(rows_of(&h, "cursor_wf").await.len(), 3);
+        h.stop().await;
+    }
+
+    /// CLOACINA-T-1747. A start can fail after the database has its run. The
+    /// next try of the same fire starts no second run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_try_of_a_fire_starts_no_second_run() {
+        use crate::executor::WorkflowExecutor as _;
+        let h = Harness::new().await;
+        let run_id = uuid::Uuid::new_v4();
+        for _ in 0..2 {
+            let mut context = Context::new();
+            context.insert("rows", serde_json::json!([7, 8])).unwrap();
+            let run = h
+                .runner
+                .execute_async_as(run_id, "cursor_wf", context, Default::default(), None)
+                .await
+                .expect("start");
+            assert_eq!(run.execution_id, run_id);
+        }
+        assert_eq!(h.runs().await, 1);
+        h.stop().await;
     }
 
     /// A cursor over 64 KiB fails the poll: nothing fires, the old

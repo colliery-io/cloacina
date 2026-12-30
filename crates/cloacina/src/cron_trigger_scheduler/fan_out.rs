@@ -23,12 +23,17 @@
 //! waits here, in memory, and starts its run after the load or the resume
 //! (CLOACINA-T-1729). The trigger does not wait: its polls go on, and its own
 //! workflow and the other subscribers have their runs already.
+//!
+//! A fire waits here too when the database refuses the read of the
+//! subscribers or the start of a run (CLOACINA-T-1747). Each fire has the id
+//! of its run from the start, so a second try starts no second run.
 
 use super::Scheduler;
 use super::triggers::KEPT_FIRE_CHECK_INTERVAL;
 use crate::context::Context;
 use crate::dal::UnifiedRegistryStorage;
 use crate::database::universal_types::UniversalUuid;
+use crate::error::{ContextError, ValidationError};
 use crate::execution_planner::RunPriority;
 use crate::executor::WorkflowExecutionError;
 use crate::models::schedule::Schedule;
@@ -37,23 +42,96 @@ use crate::registry::workflow_registry::WorkflowRegistryImpl;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
-/// The most fires that wait for one subscriber of one trigger. A subscriber
-/// that never loads must not fill the memory.
+/// The most fires that wait for one subscriber of one trigger, or for the read
+/// of the subscribers of one trigger. A subscriber that never loads must not
+/// fill the memory.
 const MAX_KEPT_FIRES: usize = 1000;
 
 /// How often a wait reads the database while the subscriber stays loaded, or
 /// stays unloaded. A change of that reads it at once.
-const KEPT_FIRE_READ_INTERVAL: Duration = Duration::from_secs(5);
+pub(super) const KEPT_FIRE_READ_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long the database can refuse the start of a kept fire. A fire that it
+/// still refuses then ends, so it does not hold the later fires.
+pub(super) const FAILED_START_LIMIT: Duration = Duration::from_secs(600);
 
 /// A subscriber that fires wait for: the schedule of the trigger, and the name
 /// of the workflow.
 type Subscriber = (UniversalUuid, String);
 
-/// The contexts of the fires that wait, as JSON, oldest first. A subscriber is
-/// in the map while a task waits for it.
-pub(super) type KeptFires = Arc<parking_lot::Mutex<HashMap<Subscriber, VecDeque<String>>>>;
+/// A fire that waits: the context as JSON, and the id of its run.
+#[derive(Clone)]
+struct SubscriberFire {
+    context: String,
+    run_id: Uuid,
+}
+
+/// The fires that wait for one subscriber, oldest first.
+#[derive(Default)]
+struct SubscriberQueue {
+    fires: VecDeque<SubscriberFire>,
+    /// Since when the database refuses the start of each fire.
+    failed_since: Option<Instant>,
+}
+
+/// A fire whose subscribers the database did not give: the context as JSON,
+/// and the workflow of the trigger, which has its run.
+struct UnreadFire {
+    context: String,
+    own_workflow: String,
+}
+
+/// The fires that wait, in memory.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// A subscriber is in the map while a task waits for it.
+    subscribers: HashMap<Subscriber, SubscriberQueue>,
+    /// By the schedule of the trigger. A schedule is in the map while a task
+    /// tries the read again.
+    unread: HashMap<UniversalUuid, VecDeque<UnreadFire>>,
+}
+
+#[cfg(test)]
+impl Kept {
+    /// How many subscribers and triggers have a fire that waits.
+    pub(super) fn len(&self) -> usize {
+        self.subscribers.len() + self.unread.len()
+    }
+}
+
+/// The scheduler and its clones share the fires that wait.
+pub(super) type KeptFires = Arc<parking_lot::Mutex<Kept>>;
+
+/// Why a fire did not start its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartFailure {
+    /// The runtime does not have the workflow. The fire waits for the load.
+    NotLoaded,
+    /// A database error. A new try can work.
+    Database,
+    /// A new try gives the same error.
+    Final,
+}
+
+impl StartFailure {
+    pub(super) fn of(error: &WorkflowExecutionError) -> Self {
+        match error {
+            WorkflowExecutionError::WorkflowNotFound { .. } => Self::NotLoaded,
+            WorkflowExecutionError::Validation(
+                ValidationError::Database(_)
+                | ValidationError::DatabaseQuery { .. }
+                | ValidationError::ConnectionPool(_)
+                | ValidationError::Context(
+                    ContextError::Database(_) | ContextError::ConnectionPool(_),
+                ),
+            ) => Self::Database,
+            _ => Self::Final,
+        }
+    }
+}
 
 /// What the database says about the fires that wait for a subscriber.
 #[derive(Debug, PartialEq, Eq)]
@@ -72,13 +150,23 @@ impl Scheduler {
     /// of its own workflow, which has its run. `context` is the context of the
     /// fire, as JSON. It logs a failure and returns no error.
     pub(super) async fn fan_out(&self, schedule: &Schedule, trigger_name: &str, context: &str) {
+        let unread = UnreadFire {
+            context: context.to_string(),
+            own_workflow: schedule.workflow_name.clone(),
+        };
+        // Behind the fires that wait already, so the order stays.
+        if self.kept_fires.lock().unread.contains_key(&schedule.id) {
+            self.keep_unread_fire(schedule.id, trigger_name, unread);
+            return;
+        }
         let subscribers = match self.trigger_subscribers(trigger_name).await {
             Ok(subscribers) => subscribers,
             Err(e) => {
                 warn!(
-                    "trigger '{}' fan-out: subscriber lookup failed: {}",
+                    "Trigger '{}' fired, but the read of its subscribers failed; the fire waits: {}",
                     trigger_name, e
                 );
+                self.keep_unread_fire(schedule.id, trigger_name, unread);
                 return;
             }
         };
@@ -99,12 +187,86 @@ impl Scheduler {
             }
             let subscriber = (schedule.id, workflow);
             let workflow = &subscriber.1;
+            let fire = SubscriberFire {
+                context: context.to_string(),
+                run_id: Uuid::new_v4(),
+            };
             // Behind the fires that wait already, so the order stays.
             let waits = paused.as_ref().is_none_or(|names| names.contains(workflow))
-                || self.kept_fires.lock().contains_key(&subscriber);
-            if waits || !self.start_subscriber(trigger_name, workflow, context).await {
-                self.keep_fire(subscriber, trigger_name, context);
+                || self.kept_fires.lock().subscribers.contains_key(&subscriber);
+            if waits
+                || self
+                    .start_subscriber(trigger_name, workflow, &fire)
+                    .await
+                    .is_err()
+            {
+                self.keep_fire(&mut self.kept_fires.lock(), subscriber, trigger_name, fire);
             }
+        }
+    }
+
+    /// Keeps a fire whose subscribers the database did not give. The first one
+    /// starts the task that reads them again.
+    fn keep_unread_fire(&self, schedule: UniversalUuid, trigger_name: &str, fire: UnreadFire) {
+        let mut kept = self.kept_fires.lock();
+        let first = !kept.unread.contains_key(&schedule);
+        let fires = kept.unread.entry(schedule).or_default();
+        if fires.len() >= MAX_KEPT_FIRES {
+            error!(
+                "Trigger '{}' fired, but {} fires wait for the read of its subscribers already; \
+                 this fire is lost for them",
+                trigger_name, MAX_KEPT_FIRES
+            );
+            return;
+        }
+        fires.push_back(fire);
+        drop(kept);
+        if first {
+            let this = self.clone();
+            let trigger_name = trigger_name.to_string();
+            tokio::spawn(async move {
+                this.wait_for_subscriber_read(schedule, &trigger_name).await;
+            });
+        }
+    }
+
+    /// Reads the subscribers of the trigger again until the database gives
+    /// them. Then each fire that waits for the read waits for each subscriber,
+    /// oldest first. It ends after the last fire, or when the scheduler stops.
+    async fn wait_for_subscriber_read(&self, schedule: UniversalUuid, trigger_name: &str) {
+        let mut shutdown = self.shutdown.clone();
+        let mut pause = KEPT_FIRE_CHECK_INTERVAL;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(pause) => {}
+                _ = shutdown.wait_for(|stop| *stop) => return,
+            }
+            pause = KEPT_FIRE_READ_INTERVAL;
+            let subscribers = match self.trigger_subscribers(trigger_name).await {
+                Ok(subscribers) => subscribers,
+                Err(e) => {
+                    warn!(
+                        "Trigger '{}': the read of its subscribers failed again: {}",
+                        trigger_name, e
+                    );
+                    continue;
+                }
+            };
+            // One lock for all: a fire that comes now goes behind these.
+            let mut kept = self.kept_fires.lock();
+            for unread in kept.unread.remove(&schedule).unwrap_or_default() {
+                for workflow in &subscribers {
+                    if *workflow != unread.own_workflow {
+                        let fire = SubscriberFire {
+                            context: unread.context.clone(),
+                            run_id: Uuid::new_v4(),
+                        };
+                        let subscriber = (schedule, workflow.clone());
+                        self.keep_fire(&mut kept, subscriber, trigger_name, fire);
+                    }
+                }
+            }
+            return;
         }
     }
 
@@ -117,59 +279,80 @@ impl Scheduler {
             .await
     }
 
-    /// Starts one run of a subscriber. Returns `false` when the runtime does
-    /// not have the workflow. Each other failure ends the fire with a log line.
-    async fn start_subscriber(&self, trigger_name: &str, workflow: &str, context: &str) -> bool {
-        let context = match Context::from_json(context.to_string()) {
-            Ok(context) => context,
-            Err(e) => {
-                warn!(
-                    "trigger '{}' fan-out: context rebuild failed for '{}': {}",
-                    trigger_name, workflow, e
-                );
-                return true;
+    /// Starts the run of a fire for a subscriber. An error says why the fire
+    /// must wait: the runtime does not have the workflow, or the database gave
+    /// an error. A failure that a new try can not change ends the fire with an
+    /// error in the log.
+    async fn start_subscriber(
+        &self,
+        trigger_name: &str,
+        workflow: &str,
+        fire: &SubscriberFire,
+    ) -> Result<(), StartFailure> {
+        let started = match Context::from_json(fire.context.clone()) {
+            // The default priority starts the same run as `execute_async`.
+            Ok(context) => {
+                self.executor
+                    .execute_async_as(fire.run_id, workflow, context, RunPriority::default(), None)
+                    .await
             }
+            Err(e) => Err(WorkflowExecutionError::ExecutionFailed {
+                message: format!("context rebuild failed: {e}"),
+            }),
         };
-        // `execute_async` gives no `WorkflowNotFound`. The default priority
-        // starts the same run.
-        let started = self
-            .executor
-            .execute_async_with_priority(workflow, context, RunPriority::default())
-            .await;
-        match started {
-            Ok((run, _)) => debug!(
-                "trigger '{}' fan-out: fired '{}' (execution_id: {})",
-                trigger_name, workflow, run.execution_id
-            ),
-            Err(WorkflowExecutionError::WorkflowNotFound { .. }) => return false,
-            Err(e) => warn!(
-                "trigger '{}' fan-out: failed to fire '{}': {}",
-                trigger_name, workflow, e
-            ),
+        let error = match started {
+            Ok(run) => {
+                debug!(
+                    "trigger '{}' fan-out: fired '{}' (execution_id: {})",
+                    trigger_name, workflow, run.execution_id
+                );
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        match StartFailure::of(&error) {
+            StartFailure::Final => {
+                error!(
+                    "Trigger '{}' fired, but a run of its workflow '{}' can not start; \
+                     the fire ends: {}",
+                    trigger_name, workflow, error
+                );
+                Ok(())
+            }
+            failure => {
+                warn!(
+                    "Trigger '{}' fired, but the run of its workflow '{}' did not start; \
+                     the fire waits: {}",
+                    trigger_name, workflow, error
+                );
+                Err(failure)
+            }
         }
-        true
     }
 
     /// Keeps a fire for a subscriber. The first one starts the task that waits.
-    fn keep_fire(&self, subscriber: Subscriber, trigger_name: &str, context: &str) {
-        let workflow = subscriber.1.clone();
-        let mut kept = self.kept_fires.lock();
-        let first = !kept.contains_key(&subscriber);
-        let fires = kept.entry(subscriber.clone()).or_default();
-        if fires.len() >= MAX_KEPT_FIRES {
+    fn keep_fire(
+        &self,
+        kept: &mut Kept,
+        subscriber: Subscriber,
+        trigger_name: &str,
+        fire: SubscriberFire,
+    ) {
+        let first = !kept.subscribers.contains_key(&subscriber);
+        let queue = kept.subscribers.entry(subscriber.clone()).or_default();
+        if queue.fires.len() >= MAX_KEPT_FIRES {
             error!(
                 "Trigger '{}' fired, but {} fires wait for its workflow '{}' already; \
                  this fire is lost",
-                trigger_name, MAX_KEPT_FIRES, workflow
+                trigger_name, MAX_KEPT_FIRES, subscriber.1
             );
             return;
         }
-        fires.push_back(context.to_string());
-        drop(kept);
+        queue.fires.push_back(fire);
         if first {
-            warn!(
-                "Trigger '{}' fired, but its workflow '{}' is unloaded or paused; the fire waits",
-                trigger_name, workflow
+            info!(
+                "Trigger '{}': its fires for the workflow '{}' wait until a run can start",
+                trigger_name, subscriber.1
             );
             let this = self.clone();
             let trigger_name = trigger_name.to_string();
@@ -206,12 +389,12 @@ impl Scheduler {
                 }
                 Ok(SubscriberState::Start | SubscriberState::Paused) => {}
                 Ok(SubscriberState::Gone) => {
-                    let fires = self.kept_fires.lock().remove(subscriber);
+                    let queue = self.kept_fires.lock().subscribers.remove(subscriber);
                     warn!(
                         "Trigger '{}' does not start '{}' any more; {} fire(s) end with no run",
                         trigger_name,
                         workflow,
-                        fires.map_or(0, |fires| fires.len())
+                        queue.map_or(0, |queue| queue.fires.len())
                     );
                     return;
                 }
@@ -223,33 +406,49 @@ impl Scheduler {
         }
     }
 
-    /// Starts the runs of the kept fires of a subscriber. Returns
-    /// `false` when the workflow left the runtime before the last one.
+    /// Starts the runs of the kept fires of a subscriber. Returns `false` when
+    /// a fire must wait on. When the database refuses the starts for longer
+    /// than the limit, each fire gets one more try and then ends.
     async fn start_kept_fires(&self, subscriber: &Subscriber, trigger_name: &str) -> bool {
         loop {
             let next = {
                 let mut kept = self.kept_fires.lock();
                 let next = kept
+                    .subscribers
                     .get(subscriber)
-                    .and_then(|fires| fires.front().cloned());
+                    .and_then(|queue| queue.fires.front().cloned());
                 if next.is_none() {
                     // In the same lock: a fire that comes now starts a new wait.
-                    kept.remove(subscriber);
+                    kept.subscribers.remove(subscriber);
                 }
                 next
             };
-            let Some(context) = next else {
+            let Some(fire) = next else {
                 return true;
             };
-            if !self
-                .start_subscriber(trigger_name, &subscriber.1, &context)
-                .await
-            {
-                return false;
+            let started = self
+                .start_subscriber(trigger_name, &subscriber.1, &fire)
+                .await;
+            let mut kept = self.kept_fires.lock();
+            let Some(queue) = kept.subscribers.get_mut(subscriber) else {
+                return true;
+            };
+            match started {
+                Ok(()) => queue.failed_since = None,
+                Err(StartFailure::Database) => {
+                    let since = *queue.failed_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() < self.failed_start_limit {
+                        return false;
+                    }
+                    error!(
+                        "The database refused a run of the workflow '{}' for the trigger '{}' \
+                         for {:?}; the fire ends with no run",
+                        subscriber.1, trigger_name, self.failed_start_limit
+                    );
+                }
+                Err(_) => return false,
             }
-            if let Some(fires) = self.kept_fires.lock().get_mut(subscriber) {
-                fires.pop_front();
-            }
+            queue.fires.pop_front();
         }
     }
 

@@ -199,6 +199,48 @@ impl WorkflowExecutor for DefaultRunner {
         ))
     }
 
+    /// Executes a workflow that a trigger fires, as the execution `run_id`. It
+    /// starts nothing when that execution is there already (CLOACINA-T-1747).
+    async fn execute_async_as(
+        &self,
+        run_id: Uuid,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        priority: crate::execution_planner::RunPriority,
+        cursor: Option<crate::trigger::CursorSave>,
+    ) -> Result<WorkflowExecution, WorkflowExecutionError> {
+        let dal = DAL::new(self.database.clone());
+        retry_transient(5, Duration::from_millis(100), || async {
+            match dal.workflow_execution().get_by_id(run_id.into()).await {
+                Ok(_) => return Ok(()),
+                Err(ValidationError::Database(diesel::result::Error::NotFound)) => {}
+                Err(e) => return Err(e),
+            }
+            self.scheduler
+                .schedule_workflow_execution_as(
+                    run_id.into(),
+                    workflow_name,
+                    context.clone_data(),
+                    priority,
+                    cursor.clone(),
+                )
+                .await
+                .map(|_| ())
+        })
+        .await
+        .map_err(|e| match e {
+            ValidationError::WorkflowNotFound(workflow_name) => {
+                WorkflowExecutionError::WorkflowNotFound { workflow_name }
+            }
+            e => WorkflowExecutionError::Validation(e),
+        })?;
+        Ok(WorkflowExecution::new(
+            run_id,
+            workflow_name.to_string(),
+            self.clone(),
+        ))
+    }
+
     /// Executes a workflow with status callbacks
     ///
     /// # Arguments
