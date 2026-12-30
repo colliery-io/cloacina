@@ -35,6 +35,16 @@ READELF = """Dynamic section at offset 0x1e2a0d8 contains 32 entries:
  0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
  0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
 """
+# `readelf -V` of the Linux `cloacinactl` of 0.15.0 (CLOACINA-T-1749), shortened.
+VERSIONS = """Version needs section '.gnu.version_r' contains 3 entries:
+ Addr: 0x0000000000013e50  Offset: 0x00013e50  Link: 7 (.dynstr)
+  000000: Version: 1  File: libgcc_s.so.1  Cnt: 1
+  0x0010:   Name: GCC_4.2.0  Flags: none  Version: 14
+  0x0020: Version: 1  File: libc.so.6  Cnt: 3
+  0x0030:   Name: GLIBC_2.39  Flags: none  Version: 9
+  0x0040:   Name: GLIBC_2.4  Flags: none  Version: 8
+  0x0050:   Name: GLIBC_2.2.5  Flags: none  Version: 2
+"""
 LICENSES = set(check.LICENSES)
 
 
@@ -58,6 +68,15 @@ class LibraryTests(unittest.TestCase):
     def test_a_search_folder_of_the_build_machine_is_a_fault(self) -> None:
         self.assertEqual(check.linux_faults([], ["$ORIGIN", "/opt/python/lib"], set()),
                          ["searches the folder /opt/python/lib"])
+
+
+class GlibcTests(unittest.TestCase):
+    def test_a_newer_glibc_is_a_fault(self) -> None:
+        self.assertEqual(check.glibc_faults(VERSIONS), ["needs glibc 2.39, newer than 2.28"])
+
+    def test_the_oldest_glibc_is_no_fault(self) -> None:
+        self.assertEqual(check.glibc_faults(VERSIONS.replace("2.39", "2.28")), [])
+        self.assertEqual(check.glibc_faults("No version information found in this file."), [])
 
 
 class ContentTests(unittest.TestCase):
@@ -93,6 +112,13 @@ class MainTests(unittest.TestCase):
             code, out = self.run_check(check.ELF)
         self.assertEqual(code, 1)
         self.assertIn("cloacinactl loads libpq.so.5", out)
+
+    def test_an_archive_that_needs_a_newer_glibc_fails(self) -> None:
+        outputs = {"-d": "", "-V": VERSIONS}
+        with mock.patch.object(check, "run", side_effect=lambda *command: outputs[command[1]]):
+            code, out = self.run_check(check.ELF)
+        self.assertEqual(code, 1)
+        self.assertIn("cloacinactl needs glibc 2.39", out)
 
     def test_an_archive_with_no_program_fails(self) -> None:
         code, out = self.run_check(b"text")

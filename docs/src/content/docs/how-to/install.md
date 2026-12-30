@@ -8,7 +8,7 @@ sidebar:
 
 `cloacinactl` is the command-line tool of Cloacina. It also contains the daemon (`cloacinactl daemon`).
 
-To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or install the Python package `cloaca` with `pip install cloaca` (see [tutorial 01](../../tutorials/embed/01-first-workflow/)). The Python wheels are for Linux on x86-64 and macOS on Apple silicon, CPython 3.9 or later.
+To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or install the Python package `cloaca` with `pip install cloaca` (see [tutorial 01](../../tutorials/embed/01-first-workflow/)). The Python wheels are for Linux on x86-64 with glibc 2.28 or later and macOS on Apple silicon, CPython 3.9 or later.
 
 The release workflow builds the tarball without the `python` feature. So it needs no Python library, and its daemon runs no packages. The daemon runs Python workflow packages in a build with the feature, which is on by default: `cargo install cloacinactl`. See [Running the Daemon](../embed/running-the-daemon/).
 
@@ -63,6 +63,8 @@ Each release has binaries for these targets:
 - `x86_64-unknown-linux-gnu`
 - `aarch64-unknown-linux-gnu`
 - `aarch64-apple-darwin`
+
+The Linux binaries and the Python wheel need glibc 2.28 or later. Debian 10, Ubuntu 20.04, RHEL 8 and each later release of these systems have it. To see the version of your system, use `ldd --version`. On a system with an older glibc, or with musl (Alpine Linux), the binary does not start: [build from source](#build-from-source) there.
 
 On other platforms, for example Intel macOS or Windows, the script stops with an error. Build from source there.
 

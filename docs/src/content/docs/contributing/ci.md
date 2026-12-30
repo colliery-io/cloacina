@@ -319,7 +319,11 @@ To use the images in a new job:
 
 The workflow `.github/workflows/release-artifacts.yml` builds the wheels of `cloaca` and the archives of `cloacinactl`, as a release does. It publishes nothing. The release workflow calls it, and each job that publishes waits for it. `ci.yml` calls it when a change can change the libraries of these files. Such a change is in a `Cargo.toml`, the `Cargo.lock`, a `build.rs`, the workflow or its check.
 
-The release files have libpq and OpenSSL in them (the cargo feature `bundled-libpq`). The feature is off in each other build. The script `scripts/check_linked_libraries.py` fails when a file loads a library that a system can be without. With `--start`, it starts the file on a machine that has no libpq:
+The release files have libpq and OpenSSL in them (the cargo feature `bundled-libpq`). The feature is off in each other build.
+
+The Linux files are built in the image `manylinux_2_28`, with the script `.github/scripts/build-on-old-glibc.sh`. A Linux program does not start on a system with an older glibc than that of its build. The job then starts each Linux file on Debian 12, Ubuntu 22.04 and RHEL 9.
+
+The script `scripts/check_linked_libraries.py` fails when a file loads a library that a system can be without, or needs a newer glibc than 2.28. With `--start`, it starts the file on a machine that has no libpq:
 
 ```sh
 python3 scripts/check_linked_libraries.py dist/cloacinactl-*.tar.gz

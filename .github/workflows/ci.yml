@@ -396,6 +396,8 @@ jobs:
             # a release link.
             release-artifacts:
               - '.github/workflows/release-artifacts.yml'
+              - '.github/scripts/build-on-old-glibc.sh'
+              - '.github/scripts/start-on-each-linux.sh'
               - 'scripts/check_linked_libraries.py'
               - 'crates/*/build.rs'
               - 'crates/*/Cargo.toml'
