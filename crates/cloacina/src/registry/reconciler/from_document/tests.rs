@@ -411,11 +411,18 @@ async fn load(
 ) -> Result<Vec<String>, RegistryError> {
     let runtime = reconciler.runtime.as_ref().expect("a runtime");
     runtime.begin_load();
-    let result = reconciler
+    let staged = reconciler
         .load_package_from_document(metadata, &manifest(language))
         .await;
-    runtime.take_load();
-    result?;
+    let parts = runtime.take_load();
+    let staged = StagedPackage { parts, ..staged? };
+    let missing = reconciler.missing_triggers(&staged);
+    if !missing.is_empty() {
+        return Err(RegistryReconciler::missing_triggers_error(
+            metadata, &missing,
+        ));
+    }
+    reconciler.put_into_service(staged).await?;
     let loaded = reconciler.loaded_packages.read().await;
     Ok(loaded[&metadata.id].schedule_ids.clone())
 }

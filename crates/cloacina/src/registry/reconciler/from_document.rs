@@ -48,7 +48,7 @@ use chrono::Utc;
 use tracing::{info, warn};
 
 use super::loading::PackageLoadView;
-use super::{PackageState, RegistryReconciler};
+use super::{PackageState, RegistryReconciler, StagedPackage};
 use crate::context::Context;
 use crate::error::TaskError;
 use crate::registry::error::RegistryError;
@@ -301,7 +301,7 @@ impl RegistryReconciler {
         &self,
         metadata: &WorkflowMetadata,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<StagedPackage, RegistryError> {
         let document = self.stored_document(metadata).await?;
         for warning in &document.warnings {
             warn!(
@@ -359,7 +359,6 @@ impl RegistryReconciler {
         if let Some(workflow_name) = workflow_name.as_deref() {
             self.register_workflow_of_package(metadata, workflow_name)?;
         }
-        self.validate_subscriptions_from_document(metadata, &document, &runtime)?;
 
         // Poll triggers (CLOACINA-T-1077): a trigger with no code here, whose
         // polls run on the tenant's agents.
@@ -412,17 +411,8 @@ impl RegistryReconciler {
             graph_name,
         );
 
-        // CLOACINA-T-1224: the reactor subscriptions the workflow declares,
-        // last, as for the in-process load.
-        self.step_write_reactor_subscriptions(
-            metadata,
-            workflow_name.as_deref(),
-            &document.workflow_reactor_subscriptions,
-        )
-        .await?;
-
-        self.put_into_service(
-            PackageState {
+        Ok(StagedPackage {
+            state: PackageState {
                 metadata: metadata.clone(),
                 task_namespaces,
                 workflow_name,
@@ -433,10 +423,11 @@ impl RegistryReconciler {
                 schedule_ids: Vec::new(),
                 triggerless_graph_names: Vec::new(),
             },
-            &document.triggers,
-        )
-        .await;
-        Ok(())
+            triggers: document.triggers,
+            workflow_triggers: document.workflow_triggers,
+            reactor_subscriptions: document.workflow_reactor_subscriptions,
+            parts: None,
+        })
     }
 
     /// Returns the document of a package, or the reason that the package does
@@ -636,35 +627,6 @@ impl RegistryReconciler {
             names.push(t.name.clone());
         }
         Ok(names)
-    }
-
-    /// Checks that each trigger that the workflow subscribes to is a trigger of
-    /// the document or of the runtime. The in-process load does the same check.
-    fn validate_subscriptions_from_document(
-        &self,
-        metadata: &WorkflowMetadata,
-        document: &PackageDescription,
-        runtime: &Arc<crate::Runtime>,
-    ) -> Result<(), RegistryError> {
-        let missing: Vec<&String> = document
-            .workflow_triggers
-            .iter()
-            .filter(|name| {
-                runtime.get_trigger(name).is_none()
-                    && !document.triggers.iter().any(|t| &t.name == *name)
-            })
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        Err(RegistryError::RegistrationFailed {
-            message: format!(
-                "Package {} v{} declares `#[workflow(triggers = [...])]` referencing \
-                 trigger(s) not registered in this runtime: {:?}. Ensure the package \
-                 declaring those triggers is loaded first, or remove the typo.",
-                metadata.package_name, metadata.version, missing
-            ),
-        })
     }
 }
 

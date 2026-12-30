@@ -28,9 +28,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
-use super::{ReconcileResult, RegistryReconciler};
+use super::RegistryReconciler;
 use crate::registry::error::RegistryError;
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 
@@ -42,25 +42,18 @@ pub(super) struct ReplacedSchedule {
 
 impl RegistryReconciler {
     /// Goes back to `earlier` after the load of `failed` failed with `error`.
-    /// Returns `true` when the registry went back: `failed` is then no
-    /// longer the active version of its package.
-    ///
-    /// The steps, in order:
-    /// 1. The registry retires `failed` with the reason and makes `earlier`
-    ///    active again, in one transaction. When it changes nothing, this
-    ///    function stops: another replica went back, or the registry cannot.
-    /// 2. The pass loads `earlier` again and adds it to the loaded packages
-    ///    of `result`. When this load fails, the next pass tries it again,
-    ///    as for each active version.
+    /// The registry retires `failed` with the reason and makes `earlier`
+    /// active again, in one transaction. Returns `true` when it did: the pass
+    /// then loads `earlier`. When the registry changes nothing, another
+    /// replica went back, or the registry cannot.
     // Cognitive complexity 40 (limit 25), 3 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn return_to_earlier_version(
         &self,
         failed: &WorkflowMetadata,
-        earlier: WorkflowMetadata,
+        earlier: &WorkflowMetadata,
         error: &RegistryError,
-        result: &mut ReconcileResult,
     ) -> bool {
         let package = &failed.package_name;
         let earlier_version = &earlier.version;
@@ -73,42 +66,26 @@ impl RegistryReconciler {
             .return_to_earlier_version(failed.id, earlier.id, &reason)
             .await
         {
-            Ok(true) => warn!("Package {}: {}", package, reason),
+            Ok(true) => {
+                warn!("Package {}: {}", package, reason);
+                true
+            }
             Ok(false) => {
                 info!(
                     "Package {}: version {} did not load, and the registry did not go back to \
                      version {} for this pass; the next pass loads the version that is active",
                     package, failed.version, earlier_version
                 );
-                return false;
+                false
             }
             Err(e) => {
                 warn!(
                     "Package {}: version {} did not load, and the return to version {} failed: {}",
                     package, failed.version, earlier_version, e
                 );
-                return false;
+                false
             }
         }
-
-        match self.load_package(earlier.clone()).await {
-            Ok(()) => {
-                self.record_loaded(&earlier).await;
-                info!(
-                    "Loaded package: {} v{} (in service again)",
-                    package, earlier_version
-                );
-                result.packages_loaded.push(earlier.id);
-            }
-            Err(e) => {
-                error!(
-                    "Package {}: version {} is active again but its load failed",
-                    package, earlier_version
-                );
-                self.record_failed_load(&earlier, &e.to_string()).await;
-            }
-        }
-        true
     }
 
     /// Keeps the tasks of a loaded version for the runs that started on it
@@ -138,8 +115,8 @@ impl RegistryReconciler {
     /// new version, the earlier version after a failed load, or another
     /// package that took the trigger. For each other schedule, the registry
     /// decides, not the memory of this process (CLOACINA-T-1755). When it has
-    /// a version of the package in service that this process has not loaded,
-    /// the schedule stays in the list for the next pass. It also stays after a
+    /// in service a version of the package that is new to this process, the
+    /// schedule stays in the list for the next pass. It also stays after a
     /// failure.
     pub(super) async fn delete_replaced_schedules(&self) {
         let mut replaced = self.replaced_schedules.lock().await;

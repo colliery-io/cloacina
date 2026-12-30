@@ -226,6 +226,21 @@ impl<V> ScopedRegistry<V> {
         guard.get(&key).cloned()
     }
 
+    /// Checks that `registry` lets each entry of this one take its name.
+    fn check_claims_on(&self, registry: &Self) -> Result<(), RuntimeRegistrationError> {
+        let incoming = self.entries.read();
+        let existing = registry.entries.read();
+        for (key, entry) in incoming.iter() {
+            if let Some(held) = existing.get(key)
+                && !held.owner.may_replace(&entry.owner)
+            {
+                let scope = TenantScope::of(key.tenant_id.as_deref());
+                return Err(self.conflict(scope, &key.name, &held.owner, &entry.owner));
+            }
+        }
+        Ok(())
+    }
+
     /// Puts each entry into `registry`, as an entry of `version`.
     fn copy_into(&self, registry: &Self, version: Option<&LoadedTaskVersion>) {
         let entries: Vec<_> = self
@@ -502,13 +517,8 @@ impl Runtime {
     /// Starts a load on a handle of [`Runtime::for_loads`]. The registrations
     /// through the handle go into a new stage.
     pub(crate) fn begin_load(&self) {
-        self.resume_load(LoadStage(Arc::new(RuntimeInner::empty())));
-    }
-
-    /// Puts a stage of [`Runtime::take_load`] back on the handle.
-    pub(crate) fn resume_load(&self, stage: LoadStage) {
         if let Some(slot) = &self.load {
-            *slot.write() = Some(stage);
+            *slot.write() = Some(LoadStage(Arc::new(RuntimeInner::empty())));
         }
     }
 
@@ -518,13 +528,35 @@ impl Runtime {
         self.load.as_ref()?.write().take()
     }
 
-    /// Puts the parts of the stage into the registries, as parts of
-    /// `version`, and takes the stage off the handle. A workflow comes last,
-    /// so each caller that finds it also finds its tasks.
-    pub(crate) fn publish_load(&self, version: Option<&LoadedTaskVersion>) {
-        let Some(LoadStage(stage)) = self.load_stage() else {
-            return;
-        };
+    /// Checks that no other package has a name of the load in service. The load
+    /// checked it at the registration, and it can wait after that.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` for the first name that another package
+    /// has.
+    pub(crate) fn check_load(
+        &self,
+        LoadStage(stage): &LoadStage,
+    ) -> Result<(), RuntimeRegistrationError> {
+        let own = &self.inner;
+        stage.triggers.check_claims_on(&own.triggers)?;
+        stage
+            .triggerless_graphs
+            .check_claims_on(&own.triggerless_graphs)?;
+        stage
+            .computation_graphs
+            .check_claims_on(&own.computation_graphs)?;
+        stage.reactors.check_claims_on(&own.reactors)?;
+        stage.workflows.check_claims_on(&own.workflows)
+    }
+
+    /// Puts the parts of a load into the registries, as parts of `version`. A
+    /// workflow comes last, so each caller that finds it also finds its tasks.
+    pub(crate) fn publish_load(
+        &self,
+        LoadStage(stage): LoadStage,
+        version: Option<&LoadedTaskVersion>,
+    ) {
         let tasks = stage.tasks.read().clone();
         if let Some(version) = version {
             let mut versions = self.inner.task_versions.write();
@@ -546,7 +578,6 @@ impl Runtime {
             .copy_into(&self.inner.computation_graphs, version);
         stage.reactors.copy_into(&self.inner.reactors, version);
         stage.workflows.copy_into(&self.inner.workflows, version);
-        self.take_load();
     }
 
     /// The stage of the load in progress.
@@ -1680,7 +1711,7 @@ mod tests {
             package_id: uuid::Uuid::new_v4(),
             version: "1.0.0".to_string(),
         };
-        load.publish_load(Some(&version));
+        load.publish_load(load.take_load().expect("the load"), Some(&version));
         let (_, found) = rt.workflow_with_version("new").expect("the workflow");
         assert_eq!(found.as_ref(), Some(&version));
         assert_eq!(rt.task_version(&ns).as_ref(), Some(&version));
@@ -1694,7 +1725,8 @@ mod tests {
         assert!(rt.get_workflow("new").is_none() && !rt.has_task(&ns));
     }
 
-    /// A load that the caller takes away leaves nothing. It can come back.
+    /// A load that the caller takes away leaves nothing. It can wait, and go
+    /// into the registries later.
     #[test]
     fn a_load_that_fails_leaves_nothing() {
         let rt = Runtime::empty();
@@ -1702,12 +1734,10 @@ mod tests {
         load.begin_load();
         let ns = register_package(&load, "new");
         let stage = load.take_load().expect("the load");
-        load.publish_load(None);
         assert!(load.get_workflow("new").is_none() && !load.has_task(&ns));
         assert!(rt.workflow_keys().is_empty() && rt.reactor_keys().is_empty());
 
-        load.resume_load(stage);
-        load.publish_load(None);
+        load.publish_load(stage, None);
         assert!(rt.get_workflow("new").is_some() && rt.has_task(&ns));
     }
 
@@ -1727,5 +1757,13 @@ mod tests {
             load.try_register_workflow(&first, "reports".to_string(), || wf("reports"))
                 .is_ok()
         );
+        let stage = load.take_load().expect("the load");
+        assert!(rt.check_load(&stage).is_ok());
+
+        // The other package took the name while the load waited.
+        rt.unregister_workflow("reports");
+        rt.try_register_workflow(&second, "reports".to_string(), || wf("reports"))
+            .expect("the name is free");
+        assert!(rt.check_load(&stage).is_err());
     }
 }

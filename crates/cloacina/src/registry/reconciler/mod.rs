@@ -35,6 +35,7 @@ mod earlier_version;
 mod from_document;
 mod load_state;
 mod loading;
+mod pass_loads;
 mod run_versions;
 
 pub(crate) use run_versions::ReconcilerSlot;
@@ -264,6 +265,20 @@ pub(super) struct PackageState {
     /// fills it for a cdylib package. It is empty for a Python load and a load
     /// from the document. `unload_package` removes each name from the runtime.
     pub(super) triggerless_graph_names: Vec<String>,
+}
+
+/// A package version whose load did all steps but the last ones. No other user
+/// of the runtime sees it. It has no schedule row and no subscription row yet.
+pub(super) struct StagedPackage {
+    pub(super) state: PackageState,
+    /// The triggers of the package, for their schedule rows.
+    pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
+    /// The triggers that the workflow subscribes to.
+    pub(super) workflow_triggers: Vec<String>,
+    /// The reactors that the workflow subscribes to (CLOACINA-T-1224).
+    pub(super) reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
+    /// What the load registered in the runtime.
+    pub(super) parts: Option<crate::runtime::LoadStage>,
 }
 
 /// The trait that the reconciler uses to register and unregister the cron
@@ -974,7 +989,7 @@ impl RegistryReconciler {
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
             .map(|p| p.package_name.as_str())
             .collect();
-        let mut replaced: HashMap<String, WorkflowMetadata> = HashMap::new();
+        let mut pass = pass_loads::PassLoads::default();
 
         debug!(
             "Reconciliation: {} packages to load, {} to unload",
@@ -982,29 +997,23 @@ impl RegistryReconciler {
             packages_to_unload.len()
         );
 
-        let mut result = ReconcileResult {
-            packages_loaded: Vec::new(),
-            packages_unloaded: refused_after_revoke,
-            packages_failed: Vec::new(),
-            total_packages_tracked: 0,
-            reconciliation_duration: Duration::ZERO,
-        };
+        pass.unloaded = refused_after_revoke;
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {
             let earlier = self.replace_version(package_id, &names_to_load).await;
             match self.unload_package(package_id).await {
                 Ok(()) => {
-                    result.packages_unloaded.push(package_id);
+                    pass.unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
                     if let Some(earlier) = earlier {
-                        replaced.insert(earlier.package_name.clone(), earlier);
+                        pass.replaced.insert(earlier.package_name.clone(), earlier);
                     }
                 }
                 Err(e) => {
                     let error_msg = format!("Failed to unload package {}: {}", package_id, e);
                     error!("{}", error_msg);
-                    result.packages_failed.push((package_id, error_msg));
+                    pass.failed.push((package_id, error_msg));
 
                     if !self.config.continue_on_package_error {
                         return Err(e);
@@ -1019,130 +1028,23 @@ impl RegistryReconciler {
             packages_to_load.len(),
             packages_to_load
         );
-        for (pkg_idx, package_id) in packages_to_load.iter().enumerate() {
-            info!(
-                "Reconciler: starting package {}/{} (id={})",
-                pkg_idx + 1,
-                packages_to_load.len(),
-                package_id
-            );
-            // Find the package metadata in db_packages
-            if let Some(package_metadata) = db_packages.iter().find(|p| p.id == *package_id) {
-                info!(
-                    "Reconciler: loading {} v{} (id={})",
-                    package_metadata.package_name, package_metadata.version, package_id
-                );
-                if !replaced.contains_key(&package_metadata.package_name)
-                    && let Some(earlier) = self.version_before_restart(package_metadata).await
-                {
-                    replaced.insert(earlier.package_name.clone(), earlier);
-                }
-                match self.load_package(package_metadata.clone()).await {
-                    Ok(()) => {
-                        self.record_loaded(package_metadata).await;
-                        result.packages_loaded.push(*package_id);
-                        info!(
-                            "Loaded package: {} v{}",
-                            package_metadata.package_name, package_metadata.version
-                        );
-                    }
-                    Err(e) => {
-                        let error_msg = format!(
-                            "Failed to load package {} ({}:{}): {}",
-                            package_id, package_metadata.package_name, package_metadata.version, e
-                        );
-
-                        // CLOACINA-T-1664: another version of this package was
-                        // in service before this one. That version goes back
-                        // into service.
-                        let went_back = match replaced.remove(&package_metadata.package_name) {
-                            Some(earlier) => {
-                                self.return_to_earlier_version(
-                                    package_metadata,
-                                    earlier,
-                                    &e,
-                                    &mut result,
-                                )
-                                .await
-                            }
-                            None => false,
-                        };
-
-                        // CLOACINA-T-0835, CLOACINA-T-1085: a library built for
-                        // another plugin interface or fidius ABI may be fixed
-                        // by a rebuild from kept source. One rebuild per
-                        // package per interface version, recorded on the row:
-                        // after it, the row is marked as needing a new
-                        // publish and no rebuild is asked for again, in this
-                        // process or another.
-                        if !went_back && is_stale_artifact_error(&error_msg) {
-                            let built_for =
-                                crate::registry::plugin_interface::built_for_of_error(&error_msg);
-                            let reason = crate::registry::plugin_interface::needs_new_build_reason(
-                                built_for,
-                                &format!("the rebuilt library still fails to load: {e}"),
-                            );
-                            use crate::registry::workflow_registry::InterfaceRebuild;
-                            match self
-                                .registry
-                                .request_interface_rebuild(*package_id, built_for, &reason)
-                                .await
-                            {
-                                Ok(InterfaceRebuild::Requested) => warn!(
-                                    "Package {} v{} was built for another plugin interface or \
-                                     fidius ABI; asked for one rebuild from its kept source",
-                                    package_metadata.package_name, package_metadata.version
-                                ),
-                                Ok(InterfaceRebuild::Marked) => warn!(
-                                    "Package {} v{} needs a new publish: {}",
-                                    package_metadata.package_name, package_metadata.version, reason
-                                ),
-                                Ok(InterfaceRebuild::Unchanged) => debug!(
-                                    "Stale artifact for {} v{}, but this registry cannot \
-                                     schedule a rebuild",
-                                    package_metadata.package_name, package_metadata.version
-                                ),
-                                Err(req_err) => warn!(
-                                    "Failed to record the interface check of {} v{}: {}",
-                                    package_metadata.package_name,
-                                    package_metadata.version,
-                                    req_err
-                                ),
-                            }
-                        }
-
-                        if went_back {
-                            error!("{}", error_msg);
-                        } else {
-                            self.record_failed_load(package_metadata, &e.to_string())
-                                .await;
-                        }
-                        result.packages_failed.push((*package_id, error_msg));
-
-                        if !self.config.continue_on_package_error {
-                            return Err(e);
-                        }
-                    }
-                }
-            } else {
-                let error_msg = format!("Package {} not found in database during load", package_id);
-                error!("{}", error_msg);
-                result.packages_failed.push((*package_id, error_msg));
-            }
-        }
+        let to_load: Vec<_> = packages_to_load
+            .iter()
+            .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
+            .collect();
+        self.load_all(&to_load, &mut pass).await?;
 
         // CLOACINA-T-1224: after the loads, so a workflow that a new version
         // loaded in this pass keeps its subscription rows.
         self.remove_subscriptions_of_unloaded_workflows().await;
 
-        // Update total packages tracked
-        let loaded_packages = self.loaded_packages.read().await;
-        result.total_packages_tracked = loaded_packages.len();
-        drop(loaded_packages);
-
-        result.reconciliation_duration = start_time.elapsed();
-
-        Ok(result)
+        Ok(ReconcileResult {
+            packages_loaded: pass.loaded,
+            packages_unloaded: pass.unloaded,
+            packages_failed: pass.failed,
+            total_packages_tracked: self.loaded_packages.read().await.len(),
+            reconciliation_duration: start_time.elapsed(),
+        })
     }
 
     /// Removes the package subscription rows of each workflow that an unload
@@ -1635,16 +1537,10 @@ impl RegistryReconciler {
     }
 }
 
-/// CLOACINA-T-0835: tells if this load failure means that the compiled artifact
-/// is STALE. The rule is [`crate::registry::plugin_interface::is_stale_artifact_error`]
-/// (CLOACINA-T-1085: this includes a library of a different plugin interface version).
-fn is_stale_artifact_error(message: &str) -> bool {
-    crate::registry::plugin_interface::is_stale_artifact_error(message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::plugin_interface::is_stale_artifact_error;
 
     #[test]
     fn stale_artifact_classifier_matches_abi_and_interface_hash() {

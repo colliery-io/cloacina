@@ -1894,12 +1894,9 @@ async fn a_failed_load_leaves_no_graph_in_the_scheduler() {
         .expect("the graph loads");
     assert_eq!(scheduler.list_graphs().await.len(), 1);
 
-    let parts = LoadedParts {
-        graph_name,
-        reactor_names: vec!["own_rx".to_string()],
-        ..LoadedParts::default()
-    };
-    reconciler.take_down_graph_parts(&metadata, &parts).await;
+    reconciler
+        .take_down_graph_parts(&metadata, graph_name.as_deref(), &["own_rx".to_string()])
+        .await;
     assert!(scheduler.list_graphs().await.is_empty());
     assert!(scheduler.list_reactors().await.is_empty());
     scheduler.shutdown_all().await;
@@ -2927,9 +2924,10 @@ mod load_phases {
 
     async fn load_error(reconciler: &RegistryReconciler, metadata: &WorkflowMetadata) -> String {
         let err = reconciler
-            .load_package(metadata.clone())
+            .stage_package(metadata.clone())
             .await
-            .expect_err("the load fails");
+            .err()
+            .expect("the load fails");
         assert!(reconciler.loaded_packages.read().await.is_empty());
         assert!(
             reconciler.loaded_signatures.read().await.is_empty(),
@@ -2943,9 +2941,10 @@ mod load_phases {
         let (reconciler, _) =
             reconciler_for(OnePackageRegistry::default(), ReconcilerConfig::default());
         let err = reconciler
-            .load_package(make_test_metadata())
+            .stage_package(make_test_metadata())
             .await
-            .expect_err("not found");
+            .err()
+            .expect("not found");
         assert!(
             matches!(err, RegistryError::PackageNotFound { .. }),
             "{err}"
@@ -3164,8 +3163,13 @@ mod load_phases {
         };
         let (reconciler, schedules) = metadata_only(registry);
         let metadata = make_test_metadata();
+        let staged = reconciler
+            .stage_package(metadata.clone())
+            .await
+            .expect("the load passes");
+        assert!(reconciler.missing_triggers(&staged).is_empty());
         reconciler
-            .load_package(metadata.clone())
+            .put_into_service(staged)
             .await
             .expect("the load passes");
 

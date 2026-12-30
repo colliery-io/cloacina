@@ -35,7 +35,7 @@ waits until the first import ends.
    loaded already. Constructor nodes the package declares are resolved here
    too.
 5. **Tasks and the workflow.** The tasks are registered, then the workflow,
-   and the workflow's trigger subscriptions are checked.
+   and the reconciler checks its trigger subscriptions.
 6. **Schedules.** Each cron trigger and each poll trigger gets its schedule
    row. No step after this one fails the load.
 7. **In service.** The schedulers and the executors now see the package, with
@@ -57,10 +57,24 @@ server's reactor assigner, which gives each reactor to an agent of the tenant
 Each step depends only on steps before it:
 
 - A workflow can subscribe to a trigger (`triggers = ["my_trigger"]`). The
-  check fails unless the trigger is registered.
+  load fails when no package has the trigger. The trigger can be in a package
+  that loads later in the same pass: see
+  [Packages that need each other](#packages-that-need-each-other).
 - A graph names its reactor. `load_graph()` fails with "reactor 'X' not
   loaded" unless the reactor runs.
 - A task that invokes a graph needs the graph registered.
+
+## Packages that need each other
+
+A pass loads the packages in the order of their uploads. When a workflow
+subscribes to a trigger that is not there yet, its package waits before step 6.
+At the end of the pass, the reconciler looks at each package that waits:
+
+1. A package whose triggers are now there goes into service.
+2. A package that needs a trigger that no package has fails.
+3. Packages that need only the triggers of each other go into service together.
+
+So the order of two uploads that one pass gets has no effect.
 
 ## Unload
 

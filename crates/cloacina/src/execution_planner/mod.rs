@@ -1086,10 +1086,6 @@ mod start_pin_tests {
     const PACKAGE: &str = "start_pin_pkg";
     const WORKFLOW: &str = "start_pin_wf";
 
-    fn ns(task: &str) -> TaskNamespace {
-        TaskNamespace::new("public", PACKAGE, WORKFLOW, task)
-    }
-
     struct Stub {
         id: String,
     }
@@ -1171,7 +1167,7 @@ mod start_pin_tests {
             package_id,
             version: version.to_string(),
         });
-        load.publish_load(version.as_ref());
+        load.publish_load(load.take_load().expect("the load"), version.as_ref());
         runtime
     }
 
