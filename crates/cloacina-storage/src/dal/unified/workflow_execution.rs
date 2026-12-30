@@ -839,13 +839,12 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// (CLOACINA-T-1119). These are the executions with a pin to
     /// `(package_name, version)` (CLOACINA-T-1018). When the caller gives
     /// `workflow_name`, they are also the executions of it with no pin to
-    /// any version of the package yet: the first task of such a run did not go
+    /// any version of the package yet. The first task of such a run did not go
     /// out yet. While another version of the package is active, such a run
     /// goes to that version, so the call leaves it (CLOACINA-T-1745).
     ///
-    /// Each
-    /// ends `Cancelled`, with `reason` as its error, in one transaction.
-    /// Returns how many runs the call cancelled.
+    /// Each run ends `Cancelled`, with `reason` as its error, in one
+    /// transaction. Returns how many runs the call cancelled.
     ///
     /// # Errors
     ///
