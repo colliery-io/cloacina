@@ -3523,6 +3523,7 @@ mod refusals {
                 0,
                 AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
                 None,
                 1,
