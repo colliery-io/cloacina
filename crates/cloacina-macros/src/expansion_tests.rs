@@ -711,8 +711,8 @@ fn error_cases() -> Vec<(&'static str, TokenStream)> {
             trigger_error(quote! { on = "w", poll_interval = "5s", runtime = "wasm" }),
         ),
         (
-            "trigger_poll_timeout_without_member",
-            trigger_error(quote! { on = "w", poll_interval = "5s", poll_timeout = "9s" }),
+            "trigger_poll_timeout_with_cron",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", poll_timeout = "9s" }),
         ),
         (
             "trigger_member_with_cron",

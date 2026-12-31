@@ -867,8 +867,9 @@ poll runs on an agent of the tenant. The interval, the target workflow and
 
 A poll is held like a task with no memory request, and to
 `--fleet-poll-timeout-s` (30 s); the server waits that plus 10 seconds. A
-provider member trigger uses its own `poll_timeout` (60 s by default) in
-place of `--fleet-poll-timeout-s`. A poll with
+trigger with its own `poll_timeout` uses that limit in place of
+`--fleet-poll-timeout-s`, up to 24 hours. A provider member trigger has 60 s
+by default. A long poll keeps its slot of the agent. A poll with
 no answer (no agent, all full, no answer in time, a refusal, an error) fires
 nothing; the reason is in the trigger's `last_poll_error`, and the next
 interval polls again.

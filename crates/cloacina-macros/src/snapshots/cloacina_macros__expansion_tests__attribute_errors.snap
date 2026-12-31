@@ -64,10 +64,10 @@ trigger_from_empty: :: core :: compile_error ! { "'from' cannot be empty" }
 trigger_constructor_empty: :: core :: compile_error ! { "'constructor' cannot be empty" }
 trigger_from_without_constructor: :: core :: compile_error ! { "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")" }
 trigger_constructor_without_from: :: core :: compile_error ! { "#[trigger] needs both 'from' and 'constructor' to use a provider member (e.g. from = \"cloacina-provider-sensor@0.1.0\", constructor = \"file_present\")" }
-trigger_config_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
-trigger_grants_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
-trigger_runtime_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
-trigger_poll_timeout_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'" }
+trigger_config_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'" }
+trigger_grants_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'" }
+trigger_runtime_without_member: :: core :: compile_error ! { "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'" }
+trigger_poll_timeout_with_cron: :: core :: compile_error ! { "#[trigger] 'poll_timeout' needs 'poll_interval', not 'cron': a cron schedule has no poll" }
 trigger_member_with_cron: :: core :: compile_error ! { "#[trigger] with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll" }
 trigger_config_key_not_an_ident: :: core :: compile_error ! { "expected identifier" }
 trigger_config_no_comma: :: core :: compile_error ! { "expected `,`" }
