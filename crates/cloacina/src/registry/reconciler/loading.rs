@@ -3165,8 +3165,9 @@ impl RegistryReconciler {
                             .await);
                     }
                 } else {
-                    // A publisher not loaded yet can load on a later pass:
-                    // the load fails and is tried again (CLOACINA-T-1262).
+                    // The publisher can load later in the same pass. So the
+                    // pass tries this load again (CLOACINA-T-1767).
+                    *self.missing_reactor.lock() = Some(upstream_reactor_name.to_string());
                     return Err(RegistryError::RegistrationFailed {
                         message: format!(
                             "package '{}' subscribes to reactor '{}' but no such reactor is loaded; \
