@@ -658,14 +658,15 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
     let source_ack = event_source.as_ref().and_then(|source| source.ack());
     let mut source_taken: u64 = 0;
 
-    // Spawn event source task (or no-op wait if none provided)
-    let name_loop = ctx.name.clone();
-    let loop_handle = if let Some(source) = event_source {
+    // The task of the event source. A drop of the set stops it, so the source
+    // never outlives the runtime (CLOACINA-T-1402).
+    let mut source_task = tokio::task::JoinSet::new();
+    if let Some(source) = event_source {
         set_health(&ctx, AccumulatorHealth::Connecting);
         let shutdown_source = ctx.shutdown.clone();
         let event_tx_source = event_tx.clone();
-        let name_source = name_loop.clone();
-        let handle = tokio::spawn(async move {
+        let name_source = ctx.name.clone();
+        source_task.spawn(async move {
             match source.run(event_tx_source, shutdown_source).await {
                 Ok(()) => tracing::debug!(name = %name_source, "event source completed"),
                 Err(e) => tracing::error!(name = %name_source, "event source failed: {}", e),
@@ -679,15 +680,9 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         // socket path below, which reports SocketOnly before any data arrives;
         // the degraded-mode monitor downgrades health if the source later fails.
         set_health(&ctx, AccumulatorHealth::Live);
-        handle
     } else {
         set_health(&ctx, AccumulatorHealth::SocketOnly);
-        let mut shutdown_loop = ctx.shutdown.clone();
-        tokio::spawn(async move {
-            let _ = shutdown_loop.changed().await;
-            tracing::debug!(name = %name_loop, "event loop task shutting down");
-        })
-    };
+    }
 
     // The socket channel is read by the processor itself, not through the
     // merge channel, so the processor knows which events came from it
@@ -719,10 +714,13 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         if !drops_oversized_event(&ctx, event.len(), at) {
             let emit_started = std::time::Instant::now();
             if let Some(boundary) = acc.process(event) {
-                if let Err(e) = ctx.output.send(&boundary).await {
-                    tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
-                } else {
-                    persist_boundary(&ctx, &boundary).await;
+                match send_boundary(&ctx, &boundary).await {
+                    Sent::Delivered => persist_boundary(&ctx, &boundary).await,
+                    Sent::Dropped => {}
+                    // No reactor got the event, so it does not count as taken.
+                    // The count of a source covers each event before it, so no
+                    // later event can count either: the loop ends.
+                    Sent::Stopped => break,
                 }
             }
             if let Err(e) = acc.save_state(&ctx).await {
@@ -739,8 +737,15 @@ async fn accumulator_runtime_inner<A: Accumulator, S: EventSource>(
         }
     }
 
-    // Wait for spawned tasks to finish
-    let _ = loop_handle.await;
+    // A source that waits in a send to the full merge channel goes on when the
+    // receiver is gone. With no shutdown signal (the reactor is gone), nothing
+    // else tells an idle source to end.
+    drop(event_rx);
+    drop(socket_rx);
+    if !*ctx.shutdown.borrow() {
+        source_task.abort_all();
+    }
+    while source_task.join_next().await.is_some() {}
 }
 
 /// Makes a shutdown signal pair.
@@ -778,9 +783,7 @@ async fn emit_restored_poll_output<T: Serialize + DeserializeOwned>(ctx: &Accumu
         return;
     };
     tracing::info!(name = %ctx.name, "polling accumulator restored last output from checkpoint");
-    if let Err(e) = ctx.output.send(&output).await {
-        tracing::warn!(name = %ctx.name, "failed to emit restored poll output: {}", e);
-    }
+    send_boundary(ctx, &output).await;
 }
 
 /// The last poll output of the checkpoint of a polling accumulator. `None`
@@ -798,12 +801,13 @@ async fn load_poll_checkpoint<T: DeserializeOwned>(ctx: &AccumulatorContext) -> 
 }
 
 /// Sends one poll output as the boundary. When the send succeeds, it stores
-/// the boundary and saves the output as the checkpoint. A failure goes to
-/// the log.
-async fn emit_poll_output<T: Serialize>(ctx: &AccumulatorContext, output: &T) {
-    if let Err(e) = ctx.output.send(output).await {
-        tracing::error!(name = %ctx.name, "polling boundary send failed: {}", e);
-        return;
+/// the boundary and saves the output as the checkpoint. Gives false when the
+/// accumulator must stop.
+async fn emit_poll_output<T: Serialize>(ctx: &AccumulatorContext, output: &T) -> bool {
+    match send_boundary(ctx, output).await {
+        Sent::Delivered => {}
+        Sent::Dropped => return true,
+        Sent::Stopped => return false,
     }
     persist_boundary(ctx, output).await;
     // Checkpoint the last successful poll output
@@ -813,11 +817,12 @@ async fn emit_poll_output<T: Serialize>(ctx: &AccumulatorContext, output: &T) {
         tracing::warn!(name = %ctx.name, "polling checkpoint save failed: {}", e);
         record_accumulator_persist_failure(ctx, "checkpoint");
     }
+    true
 }
 
 /// One poll of a polling accumulator, and the send of its output. At
 /// shutdown the function drops a poll that is still out: its value would
-/// have no reactor to go to. Gives false at shutdown.
+/// have no reactor to go to. Gives false when the accumulator must stop.
 async fn poll_once<P: PollingAccumulator>(
     poller: &mut P,
     ctx: &AccumulatorContext,
@@ -832,7 +837,9 @@ async fn poll_once<P: PollingAccumulator>(
         }
     };
     if let Some(output) = polled {
-        emit_poll_output(ctx, &output).await;
+        if !emit_poll_output(ctx, &output).await {
+            return false;
+        }
         record_accumulator_event(ctx, "polling", emit_started);
     }
     true
@@ -840,23 +847,22 @@ async fn poll_once<P: PollingAccumulator>(
 
 /// Sends a JSON event of the socket of a polling accumulator as the
 /// boundary, and stores the boundary when the send succeeds. A failure
-/// goes to the log.
+/// goes to the log. Gives false when the accumulator must stop.
 async fn emit_socket_output<T: Serialize + DeserializeOwned>(
     ctx: &AccumulatorContext,
     bytes: &[u8],
-) {
+) -> bool {
     match serde_json::from_slice::<T>(bytes) {
-        Ok(output) => {
-            if let Err(e) = ctx.output.send(&output).await {
-                tracing::error!(name = %ctx.name, "socket boundary send failed: {}", e);
-            } else {
-                persist_boundary(ctx, &output).await;
-            }
-        }
+        Ok(output) => match send_boundary(ctx, &output).await {
+            Sent::Delivered => persist_boundary(ctx, &output).await,
+            Sent::Dropped => {}
+            Sent::Stopped => return false,
+        },
         Err(e) => {
             tracing::warn!(name = %ctx.name, "socket deserialize error: {}", e);
         }
     }
+    true
 }
 
 /// Runs a polling accumulator as a loop on a timer.
@@ -904,7 +910,9 @@ pub async fn polling_accumulator_runtime<P: PollingAccumulator>(
                     continue;
                 }
                 let emit_started = std::time::Instant::now();
-                emit_socket_output::<P::Output>(&ctx, &bytes).await;
+                if !emit_socket_output::<P::Output>(&ctx, &bytes).await {
+                    break;
+                }
                 record_accumulator_event(&ctx, "polling", emit_started);
                 socket_event_consumed(&ctx);
             }
@@ -1024,16 +1032,23 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                 set_accumulator_buffer_depth(&ctx, buffer.len() as f64);
                 // Persist buffer snapshot for crash resilience
                 persist_batch_buffer(&ctx, &buffer).await;
+                // The snapshot holds the event: it is taken, also when the
+                // flush below does not get to the reactor.
+                socket_event_consumed(&ctx);
                 // Check size threshold
                 if let Some(max) = config.max_buffer_size
                     && buffer.len() >= max {
-                        flush_batch(&mut acc, &mut buffer, &ctx).await;
+                        if !flush_batch(&mut acc, &mut buffer, &ctx).await {
+                            break;
+                        }
                         set_accumulator_buffer_depth(&ctx, 0.0);
                     }
-                socket_event_consumed(&ctx);
             }
             Some(()) = flush_rx.recv() => {
-                flush_batch(&mut acc, &mut buffer, &ctx).await;
+                // The snapshot stays when the reactor did not get the batch.
+                if !flush_batch(&mut acc, &mut buffer, &ctx).await {
+                    break;
+                }
                 set_accumulator_buffer_depth(&ctx, 0.0);
                 // Clear checkpoint after flush (buffer is empty)
                 persist_batch_buffer(&ctx, &[]).await;
@@ -1044,7 +1059,9 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
                     None => std::future::pending().await,
                 }
             } => {
-                flush_batch(&mut acc, &mut buffer, &ctx).await;
+                if !flush_batch(&mut acc, &mut buffer, &ctx).await {
+                    break;
+                }
                 set_accumulator_buffer_depth(&ctx, 0.0);
             }
             _ = shutdown.changed() => {
@@ -1095,35 +1112,80 @@ async fn persist_batch_buffer(ctx: &AccumulatorContext, buffer: &[Vec<u8>]) {
 }
 
 /// Flushes the buffer through the batch accumulator, and sends the boundary
-/// that it makes, if any.
+/// that it makes, if any. Gives false when the accumulator must stop.
 async fn flush_batch<B: BatchAccumulator>(
     acc: &mut B,
     buffer: &mut Vec<Vec<u8>>,
     ctx: &AccumulatorContext,
-) {
+) -> bool {
     if buffer.is_empty() {
-        return;
+        return true;
     }
     let emit_started = std::time::Instant::now();
     let batch = std::mem::take(buffer);
     let count = batch.len();
     if let Some(output) = acc.process_batch(batch) {
-        if let Err(e) = ctx.output.send(&output).await {
-            tracing::error!(name = %ctx.name, "batch boundary send failed: {}", e);
-        } else {
-            tracing::debug!(name = %ctx.name, events = count, "batch flushed");
-            persist_boundary(ctx, &output).await;
+        match send_boundary(ctx, &output).await {
+            Sent::Delivered => {
+                tracing::debug!(name = %ctx.name, events = count, "batch flushed");
+                persist_boundary(ctx, &output).await;
+            }
+            Sent::Dropped => {}
+            Sent::Stopped => return false,
         }
     }
     // One emit_total + emit_duration per flush — operators see flush rate
     // and per-flush latency, while `cloacina_accumulator_buffer_depth` shows
     // the size that drove the flush.
     record_accumulator_event(ctx, "batch", emit_started);
+    true
 }
 
 // =============================================================================
 // Internal helpers
 // =============================================================================
+
+/// How the send of a boundary ended.
+enum Sent {
+    /// The channel of the reactor took the boundary.
+    Delivered,
+    /// The boundary cannot go to a reactor: it does not serialize, or it is
+    /// over the value limit. Its event goes away, and the accumulator goes on.
+    Dropped,
+    /// No reactor takes the boundary: the shutdown signal came while the
+    /// channel was full, or the reactor ended. The accumulator must stop.
+    Stopped,
+}
+
+/// Sends a boundary to the reactor, and waits for room in its channel. The
+/// shutdown signal ends the wait, so a reactor that takes nothing does not
+/// hold the accumulator (CLOACINA-T-1402). A failure goes to the log.
+async fn send_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) -> Sent {
+    let mut shutdown = ctx.shutdown.clone();
+    let stop = async {
+        let _ = shutdown.wait_for(|stop| *stop).await;
+    };
+    let sent = tokio::select! {
+        // The send first: a boundary that has room goes out at shutdown too.
+        biased;
+        sent = ctx.output.send(boundary) => sent,
+        _ = stop => {
+            tracing::debug!(name = %ctx.name, "shutdown while a boundary waited for the reactor");
+            return Sent::Stopped;
+        }
+    };
+    match sent {
+        Ok(()) => Sent::Delivered,
+        Err(e) if ctx.output.inner.is_closed() => {
+            tracing::warn!(name = %ctx.name, "the reactor is gone, the accumulator stops: {}", e);
+            Sent::Stopped
+        }
+        Err(e) => {
+            tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
+            Sent::Dropped
+        }
+    }
+}
 
 /// Sets the health state. It does nothing when the accumulator has no health
 /// channel.
@@ -1408,9 +1470,7 @@ async fn send_initial_window<T: Serialize + DeserializeOwned + Send + Clone + 's
         let list: Vec<T> = acc.buffer.iter().cloned().collect();
         match state_window_frame(&list) {
             Ok(frame) => {
-                if let Err(e) = ctx.output.send(&frame).await {
-                    tracing::error!(name = %ctx.name, "state accumulator initial emit failed: {}", e);
-                }
+                send_boundary(ctx, &frame).await;
             }
             Err(e) => {
                 tracing::error!(name = %ctx.name, "state window encode failed: {}", e)
@@ -1464,7 +1524,8 @@ async fn store_state_buffer<T: Serialize + DeserializeOwned + Send + Clone + 'st
 }
 
 /// Sends the full list of a state accumulator as the boundary, and stores
-/// the boundary when the send succeeds. A failure goes to the log.
+/// the boundary when the send succeeds. A failure goes to the log. The next
+/// start sends the stored list again, so the event counts in each case.
 async fn emit_state_window<T: Serialize + DeserializeOwned + Send + Clone + 'static>(
     acc: &StateAccumulator<T>,
     ctx: &AccumulatorContext,
@@ -1472,9 +1533,7 @@ async fn emit_state_window<T: Serialize + DeserializeOwned + Send + Clone + 'sta
     let list: Vec<T> = acc.buffer.iter().cloned().collect();
     match state_window_frame(&list) {
         Ok(frame) => {
-            if let Err(e) = ctx.output.send(&frame).await {
-                tracing::error!(name = %ctx.name, "state accumulator emit failed: {}", e);
-            } else {
+            if let Sent::Delivered = send_boundary(ctx, &frame).await {
                 persist_boundary(ctx, &list).await;
             }
         }

@@ -1233,3 +1233,230 @@ async fn test_state_accumulator_starts_empty_on_a_buffer_that_does_not_decode() 
     shutdown_tx.send(true).unwrap();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
+
+// --- The end of a runtime whose reactor takes nothing (CLOACINA-T-1402) ---
+
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Keeps the newest count that the runtime told the source.
+#[derive(Default)]
+struct ToldAck(AtomicU64);
+impl SourceAck for ToldAck {
+    fn durable(&self, count: u64) {
+        self.0.store(count, Ordering::SeqCst);
+    }
+}
+
+/// A source with no end. It holds `held` for its life, as a Kafka source
+/// holds its place in the consumer group.
+struct EndlessSource {
+    ack: Arc<ToldAck>,
+    held: Arc<()>,
+}
+
+#[async_trait::async_trait]
+impl EventSource for EndlessSource {
+    async fn run(
+        self,
+        events: mpsc::Sender<Vec<u8>>,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Result<(), AccumulatorError> {
+        let _held = self.held;
+        // As the source of a provider: it looks at the signal between items.
+        while !*shutdown.borrow() {
+            if events.send(vec![1]).await.is_err() {
+                // It does not end by itself without the signal.
+                let _ = shutdown.changed().await;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn ack(&self) -> Option<Arc<dyn SourceAck>> {
+        Some(self.ack.clone())
+    }
+}
+
+/// Starts an [`EndlessSource`] behind an accumulator, with room for `room`
+/// boundaries and for 2 events.
+fn start_endless(
+    room: usize,
+) -> (
+    mpsc::Receiver<(SourceName, Vec<u8>)>,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    Arc<ToldAck>,
+    std::sync::Weak<()>,
+) {
+    let (boundary_tx, boundary_rx) = mpsc::channel(room);
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(1);
+    let (shutdown_tx, shutdown_rx) = shutdown_signal();
+    let ack = Arc::new(ToldAck::default());
+    let held = Arc::new(());
+    let holds = Arc::downgrade(&held);
+    let ctx = AccumulatorContext {
+        output: BoundarySender::new(boundary_tx, SourceName::new("acc")),
+        name: "acc".to_string(),
+        shutdown: shutdown_rx,
+        checkpoint: None,
+        health: None,
+    };
+    let source = EndlessSource {
+        ack: ack.clone(),
+        held,
+    };
+    let runtime = tokio::spawn(async move {
+        let _socket_tx = socket_tx;
+        accumulator_runtime_with_source(
+            Repeat { grow: 1 },
+            ctx,
+            socket_rx,
+            AccumulatorRuntimeConfig {
+                merge_channel_capacity: 2,
+            },
+            source,
+        )
+        .await
+    });
+    (boundary_rx, shutdown_tx, runtime, ack, holds)
+}
+
+/// The shutdown signal ends the runtime and its source while the channels are
+/// full. The source keeps nothing: a new consumer can take its place. The
+/// event that waited for the reactor does not count as taken.
+#[tokio::test]
+async fn test_a_source_behind_full_channels_ends_at_shutdown() {
+    for keep in [true, false] {
+        let (boundaries, shutdown, runtime, ack, holds) = start_endless(3);
+        while boundaries.len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        shutdown.send(true).unwrap();
+        let kept = keep.then_some(boundaries);
+        tokio::time::timeout(LIMIT, runtime)
+            .await
+            .unwrap_or_else(|_| panic!("the runtime ends (receiver kept: {keep})"))
+            .unwrap();
+        assert!(holds.upgrade().is_none(), "the source is gone");
+        assert_eq!(ack.0.load(Ordering::SeqCst), 3);
+        drop(kept);
+    }
+}
+
+/// The source gets no ack for an event whose boundary no reactor took. The runtime
+/// ends with its source, also with no shutdown signal.
+#[tokio::test]
+async fn test_a_failed_boundary_send_gives_no_ack() {
+    let (mut boundaries, _shutdown, runtime, ack, holds) = start_endless(1);
+    boundaries.recv().await.unwrap();
+    // One more in the channel, and one that waits.
+    while boundaries.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    drop(boundaries);
+    tokio::time::timeout(LIMIT, runtime)
+        .await
+        .expect("the runtime ends when the reactor is gone")
+        .unwrap();
+    assert_eq!(ack.0.load(Ordering::SeqCst), 2, "the channel took 2 events");
+    assert!(holds.upgrade().is_none(), "the source is gone");
+}
+
+/// A stop of the task of the runtime stops its source too.
+#[tokio::test]
+async fn test_an_abort_of_the_runtime_stops_its_source() {
+    let (boundaries, _shutdown, runtime, _ack, holds) = start_endless(1);
+    while boundaries.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    runtime.abort();
+    let _ = runtime.await;
+    tokio::time::timeout(LIMIT, async {
+        while holds.upgrade().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the source is gone");
+}
+
+/// A context with room for one boundary, and a store. The caller fills it.
+fn make_full_ctx() -> (
+    StateCtx,
+    std::sync::Arc<crate::reactor::state_store::MemoryStateStore>,
+) {
+    let ((mut ctx, _, shutdown_tx), store) = make_stored_ctx("acc");
+    let (boundary_tx, boundary_rx) = mpsc::channel(1);
+    ctx.output = BoundarySender::new(boundary_tx, SourceName::new("acc"));
+    ((ctx, boundary_rx, shutdown_tx), store)
+}
+
+/// The polling, batch and state runtimes end at shutdown while the channel of
+/// the reactor is full. Only an event that the store keeps counts as taken.
+#[tokio::test]
+async fn test_each_runtime_with_a_full_boundary_channel_ends_at_shutdown() {
+    struct NoPoll;
+    #[async_trait::async_trait]
+    impl PollingAccumulator for NoPoll {
+        type Output = serde_json::Value;
+        async fn poll(&mut self) -> Option<serde_json::Value> {
+            None
+        }
+        fn interval(&self) -> std::time::Duration {
+            std::time::Duration::from_secs(3600)
+        }
+    }
+    struct First;
+    impl BatchAccumulator for First {
+        type Output = Vec<u8>;
+        fn process_batch(&mut self, mut events: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+            events.pop()
+        }
+    }
+
+    // The second event waits for room. The batch and the state keep it in the
+    // store, the polling accumulator does not.
+    for (kind, taken) in [("polling", 1), ("batch", 2), ("state", 2)] {
+        let ((ctx, boundary_rx, shutdown_tx), store) = make_full_ctx();
+        let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(8);
+        let (_flush_tx, flush_rx) = flush_signal();
+        let runtime = match kind {
+            "polling" => tokio::spawn(polling_accumulator_runtime(NoPoll, ctx, socket_rx)),
+            "batch" => tokio::spawn(batch_accumulator_runtime(
+                First,
+                ctx,
+                socket_rx,
+                flush_rx,
+                BatchAccumulatorConfig {
+                    flush_interval: None,
+                    max_buffer_size: Some(1),
+                },
+            )),
+            _ => tokio::spawn(state_accumulator_runtime(
+                StateAccumulator::<serde_json::Value>::new(5),
+                ctx,
+                socket_rx,
+            )),
+        };
+        for _ in 0..2 {
+            socket_tx.send(b"1".to_vec()).await.unwrap();
+        }
+        while boundary_rx.is_empty() || socket_tx.capacity() < 8 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(LIMIT, runtime)
+            .await
+            .unwrap_or_else(|_| panic!("the {kind} runtime ends"))
+            .unwrap();
+        assert_eq!(
+            store.consumed().get("acc").copied().unwrap_or(0),
+            taken,
+            "{kind}"
+        );
+    }
+}

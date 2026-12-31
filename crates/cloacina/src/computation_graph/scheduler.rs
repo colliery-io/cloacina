@@ -2127,8 +2127,21 @@ impl ComputationGraphScheduler {
             emit_component_health(label, "reactor", "stopped");
         }
 
-        for (acc_name, handle) in running.accumulator_handles {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+        for (acc_name, mut handle) in running.accumulator_handles {
+            // CLOACINA-T-1402: an accumulator that does not end is stopped, and
+            // its source with it. A source left behind keeps its hold on the
+            // broker, for example the partitions of a Kafka consumer group.
+            if tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle)
+                .await
+                .is_err()
+            {
+                warn!(
+                    reactor = %reactor_name,
+                    accumulator = %acc_name,
+                    "the accumulator did not end in 5 s after the shutdown signal, stopping its task"
+                );
+                handle.abort();
+            }
             for label in &graph_labels {
                 emit_component_health(label, &acc_name, "stopped");
             }
