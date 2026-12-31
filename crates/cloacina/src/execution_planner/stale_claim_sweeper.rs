@@ -133,6 +133,9 @@ impl StaleClaimSweeper {
     /// Ends the tasks that are `Running` with no claim (CLOACINA-T-1770).
     /// Dispatch takes only `Ready` tasks, and the search for stale claims finds
     /// only claimed ones, so their runs do not end without this step.
+    // Cognitive complexity 34 (limit 25), 6 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
     async fn end_unclaimed_tasks(&self) {
         let tasks = self.dal.task_execution();
         let unclaimed = match tasks.find_unclaimed_running(UNCLAIMED_RUNNING_LIMIT).await {
