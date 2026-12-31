@@ -700,6 +700,38 @@ impl BuildPass {
         }
     }
 
+    /// The queues without the tenants that no build can start for
+    /// (CLOACINA-T-1769). Their rows stay `pending`, and they use no part of the
+    /// caps. The reason goes to the log.
+    async fn startable(
+        &self,
+        actuator: &dyn FleetActuator,
+        queues: Vec<(String, BuildQueue)>,
+    ) -> Vec<(String, BuildQueue)> {
+        let mut out = Vec::with_capacity(queues.len());
+        for (tenant, queue) in queues {
+            if queue.pending > 0 || queue.maintenance_due {
+                let check = actuator.build_refusal(&tenant);
+                let step = "builds: check a tenant";
+                match self.limit.run_tenant(step, &tenant, check).await {
+                    Some(Ok(None)) => {}
+                    Some(Ok(Some(reason))) => {
+                        warn!(tenant = %tenant, waiting = queue.pending, reason = %reason, "builds: no build of the tenant starts");
+                        continue;
+                    }
+                    Some(Err(e)) => {
+                        warn!(tenant = %tenant, error = %e, "builds: check of a tenant failed; no build starts this tick");
+                        continue;
+                    }
+                    // The log has the timeout already.
+                    None => continue,
+                }
+            }
+            out.push((tenant, queue));
+        }
+        out
+    }
+
     /// The run of a planned build of `tenant`: the maintenance build, or the
     /// next pending package, which the function claims. `None` when no
     /// package is pending or the claim fails.
@@ -827,6 +859,7 @@ impl BuildPass {
         // ends it.
         let listed: HashSet<Uuid> = builds.iter().filter_map(|b| b.package_id).collect();
         self.release_rows_with_no_build(&queues, &listed).await;
+        let queues = self.startable(actuator, queues).await;
 
         let mut running: Vec<LiveBuild> = builds.into_iter().filter(|b| b.is_running()).collect();
         let caps = BuildCaps {
@@ -1268,6 +1301,8 @@ mod tests {
         refuse_packages: Mutex<Option<String>>,
         /// `remove_old_compilers` fails once for this tenant.
         old_fails_once: Mutex<Option<String>>,
+        /// No build of this tenant can start (CLOACINA-T-1769).
+        blocked: Option<String>,
     }
 
     impl FakeBuilds {
@@ -1302,6 +1337,10 @@ mod tests {
         }
         fn max_builds(&self) -> Option<u32> {
             Some(16)
+        }
+        async fn build_refusal(&self, tenant: &str) -> Result<Option<String>, ActuatorError> {
+            let blocked = self.blocked.as_deref() == Some(tenant);
+            Ok(blocked.then(|| "a different deployment".to_string()))
         }
         async fn list_builds(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
             Ok(self.builds.lock().unwrap().clone())
@@ -1375,6 +1414,23 @@ mod tests {
         p.run(&a).await;
         assert_eq!(*rows.released.lock().unwrap(), [stuck[0]]);
         assert_eq!(a.running("acme"), 2);
+    }
+
+    /// CLOACINA-T-1769: a tenant that no build can start for keeps its rows
+    /// `pending`, and takes no place of a different tenant.
+    #[tokio::test]
+    async fn a_blocked_tenant_keeps_its_rows_pending() {
+        let rows = Arc::new(FakeRows::default());
+        rows.tenant("acme", 40, true);
+        rows.tenant("beta", 4, false);
+        let a = FakeBuilds {
+            blocked: Some("acme".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(pass(&rows).run(&a).await, 4);
+        assert_eq!(a.running("beta"), 4);
+        assert_eq!(rows.pending.lock().unwrap()["acme"].len(), 40);
+        assert!(!rows.building.lock().unwrap().contains_key("acme"));
     }
 
     /// The pass claims a pending row (`building`) before its build starts, and

@@ -144,7 +144,10 @@ One replica takes each cron fire; see
 - **Namespace.** With the Kubernetes actuator, a tenant's agents and
   build Jobs run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
   that differ only in case or `_` runs share one namespace, so tenant create
-  refuses the second (`409 tenant_namespace_taken`).
+  refuses the second (`409 tenant_namespace_taken`). A label on the
+  namespace names the deployment that it belongs to, and another deployment in
+  the cluster changes nothing in it. See
+  [Two deployments in one cluster](../../../how-to/service/deploying-to-kubernetes/#two-deployments-in-one-cluster).
 
 ## How the server keeps tenants apart
 

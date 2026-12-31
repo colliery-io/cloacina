@@ -17,6 +17,9 @@
 //! The unit tests of `compiler`.
 
 use super::*;
+use crate::actuator::kubernetes::tenant_namespace;
+use crate::actuator::namespaces::DEFAULT_NAMESPACE_PREFIX;
+use crate::actuator::namespaces::fake::{FakeCluster, FakeRecords, namespaces, namespaces_of};
 
 type Applied = (KubeKind, String, String, serde_json::Value);
 
@@ -242,6 +245,7 @@ fn builds_with(
         "kube-system".to_string(),
         credentials,
         Arc::new(FakeSources::default()),
+        namespaces(),
     )
 }
 
@@ -1213,7 +1217,6 @@ async fn a_start_writes_the_secret_only_when_the_tenant_has_no_live_build() {
     assert_eq!(
         ops.applied_kinds(),
         vec![
-            KubeKind::Namespace,
             // CLOACINA-T-1483: the package sources, then the database URL.
             KubeKind::Secret,
             KubeKind::Secret,
@@ -1266,6 +1269,80 @@ async fn a_start_writes_the_secret_only_when_the_tenant_has_no_live_build() {
     assert!(ops.claims.lock().unwrap().is_empty());
 }
 
+/// CLOACINA-T-1769: two servers with two databases and the same tenant in one
+/// cluster. The second server does not see, delete or start a build in the
+/// namespace of the first one.
+#[tokio::test]
+async fn a_second_deployment_leaves_the_builds_of_the_first_alone() {
+    let ops = Arc::new(FakeKube::default());
+    let cluster = Arc::new(FakeCluster::default());
+    let server = |deployment: &str| {
+        KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
+            namespaces_of(&cluster, deployment),
+        )
+    };
+    let (first, second) = (server("1-1"), server("2-2"));
+    first
+        .start(&start("public", package(), true))
+        .await
+        .unwrap();
+    let applied = ops.applied.lock().unwrap().len();
+
+    assert!(second.list().await.unwrap().is_empty());
+    let refused = second.start(&start("public", package(), true)).await;
+    assert!(
+        matches!(refused, Err(ActuatorError::NamespaceTaken(_))),
+        "{refused:?}"
+    );
+    second.remove("public").await.unwrap();
+    second.remove_old("public").await.unwrap();
+
+    assert_eq!(ops.applied.lock().unwrap().len(), applied);
+    assert!(ops.deleted.lock().unwrap().is_empty());
+    assert!(ops.deleted_jobs.lock().unwrap().is_empty());
+    assert!(ops.patches.lock().unwrap().is_empty());
+    assert_eq!(*ops.claim_deletes.lock().unwrap(), 0);
+    assert_eq!(first.list().await.unwrap().len(), 1);
+}
+
+/// CLOACINA-T-1769: a build of a server of version 0.15.0 runs during the
+/// upgrade, and its tenant has no agents. The new server still sees it.
+#[tokio::test]
+async fn an_upgrade_keeps_a_running_build() {
+    let id: Uuid = ID.parse().unwrap();
+    let ops = Arc::new(FakeKube::default());
+    ops.job("acme", ID, JobStatus::Active);
+    for (packages, seen) in [([id].into(), 1), (Default::default(), 0)] {
+        let cluster = FakeCluster::with_unlabelled(&tenant_namespace("acme"), None, vec![id]);
+        let records = FakeRecords {
+            packages,
+            ..Default::default()
+        };
+        let own = TenantNamespaces::new(
+            DEFAULT_NAMESPACE_PREFIX,
+            "1-1",
+            Arc::new(cluster),
+            Arc::new(records),
+        );
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
+            Arc::new(own),
+        );
+        assert_eq!(b.list().await.unwrap().len(), seen);
+    }
+}
+
 #[tokio::test]
 async fn the_policy_is_not_written_when_fleet_policies_are_off() {
     let ops = Arc::new(FakeKube::default());
@@ -1276,6 +1353,7 @@ async fn the_policy_is_not_written_when_fleet_policies_are_off() {
         "kube-system".to_string(),
         Arc::new(FakeCredentials::default()),
         Arc::new(FakeSources::default()),
+        namespaces(),
     )
     .start(&start("acme", package(), true))
     .await
@@ -1303,6 +1381,7 @@ async fn a_failed_password_issue_starts_nothing() {
         "kube-system".to_string(),
         Arc::new(Refusing),
         Arc::new(FakeSources::default()),
+        namespaces(),
     );
     assert!(b.start(&start("acme", package(), true)).await.is_err());
     assert!(ops.created.lock().unwrap().is_empty());
@@ -1344,6 +1423,7 @@ async fn a_start_writes_the_tenants_own_package_sources() {
         "kube-system".to_string(),
         Arc::new(FakeCredentials::default()),
         Arc::new(sources),
+        namespaces(),
     );
     b.start(&start("acme", package(), true)).await.unwrap();
     b.start(&start("beta", package(), true)).await.unwrap();
@@ -1391,6 +1471,7 @@ async fn package_sources_that_do_not_read_start_nothing() {
             fail: true,
             ..Default::default()
         }),
+        namespaces(),
     );
     let err = b.start(&start("acme", package(), true)).await.unwrap_err();
     assert!(err.to_string().contains("corp-git"), "{err}");
