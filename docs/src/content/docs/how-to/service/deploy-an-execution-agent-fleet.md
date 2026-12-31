@@ -558,8 +558,13 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
 
 - The actuator makes a tenant key of role `agent` for each container, and
   revokes it when the container stops.
-- `docker` refuses to start if it finds Kubernetes, or if it finds no Docker
-  socket.
+- The actuator uses the Docker daemon that `DOCKER_HOST` names:
+  `unix:///<path>` or `tcp://<host>:<port>` (no TLS). With no `DOCKER_HOST`,
+  it uses `/var/run/docker.sock`. The server logs the address at start.
+- `docker` refuses to start if it finds Kubernetes, if the Docker socket does
+  not exist, or if `DOCKER_HOST` has a different value.
+- Use one Docker daemon for each server. Two servers with the Docker actuator
+  on one daemon remove the containers of each other.
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.

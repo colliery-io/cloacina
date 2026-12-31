@@ -760,6 +760,10 @@ jobs:
       - name: Linked libraries tests
         run: python3 -I scripts/tests/test_check_linked_libraries.py
 
+      # CLOACINA-T-1762: the script that builds the Linux files of a release.
+      - name: Linux release build script tests
+        run: python3 -I scripts/tests/test_build_on_old_glibc.py
+
       # CLOACINA-T-1647: no file names an extra of `cloaca` that the
       # manifest of the package does not declare.
       - name: cloaca extras check and tests
