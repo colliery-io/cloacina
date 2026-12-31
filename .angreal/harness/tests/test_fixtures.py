@@ -1,5 +1,6 @@
 """Unit tests of `harness.fixtures`."""
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,3 +64,26 @@ class Stage(unittest.TestCase):
         fixtures.copy_package(source, self.home / "copy", "/workspace")
         self.assertTrue((copy / "target").is_dir())
         self.assertIn('"/workspace/crates/', (copy / "Cargo.toml").read_text())
+
+    def test_a_copy_loses_the_files_that_the_source_lost(self):
+        # CLOACINA-T-1691: a `build.rs` that the fixture lost broke the build.
+        source, copy = self.home / "source", self.home / "copy"
+        (source / "src" / "old").mkdir(parents=True)
+        for name in ("Cargo.toml", "build.rs", "src/lib.rs", "src/old/mod.rs"):
+            (source / name).write_text("x")
+        fixtures.copy_package(source, copy)
+        (copy / "target").mkdir()
+        (copy / "target" / "built").write_text("x")
+        (source / "build.rs").unlink()
+        shutil.rmtree(source / "src" / "old")
+        fixtures.copy_package(source, copy)
+        self.assertEqual(
+            sorted(str(path.relative_to(copy)) for path in copy.rglob("*") if path.is_file()),
+            ["Cargo.toml", "src/lib.rs", "target/built"],
+        )
+
+    def test_a_folder_that_is_not_for_staging_is_refused(self):
+        source = FIXTURES / "compiler-happy-rust"
+        with self.assertRaisesRegex(ValueError, "is not a staging folder"):
+            fixtures.copy_package(source, FIXTURES / "reactor-only-rust")
+        self.assertTrue((FIXTURES / "reactor-only-rust" / "Cargo.toml").is_file())

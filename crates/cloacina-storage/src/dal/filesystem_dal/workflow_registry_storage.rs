@@ -351,10 +351,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_file_permissions() {
+    async fn a_stored_file_has_the_so_extension_and_the_bytes_given() {
         let (mut dal, temp_dir) = create_test_storage().await;
 
-        let test_data = b"test permissions".to_vec();
+        let test_data = b"stored bytes".to_vec();
         let id = dal.store_binary(test_data.clone()).await.unwrap();
 
         // Verify the file was created with correct extension

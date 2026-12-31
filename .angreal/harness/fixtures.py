@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -68,6 +69,31 @@ def write_workspace(files: Iterable[Path], workspace: Path | str = REPO_ROOT) ->
     replace_in_files(files, {WORKSPACE_MARK: str(workspace)})
 
 
+def _staging_folder(path: Path) -> Path:
+    """`path`, when it is in `target/` of this checkout or in the folder for
+    temporary files. Files are removed in a staging folder only."""
+    real = path.resolve()
+    for parent in (REPO_ROOT / "target", Path(tempfile.gettempdir())):
+        if parent.resolve() in real.parents:
+            return path
+    raise ValueError(f"{path} is not a staging folder: it is not in target/ or in the temporary folder")
+
+
+def _remove_what_the_source_lost(src: Path, dst: Path, ignored) -> None:
+    """Remove each file and folder of `dst` that `src` does not have, or has
+    as the other kind. The names that `ignored` gives stay."""
+    names = sorted(path.name for path in dst.iterdir())
+    for name in set(names) - set(ignored(str(dst), names)):
+        ours, theirs = dst / name, src / name
+        is_folder = ours.is_dir() and not ours.is_symlink()
+        if is_folder and theirs.is_dir():
+            _remove_what_the_source_lost(theirs, ours, ignored)
+        elif is_folder:
+            shutil.rmtree(ours)
+        elif not theirs.is_file():
+            ours.unlink()
+
+
 def copy_package(
     src: Path,
     dst: Path,
@@ -75,9 +101,13 @@ def copy_package(
     ignore: Iterable[str] = ("target", "__pycache__"),
 ) -> Path:
     """Copy the folder of a package, and write the path of the workspace in
-    its `package.toml` and `Cargo.toml`. A copy that is there already keeps
-    the files that the package does not have, such as its `target/`."""
-    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*ignore))
+    its `package.toml` and `Cargo.toml`. A copy that is there already loses
+    the files that the package does not have, but it keeps the names of
+    `ignore`, such as its `target/`."""
+    ignored = shutil.ignore_patterns(*ignore)
+    if dst.exists():
+        _remove_what_the_source_lost(src, _staging_folder(dst), ignored)
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignored)
     write_workspace((path for name in ("package.toml", "Cargo.toml") if (path := dst / name).exists()), workspace)
     return dst
 

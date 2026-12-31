@@ -188,7 +188,8 @@ the [HTTP API](../http-api/) under the `/v1/` prefix, and the probes
 - `server start` **execs the `cloacina-server` binary from `PATH`**, after it
   writes `<home>/server.pid`. The install script installs only
   `cloacinactl`. If you did not install `cloacina-server` (container image or
-  cargo), `server start` fails with "failed to exec cloacina-server".
+  cargo), `server start` fails, names the missing program, and leaves no
+  `server.pid`. `compiler start` does the same for `cloacina-compiler`.
 - `server start` has every flag of `cloacina-server`. A test of `cloacinactl`
   compares the two flag lists.
 - It reads `database_url` and the keys of `[server]` from `config.toml`, and
