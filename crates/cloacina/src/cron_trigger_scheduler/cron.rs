@@ -456,9 +456,9 @@ impl Scheduler {
 
     /// Gives the fires of a claim from `from` on back to the schedule
     /// (CLOACINA-T-1697). It is for fires whose workflow this runner does not
-    /// know any more, or whose runs a pause holds. The first of them is then due again. Returns `false` when
-    /// it did not give them back, for example because another claim moved the
-    /// schedule.
+    /// know any more, or whose runs a pause holds. The first of them is then due
+    /// again. Returns `false` when it did not give them back, for example
+    /// because another claim moved the schedule.
     pub(super) async fn return_fires(
         &self,
         schedule: &Schedule,
@@ -507,10 +507,12 @@ impl Scheduler {
 
     /// Tells if the cron recovery gives this fire its run (CLOACINA-T-1764).
     /// Then its row must stay open. It is so for a fire with no loaded workflow
-    /// or with a pause that [`Self::return_fires`] did not give back, because another replica
-    /// took a later fire. It is also so after a database error. The recovery
-    /// starts the run with the id of the row. So a start that the database
-    /// recorded in spite of the error gets no second run.
+    /// or with a pause, when another replica took a later fire. The method
+    /// [`Self::return_fires`] did not give it back. It is also so after a
+    /// database error.
+    ///
+    /// The recovery starts the run with the id of the row. So a start that the
+    /// database recorded in spite of the error gets no second run.
     pub(super) fn stays_open(
         &self,
         schedule: &Schedule,

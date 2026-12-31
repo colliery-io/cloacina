@@ -282,9 +282,9 @@ impl Scheduler {
     }
 
     /// Starts the run of a fire for a subscriber. An error says why the fire
-    /// must wait: the runtime does not have the workflow, a pause holds the run,
-    /// or the database gave an error. A failure that a new try can not change ends the fire with an
-    /// error in the log.
+    /// must wait. The runtime does not have the workflow, a pause holds the run,
+    /// or the database gave an error. A failure that a new try can not change
+    /// ends the fire with an error in the log.
     async fn start_subscriber(
         &self,
         trigger_name: &str,
