@@ -24,6 +24,11 @@
 //! After the last load of the pass, each one whose triggers are now there goes
 //! into service. Then the ones that wait for each other go together. Each
 //! other one fails.
+//!
+//! A computation graph can use a reactor of another package. The graph binds to
+//! the reactor in the middle of its load, so a load that misses the reactor
+//! cannot stop there and wait. It leaves nothing, and the pass does it again
+//! after the last load, when the reactor is there (CLOACINA-T-1767).
 
 use std::collections::{HashMap, HashSet};
 
@@ -49,6 +54,17 @@ pub(super) struct PassLoads {
     pub(super) replaced: HashMap<String, WorkflowMetadata>,
     /// The loads that wait for a trigger of another package.
     waiting: Vec<StagedPackage>,
+    /// The loads that failed because a reactor of another package was not
+    /// there.
+    no_reactor: Vec<MissedReactor>,
+}
+
+/// A load that did not find the reactor of its graph.
+struct MissedReactor {
+    package: WorkflowMetadata,
+    reactor: String,
+    /// The error of the load, for a reactor that no package has.
+    error: RegistryError,
 }
 
 impl RegistryReconciler {
@@ -82,7 +98,28 @@ impl RegistryReconciler {
             }
             self.load_in_pass((*package).clone(), pass).await?;
         }
-        while let Some((staged, missing)) = self.next_waiting(pass) {
+        loop {
+            // First each load that can succeed now: it can bring what another
+            // one waits for. A load that fails goes back to its earlier
+            // version, which can bring it too.
+            if let Some(index) = self.reactor_now_there(pass).await {
+                let missed = pass.no_reactor.remove(index);
+                self.load_in_pass(missed.package, pass).await?;
+                continue;
+            }
+            let ready = pass
+                .waiting
+                .iter()
+                .any(|staged| self.missing_triggers(staged).is_empty());
+            if !ready && !pass.no_reactor.is_empty() {
+                let missed = pass.no_reactor.remove(0);
+                self.end_load(missed.package, Err(missed.error), pass)
+                    .await?;
+                continue;
+            }
+            let Some((staged, missing)) = self.next_waiting(pass) else {
+                return Ok(());
+            };
             let metadata = staged.state.metadata.clone();
             let loaded = if missing.is_empty() {
                 self.put_into_service(staged).await
@@ -92,7 +129,21 @@ impl RegistryReconciler {
             };
             self.end_load(metadata, loaded, pass).await?;
         }
-        Ok(())
+    }
+
+    /// The first load of `no_reactor` whose reactor the scheduler has now.
+    async fn reactor_now_there(&self, pass: &PassLoads) -> Option<usize> {
+        let scheduler = self.graph_scheduler.read().await;
+        let scheduler = scheduler.as_ref()?;
+        for (index, missed) in pass.no_reactor.iter().enumerate() {
+            let there = scheduler
+                .reactor_accumulator_names(&missed.reactor, self.tenant_scope())
+                .await;
+            if there.is_some() {
+                return Some(index);
+            }
+        }
+        None
     }
 
     /// Takes the next load that waits, with the triggers that it misses and
@@ -127,8 +178,8 @@ impl RegistryReconciler {
         Some((pass.waiting.remove(index), missing))
     }
 
-    /// Loads one package. When its workflow misses a trigger, the load waits
-    /// for the end of the pass.
+    /// Loads one package. When its workflow misses a trigger, or its graph a
+    /// reactor, the load waits for the end of the pass.
     async fn load_in_pass(
         &self,
         package: WorkflowMetadata,
@@ -151,9 +202,35 @@ impl RegistryReconciler {
                 }
                 self.put_into_service(staged).await
             }
-            Err(e) => Err(e),
+            Err(error) => match self.wait_for_reactor(&package, error, pass) {
+                Ok(()) => return Ok(()),
+                Err(error) => Err(error),
+            },
         };
         self.end_load(package, loaded, pass).await
+    }
+
+    /// Keeps a load that failed because it missed a reactor for the end of the
+    /// pass. Gives each other error back.
+    fn wait_for_reactor(
+        &self,
+        package: &WorkflowMetadata,
+        error: RegistryError,
+        pass: &mut PassLoads,
+    ) -> Result<(), RegistryError> {
+        let Some(reactor) = self.missing_reactor.lock().take() else {
+            return Err(error);
+        };
+        debug!(
+            "Package {} v{} waits for the reactor '{}'",
+            package.package_name, package.version, reactor
+        );
+        pass.no_reactor.push(MissedReactor {
+            package: package.clone(),
+            reactor,
+            error,
+        });
+        Ok(())
     }
 
     /// Records the end of a load in the registry and in `pass`. After a failed
