@@ -1,8 +1,9 @@
 """
 Daemon soak test — sustained package loading and execution.
 
-Spawns the daemon process, drops packages into the watch directory,
-verifies reconciliation, removes packages, and verifies clean shutdown.
+Starts the daemon and drops two packages into its folder. The daemon refuses the
+Rust package, because it runs only Python packages. It loads the Python package
+and runs its cron trigger. Then SIGINT stops it.
 """
 
 import io
@@ -60,12 +61,6 @@ language = "python"
 description = "Python soak test package {name}"
 author = "soak-test"
 entry_module = "{safe_name}.tasks"
-
-[[metadata.triggers]]
-name = "{safe_name}_cron"
-workflow = "{safe_name}"
-poll_interval = "30s"
-cron_expression = "*/30 * * * * *"
 """
 
     tasks_py = f"""from __future__ import annotations
@@ -76,6 +71,10 @@ def py_task1(context):
     context.set("python_soak_test", True)
     context.set("package_name", "{name}")
     return context
+
+@cloaca.trigger(on="{safe_name}", cron="*/30 * * * * *")
+def {safe_name}_cron():
+    pass
 """
 
     return _source_package(name, version, {
@@ -85,14 +84,8 @@ def py_task1(context):
     })
 
 
-def create_test_package(name, version="1.0.0"):
-    """Create a fidius source package (.cloacina bzip2 tar) with a real compilable Rust project.
-
-    The package contains package.toml + Cargo.toml + src/lib.rs with a minimal
-    #[workflow] that the daemon's reconciler can compile and load via fidius.
-    """
-    safe_name = name.replace("-", "_")
-
+def create_rust_test_package(name, version="1.0.0"):
+    """A Rust source package. The daemon refuses it before it reads the source."""
     package_toml = f"""[package]
 name = "{name}"
 version = "{version}"
@@ -101,61 +94,15 @@ interface_version = 1
 extension = "cloacina"
 
 [metadata]
-workflow_name = "{safe_name}"
+workflow_name = "{name.replace("-", "_")}"
 language = "rust"
 description = "Soak test package {name}"
 author = "soak-test"
-
-[[metadata.triggers]]
-name = "{safe_name}_cron"
-workflow = "{safe_name}"
-poll_interval = "30s"
-cron_expression = "*/30 * * * * *"
 """
-
-    cargo_toml = f"""[package]
-name = "{name}"
-version = "{version}"
-edition = "2021"
-
-[workspace]
-
-[features]
-default = ["packaged"]
-packaged = []
-
-[lib]
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-cloacina-macros = {{ path = "../../../crates/cloacina-macros" }}
-cloacina-workflow = {{ path = "../../../crates/cloacina-workflow", features = ["packaged"] }}
-cloacina-workflow-plugin = {{ path = "../../../crates/cloacina-workflow-plugin" }}
-serde_json = "1.0"
-async-trait = "0.1"
-chrono = "0.4"
-"""
-
-    lib_rs = f"""use cloacina_workflow::{{task, workflow, Context, TaskError}};
-
-#[workflow(name = "{safe_name}")]
-pub mod {safe_name} {{
-    use super::*;
-
-    #[task(id = "task1", dependencies = [])]
-    pub async fn task1(
-        context: &mut Context<serde_json::Value>,
-    ) -> Result<(), TaskError> {{
-        context.insert("soak_test".to_string(), serde_json::json!(true));
-        Ok(())
-    }}
-}}
-"""
-
     return _source_package(name, version, {
         "package.toml": package_toml,
-        "Cargo.toml": cargo_toml,
-        "src/lib.rs": lib_rs,
+        "Cargo.toml": f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n',
+        "src/lib.rs": "",
     })
 
 
@@ -203,7 +150,7 @@ def _lane(duration: int) -> Iterator[DaemonLane]:
     # stderr goes to a file, apart from the output of the lane.
     with open(home / "daemon_stderr.log", "w") as stderr:
         process = subprocess.Popen(
-            [binary("cloacinactl"), "daemon", "--home", str(home), "--poll-interval", "1000"],
+            [binary("cloacinactl"), "daemon", "start", "--home", str(home), "--poll-interval", "1000"],
             stdout=subprocess.PIPE,
             stderr=stderr,
         )
@@ -228,28 +175,19 @@ def _lane(duration: int) -> Iterator[DaemonLane]:
             process.wait(timeout=5)
 
 
-def rust_package_compiles_and_loads(lane: DaemonLane) -> None:
-    """A dropped Rust source package is compiled and registered."""
+def rust_package_is_refused(lane: DaemonLane) -> None:
+    """The daemon refuses a Rust package, says why, and stays up."""
     pkg_name = "soak-test-pkg-0"
-    pkg_data = create_test_package(pkg_name, "1.0.0")
-    pkg_path = lane.packages / f"{pkg_name}.cloacina"
-
     print(f"  Dropping: {pkg_name}.cloacina")
-    pkg_path.write_bytes(pkg_data)
+    lane.started = time.time()
+    (lane.packages / f"{pkg_name}.cloacina").write_bytes(create_rust_test_package(pkg_name))
 
-    # Wait for compilation to finish (~60s first time, deps need downloading)
-    print("  Waiting for compilation (up to 90s)...")
-    compile_timeout = 90
-    compile_start = lane.started = time.time()
-    while time.time() - compile_start < compile_timeout:
-        assert lane.process.poll() is None, "Daemon crashed during compilation!"
-        time.sleep(5)
-        stderr = lane.stderr()
-        if "Successfully registered" in stderr and pkg_name in stderr:
-            print(f"  Package compiled and loaded ({int(time.time() - compile_start)}s)")
-            break
-    else:
-        print(f"  WARNING: Compilation may not have finished in {compile_timeout}s")
+    refusal = f"package {pkg_name} v1.0.0 is refused: it is a Rust package"
+    while refusal not in lane.stderr():
+        assert lane.process.poll() is None, "Daemon crashed on a Rust package!"
+        assert time.time() - lane.started < 60, f"The log does not say: {refusal}"
+        time.sleep(1)
+    print("  Refused, with the reason in the log")
 
 
 def python_package_loads(lane: DaemonLane) -> None:
@@ -261,7 +199,6 @@ def python_package_loads(lane: DaemonLane) -> None:
     print(f"  Dropping: {py_pkg_name}.cloacina")
     py_pkg_path.write_bytes(py_pkg_data)
 
-    # Python packages don't need compilation — should load quickly
     print("  Waiting for Python package to load (up to 30s)...")
     py_load_timeout = 30
     py_load_start = time.time()
@@ -320,7 +257,7 @@ def log_has_the_reconciliations(lane: DaemonLane) -> None:
 
     # Parse JSON log files for reconciliation results
     logs_dir = lane.home / "logs"
-    log_files = sorted(logs_dir.glob("cloacina.log.*"))
+    log_files = sorted(logs_dir.glob("cloacina.*.log"))
     assert len(log_files) > 0, "Expected at least one log file"
 
     total_log_bytes = sum(f.stat().st_size for f in log_files)
@@ -403,7 +340,7 @@ def daemon_stops_on_sigint(lane: DaemonLane) -> None:
 
 
 STEPS = (
-    rust_package_compiles_and_loads,
+    rust_package_is_refused,
     python_package_loads,
     cron_runs_for_the_duration,
     log_has_the_reconciliations,
@@ -438,8 +375,6 @@ def daemon(duration=None):
 
     print_section_header("Daemon Soak Test")
     print(f"Duration: {duration}s")
-    # A debug build: `cfg!(debug_assertions)` turns on the injection of the host
-    # crates, so the path deps of a source package resolve.
     build_binaries("cloacinactl")
     run_steps(_lane(duration), STEPS)
     print_final_success("Daemon soak test passed!")
