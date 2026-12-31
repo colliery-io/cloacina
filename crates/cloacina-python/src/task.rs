@@ -437,8 +437,13 @@ fn call_post_invocation(
     py: Python<'_>,
     post: &Py<PyAny>,
     entries: Vec<(String, serde_json::Value)>,
+    removed_keys: Vec<String>,
 ) -> PyResult<Option<cloacina::Context<serde_json::Value>>> {
-    let py_ctx = super::context::PyContext::from_rust_context(context_from_entries(entries));
+    let mut context = context_from_entries(entries);
+    // CLOACINA-T-1723: the callback can return this copy, so it knows what
+    // the body removed.
+    context.take_out(removed_keys);
+    let py_ctx = super::context::PyContext::from_rust_context(context);
     let returned = post.call1(py, (py_ctx,))?;
     if !returned.is_none(py)
         && let Ok(updated) = returned.extract::<super::context::PyContext>(py)
@@ -611,8 +616,11 @@ impl PythonTaskWrapper {
     ) -> Result<cloacina::Context<serde_json::Value>, cloacina::TaskError> {
         let post = Python::attach(|py| post.clone_ref(py));
         let data = context_entries(&context);
+        let removed_keys = context.removed_keys().map(String::from).collect();
         let outcome = self
-            .blocking(move || Python::attach(|py| call_post_invocation(py, &post, data)))
+            .blocking(move || {
+                Python::attach(|py| call_post_invocation(py, &post, data, removed_keys))
+            })
             .await
             .map_err(|e| {
                 execution_failed(

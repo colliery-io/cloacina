@@ -790,6 +790,7 @@ mod tests {
                 duration_ms: 10,
                 outcome: AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
                 output: None,
             },

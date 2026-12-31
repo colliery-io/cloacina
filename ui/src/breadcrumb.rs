@@ -29,7 +29,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_location;
 
 use crate::data::once_resource;
-use crate::nav::{is_schedule_id, trigger_href, trigger_label, workflow_href, workflow_label};
+use crate::nav::{is_uuid, trigger_href, trigger_label, workflow_href, workflow_label};
 use crate::routes::health::HEALTH_PATH;
 use crate::util::short_id;
 
@@ -70,6 +70,9 @@ impl Crumb {
 /// The names that the trail shows and the path does not hold.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Names {
+    /// The name of the package in the trail. The path can have the package id
+    /// (CLOACINA-T-1659).
+    pub package: Option<String>,
     /// The workflow name of the package in the trail.
     pub workflow: Option<String>,
     /// The label of the trigger in the trail.
@@ -174,10 +177,13 @@ fn subjects(path: &str, arrival: Option<&Arrival>) -> (Option<String>, Option<St
     }
 }
 
-/// A workflow by its package: "package / workflow" once the workflow name is
-/// known, the package before.
-fn package_label(package: &str, names: &Names) -> String {
-    workflow_label(package, names.workflow.as_deref().unwrap_or_default())
+/// A workflow by the key of its URL, a package name or a package id:
+/// "package / workflow" once the names are known, the key before.
+fn package_label(key: &str, names: &Names) -> String {
+    workflow_label(
+        names.package.as_deref().unwrap_or(key),
+        names.workflow.as_deref().unwrap_or_default(),
+    )
 }
 
 /// A trigger by the key of its URL: its label once it is known; before, the
@@ -185,7 +191,7 @@ fn package_label(package: &str, names: &Names) -> String {
 fn trigger_crumb_label(key: &str, names: &Names) -> String {
     match &names.trigger {
         Some(label) => label.clone(),
-        None if is_schedule_id(key) => format!("Trigger {}", short_id(key)),
+        None if is_uuid(key) => format!("Trigger {}", short_id(key)),
         None => key.to_string(),
     }
 }
@@ -252,23 +258,27 @@ pub fn Breadcrumb() -> impl IntoView {
     let names = once_resource(move |c| {
         let (package, trigger) = wanted.get();
         async move {
-            let workflow = match package {
-                Some(p) => c.get_workflow(&p, None).await.ok().map(|w| w.workflow_name),
+            let (package, workflow) = match package {
+                Some(p) => c.get_workflow(&p, None).await.ok(),
                 None => None,
-            };
+            }
+            .map(|w| (w.package_name, w.workflow_name))
+            .unzip();
             let trigger = match trigger {
-                Some(key) if is_schedule_id(&key) => {
-                    c.get_trigger(&key, None).await.ok().map(|d| {
-                        trigger_label(
-                            d.schedule.trigger_name.as_deref(),
-                            d.schedule.cron_expression.as_deref(),
-                            &d.schedule.workflow_name,
-                        )
-                    })
-                }
+                Some(key) if is_uuid(&key) => c.get_trigger(&key, None).await.ok().map(|d| {
+                    trigger_label(
+                        d.schedule.trigger_name.as_deref(),
+                        d.schedule.cron_expression.as_deref(),
+                        &d.schedule.workflow_name,
+                    )
+                }),
                 _ => None,
             };
-            Ok(Names { workflow, trigger })
+            Ok(Names {
+                package,
+                workflow,
+                trigger,
+            })
         }
     });
     let crumbs = Memo::new(move |_| {
@@ -328,6 +338,7 @@ mod tests {
         let arrival = arrival_after("/workflows/demo-slow-rust", None, &execution(), false);
         assert_eq!(arrival, Some(Arrival::Workflow("demo-slow-rust".into())));
         let names = Names {
+            package: Some("demo-slow-rust".into()),
             workflow: Some("demo_slow_workflow".into()),
             trigger: None,
         };
@@ -350,6 +361,7 @@ mod tests {
         let arrival = arrival_after(&from, None, &execution(), false);
         assert_eq!(arrival, Some(Arrival::Trigger(SCHEDULE.into())));
         let names = Names {
+            package: None,
             workflow: None,
             trigger: Some("cron 0 2 * * *".into()),
         };
@@ -467,9 +479,15 @@ mod tests {
             assert_eq!(labels(&trail(path, None, &none)), *want, "{path}");
         }
         let names = Names {
+            package: Some("etl".into()),
             workflow: Some("etl_flow".into()),
             trigger: Some("nightly".into()),
         };
+        // The link of the upload page has the package id.
+        assert_eq!(
+            labels(&trail(&format!("/workflows/{ID}"), None, &names)),
+            [("Workflows", Some("/workflows")), ("etl / etl_flow", None)]
+        );
         assert_eq!(
             labels(&trail("/workflows/etl", None, &names)),
             [("Workflows", Some("/workflows")), ("etl / etl_flow", None)]
