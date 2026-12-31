@@ -1278,17 +1278,19 @@ impl EventSource for EndlessSource {
     }
 }
 
-/// Starts an [`EndlessSource`] behind an accumulator, with room for `room`
-/// boundaries and for 2 events.
-fn start_endless(
-    room: usize,
-) -> (
+/// The boundaries of an accumulator, its shutdown signal, its task, the acks
+/// that its source got, and a weak pointer that ends with the source.
+type Started = (
     mpsc::Receiver<(SourceName, Vec<u8>)>,
     watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
     Arc<ToldAck>,
     std::sync::Weak<()>,
-) {
+);
+
+/// Starts an [`EndlessSource`] behind an accumulator, with room for `room`
+/// boundaries and for 2 events.
+fn start_endless(room: usize) -> Started {
     let (boundary_tx, boundary_rx) = mpsc::channel(room);
     let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(1);
     let (shutdown_tx, shutdown_rx) = shutdown_signal();

@@ -1161,30 +1161,32 @@ enum Sent {
 /// shutdown signal ends the wait, so a reactor that takes nothing does not
 /// hold the accumulator (CLOACINA-T-1402). A failure goes to the log.
 async fn send_boundary<T: Serialize>(ctx: &AccumulatorContext, boundary: &T) -> Sent {
-    let mut shutdown = ctx.shutdown.clone();
-    let stop = async {
-        let _ = shutdown.wait_for(|stop| *stop).await;
-    };
     let sent = tokio::select! {
         // The send first: a boundary that has room goes out at shutdown too.
         biased;
         sent = ctx.output.send(boundary) => sent,
-        _ = stop => {
-            tracing::debug!(name = %ctx.name, "shutdown while a boundary waited for the reactor");
-            return Sent::Stopped;
-        }
+        _ = shutdown_came(ctx.shutdown.clone()) => return Sent::Stopped,
     };
     match sent {
         Ok(()) => Sent::Delivered,
-        Err(e) if ctx.output.inner.is_closed() => {
-            tracing::warn!(name = %ctx.name, "the reactor is gone, the accumulator stops: {}", e);
-            Sent::Stopped
-        }
-        Err(e) => {
-            tracing::error!(name = %ctx.name, "boundary send failed: {}", e);
-            Sent::Dropped
-        }
+        Err(e) => send_failed(ctx, &e),
     }
+}
+
+/// Waits for the shutdown signal, or for the drop of its sender.
+async fn shutdown_came(mut shutdown: watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+/// Logs why a boundary did not go out. A closed channel tells that the reactor
+/// ended.
+fn send_failed(ctx: &AccumulatorContext, error: &dyn std::fmt::Display) -> Sent {
+    if ctx.output.inner.is_closed() {
+        tracing::warn!(name = %ctx.name, "the reactor ended, the accumulator stops: {error}");
+        return Sent::Stopped;
+    }
+    tracing::error!(name = %ctx.name, "boundary send failed: {error}");
+    Sent::Dropped
 }
 
 /// Sets the health state. It does nothing when the accumulator has no health

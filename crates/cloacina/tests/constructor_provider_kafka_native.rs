@@ -573,16 +573,15 @@ async fn a_full_kafka_source_leaves_its_group_at_shutdown() {
         group: group.clone(),
         commit: "after_stored".to_string(),
     };
-    /// Runs `source` behind an accumulator with room for `room` boundaries. The
-    /// merge channel takes 1 event, so the source itself waits for room too.
-    fn run(
-        source: ProviderStreamSource,
-        room: usize,
-    ) -> (
+    /// The boundaries of an accumulator, its shutdown signal and its task.
+    type Started = (
         mpsc::Receiver<(SourceName, Vec<u8>)>,
         tokio::sync::watch::Sender<bool>,
         tokio::task::JoinHandle<()>,
-    ) {
+    );
+    /// Runs `source` behind an accumulator with room for `room` boundaries. The
+    /// merge channel takes 1 event, so the source itself waits for room too.
+    fn run(source: ProviderStreamSource, room: usize) -> Started {
         let (boundary_tx, boundary_rx) = mpsc::channel(room);
         let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(1);
         let (shutdown_tx, shutdown_rx) = shutdown_signal();
