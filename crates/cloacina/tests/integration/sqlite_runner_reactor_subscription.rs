@@ -302,3 +302,154 @@ async fn a_subscribed_workflow_reads_each_packaged_source_as_json() {
     assert_eq!(context["lots"], json!([{"v": 1}, {"v": 2}]));
     assert_eq!(context["rate"], json!({"n": 7}));
 }
+
+/// The typed boundary of [`TypedFactory`].
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Quote {
+    price: f64,
+    region: String,
+}
+
+struct Quotes;
+
+#[async_trait::async_trait]
+impl cloacina::accumulator::Accumulator for Quotes {
+    type Output = Quote;
+    fn process(&mut self, event: Vec<u8>) -> Option<Quote> {
+        serde_json::from_slice(&event).ok()
+    }
+}
+
+/// A factory of a user, whose boundary is a [`Quote`]. `gives_json`: it
+/// implements `boundary_to_json`.
+struct TypedFactory {
+    gives_json: bool,
+}
+
+impl AccumulatorFactory for TypedFactory {
+    fn spawn(
+        &self,
+        name: String,
+        boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
+        shutdown_rx: watch::Receiver<bool>,
+        config: AccumulatorSpawnConfig,
+    ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
+        let (socket_tx, socket_rx) = mpsc::channel(8);
+        let ctx = AccumulatorContext {
+            output: BoundarySender::new(boundary_tx, SourceName::new(&name)),
+            name,
+            shutdown: shutdown_rx,
+            checkpoint: None,
+            health: config.health_tx,
+        };
+        let runtime = AccumulatorRuntimeConfig::default();
+        let handle = tokio::spawn(accumulator_runtime(Quotes, ctx, socket_rx, runtime));
+        (socket_tx, handle)
+    }
+
+    fn boundary_to_json(&self, boundary: &[u8]) -> Option<Value> {
+        if !self.gives_json {
+            return None;
+        }
+        let quote: Quote = cloacina::computation_graph::types::deserialize(boundary).ok()?;
+        serde_json::to_value(quote).ok()
+    }
+}
+
+const TYPED_READER: &str = "typed_reader_wf";
+static TYPED_RUNS: Mutex<Vec<HashMap<String, Value>>> = Mutex::new(Vec::new());
+
+#[derive(Debug)]
+struct TypedReadTask;
+
+#[async_trait::async_trait]
+impl Task for TypedReadTask {
+    async fn execute(&self, context: Context<Value>) -> Result<Context<Value>, TaskError> {
+        TYPED_RUNS.lock().unwrap().push(context.data().clone());
+        Ok(context)
+    }
+    fn id(&self) -> &str {
+        READ_TASK
+    }
+    fn dependencies(&self) -> &[TaskNamespace] {
+        &[]
+    }
+}
+
+/// CLOACINA-T-1737: a `when` reads a field of a typed boundary when the factory
+/// gives its JSON. When it does not, the subscription keeps an error that names
+/// the source and the way to give it.
+#[tokio::test]
+async fn a_when_reads_a_typed_boundary_whose_factory_gives_json() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let runner = runner_with(&dir, TYPED_READER, READ_TASK, || Arc::new(TypedReadTask)).await;
+    let registry = EndpointRegistry::new();
+    let scheduler = Arc::new(ComputationGraphScheduler::new(registry.clone()));
+    runner.set_graph_scheduler(scheduler.clone()).await;
+
+    for (reactor, source, gives_json) in [
+        ("typed_json_rx", "json_quote", true),
+        ("typed_hex_rx", "hex_quote", false),
+    ] {
+        scheduler
+            .load_reactor(
+                reactor.to_string(),
+                vec![AccumulatorDeclaration {
+                    name: source.to_string(),
+                    factory: Arc::new(TypedFactory { gives_json }),
+                }],
+                ReactionMode::WhenAny,
+                InputStrategy::Latest,
+                None,
+                vec![],
+                None,
+            )
+            .await
+            .expect("load reactor");
+        let when = format!("payload.{source}.price > 100.0");
+        runner
+            .subscribe_workflow_to_reactor(reactor, TYPED_READER, None, Some(when.as_str()))
+            .await
+            .expect("subscribe");
+        registry
+            .send_to_accumulator_waiting(
+                source,
+                EndpointScope::of(None),
+                br#"{"price": 150.0, "region": "us-east"}"#.to_vec(),
+            )
+            .await
+            .expect("event");
+    }
+
+    let mut error = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while (TYPED_RUNS.lock().unwrap().is_empty() || error.is_none())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        error = runner
+            .dal()
+            .reactor_subscriptions()
+            .list_all_enabled()
+            .await
+            .expect("subscriptions")
+            .into_iter()
+            .find(|sub| sub.reactor_name == "typed_hex_rx")
+            .and_then(|sub| sub.last_predicate_error);
+    }
+    scheduler.shutdown_all().await;
+    runner.shutdown().await.expect("runner shutdown");
+
+    let runs = TYPED_RUNS.lock().unwrap();
+    assert_eq!(runs.len(), 1, "only the JSON source starts the workflow");
+    assert_eq!(
+        runs[0]["json_quote"],
+        json!({"price": 150.0, "region": "us-east"})
+    );
+    let error = error.expect("the `when` on the hex source fails");
+    assert!(
+        error.contains("'hex_quote' of the reactor 'typed_hex_rx' is a hex string")
+            && error.contains("boundary_to_json"),
+        "{error}"
+    );
+}
