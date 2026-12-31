@@ -127,7 +127,14 @@ When the authorization refuses a request on a route above, the server writes a r
 
 The server does not record a denied read or a request with no valid key (`401`). It does not record a request that failed after the authorization (`404`, `409`, `500`), except as below.
 
-The server also writes a `denied` row when it refuses a permitted request (status `4xx`) for one of these actions: `key.create`, `key.revoke`, `key.update`, `trusted_key.add`, `trusted_key.revoke`, `account.create`, `account.disable`, `account.password_reset`, `tenant.create`, `tenant.delete`, `settings.set`. `detail.reason` is the error code of the response, for example `trusted_key_exists`. The row has a `target` only for a `404` or a `409` on a route with the target in its path. It holds nothing of the request body.
+The server also writes a `denied` row when it refuses a permitted request (status `4xx`) for one of these actions:
+
+- `key.create`, `key.revoke`, `key.update`
+- `trusted_key.add`, `trusted_key.revoke`
+- `account.create`, `account.disable`, `account.password_reset`
+- `tenant.create`, `tenant.delete`, `settings.set`
+
+`detail.reason` is the error code of the response, for example `trusted_key_exists`. The row has a `target` only for a `404` or a `409` on a route with the target in its path. It holds nothing of the request body.
 
 ## Who uploaded a package
 
