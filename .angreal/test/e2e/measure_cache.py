@@ -54,8 +54,8 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 
 ROUTING_RX = "market_maker_reactor"
 ROUTING_INPUTS = {
-    "orderbook": {"best_bid": 100.0, "best_ask": 100.1},
-    "pricing": {"mid_price": 100.05},
+    "maker_orderbook": {"best_bid": 100.0, "best_ask": 100.1},
+    "maker_pricing": {"mid_price": 100.05},
 }
 KAFKA_RX = "demo_kafka_rx"
 
