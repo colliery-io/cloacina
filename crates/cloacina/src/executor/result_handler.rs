@@ -84,11 +84,70 @@ where
     Err(last.expect("retry_transient: attempts >= 1"))
 }
 
+/// The longest time for new tries of a state write while the database gives
+/// no connection (CLOACINA-T-1766). One wait for a pool connection takes up to
+/// 30 seconds, so a full pool gets two tries.
+const CONNECTION_RETRY_WINDOW: Duration = Duration::from_secs(60);
+
+/// Tells if the pool gave no connection. Then no statement ran. A closed pool
+/// does not count: the runner stops, and a new try cannot succeed.
+fn is_no_connection_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("timeout occurred while") || m.contains("error occurred while creating a new object")
+}
+
+/// Tells if the connection broke during a statement. The write can have
+/// happened, so only a write that is safe to do again can use this test.
+fn is_lost_connection_error(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("server closed the connection")
+        || m.contains("terminating connection")
+        || m.contains("no connection to the server")
+        || m.contains("connection has been closed unexpectedly")
+        || m.contains("could not receive data from server")
+        || m.contains("could not send data to server")
+}
+
+/// Does the write of a task state again while the database is busy, as
+/// [`retry_transient`] does. It also does so while the database gives no
+/// connection, for at most [`CONNECTION_RETRY_WINDOW`] (CLOACINA-T-1766).
+///
+/// `repeatable`: the write can run two times with the effect of one. Then a
+/// lost connection also gives a new try.
+pub(crate) async fn retry_state_write<T, E, F, Fut>(repeatable: bool, mut op: F) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let start = tokio::time::Instant::now();
+    let mut tries = 0;
+    loop {
+        let error = match retry_transient(5, Duration::from_millis(100), &mut op).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let text = error.to_string();
+        let no_connection =
+            is_no_connection_error(&text) || (repeatable && is_lost_connection_error(&text));
+        if !no_connection || start.elapsed() >= CONNECTION_RETRY_WINDOW {
+            return Err(error);
+        }
+        tries += 1;
+        warn!(
+            tries,
+            error = %error,
+            "no database connection for a task-state write; trying again"
+        );
+        tokio::time::sleep(Duration::from_millis(100) * tries.min(20)).await;
+    }
+}
+
 use crate::context::Context;
 use crate::dal::DAL;
 use crate::database::universal_types::UniversalUuid;
 use crate::dispatcher::{ExecutionResult, TaskReadyEvent};
-use crate::error::ExecutorError;
+use crate::error::{ContextError, ExecutorError, ValidationError};
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
 #[cfg(test)]
@@ -96,6 +155,27 @@ use crate::retry::RetryCondition;
 use crate::retry::RetryHint;
 use crate::retry::RetryPolicy;
 use cloacina_workflow::TASK_ATTEMPT_KEY;
+
+/// Tells if `err` comes from the database or its pool. The storage layer gives
+/// such an error as itself, or in a validation or context error (CLOACINA-T-1766).
+fn is_database_error(err: &ExecutorError) -> bool {
+    let of_context = |e: &ContextError| {
+        matches!(
+            e,
+            ContextError::Database(_) | ContextError::ConnectionPool(_)
+        )
+    };
+    match err {
+        ExecutorError::Database(_) | ExecutorError::ConnectionPool(_) => true,
+        ExecutorError::Context(e) => of_context(e),
+        ExecutorError::Validation(e) => match e {
+            ValidationError::Database(_) | ValidationError::ConnectionPool(_) => true,
+            ValidationError::Context(e) => of_context(e),
+            _ => false,
+        },
+        _ => false,
+    }
+}
 
 /// Bounded `reason` value of `cloacina_tasks_total` for a failed task or a task that retries.
 ///
@@ -105,6 +185,7 @@ pub(crate) fn failure_reason(err: &ExecutorError) -> &'static str {
     match err {
         ExecutorError::TaskTimeout => "timeout",
         ExecutorError::TaskExecution(_) => "task_error",
+        ExecutorError::Validation(_) if is_database_error(err) => "infrastructure",
         ExecutorError::Validation(_) => "validation_failed",
         ExecutorError::ClaimLost => "claim_lost",
         ExecutorError::Database(_)
@@ -322,12 +403,15 @@ impl TaskResultHandler {
             Err(e) => Err(e),
         };
 
-        match outcome {
+        let (error, error_text) = match outcome {
             Ok(result_context) => {
                 // COLLIERY-I-0139: retry transient DB contention — a sqlite-busy
                 // context save was failing tasks that SUCCEEDED (the reproduced
                 // 'Failed' == 'Completed' assertion flake class).
-                match retry_transient(5, Duration::from_millis(100), || {
+                // CLOACINA-T-1766: and wait for a connection. The whole save
+                // is safe to do again: the metadata row is an upsert, and
+                // `mark_completed` changes nothing in a task that has ended.
+                match retry_state_write(true, || {
                     self.complete_task_transaction(
                         claimed_task,
                         result_context.clone_data(),
@@ -345,148 +429,112 @@ impl TaskResultHandler {
                             duration_ms = duration.as_millis(),
                             "Task executed successfully via dispatcher"
                         );
-                        ExecutionResult::success(event.task_execution_id, duration)
+                        return ExecutionResult::success(event.task_execution_id, duration);
                     }
+                    // CLOACINA-T-1766: the attempt failed, so its retry
+                    // policy decides, as for each other failure.
                     Err(e) => {
-                        self.total_failed.fetch_add(1, Ordering::SeqCst);
-                        record_task_outcome(
-                            &self.dal,
-                            &event.task_name,
-                            "failed",
-                            failure_reason(&e),
-                        );
-                        let error_msg = format!("Failed to save context: {}", e);
-                        // Mark failed in DB — executor owns all state transitions.
-                        // COLLIERY-I-0139: retried + NEVER silently swallowed — a
-                        // dropped mark_failed leaves the task Running forever and
-                        // hangs the workflow (the reproduced hang class).
-                        if let Err(mark_err) =
-                            retry_transient(5, Duration::from_millis(100), || async {
-                                self.dal
-                                    .task_execution()
-                                    .mark_failed(
-                                        event.task_execution_id,
-                                        &error_msg,
-                                        self.runner_id,
-                                    )
-                                    .await
-                            })
-                            .await
-                        {
-                            error!(
-                                task_id = %event.task_execution_id,
-                                error = %mark_err,
-                                "mark_failed FAILED after retries — task row stays Running until \
-                                 the stale-claim sweeper recovers it; workflow completion is delayed"
-                            );
-                        }
-                        ExecutionResult::failure(event.task_execution_id, error_msg, duration)
+                        let text = format!("Failed to save context: {}", e);
+                        (e, text)
                     }
                 }
             }
-            Err(error) => {
-                let reason = failure_reason(&error);
-                let should_retry = self
-                    .should_retry_task(claimed_task, &error, retry_policy)
-                    .await
-                    .unwrap_or(false);
+            Err(e) => {
+                let text = e.to_string();
+                (e, text)
+            }
+        };
 
-                if should_retry {
-                    // COLLIERY-I-0139: schedule_retry is a terminal state write too —
-                    // dropping it on sqlite-busy left the task Running forever (the
-                    // scenario-33 hang the first fix round missed). Retry it, and if
-                    // it STILL fails, fail the task rather than leave it in limbo.
-                    let error_text = error.to_string();
-                    let retry_delay = Self::retry_delay(retry_policy, claimed_task.attempt, &error);
-                    match retry_transient(5, Duration::from_millis(100), || {
-                        self.schedule_task_retry(claimed_task, retry_delay, &error_text)
-                    })
-                    .await
-                    {
-                        Ok(true) => {
-                            self.total_executed.fetch_add(1, Ordering::SeqCst);
-                            record_task_outcome(&self.dal, &event.task_name, "retried", reason);
-                            ExecutionResult::retry(
-                                event.task_execution_id,
-                                error.to_string(),
-                                duration,
-                            )
-                        }
-                        // CLOACINA-T-1710: the same outcome as an attempt that
-                        // the heartbeat stopped because of a lost claim.
-                        Ok(false) => {
-                            warn!(
-                                task_id = %event.task_execution_id,
-                                task_name = %event.task_name,
-                                "No retry scheduled: this runner lost the claim, or the task has ended"
-                            );
-                            self.total_failed.fetch_add(1, Ordering::SeqCst);
-                            let reason = failure_reason(&ExecutorError::ClaimLost);
-                            record_task_outcome(&self.dal, &event.task_name, "failed", reason);
-                            ExecutionResult::failure(event.task_execution_id, error_text, duration)
-                        }
-                        Err(sched_err) => {
-                            warn!(
-                                task_id = %event.task_execution_id,
-                                error = %sched_err,
-                                "Failed to schedule retry after retries — failing task \
-                                 instead of leaving it Running"
-                            );
-                            self.total_failed.fetch_add(1, Ordering::SeqCst);
-                            record_task_outcome(&self.dal, &event.task_name, "failed", reason);
-                            let error_str =
-                                format!("{} (retry scheduling failed: {})", error, sched_err);
-                            if let Err(mark_err) =
-                                retry_transient(5, Duration::from_millis(100), || async {
-                                    self.dal
-                                        .task_execution()
-                                        .mark_failed(
-                                            event.task_execution_id,
-                                            &error_str,
-                                            self.runner_id,
-                                        )
-                                        .await
-                                })
-                                .await
-                            {
-                                error!(
-                                    task_id = %event.task_execution_id,
-                                    error = %mark_err,
-                                    "mark_failed FAILED after retries — task row stays Running \
-                                     until the stale-claim sweeper recovers it; workflow \
-                                     completion is delayed"
-                                );
-                            }
-                            ExecutionResult::failure(event.task_execution_id, error_str, duration)
-                        }
-                    }
-                } else {
+        let reason = failure_reason(&error);
+        let should_retry = self
+            .should_retry_task(claimed_task, &error, retry_policy)
+            .await
+            .unwrap_or(false);
+
+        if should_retry {
+            // COLLIERY-I-0139: schedule_retry is a terminal state write too —
+            // dropping it on sqlite-busy left the task Running forever (the
+            // scenario-33 hang the first fix round missed). Retry it, and if
+            // it STILL fails, fail the task rather than leave it in limbo.
+            // The claim guard makes the write safe to do again: without it, a
+            // second write could take back a retry that has already started.
+            let retry_delay = Self::retry_delay(retry_policy, claimed_task.attempt, &error);
+            match retry_state_write(self.runner_id.is_some(), || {
+                self.schedule_task_retry(claimed_task, retry_delay, &error_text)
+            })
+            .await
+            {
+                Ok(true) => {
+                    self.total_executed.fetch_add(1, Ordering::SeqCst);
+                    record_task_outcome(&self.dal, &event.task_name, "retried", reason);
+                    ExecutionResult::retry(event.task_execution_id, error_text, duration)
+                }
+                // CLOACINA-T-1710: the same outcome as an attempt that
+                // the heartbeat stopped because of a lost claim.
+                Ok(false) => {
+                    warn!(
+                        task_id = %event.task_execution_id,
+                        task_name = %event.task_name,
+                        "No retry scheduled: this runner lost the claim, or the task has ended"
+                    );
+                    self.total_failed.fetch_add(1, Ordering::SeqCst);
+                    let reason = failure_reason(&ExecutorError::ClaimLost);
+                    record_task_outcome(&self.dal, &event.task_name, "failed", reason);
+                    ExecutionResult::failure(event.task_execution_id, error_text, duration)
+                }
+                Err(sched_err) => {
+                    warn!(
+                        task_id = %event.task_execution_id,
+                        error = %sched_err,
+                        "Failed to schedule retry after retries — failing task \
+                         instead of leaving it Running"
+                    );
                     self.total_failed.fetch_add(1, Ordering::SeqCst);
                     record_task_outcome(&self.dal, &event.task_name, "failed", reason);
-                    // Mark failed in DB — executor owns all state transitions.
-                    // COLLIERY-I-0139: retried + never swallowed (see above) — THIS
-                    // was the primary hang site: the callback scenarios' tasks fail
-                    // by design, and a sqlite-busy here left them Running forever.
-                    let error_str = error.to_string();
-                    if let Err(mark_err) =
-                        retry_transient(5, Duration::from_millis(100), || async {
-                            self.dal
-                                .task_execution()
-                                .mark_failed(event.task_execution_id, &error_str, self.runner_id)
-                                .await
-                        })
-                        .await
+                    let error_str =
+                        format!("{} (retry scheduling failed: {})", error_text, sched_err);
+                    if let Err(mark_err) = retry_state_write(true, || async {
+                        self.dal
+                            .task_execution()
+                            .mark_failed(event.task_execution_id, &error_str, self.runner_id)
+                            .await
+                    })
+                    .await
                     {
                         error!(
                             task_id = %event.task_execution_id,
                             error = %mark_err,
-                            "mark_failed FAILED after retries — task row stays Running until \
-                             the stale-claim sweeper recovers it; workflow completion is delayed"
+                            "mark_failed FAILED after retries — task row stays Running \
+                             until the stale-claim sweeper recovers it; workflow \
+                             completion is delayed"
                         );
                     }
                     ExecutionResult::failure(event.task_execution_id, error_str, duration)
                 }
             }
+        } else {
+            self.total_failed.fetch_add(1, Ordering::SeqCst);
+            record_task_outcome(&self.dal, &event.task_name, "failed", reason);
+            // Mark failed in DB — executor owns all state transitions.
+            // COLLIERY-I-0139: retried + never swallowed (see above) — THIS
+            // was the primary hang site: the callback scenarios' tasks fail
+            // by design, and a sqlite-busy here left them Running forever.
+            if let Err(mark_err) = retry_state_write(true, || async {
+                self.dal
+                    .task_execution()
+                    .mark_failed(event.task_execution_id, &error_text, self.runner_id)
+                    .await
+            })
+            .await
+            {
+                error!(
+                    task_id = %event.task_execution_id,
+                    error = %mark_err,
+                    "mark_failed FAILED after retries — task row stays Running until \
+                     the stale-claim sweeper recovers it; workflow completion is delayed"
+                );
+            }
+            ExecutionResult::failure(event.task_execution_id, error_text, duration)
         }
     }
 
@@ -650,8 +698,7 @@ impl TaskResultHandler {
     pub fn error_is_transient(error: &ExecutorError) -> bool {
         match error {
             ExecutorError::TaskTimeout => true,
-            ExecutorError::Database(_) => true,
-            ExecutorError::ConnectionPool(_) => true,
+            _ if is_database_error(error) => true,
             ExecutorError::TaskNotFound(_) => false,
             ExecutorError::TaskExecution(task_error) => {
                 // The message only, not the details of the failure
@@ -1772,5 +1819,115 @@ mod attempt_error_tests {
             .await
             .unwrap();
         assert_eq!(by_task.get(&run.task_id).map(Vec::len), Some(3));
+    }
+
+    /// CLOACINA-T-1766: the pool has no free connection for 45 seconds when a
+    /// task ends. The handler saves the result after the wait, and the task
+    /// does not run again. The time is the paused clock of Tokio.
+    #[tokio::test]
+    async fn a_save_waits_for_a_database_connection() {
+        let run = new_run().await;
+        let db = run.dal.database.clone();
+        let mut held = Vec::new();
+        // The size of a SQLite pool.
+        for _ in 0..4 {
+            held.push(db.get_sqlite_connection().await.unwrap());
+        }
+        tokio::time::pause();
+        let holder = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            drop(held);
+        });
+        let mut context = Context::<serde_json::Value>::new();
+        context.insert("rows", serde_json::json!(3)).unwrap();
+        let result = attempt(&run, 1, Ok(context)).await;
+        tokio::time::resume();
+        holder.await.unwrap();
+
+        assert!(
+            matches!(result.status, crate::dispatcher::ExecutionStatus::Completed),
+            "status was {:?}: {:?}",
+            result.status,
+            result.error
+        );
+        let task = run
+            .dal
+            .task_execution()
+            .get_by_id(run.task_id)
+            .await
+            .unwrap();
+        assert_eq!((task.status.as_str(), task.attempt), ("Completed", 1));
+        let saved = run
+            .dal
+            .task_execution_metadata()
+            .get_by_task_execution(run.task_id)
+            .await
+            .unwrap();
+        assert!(saved.context_id.is_some(), "the result has no context");
+    }
+
+    /// CLOACINA-T-1766: a save that fails for good is a failed attempt. The
+    /// retry policy gives the next attempt, and the last one ends the task.
+    #[tokio::test]
+    async fn a_save_that_fails_for_good_follows_the_retry_policy() {
+        use diesel::prelude::*;
+        let run = new_run().await;
+        let conn = run.dal.database.get_sqlite_connection().await.unwrap();
+        conn.interact(|conn| {
+            diesel::sql_query(
+                "CREATE TRIGGER no_contexts BEFORE INSERT ON contexts \
+                 BEGIN SELECT RAISE(ABORT, 'contexts are refused'); END",
+            )
+            .execute(conn)
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        drop(conn);
+
+        for number in 1..=3 {
+            let mut context = Context::<serde_json::Value>::new();
+            context.insert("rows", serde_json::json!(3)).unwrap();
+            attempt(&run, number, Ok(context)).await;
+            let task = run
+                .dal
+                .task_execution()
+                .get_by_id(run.task_id)
+                .await
+                .unwrap();
+            let expected = if number < 3 {
+                ("Ready", number + 1)
+            } else {
+                ("Failed", 3)
+            };
+            assert_eq!((task.status.as_str(), task.attempt), expected);
+            let error = task.last_error.unwrap_or_default();
+            assert!(
+                number < 3 || error.contains("Failed to save context"),
+                "{error}"
+            );
+        }
+    }
+
+    /// CLOACINA-T-1766: a database error counts as one in each form that the
+    /// storage layer gives it. An error of the task data does not.
+    #[test]
+    fn a_wrapped_database_error_is_transient_and_infrastructure() {
+        let pool = || "Timeout occurred while waiting for a slot".to_string();
+        let database = || diesel::result::Error::NotFound;
+        for error in [
+            ExecutorError::Validation(ValidationError::ConnectionPool(pool())),
+            ExecutorError::Validation(ValidationError::Database(database())),
+            ExecutorError::Validation(ValidationError::Context(ContextError::ConnectionPool(
+                pool(),
+            ))),
+            ExecutorError::Context(ContextError::Database(database())),
+        ] {
+            assert!(TaskResultHandler::error_is_transient(&error), "{error}");
+            assert_eq!(failure_reason(&error), "infrastructure", "{error}");
+        }
+        let other = ExecutorError::Validation(ValidationError::EmptyWorkflow);
+        assert!(!TaskResultHandler::error_is_transient(&other));
+        assert_eq!(failure_reason(&other), "validation_failed");
     }
 }

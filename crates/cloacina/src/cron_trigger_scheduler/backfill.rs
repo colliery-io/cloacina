@@ -280,7 +280,10 @@ impl Scheduler {
 
             // The same handoff as a cron fire: the keys of the run come from
             // `stamp_cron_fire_keys`, which adds `backfill_id` for this type.
-            match self.execute_cron_workflow(schedule, scheduled_time).await {
+            match self
+                .execute_cron_workflow(schedule, scheduled_time, schedule_execution_id)
+                .await
+            {
                 Ok(handle) => {
                     let workflow_execution_id = UniversalUuid(handle.execution_id);
                     if let Err(e) = self
@@ -318,6 +321,9 @@ impl Scheduler {
                     {
                         self.backfill_held.lock().insert(schedule.id);
                         return Ok(());
+                    }
+                    if self.stays_open(schedule, scheduled_time, &e) {
+                        continue;
                     }
                     // The interval counts as failed: its row is closed with
                     // no workflow execution. The backfill goes on.

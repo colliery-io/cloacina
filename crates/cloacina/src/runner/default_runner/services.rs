@@ -139,7 +139,8 @@ impl DefaultRunner {
             inner_rx,
             self.runtime.clone(),
             self.cron_change.clone(),
-        );
+        )
+        .with_cron_recovery(self.config.cron_enable_recovery());
         let unified_scheduler = Arc::new(unified_scheduler);
 
         manager.unified_scheduler = Some(unified_scheduler.clone());

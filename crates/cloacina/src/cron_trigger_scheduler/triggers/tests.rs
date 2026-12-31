@@ -1514,6 +1514,35 @@ mod trigger_cursor {
         h.stop().await;
     }
 
+    /// CLOACINA-T-1764. A pause comes between the two reads of a check of a kept
+    /// fire. The runtime makes the workflow at its read, and the pause comes
+    /// then. The check sees the pause, because it reads the pauses last. Before
+    /// the fix it read them first, and the fire started its run in the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_between_the_reads_of_a_check_holds_the_kept_fire() {
+        let h = Harness::new().await;
+        h.unload();
+        let (dal, id, workflow) = (h.runner.dal(), h.schedule.id, h.workflow.clone());
+        let handle = tokio::runtime::Handle::current();
+        h.runtime
+            .register_workflow("cursor_wf".to_string(), move || {
+                tokio::task::block_in_place(|| {
+                    handle.block_on(dal.schedule().pause(id)).expect("pause");
+                });
+                workflow.clone()
+            });
+
+        let state = h.scheduler.kept_fire(id, "watch_rows").await.expect("read");
+        assert!(h.row().await.paused.is_true(), "the pause came");
+        assert!(matches!(state, KeptFire::Wait));
+
+        h.runner.dal().schedule().resume(id).await.expect("resume");
+        h.load();
+        let state = h.scheduler.kept_fire(id, "watch_rows").await.expect("read");
+        assert!(matches!(state, KeptFire::Start(_)));
+        h.stop().await;
+    }
+
     /// CLOACINA-T-1713. A fire with a new cursor does not wait: it keeps the
     /// old cursor, so the next poll sees the same rows. Both would run them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
