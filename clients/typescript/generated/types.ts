@@ -115,9 +115,29 @@ export interface paths {
         put?: never;
         /**
          * Agent heartbeat
-         * @description Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys.
+         * @description Sent every few seconds: the capacity of the agent and the pushes it works on. The answer can ask for more one-time keys, and for a renewal of the API key.
          */
         post: operations["heartbeat_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew the key of the agent
+         * @description Gives the agent a new API key when its key is due for rotation. The heartbeat answer asks for the call with `renew_key`. The old key stays valid until it expires or a person revokes it.
+         */
+        post: operations["renew_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -967,7 +987,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel an execution
-         * @description The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.
+         * @description The execution and each task that has not ended go `Cancelled`; a waiting task never starts. An agent running a task is told to stop it. A task running in the server process stops at its next `await` after a heartbeat; code that does not wait runs to its end, and its result changes nothing. An execution that has ended is left as it is: the answer has `cancelled: false`.
          */
         post: operations["cancel_execution"];
         delete?: never;
@@ -1411,7 +1431,7 @@ export interface paths {
         put?: never;
         /**
          * Fire a trigger
-         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. When every workflow is paused, the fire is refused.
+         * @description Runs every workflow subscribed to the trigger once. The optional `event` goes into the context of each run, with the trigger metadata. The runs are marked `manual`. A paused workflow does not run: `skipped_paused` names it. `not_started` names each other workflow that did not start, with the reason. A fire that starts no workflow is an error.
          */
         post: operations["fire_trigger"];
         delete?: never;
@@ -3113,6 +3133,11 @@ export interface components {
              */
             fired: number;
             /**
+             * @description The other workflows of the trigger that did not start, each with the
+             *     reason. An older server does not send the field.
+             */
+            not_started?: components["schemas"]["NotStartedWorkflow"][];
+            /**
              * @description The paused workflows of the trigger, which the server did not start. An
              *     older server does not send the field.
              */
@@ -3857,9 +3882,13 @@ export interface components {
                 /**
                  * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
                  *     detailed health is available. Free-form JSON, like `GraphStatus`.
-                 *     For a reactor on an agent, the server also gives three more states.
-                 *     They are `unassigned` (no owner), `starting` (the owner has not
-                 *     reported yet) and `stale` (the last report is older than 90 seconds).
+                 *
+                 *     For a reactor on an agent, the server also gives four more states.
+                 *     `unassigned`: the reactor has no owner. `starting`: the owner has not
+                 *     reported yet. `failed`: the owner cannot run it. `stale`: the last
+                 *     report is older than 90 seconds. With `failed`, `error` has the
+                 *     reason, `failures` the number of failures in a row and `next_try_at`
+                 *     the time of the next try.
                  */
                 health: unknown;
                 /** @description Input strategy: `"latest"` | `"sequential"`. */
@@ -4059,6 +4088,18 @@ export interface components {
             current: number;
             /** @description The reason and the action to take. */
             reason: string;
+        };
+        /** @description One workflow that a manual trigger fire could not start. */
+        NotStartedWorkflow: {
+            /**
+             * @description The error code, as the execute route gives it: `workflow_not_loaded`
+             *     or `execution_failed`.
+             */
+            code: string;
+            /** @description Why the workflow did not start. */
+            error: string;
+            /** @description The name of the workflow that did not start. */
+            workflow_name: string;
         };
         /**
          * @description One tenant membership of an OIDC login: a key for one tenant that the
@@ -4264,9 +4305,13 @@ export interface components {
             /**
              * @description Reactor health snapshot; `{"state": "running" | "stopped"}` when no
              *     detailed health is available. Free-form JSON, like `GraphStatus`.
-             *     For a reactor on an agent, the server also gives three more states.
-             *     They are `unassigned` (no owner), `starting` (the owner has not
-             *     reported yet) and `stale` (the last report is older than 90 seconds).
+             *
+             *     For a reactor on an agent, the server also gives four more states.
+             *     `unassigned`: the reactor has no owner. `starting`: the owner has not
+             *     reported yet. `failed`: the owner cannot run it. `stale`: the last
+             *     report is older than 90 seconds. With `failed`, `error` has the
+             *     reason, `failures` the number of failures in a row and `next_try_at`
+             *     the time of the next try.
              */
             health: unknown;
             /** @description Input strategy: `"latest"` | `"sequential"`. */
@@ -5015,6 +5060,12 @@ export interface components {
                 superseded: boolean;
                 /** @description The version of this row. */
                 version: string;
+                /**
+                 * @description What the build found in this version and did not refuse. An example is
+                 *     a computation graph of a Python package that does not run. Absent when
+                 *     there is none, and for a version that an older compiler built.
+                 */
+                warnings?: string[];
             }[];
             /** @description The tenant of the list. */
             tenant_id: string;
@@ -5725,6 +5776,12 @@ export interface components {
             superseded: boolean;
             /** @description The version of this row. */
             version: string;
+            /**
+             * @description What the build found in this version and did not refuse. An example is
+             *     a computation graph of a Python package that does not run. Absent when
+             *     there is none, and for a version that an older compiler built.
+             */
+            warnings?: string[];
         };
         /**
          * @description `POST /auth/ws-ticket` response: a single-use, short-lived ticket for the
@@ -5914,7 +5971,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Taken. An `AgentHeartbeatResponse`: `protocol_version`, and `replenish_keys`, the number of one-time keys the server asks the agent to add */
+            /** @description Taken. An `AgentHeartbeatResponse`: `protocol_version`, `replenish_keys`, the number of one-time keys the server asks the agent to add, and `renew_key`, true when the agent must renew its API key */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5952,6 +6009,94 @@ export interface operations {
             };
             /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The body is larger than the request body limit of the server. Codes: `body_too_large`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal error. Codes: `internal_error`. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    renew_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An `AgentKeyRenewRequest`: `protocol_version` and `agent_id` */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description An `AgentKeyRenewResponse`: `protocol_version`, `api_key`, the new key, shown one time, and `key_expires_at` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The protocol version is not one the server supports. Codes: `protocol_version_mismatch`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No key, or the key is not valid, is revoked or has expired. Codes: `unauthorized`, `key_expired`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not an agent key, or another key holds the agent. Codes: `insufficient_permissions`, `agent_access_denied`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The agent is not registered; register again. Codes: `agent_not_registered`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The key is not due for rotation, or a person made it. Codes: `agent_key_not_due`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10819,7 +10964,7 @@ export interface operations {
                     "application/json": components["schemas"]["FireTriggerResponse"];
                 };
             };
-            /** @description Event does not match the trigger's declared pass-through schema. Codes: `trigger_event_invalid`. */
+            /** @description Event does not match the trigger's declared pass-through schema, or no workflow started and the start of one of them failed. Codes: `trigger_event_invalid`, `execution_failed`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10846,7 +10991,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Codes: `trigger_not_found`. */
+            /** @description The trigger drives no workflow: no `on = ..` schedule and no subscriber. Or no workflow started, because this server could not load them. Codes: `trigger_not_found`, `workflow_not_loaded`. */
             404: {
                 headers: {
                     [name: string]: unknown;

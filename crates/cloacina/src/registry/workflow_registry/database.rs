@@ -16,6 +16,7 @@
 
 //! The database operations that store the metadata of the workflow registry.
 
+use crate::database::WriteTransaction;
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -67,6 +68,8 @@ pub struct PackageVersion {
     pub compiled_at: Option<chrono::DateTime<chrono::Utc>>,
     /// CLOACINA-T-1665: what the last load of this version gave.
     pub load: LoadState,
+    /// CLOACINA-T-1732: what the build found and did not refuse.
+    pub warnings: Vec<String>,
     /// CLOACINA-T-1372: where this version came from.
     pub source: Option<cloacina_api_types::PackageSource>,
 }
@@ -215,6 +218,20 @@ pub enum InterfaceRebuild {
     Marked,
     /// The row does not exist, or a build holds it.
     Unchanged,
+}
+
+/// The `workflow_name` of the `metadata` JSON of a row, or of its metadata
+/// document. `None` when there is no name.
+fn workflow_name_of_json(json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        workflow_name: String,
+    }
+    serde_json::from_str::<Named>(json)
+        .ok()
+        .map(|named| named.workflow_name)
+        .filter(|name| !name.is_empty())
 }
 
 /// The end of a long reason, at most 64 KiB, on a character boundary.
@@ -674,7 +691,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .await
                     .map_err(|e| RegistryError::Database(e.to_string()))?;
                 conn.interact(move |conn| {
-                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         let rows: Vec<Row> = workflow_packages::table
                             .filter(workflow_packages::package_name.eq(&package_name))
                             .filter(workflow_packages::version.eq(&version))
@@ -702,7 +719,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     .await
                     .map_err(|e| RegistryError::Database(e.to_string()))?;
                 conn.interact(move |conn| {
-                    conn.immediate_transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         let rows: Vec<Row> = workflow_packages::table
                             .filter(workflow_packages::package_name.eq(&package_name))
                             .filter(workflow_packages::version.eq(&version))
@@ -859,7 +876,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let reason = skipped_before_build(active_version, true);
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let skipped = skip_pending!(tx, &name, &reason, now)?;
                 let rest = diesel::update(
                     workflow_packages::table
@@ -964,7 +981,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
 
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let live = workflow_packages::table
                     .filter(workflow_packages::package_name.eq(&name_in_tx))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)));
@@ -1056,6 +1073,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             String,
             Option<UniversalTimestamp>,
             Option<String>,
+            Option<String>,
         );
 
         let name = package_name.to_string();
@@ -1077,6 +1095,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     workflow_packages::metadata,
                     workflow_packages::loaded_at,
                     workflow_packages::load_error,
+                    workflow_packages::metadata_document,
                 ))
                 .load(conn)
         })
@@ -1098,6 +1117,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                     metadata,
                     loaded_at,
                     load_error,
+                    document,
                 )| {
                     let superseded = superseded.is_true();
                     PackageVersion {
@@ -1116,6 +1136,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             loaded_at: loaded_at.map(|t| t.0),
                             load_error,
                         },
+                        warnings: document
+                            .as_deref()
+                            .map(crate::registry::package_description::warnings_of_document_json)
+                            .unwrap_or_default(),
                         source: crate::registry::loader::package_loader::source_of_metadata_json(
                             &metadata,
                         ),
@@ -1161,6 +1185,93 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    /// The versions that a run can use, for the check after a revoke
+    /// (CLOACINA-T-1745). See
+    /// [`WorkflowRegistry::versions_in_use`](crate::registry::traits::WorkflowRegistry::versions_in_use).
+    pub(super) async fn versions_in_use(
+        &self,
+    ) -> Result<Vec<crate::registry::traits::VersionInUse>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalBool, UniversalUuid};
+
+        type Replaced = (UniversalUuid, String, String, String);
+        type Live = (
+            UniversalUuid,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let dal = self.dal();
+        let live: Vec<Live> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::package_name,
+                    workflow_packages::version,
+                    workflow_packages::content_hash,
+                    workflow_packages::metadata,
+                    workflow_packages::metadata_document,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        let replaced: Vec<Replaced> = crate::interact_on_backend!(dal, |conn| {
+            workflow_packages::table
+                .filter(workflow_packages::superseded.eq(UniversalBool(true)))
+                .select((
+                    workflow_packages::id,
+                    workflow_packages::package_name,
+                    workflow_packages::version,
+                    workflow_packages::content_hash,
+                ))
+                .load(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+
+        let mut versions: Vec<_> = live
+            .into_iter()
+            .map(
+                |(id, package_name, version, package_hash, metadata, document)| {
+                    // The document decides, as at a load from it. A row has the
+                    // name of its manifest until then.
+                    let workflow_name = document
+                        .as_deref()
+                        .and_then(workflow_name_of_json)
+                        .or_else(|| workflow_name_of_json(&metadata))
+                        .unwrap_or_else(|| package_name.clone());
+                    crate::registry::traits::VersionInUse {
+                        id: id.0,
+                        package_name,
+                        version,
+                        workflow_name: Some(workflow_name),
+                        package_hash,
+                    }
+                },
+            )
+            .collect();
+        // In chunks, to keep under the bind limits.
+        for chunk in replaced.chunks(500) {
+            let ids: Vec<Uuid> = chunk.iter().map(|(id, ..)| id.0).collect();
+            let open = dal
+                .workflow_packages()
+                .versions_with_open_runs(&ids)
+                .await?;
+            versions.extend(chunk.iter().filter(|(id, ..)| open.contains(&id.0)).map(
+                |(id, package_name, version, package_hash)| crate::registry::traits::VersionInUse {
+                    id: id.0,
+                    package_name: package_name.clone(),
+                    version: version.clone(),
+                    workflow_name: None,
+                    package_hash: package_hash.clone(),
+                },
+            ));
+        }
+        Ok(versions)
     }
 
     /// The package versions that the execution `execution_id` runs on, from
@@ -1259,7 +1370,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let skip_reason = skipped_before_build(version, true);
         let dal = self.dal();
         let outcome: Outcome = crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let target: Option<(UniversalUuid, String, UniversalBool)> =
                     workflow_packages::table
                         .filter(workflow_packages::package_name.eq(&name))
@@ -1376,7 +1487,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let now = UniversalTimestamp::now();
         let dal = self.dal();
         crate::interact_on_backend!(dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|tx| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                 let live: Option<String> = workflow_packages::table
                     .filter(workflow_packages::id.eq(failed))
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)))
@@ -1818,10 +1929,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
             use crate::database::universal_types::UniversalBool;
             use diesel::prelude::*;
-            let swap = conn.transaction::<usize, diesel::result::Error, _>(|tx| {
-                // A no-change write first: on SQLite a transaction that reads
-                // and then writes fails when another connection wrote in
-                // between, for example a resume (CLOACINA-T-1698).
+            let swap = conn.write_transaction::<usize, diesel::result::Error, _>(|tx| {
+                // A no-change write first: on PostgreSQL it locks the row before
+                // the read, so a resume cannot come in between (CLOACINA-T-1698).
                 diesel::update(workflow_packages::table.find(pid))
                     .set(workflow_packages::updated_at.eq(workflow_packages::updated_at))
                     .execute(tx)?;
@@ -3719,7 +3829,7 @@ pub async fn claim_next_build(
                 .map_err(|e| RegistryError::Database(e.to_string()))?;
             let claimed: Option<UnifiedWorkflowPackage> = conn
                 .interact(move |conn| {
-                    conn.transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         use diesel::prelude::*;
                         // FOR UPDATE SKIP LOCKED so concurrent compiler
                         // instances don't block on each other's claims.
@@ -3762,12 +3872,7 @@ pub async fn claim_next_build(
                 .map_err(|e| RegistryError::Database(e.to_string()))?;
             let claimed: Option<UnifiedWorkflowPackage> = conn
                 .interact(move |conn| {
-                    // CLOACINA-T-1633: the write lock from the start. A
-                    // plain transaction reads first; when another
-                    // connection commits before its update, SQLite fails
-                    // the update at once with "database is locked" and
-                    // does not wait.
-                    conn.immediate_transaction::<_, diesel::result::Error, _>(|tx| {
+                    conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
                         use diesel::prelude::*;
                         let candidate: Option<UnifiedWorkflowPackage> = workflow_packages::table
                             .filter(workflow_packages::build_status.eq("pending"))

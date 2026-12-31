@@ -410,7 +410,8 @@ owner is the tenant and the API key that registered it.
   may register it again, as an agent does when it reconnects.
 - **Heartbeat, result, key top-up, delivery socket.** Only from the key that
   holds the agent (`404 agent_not_registered`, `403 agent_access_denied`).
-  A platform admin key gets no bypass.
+  A platform admin key gets no bypass. A key that the agent renewed counts as
+  the key that it registered with.
 - **Result.** It counts only from the agent the packet is addressed to (a
   moved packet is addressed to the new agent), in the packet's tenant, with
   the packet's `dispatch_id`. A report stored for another replica carries
@@ -516,11 +517,28 @@ thing.
 
 Each actuator mints a key of role `agent` for the tenant. Docker gives each
 container its own key and revokes it when the container stops. Kubernetes
-keeps one key per tenant in a Secret, names it on each pool's pod template
-(so a new key rolls the pods), and rotates it before it expires (see
-[Key expiry](../security-model/#key-expiry)). Keys the actuator mints are
-named `agent:<tenant>:<uuid>`; do not give that prefix to a key of your own.
-Every list, start and scale is scoped to one tenant.
+keeps one key per tenant in a Secret, for the pods that start, and rotates it
+before it expires (see [Key expiry](../security-model/#key-expiry)). Keys the
+actuator mints are named `agent:<tenant>:<uuid>`; do not give that prefix to a
+key of your own. Every list, start and scale is scoped to one tenant.
+
+A rotation does not stop a running agent or its tasks. The heartbeat answer
+asks the agent to renew its key, and the agent gets one of its own from
+`POST /v1/agent/key`. It keeps the new key in memory only and uses it from the
+next request on, also to report a task that started before. The old key stays
+valid until it expires.
+
+The pods of a pool roll for a key, and drain first (see
+[Stopping an agent](#stopping-an-agent)), only when:
+
+- a person revoked the key that the pods started with. That revoke also
+  revokes the keys renewed from it;
+- the key expired before the actuator replaced it;
+- an agent of the pool is of a release that cannot renew its key.
+
+When a person revokes the renewed key of one agent, that agent takes no new
+work, lets running work end, and exits. Its container starts again with the
+key of the Secret.
 
 The tenant's NetworkPolicy is a second line: the server's own checks are
 the tenant boundary. An agent has no health endpoint, so the pods have no
@@ -617,7 +635,11 @@ Not enforced:
   the container, the agent too. A kubelet with `singleProcessOOMKill: true`
   (Kubernetes 1.32 or later) kills one process, a worker by its OOM score:
   the task fails with `the agent ran out of memory: the kernel killed the
-  task's worker`, and the agent goes on.
+  task's worker`, and the agent goes on. The kernel needs some milliseconds
+  to free the memory of the killed worker. When the agent asks for memory in
+  that time, the kernel can kill the agent too. Its container then starts
+  again, and the server runs the tasks of the agent again, with the same
+  attempt number.
 - **Mapped files** are not counted; memory shared after a `fork` is counted
   for each process.
 - **A cgroup per worker.** A restricted pod has a read-only cgroup
@@ -912,6 +934,10 @@ checkpoint.
    A reactor that no loaded package declares is stopped: the server sends a
    cancel, and the agent ends the worker, acks the start and frees the slot.
 
+A package can declare a reactor and no graph, in Rust and in Python. The
+reactor runs in the same way, and each firing starts the workflows that
+subscribe to it.
+
 A reactor needs a live agent of its tenant. With none it has no owner:
 `GET /v1/health/reactors` shows it as `unassigned`, and the events injected
 into its accumulators and its manual fires wait in the outbox. They run when
@@ -954,7 +980,7 @@ accumulator's channel is full, so a burst of events is not cut short.
 
 | What stops | What follows |
 |---|---|
-| The worker | Its agent starts it again from the last checkpoint after 1 second. The wait doubles with each restart, up to 30 seconds, and goes back to 1 second after a run of 60 seconds. The owner and the epoch stay. |
+| The worker | Its agent starts it again from the last checkpoint after 1 second. The wait doubles with each restart, up to 30 seconds, and goes back to 1 second after a run of 60 seconds. When the worker did not load the reactor, the wait grows up to 5 minutes. Until a new worker runs, the reactor shows as `failed` with the reason. The owner and the epoch stay. |
 | The agent | The dead-agent sweep finds the owner dead after `--agent-liveness-misses` missed beats (about 45 s by default) and closes its start. The server gives the reactor to another live agent with a new epoch, and the new worker starts from the last stored checkpoint. |
 | The server | The agents connect again. Each reactor keeps its owner and its epoch, and the checkpoints with no answer are sent again. |
 
@@ -985,7 +1011,8 @@ A manual fire, a pause, a resume and an injected event are packets for the
 owner agent, from the REST routes and from the reactor and accumulator
 WebSockets. The answer to a fire, a pause or a resume says that the command
 is sent. A reactor shows `starting` from its placement to its owner's first
-report.
+report. When the owner cannot run the reactor, it reports the reason, and the
+reactor shows `failed`.
 
 ### Size limits
 

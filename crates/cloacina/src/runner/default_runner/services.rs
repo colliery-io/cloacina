@@ -204,6 +204,9 @@ impl DefaultRunner {
         // mode, in process unless the server says otherwise.
         let reconciler_config = self.config.reconciler_config();
 
+        // CLOACINA-T-1748: the cancel after a revoke tells the executor.
+        let dispatcher = self.scheduler.dispatcher();
+
         let workflow_registry_result = match self.config.registry_storage_backend() {
             "filesystem" => {
                 let storage_path = self
@@ -214,6 +217,7 @@ impl DefaultRunner {
 
                 match FilesystemRegistryStorage::new(storage_path) {
                     Ok(storage) => WorkflowRegistryImpl::new(storage, self.database.clone())
+                        .map(|registry| registry.with_dispatcher(dispatcher))
                         .map(|registry| Arc::new(registry) as Arc<dyn WorkflowRegistry>)
                         .map_err(|e| {
                             format!("Failed to create filesystem workflow registry: {}", e)
@@ -224,7 +228,7 @@ impl DefaultRunner {
             "sqlite" | "postgres" | "database" => {
                 let dal = DAL::new(self.database.clone());
                 let storage = UnifiedRegistryStorage::new(self.database.clone());
-                let registry_dal = dal.workflow_registry(storage);
+                let registry_dal = dal.workflow_registry(storage).with_dispatcher(dispatcher);
                 Ok(Arc::new(registry_dal) as Arc<dyn WorkflowRegistry>)
             }
             backend => Err(format!(

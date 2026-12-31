@@ -14,9 +14,18 @@ readme.workspace = true
 name = "cloacinactl"
 path = "src/main.rs"
 
+# Used by the feature `bundled-libpq` only, which cargo-machete cannot see.
+[package.metadata.cargo-machete]
+ignored = ["openssl-sys", "pq-sys"]
+
 [features]
 default = ["postgres", "sqlite", "python"]
 postgres = ["cloacina/postgres"]
+# CLOACINA-T-1602: libpq and its TLS library (OpenSSL), compiled from source and
+# linked into the artifact. The release builds turn it on, so the artifact
+# starts with no libpq on the machine. Off by default: a build from source links
+# the libpq of the system and compiles no C library for it.
+bundled-libpq = ["postgres", "dep:pq-sys", "dep:openssl-sys"]
 sqlite = ["cloacina/sqlite"]
 # CLOACINA-T-1230: the Python runtime, so `cloacinactl daemon` runs Python
 # packages. It links libpython. The release tarball is built without it; a
@@ -56,6 +65,11 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 # CLOACINA-T-0629: WS client for `cloacinactl execution events --follow` (substrate consumer).
 futures-util = "0.3"
 serde_yaml = "0.9"
+
+# No code names these two: they turn on features of the libpq that diesel links
+# (feature `bundled-libpq`).
+openssl-sys = { workspace = true, optional = true }
+pq-sys = { workspace = true, optional = true }
 
 [build-dependencies]
 # CLOACINA-T-1230: the libpython rpath, with the `python` feature.

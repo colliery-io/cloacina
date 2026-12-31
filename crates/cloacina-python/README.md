@@ -8,9 +8,9 @@
 pip install cloaca
 ```
 
-One wheel holds the two database backends. The database URL selects the backend at runtime. Wheels exist for Linux (x86_64) and macOS (Apple silicon), for Python 3.9 and later.
+One wheel holds the two database backends. The database URL selects the backend at runtime. Wheels exist for Linux (x86_64, glibc 2.28 or later) and macOS (Apple silicon), for Python 3.9 and later.
 
-On macOS, the wheel loads `libpq` from Homebrew. Install it first: `brew install libpq`.
+The wheel has the PostgreSQL client library (`libpq`) and OpenSSL in it, so you install no system library. That `libpq` has no Kerberos (GSSAPI) login.
 
 ## A first workflow
 

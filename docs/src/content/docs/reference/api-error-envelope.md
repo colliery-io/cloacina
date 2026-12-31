@@ -49,7 +49,7 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `invalid_pagination` | `GET /v1/tenants/{tenant_id}/executions`, `.../triggers`, `.../workflows/{name}/instances`, `.../workflows/{name}/backfills`, `GET /v1/audit`, `GET /v1/tenants/{tenant_id}/audit` | `?limit=` is outside its range (`1` to `1000`; `1` to `200` on the audit routes), or `?offset=` is negative. The message names the bound. |
 | `tenant_creation_failed` | `POST /v1/tenants` | The name is not a valid tenant name. Or a PostgreSQL user of this name exists, and this database has no such tenant: see [Tenant roles on a shared PostgreSQL server](../troubleshooting/#a-tenant-create-fails-and-the-tenant-does-not-exist). |
 | `tenant_removal_failed` | `DELETE /v1/tenants/{schema_name}` | The name is not a valid tenant name. The server starts no teardown step. |
-| `execution_failed` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute` | The tenant runner refused the execution. The message gives the cause. |
+| `execution_failed` | `POST /v1/tenants/{tenant_id}/workflows/{name}/execute`, `POST .../triggers/{name}/fire` | The tenant runner refused the execution. The message gives the cause. On `fire`: no workflow of the trigger started. |
 | `workflow_input_invalid` | `POST .../workflows/{name}/execute` | A declared workflow param is missing, or its top-level type is not the declared type. The message names the fields. |
 | `invalid_interval` | `POST .../workflows/{name}/execute` | The context sets `interval_start` or `interval_end`, and they are not two RFC 3339 times with the end after the start. |
 | `secret_not_declared` | `POST .../workflows/{name}/execute`, `POST .../workflows/{name}/instances` | The context or the params bind a secret (`{"$secret": "<stored>"}`) under a name that the package does not declare. The server makes no execution and no instance. |
@@ -125,7 +125,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `trusted_key_not_found` | `DELETE /v1/tenants/{tenant_id}/trusted-keys/{key_id}` | The tenant has no trusted key with this ID. The ID of a key of another tenant gives the same answer. |
 | `pool_not_found` | `GET` and `DELETE .../pools/{pool}` | The tenant has no agent pool with this name. |
 | `workflow_not_found` | `GET .../workflows/{name}`, `.../source`, `.../versions`, `.../pause`, `.../resume`, `.../execute`, `DELETE .../workflows/{name}/{version}` | The tenant registry has no entry for `name`, or for `name` and `version` on a delete. |
-| `workflow_not_loaded` | `POST .../workflows/{name}/execute` | A version of the workflow is in service, and the server that got the request could not load it, also after the load it runs at the request: the package was refused at load (see its versions), or the load did not end within 10 seconds. |
+| `workflow_not_loaded` | `POST .../workflows/{name}/execute`, `POST .../triggers/{name}/fire` | A version of the workflow is in service, and the server that got the request could not load it, also after the load it runs at the request: the package was refused at load (see its versions), or the load did not end within 10 seconds. On `fire`: no workflow of the trigger started, and this server could not load those with no pause. |
 | `workflow_version_not_found` | `GET .../workflows/{name}/versions/{version}`, `POST .../workflows/{name}/versions/{version}/activate` | The package has no such version. |
 | `instance_not_found` | `GET` and `DELETE .../instances/{instance}` | The workflow has no instance with this name. |
 | `backfill_not_found` | `GET .../backfills/{id}`, `.../cancel`, `.../retry` | The workflow has no backfill with this ID in this tenant. |
@@ -160,6 +160,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `package_in_use` | `DELETE .../workflows/{name}/{version}` | An execution that has not finished runs on this version. The server removes nothing. Retry when the executions finish, or cancel them. |
 | `instance_exists` | `POST .../workflows/{name}/instances` | The workflow has an instance with this name. |
 | `backfill_has_no_failed_interval` | `POST .../backfills/{id}/retry` | The backfill has no failed interval. |
+| `agent_key_not_due` | `POST /v1/agent/key` | The key of the agent is not due for rotation, or a person made it. |
 | `agent_id_taken` | `POST /v1/agent/register` | Another tenant or another key holds this agent ID. |
 
 ### 413 Payload Too Large

@@ -220,12 +220,7 @@ fn pack_dir(dir: &Path) -> Vec<u8> {
 }
 
 async fn sqlite_registry() -> (Registry, cloacina::dal::DAL) {
-    let url = format!(
-        "file:t1085_registry_{}?mode=memory&cache=shared",
-        uuid::Uuid::new_v4()
-    );
-    let db = cloacina::database::Database::new(&url, "", 5);
-    db.run_migrations().await.expect("migrations");
+    let db = cloacina::database::test_database().await;
     let storage = UnifiedRegistryStorage::new(db.clone());
     let dal = cloacina::dal::DAL::new(db.clone());
     (
@@ -255,6 +250,7 @@ fn config(home: &Path) -> CompilerConfig {
         vendor_dir: None,
         // No `--dev-workspace`: crates resolve as a user's build resolves them.
         dev_workspace: None,
+        allow_local_paths: Vec::new(),
         build_rlimits: BuildRlimits {
             cpu_s: 3600,
             mem_bytes: 16 * 1024 * 1024 * 1024,

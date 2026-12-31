@@ -450,6 +450,7 @@ fn declaration_with(
         .iter()
         .map(|acc_entry| {
             let factory = accumulator_factory_for(
+                AccumulatorOwner::default(),
                 &acc_entry.name,
                 &acc_entry.accumulator_type,
                 &acc_entry.config,
@@ -603,6 +604,10 @@ impl crate::accumulator::Accumulator for GenericPassthroughAccumulator {
 }
 
 impl AccumulatorFactory for PassthroughAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -710,6 +715,10 @@ impl ProviderStreamAccumulatorFactory {
 }
 
 impl AccumulatorFactory for ProviderStreamAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     /// The declared `commit` of the config of the member, with its `{{ VAR }}`
     /// resolved (CLOACINA-T-1381). A value that does not resolve gives `None`
     /// here. The start of the source then fails with the variable.
@@ -900,6 +909,10 @@ impl StateAccumulatorFactory {
 }
 
 impl AccumulatorFactory for StateAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -989,6 +1002,10 @@ impl BatchAccumulatorFactory {
 }
 
 impl AccumulatorFactory for BatchAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -1066,20 +1083,42 @@ fn batch_config_from_config(
 /// ([`LoadedGraphPlugin::poll_closure`], CLOACINA-T-1378).
 pub type PollClosure = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
 
+/// Who loads a polling accumulator (CLOACINA-T-1741). Each tenant of a process
+/// can have a polling accumulator of one name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccumulatorOwner<'a> {
+    /// The tenant of the load. `None` when the caller names no tenant.
+    pub tenant_id: Option<&'a str>,
+    /// The name of the package. `None` for a load outside a package.
+    pub package: Option<&'a str>,
+}
+
 /// Finds the poll closure of a polling accumulator by name, or gives `None`
-/// for an unknown name. The Python extension sets it once.
+/// for an unknown name.
 type PollingClosureBuilder = Box<dyn Fn(&str) -> Option<PollClosure> + Send + Sync>;
 
-static POLLING_CLOSURE_BUILDER: std::sync::OnceLock<PollingClosureBuilder> =
+/// A [`PollingClosureBuilder`] that also gets the owner of the accumulator.
+type OwnedPollingClosureBuilder =
+    Box<dyn Fn(AccumulatorOwner<'_>, &str) -> Option<PollClosure> + Send + Sync>;
+
+static POLLING_CLOSURE_BUILDER: std::sync::OnceLock<OwnedPollingClosureBuilder> =
     std::sync::OnceLock::new();
 
 /// Sets the function that finds the poll closure of a packaged polling
-/// accumulator. The first call wins, and a later call has no effect. The
-/// Python extension calls it when its module loads. So a packaged polling
-/// accumulator calls its Python poll function at the set interval. A polling
-/// accumulator of a Rust package does not use it: its poll function is in the
-/// package library (CLOACINA-T-1378).
+/// accumulator. The function gets the name only: when two tenants can have an
+/// accumulator of one name, use [`register_polling_accumulator_builder_in`].
+/// The two functions set the same thing.
 pub fn register_polling_accumulator_builder(builder: PollingClosureBuilder) {
+    register_polling_accumulator_builder_in(Box::new(move |_, name| builder(name)));
+}
+
+/// Sets the function that finds the poll closure of a packaged polling
+/// accumulator, from its owner and its name (CLOACINA-T-1741). The first call
+/// wins, and a later call has no effect. The Python extension calls it when its
+/// module loads. So a packaged polling accumulator calls its Python poll
+/// function at the set interval. A polling accumulator of a Rust package does
+/// not use it: its poll function is in the package library (CLOACINA-T-1378).
+pub fn register_polling_accumulator_builder_in(builder: OwnedPollingClosureBuilder) {
     let _ = POLLING_CLOSURE_BUILDER.set(builder);
 }
 
@@ -1170,8 +1209,9 @@ impl PollingAccumulatorFactory {
     /// function now (CLOACINA-T-1397), so a load fails when there is none.
     /// With `library` (a Rust package, CLOACINA-T-1378), each poll runs in it,
     /// for at most the `timeout` of `config`. With `None`, the poll function
-    /// comes from the registered resolver (the Python extension).
+    /// comes from the registered resolver (the Python extension), for `owner`.
     pub(crate) fn for_accumulator(
+        owner: AccumulatorOwner<'_>,
         name: &str,
         config: &std::collections::HashMap<String, String>,
         library: Option<&Arc<LoadedGraphPlugin>>,
@@ -1189,7 +1229,7 @@ impl PollingAccumulatorFactory {
             None => {
                 let poll_fn = POLLING_CLOSURE_BUILDER
                     .get()
-                    .and_then(|builder| builder(name))
+                    .and_then(|builder| builder(owner, name))
                     .ok_or_else(|| {
                         format!(
                             "polling accumulator '{name}' has no poll function: no package \
@@ -1208,6 +1248,10 @@ impl PollingAccumulatorFactory {
 }
 
 impl AccumulatorFactory for PollingAccumulatorFactory {
+    fn boundary_is_json(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &self,
         name: String,
@@ -1313,9 +1357,13 @@ pub(crate) fn check_accumulator_type(
 /// `polling` accumulator runs its poll function there. `None`: a Python
 /// package, or a load that opens no library.
 ///
+/// `owner` says whose `polling` accumulator it is, for a load with no
+/// `library`.
+///
 /// An error when `name` is a `polling` accumulator with no poll function
 /// (CLOACINA-T-1397).
 fn accumulator_factory_for(
+    owner: AccumulatorOwner<'_>,
     name: &str,
     acc_type: &str,
     config: &std::collections::HashMap<String, String>,
@@ -1346,7 +1394,7 @@ fn accumulator_factory_for(
             ))
         }
         "polling" => Arc::new(PollingAccumulatorFactory::for_accumulator(
-            name, config, library,
+            owner, name, config, library,
         )?),
         "passthrough" => Arc::new(PassthroughAccumulatorFactory),
         other => {
@@ -1412,6 +1460,10 @@ pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
     tenant_id: Option<String>,
     provider_root: Option<&std::path::Path>,
 ) -> Result<Vec<String>, String> {
+    let owner = AccumulatorOwner {
+        tenant_id: tenant_id.as_deref(),
+        package: None,
+    };
     let mut dispatched = Vec::new();
     for name in runtime.reactor_names() {
         let registration = match runtime.get_reactor(&name) {
@@ -1445,9 +1497,15 @@ pub(crate) async fn dispatch_runtime_reactors_into_scheduler_in(
                 // CLOACINA-T-1235: an unknown type fails the dispatch.
                 check_accumulator_type(acc_name, &acc_type)
                     .map_err(|e| format!("reactor '{name}': {e}"))?;
-                let factory =
-                    accumulator_factory_for(acc_name, &acc_type, &acc_config, provider_root, None)
-                        .map_err(|e| format!("reactor '{name}': {e}"))?;
+                let factory = accumulator_factory_for(
+                    owner,
+                    acc_name,
+                    &acc_type,
+                    &acc_config,
+                    provider_root,
+                    None,
+                )
+                .map_err(|e| format!("reactor '{name}': {e}"))?;
                 Ok(AccumulatorDeclaration {
                     name: acc_name.clone(),
                     factory,
@@ -1610,6 +1668,10 @@ pub async fn dispatch_package_reactors_from_library(
             check_accumulator_type(&acc.name, acc_type)
                 .map_err(|e| format!("reactor '{}': {e}", meta.name))?;
         }
+        let owner = AccumulatorOwner {
+            tenant_id: tenant_id.as_deref(),
+            package: Some(&meta.package_name),
+        };
         let accumulators: Vec<AccumulatorDeclaration> = meta
             .accumulators
             .iter()
@@ -1623,14 +1685,20 @@ pub async fn dispatch_package_reactors_from_library(
                 };
                 // CLOACINA-T-1397: a polling accumulator with no poll
                 // function fails the dispatch.
-                let factory =
-                    accumulator_factory_for(&acc.name, acc_type, config, provider_root, library)
-                        .map_err(|e| {
-                            format!(
-                                "reactor '{}' of package '{}': {e}",
-                                meta.name, meta.package_name
-                            )
-                        })?;
+                let factory = accumulator_factory_for(
+                    owner,
+                    &acc.name,
+                    acc_type,
+                    config,
+                    provider_root,
+                    library,
+                )
+                .map_err(|e| {
+                    format!(
+                        "reactor '{}' of package '{}': {e}",
+                        meta.name, meta.package_name
+                    )
+                })?;
                 Ok(AccumulatorDeclaration {
                     name: acc.name.clone(),
                     factory,
@@ -1868,6 +1936,7 @@ mod tests {
     #[test]
     fn a_polling_accumulator_with_no_poll_function_has_no_factory() {
         let error = accumulator_factory_for(
+            AccumulatorOwner::default(),
             "rates_without_a_function",
             "polling",
             &Default::default(),

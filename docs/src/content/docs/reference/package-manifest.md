@@ -163,11 +163,11 @@ lock_file = "requirements.lock"
 |-------|------|----------|-------------|
 | `language` | string | no | `"rust"` or `"python"`. Without it, the resolver reads the layout: `Cargo.toml` and `src/lib.rs` give `"rust"`, a `workflow/` folder gives `"python"`. Both, or neither, is an error |
 | `workflow_name` | string | for workflows | The workflow name. A Rust package can take it from `#[workflow(name = …)]` |
-| `graph_name` | string | for computation graphs | The graph name, in place of `workflow_name`. For Python, it marks a computation graph package |
+| `graph_name` | string | for computation graphs | The graph name, in place of `workflow_name`. For Python, it marks a computation graph package: the loader then loads the graph, its reactors and the [triggers](../python-api/trigger/) of the module, and no workflow. A `@cloaca.task` or a `cloaca.workflow(triggers=[...])` in the module fails the build. A package that subscribes to a reactor, or that only declares reactors, has a `workflow_name`. A package runs [one graph](../../how-to/embed/packaging-python-workflows/#one-graph-in-each-package) |
 | `entry_module` | string | Python only | The dotted module path, relative to `workflow/`, that the loader imports. The default is `<name>.tasks`, with each `-` of the package name changed to `_` |
 | `requires_python` | string | no | A PEP 440 specifier, for example `">=3.10"` (Python only). The check uses the Python that runs the package: at `package validate`, at upload (the Python of the server) and at load (the loading interpreter) |
 | `vendored` | table | no | `[metadata.vendored]`, written by `cloacinactl package build` (Python only) |
-| `providers` | table | no | `[metadata.providers]`: the constructor providers that the package uses, keyed by the Cargo package name of the provider. Each value is a version string or a Cargo dependency table (`version`, `path`, `git`, `tag`, `branch`, `rev`). For a Python package, this is the list that the compiler resolves and bundles. A Rust package uses its `Cargo.toml` |
+| `providers` | table | no | `[metadata.providers]`: the constructor providers that the package uses, keyed by the Cargo package name of the provider. Each value is a version string or a Cargo dependency table (`version`, `path`, `git`, `tag`, `branch`, `rev`). A `path` must be absolute, and in a folder that the compiler [allows](../../how-to/service/running-the-compiler/#6-allow-a-local-folder). For a Python package, this is the list that the compiler resolves and bundles. A Rust package uses its `Cargo.toml` |
 | `description` | string | no | A description for persons |
 | `author` | string | no | The author or owner |
 | `reaction_mode` | string | computation graphs | `"when_any"` or `"when_all"` |

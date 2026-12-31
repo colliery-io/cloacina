@@ -78,11 +78,6 @@ pub(crate) fn language(meta: &CloacinaMetadata) -> Result<PackageLanguage, CliEr
     }
 }
 
-/// Read `package.toml` and return its language in one step.
-pub(crate) fn read_language(dir: &Path) -> Result<PackageLanguage, CliError> {
-    language(&read_metadata(dir)?)
-}
-
 /// Check that the source of a Python package has the layout of the server
 /// loader. The package root must have a `workflow/` directory. The dotted
 /// path `entry_module` must resolve to a module under it. So the common
@@ -182,59 +177,6 @@ pub(crate) fn validate_python_env(
             }
         }
     }
-    if dir.join("vendor").is_dir() {
-        let limits = cloacina_workflow_plugin::unpack_limit::unpack_options();
-        check_unpacked_size(dir, limits.max_decompressed, u64::from(limits.max_entries))?;
-    }
-    Ok(())
-}
-
-/// Refuse a package source that is larger than the unpack limit of an
-/// archive. The server and the loader unpack an archive with these limits.
-/// So they would refuse a larger package after the upload. `max_bytes` is the
-/// setting `--max-unpacked-bytes` or `CLOACINA_MAX_UNPACKED_BYTES`.
-fn check_unpacked_size(dir: &Path, max_bytes: u64, max_entries: u64) -> Result<(), CliError> {
-    fn walk(dir: &Path, bytes: &mut u64, entries: &mut u64) {
-        let Ok(read) = fs::read_dir(dir) else { return };
-        for entry in read.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if matches!(
-                name.as_ref(),
-                "target" | ".git" | "node_modules" | "__pycache__"
-            ) || name.ends_with(".cloacina")
-            {
-                continue;
-            }
-            *entries += 1;
-            match entry.metadata() {
-                Ok(m) if m.is_dir() => walk(&entry.path(), bytes, entries),
-                Ok(m) => *bytes += m.len(),
-                Err(_) => {}
-            }
-        }
-    }
-    let (mut bytes, mut entries) = (0u64, 0u64);
-    walk(dir, &mut bytes, &mut entries);
-    let mib = |b: u64| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0));
-    if bytes > max_bytes {
-        return Err(CliError::UserError(format!(
-            "the package is {} unpacked, and a package archive can hold {} unpacked. \
-             Vendor for fewer platforms (`cloacinactl package build --arch`), or remove \
-             dependencies. An operator who raised the limit of the server and the agents \
-             (--max-unpacked-bytes or CLOACINA_MAX_UNPACKED_BYTES) gives the same value \
-             here.",
-            mib(bytes),
-            mib(max_bytes)
-        )));
-    }
-    if entries > max_entries {
-        return Err(CliError::UserError(format!(
-            "the package has {entries} files and folders, and a package archive can hold \
-             {max_entries}. Vendor for fewer platforms (`cloacinactl package build --arch`), \
-             or remove dependencies."
-        )));
-    }
     Ok(())
 }
 
@@ -258,106 +200,24 @@ pub(crate) fn validate_rust_layout(dir: &Path) -> Result<(), CliError> {
     }
     // CLOACINA-T-0737: build.rs is no longer part of the package shell — the
     // compiler injects the build wiring; no warning for its absence.
-    check_rust_versions(dir)?;
-    check_rust_path_dependencies(dir)
+    check_rust_versions(dir)
 }
 
-/// Where a `path` of a Cargo dependency points, from the text of the path
-/// only.
-#[derive(Debug, PartialEq, Eq)]
-enum DependencyPath {
-    /// In the package folder.
-    Inside,
-    /// A relative path that leaves the package folder.
-    Outside,
-    /// An absolute path.
-    Absolute,
-}
+/// Refuse a package that names a path outside its folder, or a key of a
+/// `[workspace]` above it (CLOACINA-T-1611, CLOACINA-T-1662). The compiler makes
+/// the same check. An absolute path gets a warning: the compiler reads it on
+/// its own machine.
+pub(crate) fn check_paths(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliError> {
+    use cloacina_workflow_plugin::package_paths::{ALLOW_LOCAL_PATH, check_package_paths};
 
-fn classify_dependency_path(path: &str) -> DependencyPath {
-    use std::path::Component;
-
-    let mut depth = 0usize;
-    for part in Path::new(path).components() {
-        match part {
-            Component::Prefix(_) | Component::RootDir => return DependencyPath::Absolute,
-            Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => match depth.checked_sub(1) {
-                Some(up) => depth = up,
-                None => return DependencyPath::Outside,
-            },
-        }
-    }
-    DependencyPath::Inside
-}
-
-/// The name and the `path` of each path dependency of a `Cargo.toml`. It
-/// reads `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`,
-/// the same tables of each `[target.<cfg>]`, and each `[patch.<source>]`.
-fn dependency_paths(cargo: &toml::Value) -> Vec<(String, String)> {
-    const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
-
-    fn collect(table: Option<&toml::Value>, out: &mut Vec<(String, String)>) {
-        let Some(table) = table.and_then(|t| t.as_table()) else {
-            return;
-        };
-        for (name, spec) in table {
-            if let Some(path) = spec.get("path").and_then(|p| p.as_str()) {
-                out.push((name.clone(), path.to_string()));
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    for kind in KINDS {
-        collect(cargo.get(kind), &mut out);
-    }
-    for parent in ["target", "patch"] {
-        let Some(tables) = cargo.get(parent).and_then(|t| t.as_table()) else {
-            continue;
-        };
-        for table in tables.values() {
-            if parent == "patch" {
-                collect(Some(table), &mut out);
-            } else {
-                for kind in KINDS {
-                    collect(table.get(kind), &mut out);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Refuse a Rust package with a path dependency that leaves the package
-/// folder (CLOACINA-T-1611). A package archive holds one folder, so the
-/// build on the server does not find such a path. An absolute path gets a
-/// warning: the compiler reads it on its own machine.
-pub(crate) fn check_rust_path_dependencies(dir: &Path) -> Result<(), CliError> {
-    let Some(cargo) = fs::read_to_string(dir.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-    else {
-        return Ok(());
-    };
-    for (name, path) in dependency_paths(&cargo) {
-        match classify_dependency_path(&path) {
-            DependencyPath::Inside => {}
-            DependencyPath::Outside => {
-                return Err(CliError::UserError(format!(
-                    "Cargo.toml: the dependency `{name}` has the path \"{path}\", which is \
-                     outside the package folder. A package archive holds the package folder \
-                     only, so the build on the server cannot find this path. Move the crate \
-                     into the package folder, or use a version or a git dependency."
-                )));
-            }
-            DependencyPath::Absolute => eprintln!(
-                "warning: Cargo.toml: the dependency `{name}` has the absolute path \
-                 \"{path}\". The package archive does not hold it. The build reads this \
-                 path on the machine of the compiler."
-            ),
-        }
+    let absolute = check_package_paths(dir, &meta.language).map_err(CliError::UserError)?;
+    for found in absolute {
+        eprintln!(
+            "warning: {} has the absolute path \"{}\". The package archive does not hold it. \
+             The build reads this path on the machine of the compiler, and only in a folder that \
+             its operator allows with {ALLOW_LOCAL_PATH}.",
+            found.place, found.path
+        );
     }
     Ok(())
 }
@@ -394,10 +254,13 @@ pub(crate) fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
 /// Lints for common author mistakes (CLOACINA-T-0680). `validate` and `pack`
 /// run them, to find mistakes that else show only at upload or load:
 /// - A `__WORKSPACE__` placeholder in `Cargo.toml` that has no real value.
-/// - A computation graph package that does not declare `graph_name`.
+/// - A package that builds a computation graph and does not declare
+///   `graph_name`.
 /// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
 ///   trigger binds through `on`, not through the poll-trigger list of the
 ///   workflow.
+///
+/// It warns of each graph of a Python package that the load drops.
 pub(crate) fn lint_footguns(
     dir: &Path,
     lang: PackageLanguage,
@@ -464,15 +327,24 @@ fn lint_python_source(dir: &Path, meta: &CloacinaMetadata) -> Result<(), CliErro
         None => return Ok(()),
     };
 
-    let is_cg = src.contains("ComputationGraphBuilder")
-        || src.contains("cloaca.reactor")
-        || src.contains("@cloaca.reactor");
-    if is_cg && meta.graph_name.is_none() {
+    // The manifest says what the package is. Without `graph_name`, the loader
+    // loads the module as a workflow and never runs its graph. A
+    // `cloaca.reactor` says nothing of a graph: a workflow subscribes to a
+    // reactor with it, and a module can declare reactors only.
+    let builds_a_graph = src
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .any(|code| code.contains("ComputationGraphBuilder("));
+    if builds_a_graph && meta.graph_name.is_none() {
         return Err(CliError::UserError(
-            "the entry module uses ComputationGraphBuilder/@cloaca.reactor but \
-             [metadata].graph_name is unset — a computation-graph package must declare graph_name."
+            "the entry module uses ComputationGraphBuilder but [metadata].graph_name is unset — \
+             a computation-graph package must declare graph_name."
                 .to_string(),
         ));
+    }
+    // CLOACINA-T-1732: a graph that never runs gets a warning, not a refusal.
+    for warning in super::python_graphs::dropped_graph_warnings(dir, meta) {
+        eprintln!("warning: {warning}");
     }
     Ok(())
 }
@@ -726,38 +598,6 @@ mod tests {
         assert!(format!("{err:?}").contains("does not resolve"));
     }
 
-    #[test]
-    fn package_over_the_unpack_limits_is_refused() {
-        let tmp = TempDir::new().unwrap();
-        fs::create_dir_all(tmp.path().join("vendor/x86_64-linux")).unwrap();
-        fs::write(
-            tmp.path().join("vendor/x86_64-linux/a.py"),
-            vec![b'x'; 2048],
-        )
-        .unwrap();
-        fs::write(tmp.path().join("vendor/x86_64-linux/b.py"), b"x").unwrap();
-        // Build output and caches do not count.
-        fs::create_dir_all(tmp.path().join("target")).unwrap();
-        fs::write(tmp.path().join("target/big"), vec![b'x'; 8192]).unwrap();
-
-        check_unpacked_size(tmp.path(), 4096, 100).unwrap();
-        let err = format!(
-            "{:?}",
-            check_unpacked_size(tmp.path(), 1024, 100).unwrap_err()
-        );
-        assert!(err.contains("unpacked"), "{err}");
-        assert!(err.contains("--arch"), "{err}");
-        assert!(err.contains("--max-unpacked-bytes"), "{err}");
-        assert!(err.contains("CLOACINA_MAX_UNPACKED_BYTES"), "{err}");
-        // vendor, x86_64-linux, a.py, b.py = 4 entries.
-        check_unpacked_size(tmp.path(), 4096, 4).unwrap();
-        let err = format!(
-            "{:?}",
-            check_unpacked_size(tmp.path(), 4096, 3).unwrap_err()
-        );
-        assert!(err.contains("4 files and folders"), "{err}");
-    }
-
     // ---- footgun lints (CLOACINA-T-0680) ----
 
     fn meta(lang: &str, graph_name: Option<&str>, entry: Option<&str>) -> CloacinaMetadata {
@@ -783,47 +623,6 @@ mod tests {
         fs::write(dir.join("Cargo.toml"), cargo).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src/lib.rs"), lib).unwrap();
-    }
-
-    /// CLOACINA-T-1611: a path dependency that leaves the package folder
-    /// does not validate. The error names the dependency and the path.
-    #[test]
-    fn a_path_dependency_outside_the_package_folder_is_refused() {
-        for cargo in [
-            "[dependencies]\nprovider = { path = \"../provider\" }\n",
-            "[dev-dependencies]\nprovider = { path = \"crates/../../provider\" }\n",
-            "[target.'cfg(unix)'.dependencies]\nprovider = { path = \"../provider\" }\n",
-            "[patch.crates-io]\nprovider = { path = \"../provider\" }\n",
-        ] {
-            let tmp = TempDir::new().unwrap();
-            write_rust(tmp.path(), cargo, "// nothing");
-            let err = check_rust_path_dependencies(tmp.path())
-                .expect_err(cargo)
-                .to_string();
-            for part in ["provider", "../provider", "outside the package folder"] {
-                assert!(err.contains(part), "{part} not in: {err}");
-            }
-        }
-    }
-
-    /// CLOACINA-T-1611: a path that stays in the package folder validates.
-    /// So does an absolute path: the compiler reads it on its own machine.
-    #[test]
-    fn a_path_dependency_inside_the_package_folder_is_accepted() {
-        for path in [
-            "provider",
-            "./crates/provider",
-            "crates/../provider",
-            "/workspace/provider",
-        ] {
-            let tmp = TempDir::new().unwrap();
-            write_rust(
-                tmp.path(),
-                &format!("[dependencies]\nprovider = {{ path = \"{path}\" }}\nserde = \"1\"\n"),
-                "// nothing",
-            );
-            check_rust_path_dependencies(tmp.path()).expect(path);
-        }
     }
 
     #[test]
@@ -923,5 +722,27 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:?}").contains("graph_name"));
+    }
+
+    /// CLOACINA-T-1666: a reactor is no sign of a graph. A module that only
+    /// declares reactors is a workflow package to the loader. A comment about
+    /// a graph is not a graph.
+    #[test]
+    fn lint_python_reactor_needs_no_graph_name() {
+        for source in [
+            "import cloaca\ncloaca.workflow(triggers=[cloaca.reactor(\"prices\")])\n",
+            "import cloaca\n@cloaca.reactor(name=\"r\", accumulators=[\"a\"])\nclass R:\n    pass\n",
+            "import cloaca\n# The graph uses ComputationGraphBuilder(...)\n",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            fs::create_dir_all(tmp.path().join("workflow/w")).unwrap();
+            fs::write(tmp.path().join("workflow/w/tasks.py"), source).unwrap();
+            lint_footguns(
+                tmp.path(),
+                PackageLanguage::Python,
+                &meta("python", None, Some("w.tasks")),
+            )
+            .expect(source);
+        }
     }
 }

@@ -59,10 +59,10 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let applied = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Get task info for event
@@ -146,7 +146,7 @@ impl<'a> TaskExecutionDAL<'a> {
         error_message: &str,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         // CLOACINA-T-1024: a failure text can carry details (a Python
         // traceback) after a marker. The message goes to `last_error` and the
@@ -155,7 +155,7 @@ impl<'a> TaskExecutionDAL<'a> {
         let error_message = message.to_string();
         let error_details = details.map(crate::error_details::bound_error_details);
         let applied = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Get task info for event
@@ -264,10 +264,10 @@ impl<'a> TaskExecutionDAL<'a> {
     /// Also returns an error when an update or an insert of the transaction fails.
     #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
     pub async fn mark_ready(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Get task info for event
@@ -369,12 +369,12 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         reason: &str,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.to_string();
         let reason_log = reason.clone();
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Get task info for event
@@ -471,11 +471,11 @@ impl<'a> TaskExecutionDAL<'a> {
         reason: &str,
         claim: Option<StaleClaim>,
     ) -> Result<bool, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.to_string();
         let applied = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<bool, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
                 if let Some(claim) = &claim
                     && release_stale_claim!(conn, claim, now)? == 0
@@ -548,11 +548,11 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         sub_status: Option<&str>,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let sub_status_owned = sub_status.map(|s| s.to_string());
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Get task info for event (need to check previous sub_status)

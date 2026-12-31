@@ -28,6 +28,7 @@ use diesel::prelude::*;
 
 use super::DAL;
 use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{schedule_executions, schedules};
 use crate::database::universal_types::{
     DbTimestamp, DbUuid, UniversalBool, UniversalTimestamp, UniversalUuid,
@@ -352,6 +353,10 @@ impl<'a> ScheduleDAL<'a> {
     /// in the middle leaves the schedule and correct copies, and the next
     /// delete does the rest.
     ///
+    /// SQLite has one writer. There, each page also deletes its links
+    /// (CLOACINA-T-1705), so another writer waits for one page at most. A stop
+    /// in the middle then leaves the schedule without its oldest links.
+    ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when the copy or the delete fails.
@@ -361,7 +366,7 @@ impl<'a> ScheduleDAL<'a> {
             after = end;
         }
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 diesel::sql_query(COPY_ORIGIN)
                     .bind::<DbUuid, _>(id)
                     .bind::<DbTimestamp, _>(after)
@@ -376,12 +381,14 @@ impl<'a> ScheduleDAL<'a> {
 
     /// Copies the schedule to the runs of the next full page of links that
     /// started after `after`. Returns the start time of the last link of the
-    /// page. `None`: there is no full page, and the call copies nothing.
+    /// page. `None`: there is no full page, and the call copies nothing. On
+    /// SQLite, the call also deletes the links of the page.
     async fn copy_origin_page(
         &self,
         id: UniversalUuid,
         after: UniversalTimestamp,
     ) -> Result<Option<UniversalTimestamp>, ValidationError> {
+        let one_writer = !super::workflow_packages::row_locks(self.dal);
         let end = crate::interact_on_backend!(self.dal, |conn| {
             let end: Option<UniversalTimestamp> = schedule_executions::table
                 .filter(schedule_executions::schedule_id.eq(id))
@@ -397,6 +404,15 @@ impl<'a> ScheduleDAL<'a> {
                     .bind::<DbTimestamp, _>(after)
                     .bind::<DbTimestamp, _>(end)
                     .execute(conn)?;
+                if one_writer {
+                    diesel::delete(
+                        schedule_executions::table
+                            .filter(schedule_executions::schedule_id.eq(id))
+                            .filter(schedule_executions::started_at.gt(after))
+                            .filter(schedule_executions::started_at.le(end)),
+                    )
+                    .execute(conn)?;
+                }
             }
             Ok::<_, diesel::result::Error>(end)
         })?;
@@ -545,7 +561,7 @@ impl<'a> ScheduleDAL<'a> {
         let enabled_true = UniversalBool::from(true);
 
         let outcome = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 // Lock the row and check that it is the row the caller read.
                 // The assignment changes nothing.
                 let locked = diesel::update(schedules::table.find(id))
@@ -659,7 +675,7 @@ impl<'a> ScheduleDAL<'a> {
         let now = UniversalTimestamp::now();
 
         let returned = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let moved = diesel::update(schedules::table.find(id))
                     .filter(schedules::next_run_at.eq(Some(claimed_ts)))
                     .set((
@@ -765,7 +781,7 @@ impl<'a> ScheduleDAL<'a> {
     ) -> Result<(), ValidationError> {
         let now = UniversalTimestamp::now();
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 diesel::update(
                     schedules::table
                         .filter(schedules::id.eq_any(&replaced))

@@ -197,6 +197,7 @@ struct PackageLibrary {
 struct LoadedParts {
     task_namespaces: Vec<TaskNamespace>,
     workflow_name: Option<String>,
+    builder_workflows: Vec<String>,
     trigger_names: Vec<String>,
     /// The reactor-bound graph of a Rust package, or the Python graph of
     /// step 7.
@@ -692,14 +693,21 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let pre_load_reactor_names = self.runtime_reactor_names();
+        let pre_load_workflows = self.runtime.as_ref().map(|rt| rt.workflow_names());
         let mut parts = self
             .load_language_parts(input, library, created_schedule_ids)
             .await?;
         // --- Step 7: the computation graph of the manifest ---
         if parts.graph_name.is_none() {
-            parts.graph_name = self
-                .load_graph_of_manifest(input, created_schedule_ids)
+            self.load_graph_of_manifest(input, &mut parts, created_schedule_ids)
                 .await?;
+        }
+        if input.manifest.language == "python" {
+            self.add_builder_parts(
+                input.metadata,
+                &pre_load_workflows.unwrap_or_default(),
+                &mut parts,
+            );
         }
         self.record_loaded_package(
             input.metadata,
@@ -709,6 +717,43 @@ impl RegistryReconciler {
             created_schedule_ids,
         )
         .await
+    }
+
+    /// Adds to `parts` what a `WorkflowBuilder` in the Python module of the
+    /// package registered (CLOACINA-T-1731). These are the other tasks of the
+    /// package, and its workflows that are not in `before`. So the unload
+    /// takes them out, and a run of them has a pin to the package version.
+    fn add_builder_parts(
+        &self,
+        metadata: &WorkflowMetadata,
+        before: &[String],
+        parts: &mut LoadedParts,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let tenant = &self.config.default_tenant_id;
+        for namespace in runtime.task_namespaces() {
+            if namespace.tenant_id == *tenant
+                && namespace.package_name == metadata.package_name
+                && !parts.task_namespaces.contains(&namespace)
+            {
+                parts.task_namespaces.push(namespace);
+            }
+        }
+        parts.builder_workflows = runtime
+            .workflow_names()
+            .into_iter()
+            .filter(|name| !before.contains(name) && parts.workflow_name.as_ref() != Some(name))
+            .filter(|name| Self::package_has_workflow(runtime, &metadata.package_name, name))
+            .collect();
+    }
+
+    /// `true` when the workflow `name` of the runtime is of `package`.
+    fn package_has_workflow(runtime: &Runtime, package: &str, name: &str) -> bool {
+        runtime
+            .get_workflow(name)
+            .is_some_and(|workflow| workflow.package() == package)
     }
 
     /// Load phase: gets the archive and the compiled library of the package
@@ -1071,6 +1116,7 @@ impl RegistryReconciler {
         Ok(LoadedParts {
             task_namespaces,
             workflow_name,
+            builder_workflows: Vec::new(),
             trigger_names,
             graph_name,
             reactor_subscriptions,
@@ -1330,6 +1376,9 @@ impl RegistryReconciler {
             );
             #[cfg(not(feature = "constructors-wasm"))]
             let _ = import_provider_root;
+            // CLOACINA-T-1740: the files stay for the imports in the functions.
+            let failed = |message| RegistryError::RegistrationFailed { message };
+            let staging = runtime.package_folder().map_err(failed)?.unwrap_or(staging);
             let load = if earlier_version {
                 PythonRuntime::load_earlier_workflow_package
             } else {
@@ -1343,7 +1392,7 @@ impl RegistryReconciler {
                 &tenant_id,
                 &import_runtime,
             )
-            .map_err(|e| RegistryError::RegistrationFailed { message: e })
+            .map_err(failed)
         })
         .await
         .map_err(|e| RegistryError::RegistrationFailed {
@@ -1400,21 +1449,23 @@ impl RegistryReconciler {
     ///
     /// The Rust steps load the graph of a Rust package
     /// (`step_load_reactor_bound_cgs`, CLOACINA-T-0554). This step loads only
-    /// a Python graph, through the `PythonRuntime`.
+    /// a Python graph, through the `PythonRuntime`. It puts the name of the
+    /// graph and of each trigger of its module into `parts`.
     async fn load_graph_of_manifest(
         &self,
         input: &LoadInput<'_>,
+        parts: &mut LoadedParts,
         created_schedule_ids: &mut Vec<String>,
-    ) -> Result<Option<String>, RegistryError> {
+    ) -> Result<(), RegistryError> {
         let manifest = input.manifest;
         if !manifest.has_computation_graph() {
-            return Ok(None);
+            return Ok(());
         }
         if manifest.language != "python" {
             // A Rust package whose `graph_name` names a trigger-less
             // graph: step 4 loaded it, and it has no reactor-bound graph.
             debug!("No reactor-bound computation graph in a Rust package");
-            return Ok(None);
+            return Ok(());
         }
         let (Some(graph_name), Some(entry_module)) = (&manifest.graph_name, &manifest.entry_module)
         else {
@@ -1427,13 +1478,15 @@ impl RegistryReconciler {
                 )
                 .await);
         };
-        self.load_python_graph(input, graph_name, entry_module, created_schedule_ids)
+        parts.trigger_names = self
+            .load_python_graph(input, graph_name, entry_module, created_schedule_ids)
             .await?;
         info!(
             "Python computation graph '{}' imported from '{}'",
             graph_name, entry_module
         );
-        Ok(Some(graph_name.clone()))
+        parts.graph_name = Some(graph_name.clone());
+        Ok(())
     }
 
     /// Loads a Python computation graph package. The import runs through the
@@ -1442,14 +1495,14 @@ impl RegistryReconciler {
     ///
     /// The Python view goes through the same step helpers as a Rust package
     /// (CLOACINA-T-0554). These steps run before the scheduler gets the
-    /// declaration.
+    /// declaration. Returns the name of each trigger that the module declares.
     async fn load_python_graph(
         &self,
         input: &LoadInput<'_>,
         graph_name: &str,
         entry_module: &str,
         created_schedule_ids: &mut Vec<String>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<Vec<String>, RegistryError> {
         let metadata = input.metadata;
         // CLOACINA-T-0554 Phase 2: pre-snapshot scoped runtime so the
         // post-load view can drive cross-package contract validation.
@@ -1517,7 +1570,10 @@ impl RegistryReconciler {
             cg_provider_root.as_deref(),
             &cg_reactors,
         )
-        .await
+        .await?;
+        // The import put each trigger into the runtime, a cron trigger too;
+        // the unload takes out each one, as for a workflow package.
+        Ok(cg_view.triggers.into_iter().map(|t| t.name).collect())
     }
 
     /// Imports the module of a Python graph package. Returns the declaration
@@ -1581,6 +1637,9 @@ impl RegistryReconciler {
             );
             #[cfg(not(feature = "constructors-wasm"))]
             let _ = import_provider_root;
+            let failed = |message| RegistryError::RegistrationFailed { message };
+            // CLOACINA-T-1740: the files stay for the imports in the functions.
+            let staging = runtime.package_folder().map_err(failed)?.unwrap_or(staging);
             runtime
                 .load_cg_package(
                     &archive_data,
@@ -1592,7 +1651,7 @@ impl RegistryReconciler {
                     &acc_overrides,
                     &import_runtime,
                 )
-                .map_err(|e| RegistryError::RegistrationFailed { message: e })
+                .map_err(failed)
         })
         .await
         .map_err(|e| RegistryError::RegistrationFailed {
@@ -1698,6 +1757,7 @@ impl RegistryReconciler {
             metadata: metadata.clone(),
             task_namespaces: parts.task_namespaces,
             workflow_name: parts.workflow_name,
+            builder_workflows: parts.builder_workflows,
             trigger_names: parts.trigger_names,
             graph_name: parts.graph_name,
             reactor_names,
@@ -1817,6 +1877,15 @@ impl RegistryReconciler {
     /// Drops the workflow registration so future executions can't kick off
     /// new runs of this package's workflow.
     async fn unload_workflow_of_package(&self, package_state: &PackageState) {
+        if let Some(runtime) = &self.runtime {
+            for name in &package_state.builder_workflows {
+                // Another package can have the name now: the workflow of a
+                // manifest takes it.
+                if Self::package_has_workflow(runtime, &package_state.metadata.package_name, name) {
+                    runtime.unregister_workflow(name);
+                }
+            }
+        }
         let Some(workflow_name) = &package_state.workflow_name else {
             return;
         };
@@ -1996,6 +2065,7 @@ impl RegistryReconciler {
             metadata: package_state.metadata.clone(),
             task_namespaces: Vec::new(),
             workflow_name: None,
+            builder_workflows: Vec::new(),
             trigger_names: Vec::new(),
             graph_name: None,
             reactor_names: remaining_reactors,

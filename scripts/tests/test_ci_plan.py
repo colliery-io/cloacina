@@ -1,8 +1,9 @@
-"""Tests of the two scripts of the CI plan (CLOACINA-T-1627).
+"""Tests of the scripts of the CI plan (CLOACINA-T-1627).
 
     python3 -I scripts/tests/test_ci_plan.py
 
-`.github/scripts/ci-plan.sh` decides the jobs of a CI run, and
+`.github/scripts/ci-plan.sh` decides the jobs of a CI run,
+`.github/scripts/ci-result.sh` is its check `CI result`, and
 `.github/scripts/full-ci-label.sh` runs a CI run again when the label
 `full-ci` is added. Standard library only, and no network: a `gh` made by
 the test is first on PATH. The scripts need `bash` and `jq`.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -20,7 +22,9 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent.parent / ".github" / "scripts"
 PLAN = SCRIPTS / "ci-plan.sh"
+RESULT = SCRIPTS / "ci-result.sh"
 LABEL = SCRIPTS / "full-ci-label.sh"
+WORKFLOWS = SCRIPTS.parent / "workflows"
 
 # `gh api [--paginate] [-X POST] PATH [--jq FILTER]`. A GET prints the file of
 # the path in $FAKE_ROOT, with no filter. The status of the run is `completed` after a cancel. Each call
@@ -75,10 +79,6 @@ class ScriptCase(unittest.TestCase):
         log = self.root / "calls"
         return log.read_text().splitlines() if log.exists() else []
 
-
-class PlanTests(ScriptCase):
-    """The jobs of a run, from the event, the base branch and the labels."""
-
     # A change to Rust code, a script and a workflow.
     CHANGED = ("rust", "scripts", "workflows", "charts", "docs", "cli")
 
@@ -96,6 +96,10 @@ class PlanTests(ScriptCase):
         }
         subprocess.run(["bash", str(PLAN)], env=env, check=True, capture_output=True, text=True)
         return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+class PlanTests(ScriptCase):
+    """The jobs of a run, from the event, the base branch and the labels."""
 
     def test_a_pull_request_into_main_runs_the_fast_tier_only(self):
         plan = self.plan(BASE_REF="main", EVENT_LABELS="[]")
@@ -164,6 +168,23 @@ class PlanTests(ScriptCase):
         self.assertEqual(json.loads(plan["images_compiled"]), ["deps"])
         self.assertEqual(plan["image_aws_emulator"], "true")
 
+    def test_the_release_artifacts_are_built_in_the_heavy_tier(self):
+        """CLOACINA-T-1602: for a change to what they link."""
+        changed = '["release-artifacts"]'
+        for base, labels, expected in (("main", '["full-ci"]', "true"), ("main", "[]", "false"),
+                                       ("colliery-i-0735", '["full-ci"]', "true")):
+            plan = self.plan(BASE_REF=base, EVENT_LABELS=labels, CHANGED=changed)
+            self.assertEqual(plan["release_artifacts"], expected, (base, labels))
+        self.assertEqual(self.plan(EVENT="merge_group", CHANGED=changed)["release_artifacts"], "true")
+        rust = self.plan(BASE_REF="main", EVENT_LABELS='["full-ci"]', CHANGED='["rust"]')
+        self.assertEqual(rust["release_artifacts"], "false")
+
+    def test_build_jobs_e2e_gets_the_lint_that_it_waits_for(self):
+        """CLOACINA-T-1750: with no lint, GitHub skipped the selected job."""
+        plan = self.plan(BASE_REF="main", EVENT_LABELS='["full-ci"]', CHANGED='["build-jobs"]')
+        self.assertEqual((plan["build_jobs_e2e"], plan["helm_lint"], plan["repo_checks"]),
+                         ("true", "true", "true"))
+
     def test_another_label_changes_nothing(self):
         self.assertEqual(
             self.plan(BASE_REF="colliery-i-0731", EVENT_LABELS='["bug"]'),
@@ -186,6 +207,64 @@ class PlanTests(ScriptCase):
         push = self.plan(EVENT="push", REF="refs/heads/main", EVENT_LABELS="null")
         self.assertEqual((push["heavy"], push["quick_checks"], push["tests_heavy"]),
                          ("false", "true", "false"))
+
+
+class ResultTests(ScriptCase):
+    """The check `CI result` (CLOACINA-T-1750), with the jobs that ci.yml
+    gives it and a plan that ci-plan.sh made."""
+
+    def result(self, **results: str) -> subprocess.CompletedProcess:
+        """Each job passed, but for `results`. The plan is the fast tier of a
+        pull request into main: it selects no job of the heavy tier."""
+        jobs = re.search(r"\n  ci-result:\n    name: .*\n    needs:\n((?:      - .*\n)+)",
+                         (WORKFLOWS / "ci.yml").read_text())
+        needs = {job: {"result": results.pop(job.replace("-", "_"), "success"), "outputs": {}}
+                 for job in re.findall(r"- (\S+)", jobs[1])}
+        self.assertEqual(results, {}, "ci.yml has no such job")
+        needs["changes"]["outputs"] = self.plan(BASE_REF="main", EVENT_LABELS="[]")
+        return subprocess.run(["bash", str(RESULT)], check=False, capture_output=True, text=True,
+                              env={**self.env, "NEEDS": json.dumps(needs)})
+
+    def test_each_job_with_success_passes(self):
+        """It also shows that the plan has an output for each job."""
+        result = self.result()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_job_that_the_plan_did_not_select_can_be_skipped(self):
+        result = self.result(images="skipped", release_artifacts="skipped",
+                             cloacina_tests_heavy="skipped", helm_chart_e2e="skipped")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_selected_job_that_is_skipped_fails(self):
+        result = self.result(quick_checks="skipped", cloacina_tests="skipped")
+        self.assertEqual(result.returncode, 1)
+        for job in ("quick-checks", "cloacina-tests"):
+            self.assertIn(f"::error::{job}: skipped, but the plan selected it", result.stdout)
+
+    def test_each_other_result_fails(self):
+        for value in ("abandoned", "cancelled", "failure", "timed_out", ""):
+            result = self.result(release_artifacts=value)
+            self.assertEqual(result.returncode, 1, value)
+            self.assertIn(f"::error::release-artifacts: {value}", result.stdout)
+
+    def test_a_run_with_no_plan_fails(self):
+        for value in ("abandoned", "skipped", "failure"):
+            self.assertEqual(self.result(changes=value).returncode, 1, value)
+
+    def test_each_job_of_the_release_needs_success(self):
+        """`prune-tag-caches` runs after a failure too: it publishes nothing."""
+        release = (WORKFLOWS / "unified_release.yml").read_text()
+        jobs = {}
+        for part in re.split(r"(?m)^(?=  [a-z0-9-]+:\n    name: )", release)[1:]:
+            needs = re.search(r"\n    needs: \[(.*)\]", part)
+            if needs:
+                jobs[part.split(":", 1)[0].strip()] = (
+                    needs[1].split(", "), re.search(r"\n    if: (.*)", part)[1])
+        del jobs["prune-tag-caches"]
+        self.assertIn("publish-pypi", jobs)
+        for job, (needs, condition) in jobs.items():
+            for need in needs:
+                self.assertIn(f"needs.{need}.result == 'success'", condition, job)
 
 
 class LabelTests(ScriptCase):

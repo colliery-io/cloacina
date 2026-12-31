@@ -173,6 +173,8 @@ pub mod actions {
     pub const AGENT_REGISTER: Action = action("agent.register", "agent");
     /// The top-up of the one-time key pool of an agent.
     pub const AGENT_KEYS: Action = action("agent.keys", "agent");
+    /// The renewal of the API key of an agent (CLOACINA-T-1488).
+    pub const AGENT_KEY_RENEW: Action = action("agent.key_renew", "agent");
     /// A login. The target kind is `session`.
     pub const AUTH_LOGIN: Action = action("auth.login", "session");
     /// A logout. The target kind is `session`.

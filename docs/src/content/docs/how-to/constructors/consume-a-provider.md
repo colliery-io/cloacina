@@ -69,7 +69,17 @@ cloacina-provider-fs = "0.1.1"
 # cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
 ```
 
-A `path` here is an absolute path on the machine of the compiler. A Python
+A `path` here is an absolute path on the machine of the compiler. The
+compiler accepts it only in a folder that its operator allows. For the example,
+start the compiler with that folder:
+
+```bash
+cloacinactl compiler start --allow-local-path /workspace/providers
+```
+
+By default, the compiler allows no folder. See
+[Allow a local folder](../../service/running-the-compiler/#6-allow-a-local-folder).
+The commands and the compiler refuse a relative path. A Python
 package cannot carry a provider in its own folder: publish the provider, or use
 a git dependency.
 

@@ -113,6 +113,7 @@ async fn test_an_agent_key_reaches_the_agent_routes_and_nothing_else() {
     for (method, uri) in [
         ("POST", "/v1/agent/register"),
         ("POST", "/v1/agent/heartbeat"),
+        ("POST", "/v1/agent/key"),
         ("POST", "/v1/agent/keys"),
         ("POST", "/v1/agent/result"),
         ("POST", "/v1/auth/ws-ticket"),
@@ -164,6 +165,7 @@ async fn test_no_other_key_acts_as_an_agent() {
         for (method, uri) in [
             ("POST", "/v1/agent/register"),
             ("POST", "/v1/agent/heartbeat"),
+            ("POST", "/v1/agent/key"),
             ("POST", "/v1/agent/keys"),
             ("POST", "/v1/agent/result"),
             ("GET", "/v1/agent/artifact/abc"),

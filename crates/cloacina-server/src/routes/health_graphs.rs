@@ -1001,15 +1001,18 @@ fn report_is_stale(reactor: &ReportedReactor, now: chrono::DateTime<chrono::Utc>
 }
 
 /// The health that the API shows for a part of `reactor` whose last report
-/// said `reported`. It is that health, or `{"state": "stale", "reported_at",
-/// "last"}` when the report is stale.
+/// said `reported`. It is that health, or `{"state": "failed", "error",
+/// "failures", "next_try_at"}` when the owner reports that no worker runs the
+/// reactor (CLOACINA-T-1736). When the report is stale, it is `{"state":
+/// "stale", "reported_at", "last"}`.
 fn shown_health(
     reactor: &ReportedReactor,
     reported: &serde_json::Value,
     now: chrono::DateTime<chrono::Utc>,
 ) -> serde_json::Value {
+    let reported = reactor.failed_health().unwrap_or_else(|| reported.clone());
     if !report_is_stale(reactor, now) {
-        return reported.clone();
+        return reported;
     }
     serde_json::json!({
         "state": "stale",
@@ -1019,7 +1022,7 @@ fn shown_health(
 }
 
 /// The reactor as the API shows it: from the report of the owner, or from its
-/// spec with a health of `unassigned` or `starting`. The owner agent, the
+/// spec with a health of `unassigned`, `starting` or `failed`. The owner agent, the
 /// epoch and the time of the report come from the reactor's row.
 fn reported_reactor_statuses(
     reactor: &ReportedReactor,
@@ -1055,7 +1058,7 @@ fn reported_reactor_statuses(
     let declared = reactor.spec.parts.iter().find_map(|p| p.reactor.as_ref());
     vec![owned(ReactorStatus {
         name: reactor.row.reactor_name.clone(),
-        health: reactor.placeholder_health(),
+        health: shown_health(reactor, &reactor.placeholder_health(), now),
         accumulators: reactor.spec.accumulator_names(),
         reaction_mode: declared
             .map(|r| r.reaction_mode.clone())
@@ -1095,7 +1098,7 @@ fn reported_graphs(
         .filter_map(|p| p.graph.as_ref())
         .map(|g| GraphStatus {
             name: g.graph_name.clone(),
-            health: reactor.placeholder_health(),
+            health: shown_health(reactor, &reactor.placeholder_health(), now),
             accumulators: g.accumulators.iter().map(|a| a.name.clone()).collect(),
             paused: false,
             topology: g
@@ -1123,6 +1126,7 @@ fn reported_accumulators(
         && !report.accumulators.is_empty()
     {
         let stale = report_is_stale(reactor, now);
+        let failed = reactor.failed_health().is_some();
         return report
             .accumulators
             .iter()
@@ -1132,15 +1136,15 @@ fn reported_accumulators(
                 if a.reactor.is_none() {
                     a.reactor = Some(reactor.row.reactor_name.clone());
                 }
-                if stale {
+                if stale || failed {
                     a.status = shown_health(reactor, &a.status, now);
-                    a.state = Some("stale".to_string());
+                    a.state = a.status["state"].as_str().map(str::to_string);
                 }
                 a
             })
             .collect();
     }
-    let health = reactor.placeholder_health();
+    let health = shown_health(reactor, &reactor.placeholder_health(), now);
     reactor
         .spec
         .accumulator_names()
@@ -1828,6 +1832,8 @@ mod tests {
             tenant_id: tenant.map(str::to_string),
             is_admin,
             max_priority: None,
+            expires_at: None,
+            renewed_from: None,
         }
     }
 
@@ -2082,6 +2088,59 @@ mod tests {
         assert_eq!(
             reported_accumulators(&fresh, now())[0].state.as_deref(),
             Some("live")
+        );
+    }
+
+    /// CLOACINA-T-1736: the owner reports that no worker runs the reactor. The
+    /// reactor, its graphs and its accumulators show `failed` with the reason,
+    /// also when no worker has reported before. The counters stay.
+    #[test]
+    fn a_reactor_that_its_agent_cannot_run_shows_the_reason() {
+        use cloacina::reactor::report::RunnerFailure;
+        let second = std::time::Duration::from_secs(1);
+        let failure = RunnerFailure {
+            error: "the import failed".to_string(),
+            failures: 3,
+            next_try_at: "2027-01-15T08:00:04+00:00".to_string(),
+        };
+        let failed = serde_json::json!({
+            "state": "failed",
+            "error": "the import failed",
+            "failures": 3,
+            "next_try_at": "2027-01-15T08:00:04+00:00",
+        });
+
+        let mut ran_before = reported(Some("agent-a"), Some(second));
+        ran_before.report.as_mut().unwrap().failure = Some(failure.clone());
+        let listed = reported_reactor_statuses(&ran_before, now());
+        assert_eq!((&listed[0].health, listed[0].fires), (&failed, 7));
+        assert_eq!(reported_graphs(&ran_before, now())[0].health, failed);
+        let accumulators = reported_accumulators(&ran_before, now());
+        assert_eq!(accumulators[0].status, failed);
+        assert_eq!(accumulators[0].state.as_deref(), Some("failed"));
+
+        let mut never_ran = reported(Some("agent-a"), Some(second));
+        never_ran.report = Some(RunnerReport {
+            failure: Some(failure),
+            ..RunnerReport::default()
+        });
+        assert_eq!(
+            reported_reactor_statuses(&never_ran, now())[0].health,
+            failed
+        );
+
+        // An old report of a failure is stale, and an owner that is gone does
+        // not count.
+        never_ran.reported_at = Some(now() - REPORT_STALE_AFTER - second);
+        let stale = &reported_reactor_statuses(&never_ran, now())[0].health;
+        assert_eq!(
+            (&stale["state"], &stale["last"]),
+            (&"stale".into(), &failed)
+        );
+        never_ran.row.agent_id = None;
+        assert_eq!(
+            reported_reactor_statuses(&never_ran, now())[0].health,
+            serde_json::json!({"state": "unassigned"})
         );
     }
 

@@ -8,21 +8,18 @@ sidebar:
 
 `cloacinactl` is the command-line tool of Cloacina. It also contains the daemon (`cloacinactl daemon`).
 
-To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or install the Python package `cloaca` with `pip install cloaca` (see [tutorial 01](../../tutorials/embed/01-first-workflow/)). The Python wheels are for Linux on x86-64 and macOS on Apple silicon, CPython 3.9 or later.
+To embed the engine, you do not need `cloacinactl`. Add the `cloacina` crate, or install the Python package `cloaca` with `pip install cloaca` (see [tutorial 01](../../tutorials/embed/01-first-workflow/)). The Python wheels are for Linux on x86-64 with glibc 2.28 or later and macOS on Apple silicon, CPython 3.9 or later.
 
 The release workflow builds the tarball without the `python` feature. So it needs no Python library, and its daemon runs no packages. The daemon runs Python workflow packages in a build with the feature, which is on by default: `cargo install cloacinactl`. See [Running the Daemon](../embed/running-the-daemon/).
 
 ## Prerequisites
 
-`cloacinactl` uses the PostgreSQL client library, libpq, also when you use only SQLite.
+The binary of a release needs no other software. The PostgreSQL client library (libpq) and its TLS library (OpenSSL) are in the binary. The same is true for the Python package `cloaca`.
 
-To run the binary of a release, you need libpq on the machine:
+That libpq has these two limits:
 
-| System | Install libpq |
-|--------|---------------|
-| macOS | `brew install libpq`. The binary loads `/opt/homebrew/opt/libpq/lib/libpq.5.dylib`, the path of Homebrew on Apple silicon. |
-| Debian, Ubuntu | `sudo apt-get install libpq5` |
-| Fedora, RHEL | `sudo dnf install libpq` |
+- It has no Kerberos (GSSAPI) login and no LDAP lookup of connection parameters. If you need one of them, build from source. The build uses the libpq of your system.
+- For `sslrootcert=system`, it reads the certificates of the system from `/etc/ssl`. If your system keeps them in a different folder, set `SSL_CERT_FILE` to the certificate file.
 
 To build from source, or to build a program that has the `cloacina` crate as a dependency, you need:
 
@@ -37,7 +34,7 @@ To build from source, or to build a program that has the `cloacina` crate as a d
 
 A build of `cloacinactl`, `cloacina-server` or `cloacina-compiler` also links the Python library. Install Python 3.9 or later with its development files (`python3-dev` on Debian and Ubuntu).
 
-The Python package `cloaca` needs no Rust. Its macOS wheel loads libpq from the same Homebrew path as the binary.
+To build a `cloacinactl` that has libpq and OpenSSL in it, as a release does, use `cargo install cloacinactl --features bundled-libpq`. This build needs a C compiler, `make` and Perl, and no libpq. Set `OPENSSL_CONFIG_DIR=/etc/ssl` for the build. If you do not, the binary does not find the certificates of the system.
 
 ## Install with the script
 
@@ -66,6 +63,8 @@ Each release has binaries for these targets:
 - `x86_64-unknown-linux-gnu`
 - `aarch64-unknown-linux-gnu`
 - `aarch64-apple-darwin`
+
+The Linux binaries and the Python wheel need glibc 2.28 or later. Debian 10, Ubuntu 20.04, RHEL 8 and each later release of these systems have it. To see the version of your system, use `ldd --version`. On a system with an older glibc, or with musl (Alpine Linux), the binary does not start: [build from source](#build-from-source) there.
 
 On other platforms, for example Intel macOS or Windows, the script stops with an error. Build from source there.
 

@@ -58,9 +58,11 @@ After a confirmed compromise, for a hard cut-off that does not depend on the not
 
 #### Key expiry
 
-A key can have an expiry (`expires_at`); after it the key is refused on every route. A key a person creates has none unless its creator gives one, and the bootstrap key has none. Login keys expire after the session TTL. The Kubernetes actuator's agent keys expire and are rotated by the actuator; hand-started agents need a new key before theirs expires. See [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
+A key can have an expiry (`expires_at`); after it the key is refused on every route. A key a person creates has none unless its creator gives one, and the bootstrap key has none. Login keys expire after the session TTL. The Kubernetes actuator's agent keys expire; the actuator rotates the key of the tenant, and each running agent renews its own with no restart. Hand-started agents need a new key before theirs expires. See [Manage API Keys](../../../how-to/service/manage-api-keys/#keys-that-expire).
 
-The actuator revokes an old agent key only after the rollout: on the first reconcile after which every pool runs the new pod template, is available, and has no pod of the old template left. Until then the old pods hold a key that still works; if a rollout never completes, the old key expires.
+A renewed key counts as the key that the agent started with: both hold the agent's id. The server renews only a key that the actuator made, only in its rotation window, and only for an agent that the key holds. A revoke of a key revokes each key renewed from it, so a stolen key does not outlive its revoke through a renewal.
+
+The old key stays valid after a rotation until it expires. When the pods roll onto a new key instead (see [Execution-Agent Fleet](../execution-agent-fleet/)), the actuator revokes the old one only after the rollout: on the first reconcile after which every pool runs the new pod template, is available, and has no pod of the old template left.
 
 ### Roles and the platform admin flag
 
@@ -171,7 +173,7 @@ With `--require-signatures`, the server verifies the signature that comes with e
 
 **The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
-**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled and the version is refused for good. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
+**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled, the agents stop the tasks of those runs, and the version is refused for good. A task marked `inline` is the exception: it runs to its end on the agent, and its result is not used. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 Trust is per tenant: each tenant's `admin` manages its own trusted keys, and a package signed for one tenant is not accepted by another. The server-wide org is the operator's own key set, trusted for every tenant; for strict per-tenant trust, set no `--verification-org-id`.
 

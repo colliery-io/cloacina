@@ -75,16 +75,20 @@
 //! ```
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use once_cell::sync::Lazy;
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyList, PyString, PyTuple};
 
+use cloacina::computation_graph::packaging_bridge::AccumulatorOwner;
 use cloacina::computation_graph::types::{GraphError, GraphResult};
 
-use crate::registration_scope::{RegistrationScope, current_registration_scope};
+use crate::package_files::{PackageFiles, imported_files};
+use crate::registration_scope::{
+    ImportedPackage, RegistrationScope, current_registration_scope, imported_package,
+};
 
 // ---------------------------------------------------------------------------
 // Lock order of the registries in this file (CLOACINA-T-1397, CLOACINA-T-1403)
@@ -267,18 +271,52 @@ fn resolve_graph_key<V>(map: &HashMap<GraphKey, V>, name: &str) -> Option<GraphK
     }
 }
 
-/// Each accumulator by graph key: its Python function and its registration.
-type AccumulatorEntries = HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)>;
+/// A registered accumulator.
+struct AccumulatorEntry {
+    function: Py<PyAny>,
+    registration: PyAccumulatorRegistration,
+    /// The package whose import registered it (CLOACINA-T-1741). `None` in
+    /// embedded use.
+    owner: Option<ImportedPackage>,
+    /// The files of the package, as in [`PythonGraphExecutor`].
+    files: Option<Weak<PackageFiles>>,
+}
+
+/// Each accumulator by graph key.
+type AccumulatorEntries = HashMap<GraphKey, AccumulatorEntry>;
 
 /// Lock order: see the top of this file.
 static ACCUMULATOR_REGISTRY: Lazy<Mutex<AccumulatorEntries>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn register_accumulator(name: String, func: Py<PyAny>, reg: PyAccumulatorRegistration) {
-    ACCUMULATOR_REGISTRY
-        .lock()
-        .unwrap()
-        .insert(GraphKey::current(&name), (func, reg));
+    let key = GraphKey::current(&name);
+    let entry = AccumulatorEntry {
+        function: func,
+        registration: reg,
+        owner: imported_package(),
+        files: imported_files().as_ref().map(Arc::downgrade),
+    };
+    let mut registry = ACCUMULATOR_REGISTRY.lock().unwrap();
+    // An earlier version of a graph package with another module name has
+    // another key. Its accumulator is not that of the package now.
+    let earlier = registry
+        .iter()
+        .find(|(k, e)| {
+            k.name == name
+                && **k != key
+                && e.owner
+                    .as_ref()
+                    .is_some_and(|o| entry.owner.as_ref().is_some_and(|n| o.same_package(n)))
+        })
+        .map(|(k, _)| k.clone());
+    let replaced = (
+        earlier.and_then(|k| registry.remove(&k)),
+        registry.insert(key, entry),
+    );
+    drop(registry);
+    // They hold Python functions: dropped after the registry is released.
+    drop(replaced);
 }
 
 /// Gives the accumulators of the current scope of the thread, and the
@@ -298,8 +336,25 @@ pub fn get_registered_accumulators() -> Vec<PyAccumulatorRegistration> {
                 key.matches_scope(&scope) || (key.tenant_id.is_none() && key.package.is_none())
             }
         })
-        .map(|(_, (_, reg))| reg.clone())
+        .map(|(_, entry)| entry.registration.clone())
         .collect()
+}
+
+/// Gives the accumulator `name` of `scope`, else the unscoped one of that name.
+/// With no scope, it gives the one that the name finds in any scope.
+pub(crate) fn accumulator_of(
+    scope: &RegistrationScope,
+    name: &str,
+) -> Option<PyAccumulatorRegistration> {
+    let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
+    let entry = if scope.is_unscoped() {
+        registry.get(&resolve_graph_key(&registry, name)?)
+    } else {
+        registry
+            .get(&GraphKey::new(scope, name))
+            .or_else(|| registry.get(&GraphKey::new(&RegistrationScope::unscoped(), name)))
+    };
+    entry.map(|entry| entry.registration.clone())
 }
 
 /// Gives each registered accumulator, in all scopes. Use it for diagnostics
@@ -309,7 +364,7 @@ pub fn get_all_registered_accumulators() -> Vec<(GraphKey, PyAccumulatorRegistra
         .lock()
         .unwrap()
         .iter()
-        .map(|(key, (_, reg))| (key.clone(), reg.clone()))
+        .map(|(key, entry)| (key.clone(), entry.registration.clone()))
         .collect()
 }
 
@@ -318,32 +373,66 @@ pub fn get_all_registered_accumulators() -> Vec<(GraphKey, PyAccumulatorRegistra
 pub fn drain_accumulators() -> HashMap<GraphKey, (Py<PyAny>, PyAccumulatorRegistration)> {
     let mut registry = ACCUMULATOR_REGISTRY.lock().unwrap();
     std::mem::take(&mut *registry)
+        .into_iter()
+        .map(|(key, entry)| (key, (entry.function, entry.registration)))
+        .collect()
+}
+
+/// Finds the accumulator `name` that `owner` loads (CLOACINA-T-1741).
+///
+/// For a package, it is the one that the import of that package registered,
+/// else one that no package registered. The accumulator of another package or
+/// another tenant never matches. With no package, the name decides.
+fn owned_accumulator<'a>(
+    registry: &'a AccumulatorEntries,
+    owner: AccumulatorOwner<'_>,
+    name: &str,
+) -> Option<&'a AccumulatorEntry> {
+    let Some(package) = owner.package else {
+        return registry.get(&resolve_graph_key(registry, name)?);
+    };
+    // The load of a package gives the public tenant this name.
+    let tenant = owner.tenant_id.unwrap_or("public");
+    let of_name = || registry.iter().filter(|(key, _)| key.name == name);
+    of_name()
+        .find(|(_, entry)| {
+            entry
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.tenant_id == tenant && o.package == package)
+        })
+        .or_else(|| of_name().find(|(_, entry)| entry.owner.is_none()))
+        .map(|(_, entry)| entry)
 }
 
 /// Gives the poll closure of a polling accumulator in a package
 /// (CLOACINA-T-0896).
 ///
-/// The function finds the registered Python poll function by name. It wraps
-/// the function, and the polling runtime of the package calls the closure at
-/// each interval. The poll function is in the same process, because the
+/// The function finds the registered Python poll function by its owner and its
+/// name. It wraps the function, and the polling runtime of the package calls
+/// the closure at each interval. The poll function is in the same process, because the
 /// reconciler imports the module in the server. Thus no FFI is necessary.
 /// The closure takes the interpreter lock itself. Cloacina runs it under
 /// `spawn_blocking`, as `PythonTriggerWrapper` does for Python poll triggers.
 fn resolve_poll_closure(
+    owner: AccumulatorOwner<'_>,
     name: &str,
 ) -> Option<cloacina::computation_graph::packaging_bridge::PollClosure> {
     // The interpreter lock first, then the registry: a decorator registers
     // an accumulator in that order, so the other order can stop both threads
     // (CLOACINA-T-1397).
-    let function = Python::attach(|py| {
+    let (function, files) = Python::attach(|py| {
         let registry = ACCUMULATOR_REGISTRY.lock().unwrap();
-        // CLOACINA-T-0921: resolve within the thread's registration scope.
-        let key = resolve_graph_key(&registry, name)?;
-        let (func, reg) = registry.get(&key)?;
-        (reg.accumulator_type == "polling").then(|| func.clone_ref(py))
+        let entry = owned_accumulator(&registry, owner, name)?;
+        (entry.registration.accumulator_type == "polling").then(|| {
+            let files = entry.files.as_ref().and_then(Weak::upgrade);
+            (entry.function.clone_ref(py), files)
+        })
     })?;
     let name = name.to_string();
     Some(std::sync::Arc::new(move || -> Option<Vec<u8>> {
+        // CLOACINA-T-1740: the closure holds the files of the package.
+        let _ = &files;
         Python::attach(|py| {
             let result = match function.call0(py) {
                 Ok(r) => r,
@@ -378,9 +467,9 @@ fn resolve_poll_closure(
 /// resolver. `register_authoring` calls it once. Thus the pip wheel and the `cloaca`
 /// module of the server both connect the polling accumulators of packages.
 pub(crate) fn install_polling_accumulator_builder() {
-    cloacina::computation_graph::packaging_bridge::register_polling_accumulator_builder(Box::new(
-        resolve_poll_closure,
-    ));
+    cloacina::computation_graph::packaging_bridge::register_polling_accumulator_builder_in(
+        Box::new(resolve_poll_closure),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -865,10 +954,12 @@ impl PyComputationGraphBuilder {
             accumulators,
             has_reactor: self.reactor_binding.is_some(),
             reactor_name,
+            files: imported_files().as_ref().map(Arc::downgrade),
         };
 
         // Register the executor globally (similar to workflow registration)
         register_graph_executor(self.name.clone(), executor, py)?;
+        crate::dropped_graphs::declared(&self.name, self.reactor_binding.is_some());
 
         Ok(false)
     }
@@ -947,6 +1038,19 @@ fn register_graph_executor(
     Ok(())
 }
 
+/// Removes the executor that an earlier import of this package registered for
+/// `name`. Then an import that declares no such graph finds none, and not the
+/// graph of the earlier version (CLOACINA-T-1645). A loaded graph keeps its
+/// own executor.
+pub(crate) fn forget_graph_executor(name: &str) {
+    let forgotten = GRAPH_EXECUTORS
+        .lock()
+        .unwrap()
+        .remove(&GraphKey::current(name));
+    // Dropped after the registry is released, as in `register_graph_executor`.
+    drop(forgotten);
+}
+
 /// Gives a registered graph executor by name, in the current
 /// [`RegistrationScope`] of the thread. Tests, reactors and agents use it.
 pub fn get_graph_executor(name: &str) -> Option<Arc<PythonGraphExecutor>> {
@@ -986,6 +1090,11 @@ pub struct PythonGraphExecutor {
     /// declare the same reactor share one runtime instance (CLOACINA-T-0544 M5, fan-out
     /// across packages).
     pub reactor_name: Option<String>,
+    /// The files of the package, for the imports of the nodes
+    /// (CLOACINA-T-1740). The registry of executors keeps a graph after its
+    /// unload, so an executor does not hold them. The task or the reactor that
+    /// runs the graph does.
+    files: Option<Weak<PackageFiles>>,
 }
 
 // SAFETY: All PyObject access goes through Python::with_gil() inside spawn_blocking.
@@ -1007,11 +1116,17 @@ impl Clone for PythonGraphExecutor {
             accumulators: self.accumulators.clone(),
             has_reactor: self.has_reactor,
             reactor_name: self.reactor_name.clone(),
+            files: self.files.clone(),
         })
     }
 }
 
 impl PythonGraphExecutor {
+    /// The files of the package. `None` when they do not exist now, or are not ours.
+    fn files(&self) -> Option<Arc<PackageFiles>> {
+        self.files.as_ref()?.upgrade()
+    }
+
     /// Runs the graph on the calling thread, with dict inputs from Python.
     ///
     /// `ComputationGraphBuilder.execute()` calls it, for tutorials. It gives
@@ -1069,7 +1184,9 @@ impl PythonGraphExecutor {
             }
         }
 
+        let files = self.files();
         let result = tokio::task::spawn_blocking(move || {
+            let _files = files;
             Python::attach(|py| executor.run_nodes(py, &cache_values, None))
         })
         .await;
@@ -1111,7 +1228,9 @@ impl PythonGraphExecutor {
         ctx: Py<PyAny>,
     ) -> Result<Vec<(String, serde_json::Value)>, GraphError> {
         let executor = self.clone();
+        let files = self.files();
         match tokio::task::spawn_blocking(move || {
+            let _files = files;
             Python::attach(|py| executor.run_nodes(py, &HashMap::new(), Some(&ctx)))
         })
         .await
@@ -1153,7 +1272,7 @@ pub(crate) fn graph_accumulator_kind(
     });
     let decorated = scoped
         .or_else(|| registry.get(&GraphKey::new(&RegistrationScope::unscoped(), name)))
-        .map(|(_, reg)| reg.clone());
+        .map(|entry| entry.registration.clone());
     match decorated {
         Some(reg) => {
             let mut config = reg.config;
@@ -1214,8 +1333,11 @@ pub fn build_python_graph_declaration(
     let topology = Some(python_graph_topology_json(&executor));
 
     // Build CompiledGraphFn from the Python executor
+    // CLOACINA-T-1740: the declaration holds the files of the package.
+    let files = executor.files();
     let graph_fn: cloacina_computation_graph::CompiledGraphFn =
         Arc::new(move |cache: InputCache| {
+            let _ = &files;
             let exec = executor.clone();
             Box::pin(async move { exec.execute(&cache).await })
         });
@@ -1792,6 +1914,7 @@ mod tests {
             accumulators: Vec::new(),
             has_reactor: false,
             reactor_name: None,
+            files: None,
         }
     }
 

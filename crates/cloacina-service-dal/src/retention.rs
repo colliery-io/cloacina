@@ -187,12 +187,12 @@ impl<'a> RetentionDAL<'a> {
         cutoff: UniversalTimestamp,
         batch: i64,
     ) -> Result<RunHistoryDeleted, ValidationError> {
-        use diesel::connection::Connection;
+        use cloacina::database::WriteTransaction;
 
         let batch = batch.clamp(1, MAX_RUN_HISTORY_BATCH);
 
         let deleted: RunHistoryDeleted = cloacina::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let mut out = RunHistoryDeleted::default();
 
                 // Candidates: terminal and older than the cutoff.
@@ -368,7 +368,6 @@ mod tests {
     use super::*;
     use crate::ServiceDal;
     use chrono::{Duration, Utc};
-    use cloacina::database::Database;
     use cloacina::models::delivery_outbox::NewDeliveryOutbox;
     use cloacina::models::execution_event::NewExecutionEvent;
     use cloacina::models::recovery_event::NewRecoveryEvent;
@@ -378,14 +377,7 @@ mod tests {
     use cloacina::models::workflow_execution::NewWorkflowExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:retention_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         DAL::new(db)
     }
 

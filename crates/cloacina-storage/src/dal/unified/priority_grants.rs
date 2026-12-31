@@ -107,6 +107,8 @@ impl<'a> PriorityGrantDAL<'a> {
         setter: &PrioritySetter,
         asked: Option<u8>,
     ) -> Result<(), ValidationError> {
+        use crate::database::WriteTransaction;
+
         let row = NewRow {
             kind: kind.to_string(),
             target: target.to_string(),
@@ -117,7 +119,7 @@ impl<'a> PriorityGrantDAL<'a> {
         };
         let (kind, target) = (row.kind.clone(), row.target.clone());
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 diesel::delete(
                     priority_grants::table
                         .filter(priority_grants::kind.eq(&kind))
@@ -210,15 +212,9 @@ impl<'a> PriorityGrantDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::database::Database;
 
     async fn dal() -> DAL {
-        let url = format!(
-            "file:priority_grants_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

@@ -262,6 +262,8 @@ mod platform_admin_keys;
 
 /// Key expiry: the optional field, `key_expired`, actuator keys (CLOACINA-T-1083).
 mod agent_key_expiry;
+/// The renewal of the key of a running agent (CLOACINA-T-1488).
+mod agent_key_renewal;
 
 /// OIDC sessions follow the group map and the IdP (CLOACINA-T-1082).
 mod oidc_group_changes;
@@ -941,6 +943,8 @@ async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatc
         tenant_id: Some("public".to_string()),
         is_admin: false,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     };
     // CLOACINA-T-1050: a report is taken only from a registered agent
     // that the caller key holds, so the agent registers first (through
@@ -1078,6 +1082,8 @@ async fn ws_ticket_minted_on_one_replica_redeems_on_another_once() {
         tenant_id: Some("acme".to_string()),
         is_admin: false,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     };
     let ticket = store_a.issue(auth).await;
 
@@ -1116,6 +1122,8 @@ async fn ws_ticket_single_use_under_concurrent_cross_replica_redeems() {
         tenant_id: None,
         is_admin: false,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     };
     let ticket = store_a.issue(auth).await;
 

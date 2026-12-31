@@ -33,6 +33,15 @@ use crate::components::{DocsLink, GraphInjectModal, docs_page};
 use crate::data::poll_resource;
 use crate::util::{Throughput, health_color, node_kind_color};
 
+/// Why a reactor on an agent cannot run (CLOACINA-T-1736): the `error` of its
+/// health, or of the last health when the report is stale.
+fn health_error(v: &serde_json::Value) -> Option<String> {
+    [&v["error"], &v["last"]["error"]]
+        .into_iter()
+        .find_map(|e| e.as_str())
+        .map(str::to_string)
+}
+
 pub(crate) fn health_state(v: &serde_json::Value) -> String {
     if let Some(s) = v.as_str() {
         return s.to_string();
@@ -323,11 +332,13 @@ pub fn Graphs() -> impl IntoView {
                                         r.name.clone(),
                                         r.paused,
                                         health_state(&r.health),
+                                        health_error(&r.health),
                                         r.owner_agent_id.clone(),
                                         r.epoch,
                                     )
                                     children=move |r| {
                                         let hs = health_state(&r.health);
+                                        let error = health_error(&r.health);
                                         let hcolor = health_color(&hs);
                                         // CLOACINA-T-1321: a reactor on an agent has an
                                         // owner and an epoch; one in the server has none.
@@ -349,7 +360,10 @@ pub fn Graphs() -> impl IntoView {
                                                         </Show>
                                                     </span>
                                                 </td>
-                                                <td><Pill color=hcolor>{hs.clone()}</Pill></td>
+                                                <td>
+                                                    <Pill color=hcolor>{hs.clone()}</Pill>
+                                                    {error.map(|e| view! { <div class="app-meta">{e}</div> })}
+                                                </td>
                                                 <td class="app-meta">{owner}</td>
                                                 <td class="app-meta">
                                                     {format!(

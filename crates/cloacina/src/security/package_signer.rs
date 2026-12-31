@@ -25,6 +25,7 @@ use super::audit;
 use crate::crypto::{compute_key_fingerprint, sign_package as crypto_sign, verify_signature};
 use crate::dal::unified::DAL;
 use crate::dal::unified::models::{NewUnifiedPackageSignature, UnifiedPackageSignature};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::package_signatures;
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use async_trait::async_trait;
@@ -427,7 +428,7 @@ impl DbPackageSigner {
         };
 
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction(|conn| {
+            conn.write_transaction(|conn| {
                 diesel::delete(
                     package_signatures::table
                         .filter(package_signatures::package_hash.eq(&new_sig.package_hash))
@@ -924,19 +925,11 @@ mod tests {
     mod db_tests {
         use super::*;
         use crate::dal::unified::DAL;
-        use crate::database::Database;
         use crate::security::db_key_manager::DbKeyManager;
         use crate::security::key_manager::KeyManager;
 
         async fn unique_dal() -> DAL {
-            let url = format!(
-                "file:pkgsign_test_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations()
-                .await
-                .expect("migrations should succeed");
+            let db = crate::database::test_database().await;
             DAL::new(db)
         }
 

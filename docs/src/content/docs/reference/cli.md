@@ -276,7 +276,8 @@ into cdylib artifacts, and stores them back in the database.
     `python_uv_cache_dir`, `python_offline`, `uv`.
   - Build: `max_unpacked_bytes`, `tenant_schema`, `build_target`,
     `build_target_package`, `cargo_flags` (the flag `--cargo-flag`),
-    `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`.
+    `cargo_flags_replace`, `cargo_target_dir`, `vendor_dir`, `dev_workspace`,
+    `allow_local_paths` (the flag `--allow-local-path`).
   - Limits: `build_rlimit_cpu`, `build_rlimit_mem`, `build_rlimit_files`,
     `build_rlimit_procs`, `log_retention_days`.
   - WASM plugins: `extra_ca_bundle`.
@@ -436,8 +437,9 @@ standard format, with no upload. It checks these things:
 
 - The resolved manifest (closed schema).
 - The language layout: Rust `Cargo.toml` and `src/lib.rs`, or the Python `workflow/` tree.
-- Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
-- The path dependencies of a Rust `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables of each `[target]`, and `[patch]`). A package is a source archive of one folder. The command refuses a relative `path` that leaves the package folder (exit 1), because the build on the server cannot find it. An absolute `path` gets a warning on stderr: the compiler reads it on its own machine.
+- Known errors: `__WORKSPACE__` placeholders that are still there, `#[computation_graph]` or `ComputationGraphBuilder` without `graph_name`, and a cron trigger that is also in `#[workflow(triggers = ...)]`.
+- The paths that the package names, and the keys that a `Cargo.toml` takes from a `[workspace]`. The command refuses a path or a key that needs a file outside the package folder (exit 1). An absolute path gets a warning on stderr: only the compiler knows if its operator allows the folder. [One folder](../../how-to/service/creating-your-first-package/#one-folder) gives the rule. `package build` does this check too.
+- The computation graphs in the source of a Python package. A graph that [does not run](../../how-to/embed/packaging-python-workflows/#one-graph-in-each-package) gets a warning on stderr.
 
 For a Python package, it also checks the Python environment:
 
@@ -454,9 +456,10 @@ them, with only pinned versions with hashes. These are the checks of the
 compiler. `package pack` runs them too.
 
 The command refuses a package that unpacks to more than
-`--max-unpacked-bytes`. For a source folder with a `vendor/` folder, it adds
-up the sizes of the files. For an archive, it unpacks the archive. Give the
-value of the server and the agents.
+`--max-unpacked-bytes`. For a source folder, it adds up the sizes of the
+files that `package pack` archives, with the files that a symbolic link
+names. For an archive, it unpacks the archive. Give the value of the server
+and the agents.
 
 ### `package pack`
 
@@ -468,7 +471,8 @@ one line on stdout.
 
 The archive holds the package folder only. The command follows each symbolic
 link in the folder: the archive holds a copy of the files that the link
-names.
+names. A link that leaves the package folder gets a warning on stderr with
+its target.
 
 `--sign <KEY_FILE>` signs the archive and writes the signature next to it as
 `<archive>.sig` (for `demo.cloacina`: `demo.cloacina.sig`). The command
@@ -570,6 +574,9 @@ Sends a `.cloacina` archive as a multipart POST to
   of a failed build. Or it gives the reason that the server refused the
   version at load, for example a computation graph that does not load. A refused version has
   build status `failed` and stays out of service.
+- A `warning:` line under a row of `package versions` is a fault that the build
+  found and did not refuse. An example is a graph of a Python package that does
+  not run. A version that an older compiler built has no such line.
 - The `SOURCE` column of `package versions` shows the first 12 characters of
   the commit of the version. `+dirty` follows when the working tree had
   changes that are not in a commit. A version with no source shows `-`.
@@ -655,10 +662,14 @@ parameter values to a workflow under a name, with an optional cron schedule.
 [Flags of `graph`](../cloacinactl-flags/#cloacinactl-graph),
 [`reactor`](../cloacinactl-flags/#cloacinactl-reactor) and
 [`accumulator`](../cloacinactl-flags/#cloacinactl-accumulator). A graph is the
-unit of scheduling. A reactor is a trigger node in a graph. The `reactor` and
-`accumulator` nouns are only for a manual fire or inject by an operator. The
-server converts the typed JSON to the boundary encoding.
+unit of scheduling. A reactor is a trigger node in a graph, and it can also be
+in a package with no graph. For a manual fire or inject, the server converts
+the typed JSON to the boundary encoding.
 
+- `reactor list` shows each reactor with its health, its fires and its owner
+  agent. When an agent cannot run a reactor, the reason and the time of the
+  next try are under its row
+  ([Reactor health states](../../how-to/computation-graphs/computation-graph-health/#reactor-health-states)).
 - `reactor force-fire` fires the reactor with its **current** cache.
 - `reactor fire` replaces the cache with the typed inputs, then fires. Each
   `--input` (repeatable, required) is `source=<json>`. It is a full replace,
@@ -758,7 +769,9 @@ execution. With `run_all` each one starts its own.
 `trigger fire` fires every workflow of the trigger, and the server marks the
 executions as `manual`. It does not start a paused workflow: `skipped_paused`
 in the output names it. The server refuses the fire (`409 workflow_paused`)
-when every workflow of the trigger has a pause.
+when every workflow of the trigger has a pause. `not_started` in the output
+names each other workflow that did not start, with the reason. A fire that
+starts no workflow is an error.
 
 ## `backfill`
 
@@ -923,7 +936,7 @@ directories = ["~/my-workflows", "/opt/cloacina/packages"]
 ```
 
 `server start` and `compiler start` do not forward an empty list
-(`alert_webhook_events`, `cors_allowed_*`, `python_platforms`, `cargo_flags`).
+(`alert_webhook_events`, `cors_allowed_*`, `python_platforms`, `cargo_flags`, `allow_local_paths`).
 
 ## Profile Resolution
 

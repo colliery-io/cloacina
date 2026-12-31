@@ -84,10 +84,17 @@ services:
       - "--cargo-flags-replace=--release"
       - "--cargo-flags-replace=--lib"
       - "--cargo-flags-replace=--locked"
-      # The address space of each process of a build. The default of 4G is
-      # too small for a package with a WASM provider.
+      # The memory limit of each process of a build. The compiler of release
+      # 0.15 has a default of 4G, which is too small for a package with a
+      # WASM provider. Later releases have a default of 8G.
       - "--build-rlimit-mem"
       - "8G"
+    # The folders of this container from which a package can use a provider or
+    # a crate by an absolute path, separated by commas. Mount them too. Empty:
+    # the compiler refuses an absolute path. The compiler of release 0.15 does
+    # not read this variable, and accepts each absolute path.
+    environment:
+      CLOACINA_COMPILER_ALLOW_LOCAL_PATH: ${CLOACINA_COMPILER_ALLOW_LOCAL_PATH:-}
     depends_on:
       postgres:
         condition: service_healthy

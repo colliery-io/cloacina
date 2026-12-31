@@ -92,9 +92,11 @@ The route of each action is in [Authorization](../../../../reference/authorizati
 | `accumulator.connect` | accumulator name | the WebSocket connect |
 | `agent.register` | | |
 | `agent.keys` | | |
+| `agent.key_renew` | | the actor is the old key |
 | `auth.login` | the username, or the OIDC subject | `via` (`local` or `oidc`), `role`; the actor is the key that the login made |
 | `auth.logout` | | |
 | `package.signer_revoked` | package id | see below |
+| `package.revoked_runs_cancelled` | package id | see below |
 | `priority.held` | package name or schedule id | see below |
 
 The server writes a `trigger.fire` row when at least one workflow started. It writes a `package.delete` row for each delete that returns `200`, also when no such package existed. An upload of content that is already registered writes a new `package.upload` row.
@@ -104,7 +106,8 @@ The server writes a `trigger.fire` row when at least one workflow started. It wr
 These rows have the actor `server` and no route:
 
 - **`secret.refused`** (`denied`): the server refused a secret that the package of a task does not declare. `detail` has `package`, `version`, `task`, `workflow_execution_id`, `task_execution_id`, `path` (`fleet` or `in_process`) and `reason`. An agent that refuses a name writes no row.
-- **`package.signer_revoked`** (`denied`): with `--require-signatures`, a revoke of a trusted key made the server refuse a package version (see [Require signed packages](../../require-signed-packages/#how-the-server-checks-a-package-at-load)). The replica that refused it writes one row. `detail` has `package`, `version`, `fingerprint`, `code` (`revoked_signer` or `untrusted_signer`) and `cancelled_runs`.
+- **`package.signer_revoked`** (`denied`): with `--require-signatures`, a revoke of a trusted key made the server refuse a package version (see [Require signed packages](../../require-signed-packages/#how-the-server-checks-a-package-at-load)). The replica that refused it writes one row. `detail` has `package`, `version`, `fingerprint`, `code` (`revoked_signer` or `untrusted_signer`) and `cancelled_runs`. `cancelled_runs` is `null` when the cancel of the executions failed: they are open, and the server tries again on its next pass.
+- **`package.revoked_runs_cancelled`** (`ok`): the server cancelled executions of a package version after a revoke, and the row of the refusal does not count them. This occurs after a cancel that failed, and when a second replica cancels executions. `detail` has the same fields as `package.signer_revoked`.
 - **`priority.held`** (`ok`): the given priority of a package or a schedule changed after its last execution. The next execution start writes one row for each change. `actor_identity` is who published the package or created the schedule (`key:<id>`, `oidc:<issuer>:<sub>` or `local:<account_id>`). `detail` has `workflow`, `set_by`, `set_by_role`, `priority_asked`, `priority_given` and `priority_lowered`.
 
 - **`tenant.create`**, **`tenant.adopt`**, **`tenant.update`** (`ok`): the

@@ -895,18 +895,12 @@ mod tests {
     #[tokio::test]
     async fn resolve_and_wrap_through_store_and_grant_gate() {
         use crate::dal::unified::DAL;
-        use crate::database::Database;
         use crate::database::universal_types::UniversalUuid;
         use crate::security::{SecretAllow, SecretStore, SecretStoreResolver};
         use std::collections::HashSet;
 
         // Real store, real gated resolver (CLOACINA-T-0860), real KEK.
-        let url = format!(
-            "file:fleet_secret_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.unwrap();
+        let db = crate::database::test_database().await;
         let store = SecretStore::new(DAL::new(db));
         let org = UniversalUuid::new_v4();
         let kek = vec![7u8; 32];

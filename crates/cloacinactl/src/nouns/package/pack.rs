@@ -82,14 +82,15 @@ pub(crate) fn pack_to(
         }
         PackageLanguage::Rust => manifest::validate_rust_layout(dir)?,
     }
+    manifest::check_paths(dir, &meta)?;
     manifest::lint_footguns(dir, lang, &meta)?;
+    let files = super::files::PackageFiles::read(dir)?;
+    files.check()?;
 
-    // CLOACINA-T-0735: fidius's pack re-parses the manifest with its strict
-    // header schema, and the archive carries package.toml verbatim. When the
-    // on-disk manifest is MINIMAL (resolver-defaulted), stage a copy with the
-    // RESOLVED manifest so (a) fidius accepts it and (b) every produced
-    // archive carries the fully-resolved form — consumers never depend on
-    // resolution having happened.
+    // The archive is packed from a copy that holds the files of the size check
+    // and the RESOLVED manifest (CLOACINA-T-0735). fidius parses the manifest
+    // with its strict header schema, and a consumer of the archive never
+    // depends on a resolution.
     let raw = std::fs::read_to_string(dir.join("package.toml"))
         .map_err(|e| CliError::UserError(format!("read package.toml: {e}")))?;
     let mut resolved = cloacina_workflow_plugin::manifest::resolve_manifest_str(&raw, dir)
@@ -99,32 +100,22 @@ pub(crate) fn pack_to(
     {
         add_source(&mut resolved, &source)?;
     }
-    let raw_value: toml::Value = toml::from_str(&raw)
-        .map_err(|e| CliError::UserError(format!("invalid package.toml: {e}")))?;
 
-    let produced = if raw_value == resolved {
-        fidius_core::package::pack_package(dir, out)
-            .map_err(|e| CliError::UserError(format!("pack_package failed: {e}")))?
-    } else {
-        let stage =
-            tempfile::tempdir().map_err(|e| CliError::UserError(format!("staging dir: {e}")))?;
-        let stage_dir = stage.path().join(
-            dir.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "package".to_string()),
-        );
-        copy_package_tree(dir, &stage_dir)?;
+    let stage =
+        tempfile::tempdir().map_err(|e| CliError::UserError(format!("staging dir: {e}")))?;
+    files.copy(dir, stage.path())?;
+    // A manifest that is resolved already keeps its text.
+    if toml::from_str::<toml::Value>(&raw).ok().as_ref() != Some(&resolved) {
         std::fs::write(
-            stage_dir.join("package.toml"),
+            stage.path().join("package.toml"),
             toml::to_string_pretty(&resolved)
                 .map_err(|e| CliError::UserError(format!("serialize manifest: {e}")))?,
         )
         .map_err(|e| CliError::UserError(format!("write resolved manifest: {e}")))?;
-        // Default output is the CURRENT directory (same as the unstaged
-        // path), so staging doesn't change where the archive lands.
-        fidius_core::package::pack_package(&stage_dir, out)
-            .map_err(|e| CliError::UserError(format!("pack_package failed: {e}")))?
-    };
+    }
+    // With no `out`, the archive goes to the current directory.
+    let produced = fidius_core::package::pack_package(stage.path(), out)
+        .map_err(|e| CliError::UserError(format!("pack_package failed: {e}")))?;
 
     Ok(produced.path)
 }
@@ -144,36 +135,6 @@ fn add_source(
     let value = toml::Value::try_from(source)
         .map_err(|e| CliError::UserError(format!("serialize the package source: {e}")))?;
     meta.insert("source".to_string(), value);
-    Ok(())
-}
-
-/// Copy a package source tree and its subfolders into `dst`. It skips the
-/// build output and VCS folders that do not go in an archive (`target`,
-/// `.git`, `node_modules`, `__pycache__`). It also skips old archives.
-fn copy_package_tree(src: &Path, dst: &Path) -> Result<(), CliError> {
-    std::fs::create_dir_all(dst).map_err(|e| CliError::UserError(format!("staging copy: {e}")))?;
-    for entry in
-        std::fs::read_dir(src).map_err(|e| CliError::UserError(format!("staging copy: {e}")))?
-    {
-        let entry = entry.map_err(|e| CliError::UserError(format!("staging copy: {e}")))?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if matches!(
-            name_str.as_ref(),
-            "target" | ".git" | "node_modules" | "__pycache__"
-        ) || name_str.ends_with(".cloacina")
-        {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        if from.is_dir() {
-            copy_package_tree(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)
-                .map_err(|e| CliError::UserError(format!("staging copy {name_str}: {e}")))?;
-        }
-    }
     Ok(())
 }
 
@@ -426,6 +387,43 @@ mod tests {
             assert!(err.contains(part), "{part} not in: {err}");
         }
         assert!(!archive.exists(), "no archive for a refused package");
+    }
+
+    /// CLOACINA-T-1662: `validate`, `pack` and `build` make the same check.
+    /// They refuse a relative provider path of `package.toml`. They refuse a
+    /// path dependency that leaves the folder. They refuse a key of a
+    /// `[workspace]` above the folder.
+    #[test]
+    fn validate_pack_and_build_refuse_what_the_archive_does_not_hold() {
+        let changes: [(&str, &str, &str); 3] = [
+            (
+                "package.toml",
+                "\n[metadata.providers]\nfiles = { path = \"../files\" }\n",
+                "`files`",
+            ),
+            ("Cargo.toml", "files = { path = \"../files\" }\n", "`files`"),
+            (
+                "Cargo.toml",
+                "files.workspace = true\n",
+                "`dependencies.files`",
+            ),
+        ];
+        for (file, added, named) in changes {
+            let (tmp, dir) = package_with_provider("/workspace/provider");
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            std::fs::write(dir.join(file), format!("{text}{added}")).unwrap();
+
+            let archive = tmp.path().join("pkg.cloacina");
+            for result in [
+                crate::nouns::package::validate::run(&dir, None),
+                pack_to(&dir, Some(&archive), RecordSource::Off).map(drop),
+                crate::nouns::package::build::run(&dir, false, &Default::default()),
+            ] {
+                let err = result.expect_err(added).to_string();
+                assert!(err.contains(file) && err.contains(named), "{err}");
+            }
+            assert!(!archive.exists(), "no archive for a refused package");
+        }
     }
 
     /// CLOACINA-T-1611: `pack` follows a symbolic link in the package folder.

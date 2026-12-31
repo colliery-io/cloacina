@@ -26,6 +26,8 @@ fn principal(role: &str, tenant: Option<&str>, platform_admin: bool) -> Principa
         tenant_id: tenant.map(str::to_string),
         is_admin: platform_admin,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     })
 }
 
@@ -40,6 +42,8 @@ fn a_key_may_carry_its_own_priority_limit() {
         tenant_id: Some("acme".into()),
         is_admin: false,
         max_priority: own,
+        expires_at: None,
+        renewed_from: None,
     };
     let limit = |k: &AuthenticatedKey| Principal::from_key(k).limits.max_priority;
     assert_eq!(limit(&key("write", None)), Some(5));
@@ -532,6 +536,7 @@ fn an_agent_key_passes_the_agent_set_and_nothing_else() {
             "GET /v1/agent/python-vendor/{digest}",
             "GET /v1/agent/source/{digest}",
             "POST /v1/agent/heartbeat",
+            "POST /v1/agent/key",
             "POST /v1/agent/keys",
             "POST /v1/agent/register",
             "POST /v1/agent/result",
@@ -566,6 +571,8 @@ fn a_delivery_stream_asks_for_the_permission_of_its_recipient() {
         tenant_id: Some("acme".into()),
         is_admin: false,
         max_priority: None,
+        expires_at: None,
+        renewed_from: None,
     };
     let reader = AuthenticatedKey {
         permissions: "read".into(),
@@ -642,8 +649,9 @@ fn the_table_is_sound_and_every_permission_has_a_route() {
     // route of CLOACINA-T-1507; `GET /v1/tenants-file` of
     // CLOACINA-T-1515; the public sign-in methods route of
     // CLOACINA-T-1522; the version detail of CLOACINA-T-1576; the
-    // memberships route of CLOACINA-T-1598.
-    assert_eq!(table.len(), 111);
+    // memberships route of CLOACINA-T-1598; `POST /v1/agent/key` of
+    // CLOACINA-T-1488.
+    assert_eq!(table.len(), 112);
     for permission in Permission::ALL {
         let by_row = table
             .rows()
@@ -837,8 +845,9 @@ fn every_route_that_changes_state_names_its_audit_row() {
     // (CLOACINA-T-1061); the key update (CLOACINA-T-1123); the run cancel
     // (CLOACINA-T-1166); the settings of a tenant (CLOACINA-T-1372); the
     // set and the removal of a package source (CLOACINA-T-1483); the
-    // memberships of a login (CLOACINA-T-1598).
-    assert_eq!(audited, 48);
+    // memberships of a login (CLOACINA-T-1598); the renewal of an agent key
+    // (CLOACINA-T-1488).
+    assert_eq!(audited, 49);
     unaudited.sort();
     assert_eq!(
         unaudited,

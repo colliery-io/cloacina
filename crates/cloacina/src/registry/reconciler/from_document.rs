@@ -306,6 +306,14 @@ impl RegistryReconciler {
         created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let document = self.stored_document(metadata).await?;
+        for warning in &document.warnings {
+            warn!(
+                package = %metadata.package_name,
+                version = %metadata.version,
+                "package '{}': {warning}",
+                metadata.package_name
+            );
+        }
 
         let runtime = self
             .runtime
@@ -467,6 +475,7 @@ impl RegistryReconciler {
             metadata: metadata.clone(),
             task_namespaces,
             workflow_name,
+            builder_workflows: Vec::new(),
             trigger_names,
             graph_name,
             reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),

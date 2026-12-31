@@ -207,12 +207,7 @@ impl Server {
         cloacina::python_runtime::register_python_runtime(Arc::new(
             cloacina_python::CloacinaPythonRuntime,
         ));
-        let url = format!(
-            "file:t1631_py_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = cloacina::database::test_database().await;
         let runtime = Arc::new(cloacina::Runtime::empty());
         let schedules = Arc::new(Schedules::default());
         let (reconciler, stop) = reconciler(&db, runtime.clone(), schedules.clone());
@@ -767,8 +762,11 @@ async fn a_trigger_of_a_failed_import_does_not_go_to_the_next_package() {
     assert_eq!(server.schedules.now(), Vec::<String>::new());
 }
 
-/// The module of a Python computation graph with one `@cloaca.trigger`.
-const GRAPH_WITH_TRIGGER: &str = r#"import cloaca
+/// The module of a Python computation graph `t1642_graph` whose one node is
+/// `node`, with the text `more` at its end.
+fn graph_module(node: &str, more: &str) -> String {
+    format!(
+        r#"import cloaca
 
 @cloaca.passthrough_accumulator
 def ticks(event):
@@ -778,42 +776,74 @@ def ticks(event):
 class TickReactor:
     pass
 
-with cloaca.ComputationGraphBuilder("t1642_graph", reactor=TickReactor, graph={
-    "entry": {"inputs": ["ticks"]},
-}) as builder:
+with cloaca.ComputationGraphBuilder("t1642_graph", reactor=TickReactor, graph={{
+    "{node}": {{"inputs": ["ticks"]}},
+}}) as builder:
 
     @cloaca.node
-    def entry(ticks):
-        return {"seen": True}
+    def {node}(ticks):
+        return {{"seen": True}}
+{more}"#
+    )
+}
 
+/// A cron trigger and a poll trigger of a graph module. They fire the
+/// workflow of another package.
+const GRAPH_TRIGGERS: &str = r#"
 @cloaca.trigger(on="t1642_other", cron="0 * * * *")
 def graph_cron():
     pass
+
+@cloaca.trigger(on="t1642_other", poll_interval="30s")
+def graph_poll():
+    return cloaca.TriggerResult.skip()
 "#;
 
-/// CLOACINA-T-1642: `@cloaca.trigger` in the module of a computation graph
-/// package registers nothing: the load of a graph takes no trigger from its
-/// import. The trigger does not go to the package that loads next.
+/// Packs a version of the graph package `t1642-graph`.
+fn pack_graph(tmp: &Path, version: &str, module: &str) -> Vec<u8> {
+    pack_package(
+        tmp,
+        "t1642-graph",
+        version,
+        "graph_name = \"t1642_graph\"",
+        "t1642_graph",
+        module,
+    )
+}
+
+/// The nodes and edges of the graph `t1642_graph` that the last import
+/// registered, as JSON.
+fn graph_topology() -> String {
+    let _package = cloacina_python::registration_scope::ScopedRegistration::for_package(
+        Some("public"),
+        Some("t1642_graph"),
+    );
+    cloacina_python::computation_graph::build_python_graph_declaration("t1642_graph", None, &[])
+        .and_then(|graph| graph.topology)
+        .expect("the graph")
+}
+
+/// CLOACINA-T-1645: the triggers of a computation graph module get their
+/// schedules at the load. A new version replaces them, and the unload takes
+/// them away. They do not go to the package that loads next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial(python_import)]
-async fn a_trigger_in_a_graph_module_registers_nothing() {
+async fn the_triggers_of_a_graph_module_follow_its_package() {
     let tmp = tempfile::TempDir::new().unwrap();
     let server = Server::start().await;
 
-    let graph = pack_package(
-        tmp.path(),
-        "t1642-graph",
-        "1.0.0",
-        "graph_name = \"t1642_graph\"",
-        "t1642_graph",
-        GRAPH_WITH_TRIGGER,
-    );
-    assert_eq!(server.upload(graph).await, None);
+    let module = graph_module("entry", GRAPH_TRIGGERS);
+    let first = pack_graph(tmp.path(), "1.0.0", &module);
+    assert_eq!(server.upload(first).await, None);
     assert_eq!(server.loaded().await, vec!["t1642-graph 1.0.0".to_string()]);
-    assert_eq!(server.trigger_names(), Vec::<String>::new());
-    assert_eq!(server.schedules.now(), Vec::<String>::new());
+    assert_eq!(server.trigger_names(), vec!["graph_cron", "graph_poll"]);
+    let schedules = vec![
+        "cron t1642_other 0 * * * *".to_string(),
+        "poll t1642_other graph_poll".to_string(),
+    ];
+    assert_eq!(server.schedules.now(), schedules);
 
-    // The workflow that the trigger names, in another package.
+    // The workflow that the triggers name, in another package.
     let other = pack_package(
         tmp.path(),
         "t1642-other",
@@ -823,8 +853,106 @@ async fn a_trigger_in_a_graph_module_registers_nothing() {
         TASK,
     );
     assert_eq!(server.upload(other).await, None);
+    assert_eq!(server.trigger_names(), vec!["graph_cron", "graph_poll"]);
+    assert_eq!(server.schedules.now(), schedules);
+
+    // The same triggers in a new version, with another node in the graph.
+    let module = graph_module("second", GRAPH_TRIGGERS);
+    let second = pack_graph(tmp.path(), "1.1.0", &module);
+    assert_eq!(server.upload(second).await, None);
+    assert_eq!(server.trigger_names(), vec!["graph_cron", "graph_poll"]);
+    assert_eq!(server.schedules.now(), schedules);
+    let topology = graph_topology();
+    assert!(topology.contains("second"), "version 1.1.0: {topology}");
+    assert!(!topology.contains("entry"), "version 1.1.0: {topology}");
+
+    // A version with no trigger: the unload of the version before it took
+    // the triggers and the schedules away.
+    let third = pack_graph(tmp.path(), "1.2.0", &graph_module("entry", ""));
+    assert_eq!(server.upload(third).await, None);
     assert_eq!(server.trigger_names(), Vec::<String>::new());
     assert_eq!(server.schedules.now(), Vec::<String>::new());
+}
+
+/// CLOACINA-T-1645: a graph package whose load fails after the import leaves
+/// no trigger and no schedule. The manifest names a graph that the module
+/// does not declare.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_graph_load_leaves_no_trigger() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+
+    // An import that raises after the triggers.
+    let raises = graph_module(
+        "entry",
+        &format!("{GRAPH_TRIGGERS}\nraise RuntimeError(\"no\")\n"),
+    );
+    let reason = server
+        .upload(pack_graph(tmp.path(), "1.0.0", &raises))
+        .await;
+    assert!(reason.is_some(), "the import fails");
+    server.assert_empty("after the import that raises").await;
+
+    // A trigger-less graph: the import passes, and the load refuses it.
+    let module = format!(
+        r#"import cloaca
+
+with cloaca.ComputationGraphBuilder("t1642_graph", graph={{"entry": {{}}}}) as builder:
+
+    @cloaca.node
+    def entry(context):
+        return {{"seen": True}}
+{GRAPH_TRIGGERS}"#
+    );
+    let reason = server
+        .upload(pack_graph(tmp.path(), "1.1.0", &module))
+        .await;
+    assert!(reason.is_some(), "the load refuses a graph with no reactor");
+    server.assert_empty("after the refused load").await;
+
+    // The module declares no graph of the manifest's name. The graph that an
+    // earlier version declared does not take its place.
+    let good = graph_module("entry", "");
+    assert_eq!(
+        server.upload(pack_graph(tmp.path(), "1.2.0", &good)).await,
+        None
+    );
+    let renamed = good.replace(
+        "ComputationGraphBuilder(\"t1642_graph\"",
+        "ComputationGraphBuilder(\"other\"",
+    );
+    let reason = server
+        .upload(pack_graph(tmp.path(), "1.3.0", &renamed))
+        .await
+        .expect("the load fails");
+    assert!(
+        reason.contains("'t1642_graph' was not registered"),
+        "{reason}"
+    );
+    assert_eq!(server.loaded().await, vec!["t1642-graph 1.2.0".to_string()]);
+}
+
+/// CLOACINA-T-1645: `cloaca.workflow(triggers=[...])` subscribes the workflow
+/// of a package. A graph module has none, so its load fails, and the message
+/// names the reactor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_graph_module_cannot_subscribe_a_workflow() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let server = Server::start().await;
+
+    let module = graph_module(
+        "entry",
+        "\ncloaca.workflow(triggers=[cloaca.reactor(\"pricing\")])\n",
+    );
+    let reason = server
+        .upload(pack_graph(tmp.path(), "1.0.0", &module))
+        .await
+        .expect("the load fails");
+    assert!(reason.contains("reactor 'pricing'"), "{reason}");
+    assert!(reason.contains("workflow_name"), "{reason}");
+    server.assert_empty("after the refused load").await;
 }
 
 /// A cron trigger with the catch-up policy `skip`, each 3 s from second 0.

@@ -23,8 +23,10 @@
 //! This module connects extracted `.cloacina` packages to the task execution
 //! engine of Cloacina.
 
+use pyo3::ffi::c_str;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyModule};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyList, PyModule};
 use std::path::{Path, PathBuf};
 
 use super::task::{pop_workflow_context, push_workflow_context};
@@ -34,6 +36,8 @@ use cloacina::task::TaskNamespace;
 use std::sync::Arc;
 
 use crate::import_guard::{ImportThreadIdent, import_timeout, supervise_import};
+use crate::package_files::{PackageFiles, ScopedFiles};
+use crate::registration_scope::{ImportedPackage, RegistrationScope, ScopedPackage};
 use crate::runtime_scope::{ScopedRuntime, current_runtime};
 
 /// Gives the provider scope of the CALLING thread (CLOACINA-T-0925).
@@ -279,6 +283,7 @@ pub fn import_and_register_python_workflow_named(
         workflow_name: workflow_name.to_string(),
         tenant_id: tenant_id.to_string(),
         earlier_version: false,
+        files: None,
     }
     .start(runtime)
 }
@@ -295,6 +300,9 @@ pub(crate) struct WorkflowImport {
     /// package is in service (CLOACINA-T-1639). Its modules leave
     /// `sys.modules` and `sys.path` after the import.
     pub(crate) earlier_version: bool,
+    /// The files of the package, when they stay for its functions
+    /// (CLOACINA-T-1740). `None`: the files are of the caller.
+    pub(crate) files: Option<Arc<PackageFiles>>,
 }
 
 impl WorkflowImport {
@@ -335,13 +343,9 @@ impl WorkflowImport {
         supervise_import(&supervise_label, handle, ident, timeout)
     }
 
-    /// The first part of the entry module: the root of the modules of the
-    /// package.
+    /// The root of the modules of the package.
     fn top_level(&self) -> &str {
-        self.entry_module
-            .split('.')
-            .next()
-            .unwrap_or(self.entry_module.as_str())
+        top_level_of(&self.entry_module)
     }
 
     /// Runs the import on the import thread.
@@ -364,22 +368,36 @@ impl WorkflowImport {
             Some(self.tenant_id.as_str()),
             Some(self.package_name.as_str()),
         );
+        // CLOACINA-T-1731: the owner of what a `WorkflowBuilder` registers.
+        let _package = ScopedPackage::new(Some(ImportedPackage {
+            tenant_id: self.tenant_id.clone(),
+            package: self.package_name.clone(),
+            workflow: Some(self.workflow_name.clone()),
+        }));
+        // CLOACINA-T-1740: the files that the registrations of this import hold.
+        let _files = ScopedFiles::new(self.files.clone());
         // CLOACINA-T-0925: whose providers this import resolves against.
         let _provider_scope = enter_provider_scope(provider_scope);
         Python::attach(|py| {
             // Publish this thread's Python ident BEFORE any user code runs,
             // so a module-scope hang is interruptible (CLOACINA-T-0919).
             thread_ident.record(py);
-            let in_service = if self.earlier_version {
-                Some(PackageModules::of(py, self.top_level())?)
-            } else {
-                None
-            };
+            let path = py
+                .import("sys")?
+                .getattr("path")?
+                .cast_into::<PyList>()
+                .map_err(PyErr::from)?;
+            let path_in_service = path.get_slice(0, path.len());
             let imported = self
                 .import_entry_module(py)
                 .and_then(|context| self.register(&context));
-            if let Some(in_service) = in_service {
-                in_service.put_back(py, self.top_level())?;
+            if self.earlier_version {
+                path.set_slice(0, path.len(), path_in_service.as_any())?;
+                // The vendor folder of the earlier version comes last: its
+                // functions can import a library that no other version has.
+                if self.files.is_some() && self.vendor_dir.exists() {
+                    path.append(path_text(&self.vendor_dir)?)?;
+                }
             }
             imported
         })
@@ -392,39 +410,37 @@ impl WorkflowImport {
     fn import_entry_module(&self, py: Python<'_>) -> Result<PyWorkflowContext, PythonLoaderError> {
         ensure_cloaca_module(py)?;
 
+        let owner =
+            crate::vendor_conflicts::owner_label(Some(self.tenant_id.as_str()), &self.package_name);
         // CLOACINA-T-1048: a module of this package's vendor folder that a
         // package loaded before provides at another version fails the load,
         // before anything of this package goes on sys.path.
         if self.vendor_dir.exists() {
-            crate::vendor_conflicts::check_and_register(
-                py,
-                &crate::vendor_conflicts::owner_label(
-                    Some(self.tenant_id.as_str()),
-                    &self.package_name,
-                ),
-                &self.vendor_dir,
-            )?;
+            crate::vendor_conflicts::check_and_register(py, &owner, &self.vendor_dir)?;
         }
 
-        let sys = py.import("sys")?;
-        let path = sys.getattr("path")?;
-        let top_level = self.top_level();
-        evict_cached_modules(&sys, top_level)?;
-        prune_stale_path_roots(&path, top_level, &self.workflow_dir, &self.vendor_dir)?;
-        append_package_paths(&path, &self.workflow_dir, &self.vendor_dir)?;
+        prepare_sys_path(
+            py,
+            self.top_level(),
+            &self.workflow_dir,
+            &self.vendor_dir,
+            &owner,
+        )?;
 
         // Push the workflow context for the @task decorators.
         let context =
             PyWorkflowContext::new(&self.tenant_id, &self.package_name, &self.workflow_name);
-        // CLOACINA-T-1224: drop subscriptions an earlier import left
-        // (one that failed, or a module imported outside a load).
-        let _ = crate::workflow::drain_workflow_reactor_subscriptions();
-        // CLOACINA-T-1642: the same for triggers. Without this, a trigger
-        // of an import that raised, or of a computation graph module, would
-        // become a trigger of this package.
-        drop(crate::trigger::drain_python_triggers());
+        forget_declarations();
         push_workflow_context(context.clone());
-        let import_result = py.import(self.entry_module.as_str());
+        let import_result = import_entry_module(
+            py,
+            &owner,
+            &self.entry_module,
+            &self.workflow_dir,
+            &self.vendor_dir,
+            self.earlier_version,
+            self.files.is_some(),
+        );
         pop_workflow_context();
         import_result.map_err(|e| {
             PythonLoaderError::ImportError(format!(
@@ -450,6 +466,7 @@ impl WorkflowImport {
             )
         })?;
         register_python_triggers(&rt);
+        crate::dropped_graphs::warn(None);
 
         // CLOACINA-T-1224: the reactor subscriptions the module declared with
         // `cloaca.workflow(triggers=[...])`.
@@ -501,86 +518,87 @@ impl WorkflowImport {
     }
 }
 
-/// Removes the cached modules of the package `top_level` from `sys.modules`
-/// (CLOACINA-T-0840).
+/// The first part of an entry module: the root of the modules of its package.
+fn top_level_of(entry_module: &str) -> &str {
+    entry_module.split('.').next().unwrap_or(entry_module)
+}
+
+/// Imports the entry module of a package. The modules of the package get an
+/// `__import__` of their own, so an import inside a task function finds the
+/// version of the task (CLOACINA-T-1724). See `version_modules.py`. An earlier
+/// version of the package is not in `sys.modules` during the import, so the
+/// decorators run again (CLOACINA-T-0840).
 ///
-/// A PREVIOUS version of this package may have imported the same module tree
-/// in this interpreter. A bare import again does nothing, because of
-/// `sys.modules`, and registers NOTHING: the decorators do not run again.
-/// Tasks in flight of the old version continue: their Python objects stay
-/// alive outside `sys.modules`.
-fn evict_cached_modules(sys: &Bound<'_, PyModule>, top_level: &str) -> PyResult<()> {
-    let modules = module_table(sys)?;
-    for key in cached_modules(&modules, top_level) {
-        tracing::debug!(
-            module = %key,
-            "evicting cached module before package (re)import (CLOACI-T-0840)"
-        );
-        modules.del_item(key)?;
+/// With `files_stay`, `workflow_dir` goes off `sys.path` after the import. The
+/// functions of the package do not need it there, and its files must not
+/// answer an import of another package (CLOACINA-T-1740).
+fn import_entry_module(
+    py: Python<'_>,
+    owner: &str,
+    entry_module: &str,
+    workflow_dir: &Path,
+    vendor_dir: &Path,
+    earlier_version: bool,
+    files_stay: bool,
+) -> PyResult<()> {
+    version_modules(py)?
+        .getattr("VersionModules")?
+        .call1((
+            owner,
+            top_level_of(entry_module),
+            path_text(workflow_dir)?,
+            path_text(vendor_dir)?,
+        ))?
+        .call_method1("load", (entry_module, earlier_version))?;
+    if files_stay {
+        py.import("sys")?
+            .getattr("path")?
+            .call_method1("remove", (path_text(workflow_dir)?,))?;
     }
     Ok(())
 }
 
-/// The dictionary `sys.modules`.
-fn module_table<'py>(sys: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyDict>> {
-    sys.getattr("modules")?
-        .cast_into::<PyDict>()
-        .map_err(PyErr::from)
-}
-
-/// The names of the modules of the package `top_level` in `sys.modules`.
-fn cached_modules(modules: &Bound<'_, PyDict>, top_level: &str) -> Vec<String> {
-    // Read the keys as a list, not through the Python iterator protocol: with
-    // pyo3 0.29 on Linux that iteration errors, and an iterator that keeps
-    // erroring never ends while holding the GIL (CLOACINA-T-0966).
-    let prefix = format!("{top_level}.");
-    modules
-        .keys()
-        .iter()
-        .filter_map(|k| k.extract::<String>().ok())
-        .filter(|key| key == top_level || key.starts_with(&prefix))
-        .collect()
-}
-
-/// The modules of the version of a package that is in service, and
-/// `sys.path`, before the import of an earlier version (CLOACINA-T-1639).
-struct PackageModules {
-    modules: Vec<(String, Py<PyAny>)>,
-    path: Vec<String>,
-}
-
-impl PackageModules {
-    fn of(py: Python<'_>, top_level: &str) -> PyResult<Self> {
-        let sys = py.import("sys")?;
-        let table = module_table(&sys)?;
-        let mut modules = Vec::new();
-        for name in cached_modules(&table, top_level) {
-            if let Some(module) = table.get_item(&name)? {
-                modules.push((name, module.unbind()));
-            }
-        }
-        Ok(Self {
-            modules,
-            path: sys.getattr("path")?.extract()?,
+/// The Python module `version_modules.py`.
+pub(crate) fn version_modules(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    static VERSION_MODULES: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    VERSION_MODULES
+        .get_or_try_init(py, || {
+            PyModule::from_code(
+                py,
+                c_str!(include_str!("version_modules.py")),
+                c"cloacina/version_modules.py",
+                c"_cloacina_version_modules",
+            )
+            .map(Bound::unbind)
         })
-    }
+        .map(|module| module.bind(py).clone())
+}
 
-    /// Removes the modules of the earlier version, and puts those of the
-    /// version in service back. The tasks of the earlier version hold their
-    /// own modules.
-    fn put_back(self, py: Python<'_>, top_level: &str) -> PyResult<()> {
-        let sys = py.import("sys")?;
-        evict_cached_modules(&sys, top_level)?;
-        let table = module_table(&sys)?;
-        for (name, module) in self.modules {
-            table.set_item(name, module)?;
-        }
-        let path = sys
-            .getattr("path")?
-            .cast_into::<PyList>()
-            .map_err(PyErr::from)?;
-        path.set_slice(0, path.len(), PyList::new(py, self.path)?.as_any())
-    }
+/// Prepares `sys.path` for the import of a package. The import then finds the
+/// code of this version and not of an earlier one.
+fn prepare_sys_path(
+    py: Python<'_>,
+    top_level: &str,
+    workflow_dir: &Path,
+    vendor_dir: &Path,
+    owner: &str,
+) -> Result<(), PythonLoaderError> {
+    let path = py.import("sys")?.getattr("path")?;
+    prune_stale_path_roots(&path, top_level, workflow_dir, vendor_dir)?;
+    append_package_paths(&path, workflow_dir, vendor_dir, owner)
+}
+
+/// Drops the declarations that an earlier import left in the lists of the
+/// process. These are the triggers (CLOACINA-T-1642), the reactor subscriptions
+/// (CLOACINA-T-1224), the uses of `WorkflowBuilder` (CLOACINA-T-1731) and the
+/// graphs (CLOACINA-T-1732).
+/// That import failed, or was outside a load. Without this, they go to the
+/// package that loads now.
+fn forget_declarations() {
+    drop(crate::workflow::take_package_builders());
+    crate::dropped_graphs::forget();
+    let _ = crate::workflow::drain_workflow_reactor_subscriptions();
+    drop(crate::trigger::drain_python_triggers());
 }
 
 /// Removes the `sys.path` roots, other than the directories of this load,
@@ -621,28 +639,34 @@ fn prune_stale_path_roots(
 /// Appends the workflow directory, and the vendor directory when it exists,
 /// to `sys.path`. It appends and does not insert, so that the package does
 /// not shadow the stdlib.
+///
+/// The vendor folders of the earlier versions of the package go behind the new
+/// one. So a library that no version imported yet comes from this version.
 fn append_package_paths(
     path: &Bound<'_, PyAny>,
     workflow_dir: &Path,
     vendor_dir: &Path,
+    owner: &str,
 ) -> Result<(), PythonLoaderError> {
-    path.call_method1(
-        "append",
-        (workflow_dir
-            .to_str()
-            .ok_or(PythonLoaderError::RuntimeError(
-                "Invalid workflow_dir path".to_string(),
-            ))?,),
-    )?;
+    path.call_method1("append", (path_text(workflow_dir)?,))?;
     if vendor_dir.exists() {
-        path.call_method1(
-            "append",
-            (vendor_dir.to_str().ok_or(PythonLoaderError::RuntimeError(
-                "Invalid vendor_dir path".to_string(),
-            ))?,),
-        )?;
+        path.call_method1("append", (path_text(vendor_dir)?,))?;
+        for earlier in crate::vendor_conflicts::other_folders_of(owner, vendor_dir) {
+            let earlier = path_text(&earlier)?.to_string();
+            if path.contains(&earlier)? {
+                path.call_method1("remove", (&earlier,))?;
+                path.call_method1("append", (&earlier,))?;
+            }
+        }
     }
     Ok(())
+}
+
+/// A path as the text that goes on `sys.path`.
+fn path_text(path: &Path) -> PyResult<&str> {
+    path.to_str().ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!("the path {} is not UTF-8", path.display()))
+    })
 }
 
 /// Drains the triggers that the `@cloaca.trigger` decorators recorded
@@ -717,6 +741,9 @@ fn register_workflow(
 /// occurs. It gives the registered graph name. The reconciler then gets the
 /// executor and wraps it.
 ///
+/// The triggers that the module declares with `@cloaca.trigger` go into
+/// `runtime`, as those of a workflow module do (CLOACINA-T-1645).
+///
 /// # Errors
 ///
 /// Returns `PythonLoaderError::RuntimeError` when the interpreter has a wedge, or when the import
@@ -725,6 +752,8 @@ fn register_workflow(
 /// the import fails.
 /// Returns `PythonLoaderError::RegistrationError` when the import registers no graph with the name
 /// `graph_name`.
+/// Returns `PythonLoaderError::ValidationError` when the module subscribes a workflow to a reactor:
+/// a graph module has no workflow.
 pub fn import_python_computation_graph(
     workflow_dir: &Path,
     vendor_dir: &Path,
@@ -737,75 +766,161 @@ pub fn import_python_computation_graph(
     package_name: Option<&str>,
     runtime: Arc<Runtime>,
 ) -> Result<String, PythonLoaderError> {
-    crate::import_guard::ensure_python_runtime_usable(graph_name)?;
-    validate_no_stdlib_shadowing(workflow_dir, vendor_dir)?;
+    GraphImport {
+        workflow_dir: workflow_dir.to_path_buf(),
+        vendor_dir: vendor_dir.to_path_buf(),
+        entry_module: entry_module.to_string(),
+        graph_name: graph_name.to_string(),
+        registration_scope: RegistrationScope::new(tenant_id, package_name),
+        package: tenant_id
+            .zip(package_name)
+            .map(|(tenant_id, package)| ImportedPackage {
+                tenant_id: tenant_id.to_string(),
+                package: package.to_string(),
+                workflow: None,
+            }),
+        files: None,
+    }
+    .start(runtime)
+}
 
-    let workflow_dir = workflow_dir.to_path_buf();
-    let vendor_dir = vendor_dir.to_path_buf();
-    let entry_module = entry_module.to_string();
-    let graph_name = graph_name.to_string();
-    // CLOACINA-T-0921: whose import this is, stamped onto every registration.
-    let registration_scope =
-        crate::registration_scope::RegistrationScope::new(tenant_id, package_name);
-    let vendor_owner = crate::vendor_conflicts::owner_label(
-        tenant_id,
-        package_name.unwrap_or(graph_name.as_str()),
-    );
-    let timeout = import_timeout();
+/// One import of a Python graph package, on its own import thread.
+pub(crate) struct GraphImport {
+    pub(crate) workflow_dir: PathBuf,
+    pub(crate) vendor_dir: PathBuf,
+    pub(crate) entry_module: String,
+    pub(crate) graph_name: String,
+    /// CLOACINA-T-0921: whose import this is, stamped onto every registration.
+    pub(crate) registration_scope: RegistrationScope,
+    /// CLOACINA-T-1731: the owner of what a `WorkflowBuilder` registers.
+    pub(crate) package: Option<ImportedPackage>,
+    /// The files of the package, as in [`WorkflowImport`].
+    pub(crate) files: Option<Arc<PackageFiles>>,
+}
 
-    // CLOACINA-T-0919: same import-hang ladder as the workflow path.
-    let ident = ImportThreadIdent::new();
-    let thread_ident = ident.clone();
-    let supervise_label = graph_name.clone();
+impl GraphImport {
+    /// Checks the package, then runs the import on a new thread and waits for
+    /// it. The errors are those of [`import_python_computation_graph`].
+    pub(crate) fn start(self, runtime: Arc<Runtime>) -> Result<String, PythonLoaderError> {
+        let Self {
+            workflow_dir,
+            vendor_dir,
+            entry_module,
+            graph_name,
+            registration_scope,
+            package,
+            files,
+        } = self;
+        crate::import_guard::ensure_python_runtime_usable(&graph_name)?;
+        validate_no_stdlib_shadowing(&workflow_dir, &vendor_dir)?;
 
-    // CLOACINA-T-0925: carry the caller's provider scope onto the import thread.
-    let provider_scope = provider_scope_of_caller();
+        let owner = crate::vendor_conflicts::owner_label(
+            registration_scope.tenant_id.as_deref(),
+            registration_scope
+                .package
+                .as_deref()
+                .unwrap_or(graph_name.as_str()),
+        );
+        let timeout = import_timeout();
 
-    // A graph module can hold `@cloaca.trigger`, which writes to the list
-    // that a workflow import clears and takes.
-    let _one_import = one_import_at_a_time();
-    let handle = std::thread::spawn(move || -> Result<String, PythonLoaderError> {
-        let _scope =
-            ScopedRuntime::new(runtime.clone()).map_err(PythonLoaderError::RuntimeError)?;
-        let _registration = crate::registration_scope::ScopedRegistration::new(registration_scope);
-        let _provider_scope = enter_provider_scope(provider_scope);
-        Python::attach(|py| {
-            thread_ident.record(py);
-            ensure_cloaca_module(py)?;
+        // CLOACINA-T-0919: same import-hang ladder as the workflow path.
+        let ident = ImportThreadIdent::new();
+        let thread_ident = ident.clone();
+        let supervise_label = graph_name.clone();
 
-            // CLOACINA-T-1048: the same conflict rule as the workflow path.
-            if vendor_dir.exists() {
-                crate::vendor_conflicts::check_and_register(py, &vendor_owner, &vendor_dir)?;
-            }
+        // CLOACINA-T-0925: carry the caller's provider scope onto the import thread.
+        let provider_scope = provider_scope_of_caller();
 
-            let path = py.import("sys")?.getattr("path")?;
-            append_package_paths(&path, &workflow_dir, &vendor_dir)?;
+        let _one_import = one_import_at_a_time();
+        let handle = std::thread::spawn(move || -> Result<String, PythonLoaderError> {
+            let _scope =
+                ScopedRuntime::new(runtime.clone()).map_err(PythonLoaderError::RuntimeError)?;
+            let _registration =
+                crate::registration_scope::ScopedRegistration::new(registration_scope);
+            let _package = ScopedPackage::new(package);
+            let files_stay = files.is_some();
+            let _files = ScopedFiles::new(files);
+            let _provider_scope = enter_provider_scope(provider_scope);
+            Python::attach(|py| {
+                thread_ident.record(py);
+                ensure_cloaca_module(py)?;
 
-            // Import the module — ComputationGraphBuilder.__exit__ registers the executor
-            py.import(entry_module.as_str()).map_err(|e| {
-                PythonLoaderError::ImportError(format!(
-                    "Failed to import computation graph module '{}': {}",
-                    entry_module, e
-                ))
-            })?;
+                // CLOACINA-T-1048: the same conflict rule as the workflow path.
+                if vendor_dir.exists() {
+                    crate::vendor_conflicts::check_and_register(py, &owner, &vendor_dir)?;
+                }
 
-            // Verify the graph was registered
-            let executor = crate::computation_graph::get_graph_executor(&graph_name);
-            if executor.is_none() {
-                return Err(PythonLoaderError::RegistrationError(format!(
-                    "Computation graph '{}' was not registered after importing '{}'. \
-                     Ensure the module uses ComputationGraphBuilder with matching graph name.",
-                    graph_name, entry_module
-                )));
-            }
+                prepare_sys_path(
+                    py,
+                    top_level_of(&entry_module),
+                    &workflow_dir,
+                    &vendor_dir,
+                    &owner,
+                )?;
+                forget_declarations();
+                crate::computation_graph::forget_graph_executor(&graph_name);
 
-            tracing::info!("Python computation graph imported: '{}'", graph_name);
+                // Import the module — ComputationGraphBuilder.__exit__ registers the executor
+                import_entry_module(
+                    py,
+                    &owner,
+                    &entry_module,
+                    &workflow_dir,
+                    &vendor_dir,
+                    false,
+                    files_stay,
+                )
+                .map_err(|e| {
+                    PythonLoaderError::ImportError(format!(
+                        "Failed to import computation graph module '{}': {}",
+                        entry_module, e
+                    ))
+                })?;
 
-            Ok(graph_name)
-        })
-    });
+                // Verify the graph was registered
+                let executor = crate::computation_graph::get_graph_executor(&graph_name);
+                if executor.is_none() {
+                    return Err(PythonLoaderError::RegistrationError(format!(
+                        "Computation graph '{}' was not registered after importing '{}'. \
+                         Ensure the module uses ComputationGraphBuilder with matching graph name.",
+                        graph_name, entry_module
+                    )));
+                }
 
-    supervise_import(&supervise_label, handle, ident, timeout)
+                refuse_subscriptions_of_graph(&graph_name, &entry_module)?;
+                register_python_triggers(&runtime);
+                crate::dropped_graphs::warn(Some(&graph_name));
+
+                tracing::info!("Python computation graph imported: '{}'", graph_name);
+
+                Ok(graph_name)
+            })
+        });
+
+        supervise_import(&supervise_label, handle, ident, timeout)
+    }
+}
+
+/// Refuses a graph module that calls `cloaca.workflow(triggers=[...])`. The
+/// call subscribes the workflow of a package to a reactor, and a graph package
+/// loads no workflow (CLOACINA-T-1645).
+fn refuse_subscriptions_of_graph(
+    graph_name: &str,
+    entry_module: &str,
+) -> Result<(), PythonLoaderError> {
+    let subscriptions = crate::workflow::drain_workflow_reactor_subscriptions()
+        .map_err(PythonLoaderError::ValidationError)?;
+    let Some(first) = subscriptions.first() else {
+        return Ok(());
+    };
+    Err(PythonLoaderError::ValidationError(format!(
+        "'{entry_module}' subscribes a workflow to reactor '{}' with \
+         cloaca.workflow(triggers=[...]), but the package loads the computation graph \
+         '{graph_name}' and no workflow. Put the call and the tasks of the workflow in a \
+         package of their own, with workflow_name and no graph_name in package.toml. To run \
+         this graph from the reactor, give the reactor to ComputationGraphBuilder(reactor=...)",
+        first.reactor
+    )))
 }
 
 /// The Python binding `cloaca.var(name)`. It reads the environment variable

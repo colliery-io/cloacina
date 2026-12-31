@@ -31,7 +31,9 @@ data-pipeline/
 - `entry_module` in `package.toml` is the dotted path **relative to `workflow/`** (here, `data_pipeline.tasks`). Without it, the loader imports `<name>.tasks`, where `<name>` is the package name with each `-` changed to `_`.
 
 :::caution[Bare decorators, not WorkflowBuilder]
-Tasks and triggers must register at **import time**, at module level, with **bare `@cloaca.task` and `@cloaca.trigger` decorators**. Before the loader imports your module, it makes the workflow context from `workflow_name`. Do **not** put the tasks in `with cloaca.WorkflowBuilder(...)`: it hides the context of the loader. The loader then rejects the package with *"Empty package: importing '...' registered no tasks and no reactors"*. The loader also does not find tasks in a function or in an `if __name__ == "__main__"` block. `WorkflowBuilder` is only for the test in the process (Step 4).
+Tasks and triggers must register at **import time**, at module level, with **bare `@cloaca.task` and `@cloaca.trigger` decorators**. Before the loader imports your module, it makes the workflow context from `workflow_name`. The loader does not find tasks in a function or in an `if __name__ == "__main__"` block. `WorkflowBuilder` is only for the test in the process (Step 4).
+
+Do **not** use `cloaca.WorkflowBuilder` in the module: a package has one workflow, and a `WorkflowBuilder` makes another one. The compiler of a server refuses the package. A daemon has no compiler: it loads the package and writes a warning to its log. Put a second workflow into a package of its own.
 :::
 
 ## Step 1: Write `package.toml`
@@ -175,9 +177,28 @@ One Python interpreter holds one version of a module. So in one process, the loa
 
 To move two packages to a new version of a shared library, publish both with the new version. Then restart the processes that load them. The check reads the `.dist-info` folders that the build writes. It does not find a conflict in a namespace package (such as `google`) or in a `vendor/` folder with no `.dist-info` folders. It also does not find a shared library that two modules each contain, or a new version of the same package.
 
-### Import your own modules at the top
+### Imports and data files in a function
 
-When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. A task of the old version keeps the modules that its module imported at the top. An `import` of a module of your package inside a function gets the module of the version in service. So import the modules of your package at the top of the module, not inside a task function.
+When a new version of the package comes into service, an open execution ends on the version that it started with. In a server that runs tasks itself, and for an inline task of an agent, both versions share one interpreter. An `import` statement for a module of your package gets the version of the task, at the top of a module and inside a function.
+
+The modules of your package are all modules in `workflow/`, also one next to the package folder, such as `workflow/helpers.py`. If an installed library has the name of such a module, the package gets the library. `importlib.import_module` and `pickle` get the version in service.
+
+An `import` statement in another package does not find your modules: it fails with `ModuleNotFoundError`. Put a module that two packages use into each of them, or into a library that each one vendors. `importlib.import_module` can still find the modules of another package in the same process. Do not use it for that: the result depends on the order in which the packages load.
+
+A function can be the first to import a module of your package or a vendored library. It can also read a data file of the package. Find the file from the path of the module:
+
+```python
+from pathlib import Path
+
+@cloaca.task(dependencies=[])
+def load_rates(context):
+    from data_pipeline import rates          # no other module imports it
+    table = Path(__file__).with_name("rates.csv").read_text()
+    context.set("rates", rates.parse(table))
+    return context
+```
+
+The process that runs the task keeps the files of each version while its code can run. [The files of a Python package](../../../explanation/service/reconciler-pipeline/#the-files-of-a-python-package) tells you where they are and when the process removes them. Do not write to that folder.
 
 ### Size
 
@@ -261,6 +282,17 @@ Set `reaction_mode` to the `mode=` of your `@cloaca.reactor`. [Reaction criteria
 cloacinactl --tenant my_tenant graph list
 cloacinactl --tenant my_tenant graph status market_maker
 ```
+
+### One graph in each package
+
+A package runs one computation graph: the one that `graph_name` names. These graphs do not run:
+
+- each other graph of a graph package;
+- each graph with a reactor in a package that has `workflow_name` and no `graph_name`.
+
+Put each graph into a package of its own. A graph with no reactor can be in a workflow package: a task runs it with `@cloaca.task(invokes=...)`.
+
+A package with such a graph builds and loads, and a warning names the graph. `cloacinactl package pack` and `package validate` print the warning on stderr. They read the source, so they see a graph whose name is a string. The build imports the package and sees each graph. After the build, `cloacinactl package versions` shows the warning below the row of the version.
 
 ## Troubleshooting
 

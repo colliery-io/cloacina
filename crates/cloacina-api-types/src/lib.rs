@@ -127,7 +127,7 @@ pub use tenants::{
 };
 pub use tenants_file::{TenantDeclarationInfo, TenantsFileStatus};
 pub use triggers::{
-    FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery,
+    FireTriggerRequest, FireTriggerResponse, FiredExecution, ListTriggersQuery, NotStartedWorkflow,
     TriggerDetailResponse, TriggerExecution, TriggerPauseResponse, TriggerScheduleInfo,
     TriggerScheduleSummary,
 };

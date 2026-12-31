@@ -34,7 +34,7 @@ use cloacina::models::task_execution::NewTaskExecution;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina::registry::loader::TaskRegistrar;
 use cloacina::registry::loader::package_loader::PackageMetadata;
-use cloacina::{Context, Database, Runtime, Task, TaskExecutor, TaskReadyEvent, TaskRegistry};
+use cloacina::{Context, Runtime, Task, TaskExecutor, TaskReadyEvent, TaskRegistry};
 
 const PACKAGE: &str = "async-tasks-rust";
 const WORKFLOW: &str = "async_tasks_workflow";
@@ -275,12 +275,7 @@ fn run_in_executor(local: &str) -> (ExecutionResult, String, String) {
     let name = task_name(local);
     let (result, run_id) = tracing::dispatcher::with_default(&dispatch, || {
         rt.block_on(async {
-            let url = format!(
-                "file:packaged_async_tasks_{}?mode=memory&cache=shared",
-                uuid::Uuid::new_v4()
-            );
-            let db = Database::new(&url, "", 5);
-            db.run_migrations().await.expect("migrations");
+            let db = cloacina::database::test_database().await;
             let dal = DAL::new(db.clone());
             let runtime = register().await;
             let exec = ThreadTaskExecutor::with_runtime_and_registry(

@@ -136,7 +136,8 @@ emit heavy "$heavy"
 # Fast tier.
 rust_lanes=$(yes_if any rust harness workflows)
 quick_checks=$(yes_if any rust api workflows harness scripts source-checks)
-helm_lint=$(yes_if any charts harness workflows)
+# `build-jobs`: Build Jobs e2e starts only after the lint (CLOACINA-T-1750).
+helm_lint=$(yes_if any charts harness workflows build-jobs)
 provider_guard=$(yes_if any provider-any)
 spec_check=$(yes_if any api flags workflows)
 ui_checks=$(yes_if any ui api workflows)
@@ -218,6 +219,8 @@ provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
 http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
 aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
 images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")
+# CLOACINA-T-1602: the wheels and the cloacinactl archives of a release.
+release_artifacts=$(yes_if all $heavy $pr_or_queue "$(yes_if any release-artifacts)")
 # CLOACINA-T-1673: one build of the release images, for the jobs that load
 # them.
 release_images=false
@@ -234,6 +237,7 @@ emit signing_e2e "$signing_e2e"
 emit debug_binaries "$debug_binaries"
 emit aws_emulator "$aws_emulator"
 emit images "$images"
+emit release_artifacts "$release_artifacts"
 emit release_images "$release_images"
 
 # --- the prebuilt CI images (CLOACINA-T-1374) ---------------------------------

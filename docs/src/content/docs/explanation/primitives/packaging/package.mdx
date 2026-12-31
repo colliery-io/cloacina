@@ -13,8 +13,8 @@ plus source. The **same package** loads unchanged in the embedded library
 The daemon runs workflows and triggers, not computation graphs.
 
 - **Python**: a module tree under `workflow/` with bare `@cloaca.task`
-  decorators. The loader supplies the workflow context; a `WorkflowBuilder`
-  inside a package fails to load.
+  decorators. The loader supplies the workflow context; the
+  compiler refuses a package whose module uses a `WorkflowBuilder`.
 - **Rust**: a crate (`Cargo.toml`, `src/lib.rs`) that the server's compiler
   builds after upload.
 

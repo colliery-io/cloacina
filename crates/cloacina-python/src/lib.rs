@@ -35,6 +35,7 @@ mod computation_graph_tests;
 // Concrete PyO3 bindings
 pub mod constructor;
 pub mod context;
+mod dropped_graphs;
 mod gil;
 pub mod import_guard;
 pub mod loader;
@@ -48,9 +49,10 @@ pub mod workflow_context;
 
 // Re-exports: PyO3 bindings
 pub use context::PyContext;
+pub use dropped_graphs::take_package_warnings;
 pub use namespace::PyTaskNamespace;
 pub use task::{PyTaskHandle, PythonTaskWrapper, TaskDecorator, task as task_decorator};
-pub use workflow::{PyWorkflow, PyWorkflowBuilder, py_register_workflow};
+pub use workflow::{PyWorkflow, PyWorkflowBuilder, py_register_workflow, take_package_builders};
 pub use workflow_context::PyWorkflowContext;
 
 // Re-exports: trigger bindings.
@@ -75,6 +77,7 @@ pub mod bindings;
 // Unpacks `.cloacina` archives for the Python loader. Previously lived in
 // cloacina core under `registry/loader/python_loader`; moved here in
 // CLOACINA-T-0529 phase B because it's Python-specific.
+mod package_files;
 pub mod package_loader;
 pub mod vendor_conflicts;
 

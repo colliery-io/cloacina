@@ -158,15 +158,7 @@ impl<'a> WsTicketDAL<'a> {
 mod tests {
     use super::*;
     use crate::ServiceDal;
-    use cloacina::database::Database;
-
-    #[cfg(feature = "sqlite")]
-    fn shared_url() -> String {
-        format!(
-            "file:ws_tickets_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
+    use cloacina::database::{Database, test_database, test_database_file};
 
     #[cfg(feature = "sqlite")]
     async fn dal_for(url: &str) -> DAL {
@@ -194,9 +186,9 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn ticket_issued_on_one_handle_redeems_on_another_once() {
-        let url = shared_url();
+        let (_dir, url) = test_database_file();
         let dal_a = dal_for(&url).await;
-        // Second Database instance over the same shared-memory DB = replica B.
+        // Second Database instance over the same file = replica B.
         let dal_b = DAL::new(Database::new(&url, "", 5));
 
         let ticket = dal_a
@@ -219,7 +211,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn unknown_ticket_is_rejected() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         assert!(
             dal.ws_tickets()
                 .redeem("not-a-real-ticket")
@@ -232,7 +224,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn expired_ticket_is_rejected_and_pruned() {
-        let dal = dal_for(&shared_url()).await;
+        let dal = DAL::new(test_database().await);
         let ticket = dal
             .ws_tickets()
             .issue(auth("expiring"), std::time::Duration::ZERO)

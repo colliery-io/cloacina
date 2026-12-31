@@ -17,8 +17,8 @@ In your entry module (`workflow/data_ingest/tasks.py`), declare the tasks with *
 decorators at module level**. The loader makes the workflow context from `workflow_name` in `package.toml`.
 
 :::caution
-Do *not* put the tasks in a `WorkflowBuilder`. A `WorkflowBuilder` hides the context of the loader,
-and the package then loads with no tasks.
+Do *not* put the tasks in a `WorkflowBuilder`. The tasks of a `WorkflowBuilder` are not in the workflow
+of the package. The compiler of a server refuses such a package.
 :::
 
 ```python

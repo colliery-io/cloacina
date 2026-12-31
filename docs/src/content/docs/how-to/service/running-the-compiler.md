@@ -213,9 +213,13 @@ you raise the limit, find out why a package needs more than 600 s.
 ### 4. Set `--build-rlimit-*`
 
 On Linux, the kernel enforces four limits: `--build-rlimit-cpu` (default: the
-build timeout), `--build-rlimit-mem` (virtual address space, default `4G`),
+build timeout), `--build-rlimit-mem` (memory, default `8G`),
 `--build-rlimit-files` (default `1024`) and `--build-rlimit-procs` (default
 `32768`).
+
+If the hard limit of the compiler process is lower than one of these, each
+build process gets the hard limit. The log of the compiler has one warning for
+each such limit. In a container, `docker run --ulimit` sets the hard limits.
 
 If a known good package fails, and the audit log shows `exit_signal`
 `SIGKILL` or `SIGSEGV`, raise `-mem` first. There is no "off" value: give a
@@ -241,7 +245,8 @@ The limit of one build is the pids limit of its container:
   it.
 
 `--build-rlimit-mem` limits the address space of each process of a build. It
-does not limit the memory that the build uses. `rustc` maps the library file
+does not limit the memory that the build uses. If a process gets no more
+memory, the build error of the package names the limit and the flag. `rustc` maps the library file
 of each dependency into its address space. When one `rustc` needs more than
 the limit, the build fails with this error, and with no signal:
 
@@ -250,13 +255,19 @@ error[E0786]: found invalid metadata files for crate `tokio_util`
   = note: failed to mmap file '.../libtokio_util-....rlib': Cannot allocate memory (os error 12)
 ```
 
-Raise `--build-rlimit-mem` when a build fails in this way. A package with a
-provider that has many large dependencies needs more than the default of
-`4G`. The providers `cloacina-provider-glue` and `cloacina-provider-iceberg`
-are examples: each one compiles the crate `aws-sdk-glue`. In a release build
-on macOS (arm64), the `rustc` of that crate had 3.8 GiB of resident memory at
-its peak. A process needs more address space than resident memory. For such
-a package, set `8G`.
+Raise `--build-rlimit-mem` when a build fails in this way. The default is for
+a package with a provider that has many large dependencies. The providers
+`cloacina-provider-glue` and `cloacina-provider-iceberg` are examples: each
+one compiles the crate `aws-sdk-glue`. In a release build on macOS (arm64),
+the `rustc` of that crate had 3.8 GiB of resident memory at its peak. A
+process needs more address space than resident memory, so `4G` is too small.
+
+The describe step reads the metadata of a built package. For this step, the
+same value limits the writable memory of the process, and not its address
+space. The step imports the module of a Python package, and the import can
+start WASM members of providers. The WASM engine reserves more than 4 GiB of
+address space for each one and uses little of it. The kernel does not count
+shared memory in this limit. The memory limit of the container does.
 
 The compiler of a tenant gets the limit from
 `CLOACINA_TENANT_COMPILER_BUILD_RLIMIT_MEM` of the server (the chart value
@@ -291,6 +302,44 @@ The vendor folder is the list of crates that packages can resolve under
 
 To add an internal crate, run `cargo vendor` again on the union of the two
 source trees. Then replace the vendor folder and restart the compiler.
+
+### 6. Allow a local folder
+
+A package can use a provider or a crate that is on the disk of the compiler, by
+its absolute path. By default the compiler refuses such a package before it
+runs `cargo`. If the compiler reads a file at such a path, the build error can
+show text of the file to the author of the package.
+
+To allow a folder, start the compiler with `--allow-local-path`. Repeat the
+flag, or give a comma-separated list:
+
+```bash
+cloacina-compiler --allow-local-path /workspace/providers --database-url "$DATABASE_URL"
+```
+
+| Compiler | Setting |
+|----------|---------|
+| `cloacina-compiler` and `cloacinactl compiler start` | `--allow-local-path` or `CLOACINA_COMPILER_ALLOW_LOCAL_PATH` |
+| `cloacinactl compiler start`, in `config.toml` | `[compiler] allow_local_paths = ["/workspace/providers"]` |
+| A build that the server starts | `CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH` on the server, for the image of the compiler |
+| The chart, builds that the server starts | `fleet.compiler.allowLocalPaths` |
+| The chart, its own compiler | `compiler.allowLocalPaths` |
+
+- The check follows symbolic links. A link in an allowed folder does not lead
+  out of it.
+- The compiler refuses a path with `..`.
+- A `file:` URL of a git dependency or of a registry index is an absolute path
+  too.
+- The check reads the paths in `.cargo/config.toml` of the package too.
+- The compiler trusts the files in the folder. It does not check the paths in
+  a `Cargo.toml` there.
+- `--dev-workspace` allows its folder.
+- In a build that the server starts, the fetch container and the build
+  container get the same setting.
+
+Allow only a folder whose files each author of a package can read. This setting
+is not a sandbox: the code of a package that builds can read each file that the
+compiler can read.
 
 ## The schema check at start
 

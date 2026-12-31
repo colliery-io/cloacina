@@ -20,6 +20,7 @@
 //! directory. The process that loads the package sets its provider search
 //! path to them.
 
+use crate::session::ApiKey;
 use crate::worker;
 
 /// Sets the provider search path of this process to the providers of the
@@ -50,7 +51,7 @@ pub(crate) fn use_providers(providers: &worker::Providers) -> std::result::Resul
 pub(crate) async fn fetch_agent_providers(
     http: &reqwest::Client,
     server: &str,
-    api_key: &str,
+    api_key: &ApiKey,
     digest: &str,
     cache_dir: &std::path::Path,
 ) -> std::result::Result<Option<std::path::PathBuf>, String> {
@@ -76,7 +77,7 @@ pub(crate) async fn fetch_agent_providers(
     );
     let resp = http
         .get(&url)
-        .bearer_auth(api_key)
+        .bearer_auth(api_key.current())
         .send()
         .await
         .map_err(|e| format!("providers fetch: {}", e))?;

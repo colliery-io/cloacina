@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cloacina::packaging::build_child::{
-    ChildError, ChildPolicy, ChildRlimits, ChildStep, build_child_command, run_build_child,
+    ChildError, ChildPolicy, ChildStep, build_child_command, run_build_child,
 };
 use cloacina::registry::loader::extra_ca;
 use cloacina::registry::package_description::PackageDescription;
@@ -79,22 +79,25 @@ pub(crate) enum DescribeInput<'a> {
         /// The bundled constructor providers of the package: name and
         /// archive.
         providers: &'a [(String, Vec<u8>)],
+        /// The package is a new version: see [`refuse_workflow_builders`].
+        new_version: bool,
     },
 }
 
 /// The confined policy of the describe child: the resource limits of the
-/// compiler and the describe time limit. The policy passes only two
+/// compiler and the describe time limit. The memory limit is on the writable
+/// memory of the child, not on its address space (CLOACINA-T-1625). The import
+/// of a Python package can start WASM guests of its providers. The policy passes only two
 /// variables by name. One is the unpack limit, when the compiler does not use
 /// the default. The other is the path of the file of extra CA certificates,
 /// when the compiler has one (CLOACINA-T-1398).
 pub(crate) fn describe_policy(config: &CompilerConfig) -> ChildPolicy {
-    let rlimits = ChildRlimits {
-        cpu_s: config.build_rlimits.cpu_s,
-        mem_bytes: config.build_rlimits.mem_bytes,
-        files: config.build_rlimits.files,
-        procs: config.build_rlimits.procs,
-    };
-    let mut policy = ChildPolicy::confined(config.describe_timeout, rlimits);
+    // CLOACINA-T-1733: no limit above the compiler's own hard limit, as for the
+    // other children of a build.
+    let mut policy =
+        ChildPolicy::confined(config.describe_timeout, config.build_rlimits.of_child())
+            .limit_writable_memory()
+            .capped_at_own_limits();
     if let Some(limit) = cloacina_workflow_plugin::unpack_limit::child_env_value() {
         policy = policy.env(
             cloacina_workflow_plugin::unpack_limit::MAX_UNPACKED_BYTES_ENV,
@@ -149,6 +152,7 @@ pub(crate) async fn describe(
             archive,
             vendored_set,
             providers,
+            new_version,
         } => {
             let path = dir.join("package.cloacina");
             write(&path, archive)?;
@@ -169,6 +173,9 @@ pub(crate) async fn describe(
                 }
                 args.push("--providers-dir".into());
                 args.push(providers_dir.into());
+            }
+            if new_version {
+                args.push("--new-version".into());
             }
         }
     }
@@ -250,6 +257,11 @@ struct DescribeArgs {
     #[arg(long, requires = "python_archive")]
     providers_dir: Option<PathBuf>,
 
+    /// The Python package is a new version, not one in service. Refuse it
+    /// when its module uses `cloaca.WorkflowBuilder`.
+    #[arg(long, requires = "python_archive")]
+    new_version: bool,
+
     /// The file the document is written to.
     #[arg(long)]
     out: PathBuf,
@@ -278,11 +290,18 @@ pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
     }
     let described = match (&args.library, &args.python_archive) {
         (Some(library), None) => describe_rust(library),
-        (None, Some(archive)) => describe_python(
-            archive,
-            args.vendored_set.as_deref(),
-            args.providers_dir.as_deref(),
-        ),
+        (None, Some(archive)) => {
+            let described = describe_python(
+                archive,
+                args.vendored_set.as_deref(),
+                args.providers_dir.as_deref(),
+            );
+            if args.new_version {
+                refuse_workflow_builders(&cloacina_python::take_package_builders(), described)
+            } else {
+                described
+            }
+        }
         _ => Err("give one of --library and --python-archive".to_string()),
     };
     let written = described.and_then(|doc| {
@@ -296,6 +315,33 @@ pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
             1
         }
     }
+}
+
+/// Refuses a new version of a Python package whose import made a
+/// `WorkflowBuilder` for each name of `builders` (CLOACINA-T-1731). `described` is the result of the
+/// import: when it failed too, the reason has both.
+///
+/// A package has one workflow, that of its manifest. The document of the
+/// package, the server and the agents know no other one. The compiler does
+/// not refuse a version that is in service already: its runs must go on.
+fn refuse_workflow_builders<T>(
+    builders: &[String],
+    described: Result<T, String>,
+) -> Result<T, String> {
+    let Some(name) = builders.first() else {
+        return described;
+    };
+    let mut reason = format!(
+        "the module of the package makes the workflow '{name}' with cloaca.WorkflowBuilder. A \
+         package has one workflow: its name is workflow_name in package.toml, and its tasks are \
+         the @cloaca.task functions at the module level. Remove the WorkflowBuilder and keep the \
+         functions with @cloaca.task. Put a second workflow into a package of its own. \
+         WorkflowBuilder is for a workflow that your own program runs with DefaultRunner"
+    );
+    if let Err(e) = described {
+        reason.push_str(&format!("\nThe import of the module failed: {e}"));
+    }
+    Err(reason)
 }
 
 fn describe_rust(library: &Path) -> Result<PackageDescription, String> {
@@ -413,6 +459,7 @@ fn describe_python(
         doc
     };
     doc.constructors = cloacina_python::constructor::take_declarations();
+    doc.warnings = cloacina_python::take_package_warnings();
     Ok(doc)
 }
 

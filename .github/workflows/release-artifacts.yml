@@ -1,0 +1,207 @@
+---
+name: "Release Artifacts"
+
+# Builds the files of a release that a user runs with no build of their own:
+# the `cloaca` wheels and the `cloacinactl` archives (CLOACINA-T-1602). It
+# publishes nothing.
+#
+#   - Called by unified_release.yml: each publish job waits for this one, so
+#     nothing is published when a file does not start.
+#   - Called by the job `Release Artifacts` of ci.yml, for a change to a file
+#     that decides what these builds link (the filter `release-artifacts` of
+#     `Detect Changes`).
+#
+# The feature `bundled-libpq` compiles libpq and OpenSSL from source into the
+# file. Thus no job here installs libpq. Each job then checks two things
+# (scripts/check_linked_libraries.py):
+#   - the file loads only libraries that each system has;
+#   - the file starts on a machine with no libpq.
+#
+# The Linux files are built in an image with an old glibc, because a program
+# does not start on a system with an older glibc than that of its build
+# (CLOACINA-T-1749). The two checks then also cover the glibc.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release tag, for the names of the archives"
+        type: string
+        default: ci
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_RETRY: "10"
+  # The folder of the certificates of the system. The OpenSSL of the file
+  # reads it for `sslrootcert=system`; its own default is /usr/local/ssl.
+  OPENSSL_CONFIG_DIR: /etc/ssl
+
+jobs:
+  wheels:
+    name: Wheel (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # A C function that is newer than the oldest macOS of the file is an
+      # error. Without the flag the file starts, then stops at the first call.
+      CFLAGS: ${{ startsWith(matrix.os, 'macos') && '-Werror=unguarded-availability-new' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Remove the libpq of the runner (macOS)
+        if: runner.os == 'macOS'
+        run: brew list --formula | grep -E '^(libpq|postgresql)' | xargs -n 1 brew uninstall --ignore-dependencies
+
+      # The image of the Linux build installs its own.
+      - name: Install maturin (macOS)
+        if: runner.os == 'macOS'
+        # Outside the checkout: see .github/actions/install-angreal.
+        working-directory: ${{ runner.temp }}
+        run: pip install maturin
+
+      - name: Build wheel
+        # --strip: pyproject sets strip=false so dev/CI wheels keep symbols for
+        # crash forensics (CLOACI-I-0140); shipped wheels stay stripped/lean.
+        # --features replaces the feature list of pyproject.toml, so it names
+        # that list and `bundled-libpq`.
+        run: >-
+          ${{ runner.os == 'Linux' && 'bash .github/scripts/build-on-old-glibc.sh' || '' }}
+          maturin build --release --strip --locked --target ${{ matrix.target }}
+          ${{ runner.os == 'Linux' && '--compatibility manylinux_2_28' || '' }}
+          --features postgres,sqlite,macros,extension-module,bundled-libpq
+          --manifest-path crates/cloacina-python/Cargo.toml
+
+      # CLOACINA-T-1628: no wheel with an empty description goes to PyPI.
+      - name: The wheel has a description
+        run: python scripts/check_wheel_description.py target/wheels
+
+      - name: The wheel loads only libraries of the system
+        run: python scripts/check_linked_libraries.py target/wheels/cloaca-*.whl
+
+      - name: The wheel starts with no libpq (macOS)
+        if: runner.os == 'macOS'
+        run: python scripts/check_linked_libraries.py --start target/wheels/cloaca-*.whl
+
+      # The runner has a libpq; the containers have none.
+      - name: The wheel starts with no libpq on Debian 12, Ubuntu 22.04 and RHEL 9
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/start-on-each-linux.sh target/wheels/cloaca-*.whl
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: target/wheels/cloaca-*.whl
+          retention-days: 14
+
+  # `cloacinactl` for the three targets of scripts/install.sh, each as an
+  # archive with a SHA256 sidecar.
+  binaries:
+    name: Binary (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          # Native ARM64 Linux (CLOACI-T-0807) — was Docker `cross`, whose image
+          # has no Python interpreter for pyo3-build-config (pulled transitively
+          # via cloacina-workflow-plugin), failing the build.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          # x86_64-apple-darwin (Intel macOS) intentionally dropped — EOL target
+          # + scarce macos-13 runners; aarch64 (Apple Silicon) covers modern Macs.
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # See the job `wheels`.
+      CFLAGS: ${{ startsWith(matrix.os, 'macos') && '-Werror=unguarded-availability-new' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Remove the libpq of the runner (macOS)
+        if: runner.os == 'macOS'
+        run: brew list --formula | grep -E '^(libpq|postgresql)' | xargs -n 1 brew uninstall --ignore-dependencies
+
+      # CLOACI-T-0650 / T-0807: the distributed CLI drops `kafka` (a runtime
+      # accumulator backend it doesn't need); postgres+sqlite cover its DB needs.
+      # It still pulls pyo3 transitively via cloacina-workflow-plugin, so every
+      # leg builds natively on a runner that has a Python interpreter.
+      - name: Build
+        run: >-
+          ${{ runner.os == 'Linux' && 'bash .github/scripts/build-on-old-glibc.sh' || '' }}
+          cargo build --release --locked --target ${{ matrix.target }} -p cloacinactl
+          --no-default-features --features postgres,sqlite,bundled-libpq --bin cloacinactl
+
+      - name: Strip binary
+        run: strip ${{ runner.os == 'macOS' && '-x' || '' }} target/${{ matrix.target }}/release/cloacinactl
+
+      # The archive has the license texts of the C libraries in the binary.
+      - name: Package tarball + sha256 sidecar
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${TAG}"
+          asset="cloacinactl-${tag}-${{ matrix.target }}.tar.gz"
+          mkdir -p dist
+          tar -czf "dist/${asset}" \
+            -C "$PWD/target/${{ matrix.target }}/release" cloacinactl \
+            -C "$PWD" LICENSE \
+            -C "$PWD/crates/cloacina-python" licenses
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${asset}" > "${asset}.sha256")
+          else
+            (cd dist && shasum -a 256 "${asset}" > "${asset}.sha256")
+          fi
+
+      - name: The binary loads only libraries of the system
+        run: python scripts/check_linked_libraries.py dist/cloacinactl-*.tar.gz
+
+      - name: The binary starts with no libpq (macOS)
+        if: runner.os == 'macOS'
+        run: python scripts/check_linked_libraries.py --start dist/cloacinactl-*.tar.gz
+
+      # The runner has a libpq; the containers have none.
+      - name: The binary starts with no libpq on Debian 12, Ubuntu 22.04 and RHEL 9
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/start-on-each-linux.sh dist/cloacinactl-*.tar.gz
+
+      - name: Upload artifact (intra-workflow)
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/cloacinactl-*
+          retention-days: 14

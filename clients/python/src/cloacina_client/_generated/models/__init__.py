@@ -131,6 +131,7 @@ from .login_method import LoginMethod
 from .logout_response import LogoutResponse
 from .managed_by import ManagedBy
 from .needs_new_build import NeedsNewBuild
+from .not_started_workflow import NotStartedWorkflow
 from .oidc_membership import OidcMembership
 from .openapi_document_response_200 import OpenapiDocumentResponse200
 from .package_needing_new_build import PackageNeedingNewBuild
@@ -146,6 +147,8 @@ from .reactor_fire_timeseries import ReactorFireTimeseries
 from .reactor_status import ReactorStatus
 from .register_agent_body import RegisterAgentBody
 from .register_agent_response_200 import RegisterAgentResponse200
+from .renew_key_body import RenewKeyBody
+from .renew_key_response_200 import RenewKeyResponse200
 from .replenish_keys_body import ReplenishKeysBody
 from .replenish_keys_response_200 import ReplenishKeysResponse200
 from .report_result_body import ReportResultBody
@@ -341,6 +344,7 @@ __all__ = (
     "LogoutResponse",
     "ManagedBy",
     "NeedsNewBuild",
+    "NotStartedWorkflow",
     "OidcMembership",
     "OpenapiDocumentResponse200",
     "PackageNeedingNewBuild",
@@ -356,6 +360,8 @@ __all__ = (
     "ReactorStatus",
     "RegisterAgentBody",
     "RegisterAgentResponse200",
+    "RenewKeyBody",
+    "RenewKeyResponse200",
     "ReplenishKeysBody",
     "ReplenishKeysResponse200",
     "ReportResultBody",

@@ -32,6 +32,7 @@
 //! cron-triggered workflows.
 
 use super::DAL;
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{reactor_firings, reactor_trigger_subscriptions};
 use crate::database::universal_types::{
     UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
@@ -792,11 +793,7 @@ impl<'a> ReactorSubscriptionsDAL<'a> {
         let now = UniversalTimestamp::now();
         let declared_names: Vec<String> = declared.iter().map(|d| d.reactor.clone()).collect();
         let written = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
-                // A write first: on SQLite the transaction then takes the
-                // write lock at its start (with the busy wait), not on an
-                // upgrade from a read, which fails at once when another
-                // connection writes.
+            conn.write_transaction::<usize, diesel::result::Error, _>(|conn| {
                 diesel::delete(
                     reactor_trigger_subscriptions::table
                         .filter(reactor_trigger_subscriptions::workflow_name.eq(&workflow))
@@ -1044,12 +1041,7 @@ mod tests {
     #[tokio::test]
     async fn replace_package_subscriptions_keeps_the_watermark_and_the_api_rows() {
         use cloacina_workflow_plugin::ReactorSubscriptionDecl;
-        let url = format!(
-            "file:t1224_replace_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = crate::database::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let subs = dal.reactor_subscriptions();
         let decl = |reactor: &str, when: Option<&str>| ReactorSubscriptionDecl {

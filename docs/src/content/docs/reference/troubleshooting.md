@@ -378,14 +378,16 @@ them, or cancel them.
 
 1. The wheel uses the stable ABI for Python 3.9 and later (`abi3-py39`).
    Python 3.8 or earlier does not work.
-2. With the `postgres` feature, the library links to the system OpenSSL. If
-   the Python environment loads another OpenSSL, the symbols conflict.
+2. A wheel that you build from source with the `postgres` feature loads the
+   libpq and the OpenSSL of the system. If the Python environment loads
+   another OpenSSL, the symbols conflict. The published wheel has its own
+   copy of the two libraries, and no other library uses it.
 3. A `fork()` after the connection pool has started OpenSSL can cause a
    SIGSEGV ([diesel#3441](https://github.com/diesel-rs/diesel/issues/3441)).
 
-**Fix:** use Python 3.9 or later. Check the OpenSSL that the module links
-(`ldd` on Linux, `otool -L` on macOS, on `cloaca.__file__`): it must be the
-one that libpq expects. After `fork()`, use
+**Fix:** use Python 3.9 or later. If you built the wheel, check the OpenSSL that
+the module links (`ldd` on Linux, `otool -L` on macOS, on `cloaca.__file__`).
+It must be the one that libpq expects. After `fork()`, use
 `multiprocessing.set_start_method("spawn")`. If you build from source, do not
 set `OPENSSL_STATIC=1`.
 
@@ -635,9 +637,8 @@ of these reasons:
 - "no Python function with `@cloaca.polling_accumulator` has this name": the
   same, for a Python package.
 
-On a server without single trust, the error is in the log of the agent, on
-the line "the reactor's worker ended". The agent starts the worker again
-after a delay. A daemon and a server with `--single-trust` refuse the
+On a server without single trust, the reactor shows as `failed` with the
+error ([A reactor cannot run on its agent](#a-reactor-cannot-run-on-its-agent)). A daemon and a server with `--single-trust` refuse the
 package, and their log has the error. On a server, the `build_error` of the
 package also has it.
 
@@ -661,6 +662,25 @@ with a free slot. The server gives the reactor to the agent, and the events
 and the fires that waited run. With an actuator, the fleet loop keeps one
 agent for a tenant with a reactor.
 
+### A reactor cannot run on its agent
+
+**Symptom:** `cloacinactl reactor list` and `GET /v1/health/reactors` show the
+reactor with the health `{"state": "failed", "error": ..., "failures": ...,
+"next_try_at": ...}`. The reactor does not fire.
+
+**Cause:** the reactor has an owner agent, and the agent cannot run it. `error`
+has the reason: the package did not load, the agent could not fetch the
+package, or the worker of the reactor ended. An agent of 0.15.0 or earlier
+does not report this. The reactor then stays `starting`, and the log of the
+agent has the reason, on the line "the reactor's worker ended".
+
+The agent tries again. The wait after a failed load is 1 second, doubles with
+each failure, and is 5 minutes at most.
+
+**Fix:** correct the package and publish a new version. The server sends the
+new version to the agent, which starts it at once. Injected events wait in the
+outbox until the reactor runs.
+
 ### A reactor is stale
 
 **Symptom:** `GET /v1/health/reactors` shows the reactor with the health
@@ -669,8 +689,8 @@ agent for a tenant with a reactor.
 **Cause:** the reactor has an owner agent, and the server has stored no
 report of it for more than 90 seconds. A worker sends its report at least
 every 30 seconds. The agent lives, because the server takes a reactor from a
-dead agent and shows it as `unassigned`. So the worker of the reactor hangs
-or starts again in a loop, or the agent's delivery WebSocket does not carry
+dead agent and shows it as `unassigned`. So the worker of the reactor hangs,
+or the agent's delivery WebSocket does not carry
 its frames.
 
 **Fix:** read the log of the agent in `owner_agent_id` for the reactor's

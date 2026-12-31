@@ -481,6 +481,25 @@
         },
         {
           "default": null,
+          "env": "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+          "global": false,
+          "help": "A folder of this machine from which a package can use a provider or a crate by an absolute path. Repeat it, or give a comma-separated list. Default: none, and the compiler refuses a package that names an absolute path. The check follows symbolic links. The text of a file in the folder can be in the build error that the author of a package reads. The compiler allows the folder of `--dev-workspace` too",
+          "hidden": false,
+          "id": "allow_local_path",
+          "long": "allow-local-path",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": ",",
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "default": null,
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_CPU",
           "global": false,
           "help": "`RLIMIT_CPU` (CPU-seconds) for the cargo subprocess. Linux-only. Default matches `--build-timeout-s` as a generous upper bound; the wall-clock timeout is the real bound",
@@ -499,10 +518,10 @@
           ]
         },
         {
-          "default": "4G",
+          "default": "8G",
           "env": "CLOACINA_COMPILER_BUILD_RLIMIT_MEM",
           "global": false,
-          "help": "`RLIMIT_AS` (virtual address space) for the cargo subprocess. Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`, `G`). Default 4 GiB",
+          "help": "The memory limit of each process of a build: `RLIMIT_AS` (virtual address space). For the describe step it is `RLIMIT_DATA` (writable memory). Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`, `G`). Default 8 GiB",
           "hidden": false,
           "id": "build_rlimit_mem",
           "long": "build-rlimit-mem",

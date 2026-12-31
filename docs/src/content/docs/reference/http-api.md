@@ -391,6 +391,10 @@ state and a `superseded` flag:
 | `true` | `skipped` | skipped | A newer upload or an activation replaced it before it was built, or while it was building. It is never built or made active again. `build_error` names the version that replaced it. |
 | `true` | other | abandoned | A candidate that a newer upload or an activation replaced, after its build failed. |
 
+A row of the versions list has `warnings` when the build found something that
+it did not refuse. An example is a computation graph of a Python package that
+does not run.
+
 #### Load status
 
 A build and a load are two steps. After the build, each server that runs the
@@ -553,9 +557,10 @@ execution that has not ended (`NotStarted`, `Ready`, `Running`) to
 - For a task that runs on an agent, the server stops its wait for the result
   at once. It tells the agent to stop the task. A later report of the agent
   changes nothing.
-- A task that runs in the process of the server (a server with no agent
-  fleet) runs to its end. Its result changes nothing: the task and the
-  execution stay `Cancelled`.
+- A server with no agent fleet runs the task in its own process. The task
+  stops at its next `await` after its next heartbeat (each 10 seconds). Code that does not wait, for example a long calculation or a
+  Python function, runs to its end. Its result changes nothing: the task and
+  the execution stay `Cancelled`.
 
 The event log of the execution gets `workflow_cancelled`. If run-finished
 notices are on for cancelled executions, the alert webhook gets one. The audit
@@ -646,6 +651,12 @@ and `max_total_bytes`.
   the runs `manual`. It skips the paused workflows and names them in
   `skipped_paused`. When each of them has a pause, nothing starts and the answer
   is `409 workflow_paused`.
+- `not_started` in the answer of a fire has each other workflow that did not
+  start, with `workflow_name`, `code` and `error`. The code is
+  `workflow_not_loaded` or `execution_failed`, as for the execute route. When
+  no workflow starts, the answer is an error with that code. It is `404` when
+  this server could not load them, and `400` when the start of one of them
+  failed. Its message names each workflow and the reason.
 - The read, pause and resume routes (`GET .../triggers/{name}`,
   `POST .../triggers/{name}/pause` and `.../resume`) also take the schedule
   `id` of a row of the trigger list. An id names one cron schedule or trigger.

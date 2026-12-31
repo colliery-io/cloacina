@@ -23,7 +23,7 @@
 //! Each test makes its own tenants (a schema each) and removes them. The test
 //! makes each key.
 
-use super::support::{make_state_tenant, tenant_database};
+use super::support::{cancel_packets, make_state_tenant, sql, task_on_agent, tenant_database};
 use super::*;
 use cloacina::registry::RegistryDal;
 
@@ -629,7 +629,7 @@ fn load_check_failure(result: &cloacina::registry::ReconcileResult) -> Option<St
 
 /// A package uploaded with a signature to a tenant that requires signatures
 /// passes the load check of the reconciler of the tenant. After the tenant
-/// revokes the key of the signer, the next load refuses the package.
+/// revokes the key of the signer, a restarted reconciler refuses the package.
 ///
 /// The fixture is a Python package, and this test process has no Python
 /// runtime. Thus the load stops after the signature check, at the step that
@@ -637,7 +637,7 @@ fn load_check_failure(result: &cloacina::registry::ReconcileResult) -> Option<St
 /// check let the package through.
 #[tokio::test]
 #[serial]
-async fn a_signed_package_passes_the_load_check_and_is_refused_at_the_next_load_after_a_revoke() {
+async fn a_signed_package_passes_the_load_check_and_is_refused_after_a_revoke_and_a_restart() {
     let state = state_with(true, None).await;
     let token = create_test_api_key(&state).await;
     let cleanup = Cleanup::new();
@@ -681,15 +681,17 @@ async fn a_signed_package_passes_the_load_check_and_is_refused_at_the_next_load_
     assert!(past_the_check, "{result:?}");
 
     // The revoke. A reconciler that starts after it (a restart) refuses the
-    // package at load.
+    // version for good, before its load (CLOACINA-T-1745).
     revoke(&state, &tenant, &token, &key_id).await;
     let result = tenant_reconciler(&state, &tenant, None)
         .reconcile()
         .await
         .expect("reconcile after the revoke");
     assert!(result.packages_loaded.is_empty(), "{result:?}");
-    let failure = load_check_failure(&result).expect("the load check refused the package");
-    assert!(failure.contains("revoked_signer"), "{failure}");
+    let (status, error) = build_state(&tenant, package_id).await;
+    assert_eq!(status, "failed");
+    let error = error.expect("build error");
+    assert!(error.contains("revoked_signer"), "{error}");
 
     clean_up(&state, &[&tenant]).await;
 }
@@ -710,6 +712,43 @@ fn replica(
     replica_with(state, tenant, server_org, true, None)
 }
 
+/// The dispatcher of the runner of a tenant, which sends its tasks to agents.
+/// It has no executor yet.
+fn fleet_dispatcher(tenant: &str) -> Arc<cloacina::dispatcher::DefaultDispatcher> {
+    let dal = DAL::new(tenant_database(tenant));
+    Arc::new(cloacina::dispatcher::DefaultDispatcher::new(dal, "fleet"))
+}
+
+/// The dispatchers of the replicas. The registry of a replica has a weak
+/// reference, and a server has the strong one in its runner.
+static DISPATCHERS: std::sync::Mutex<Vec<Arc<dyn cloacina::dispatcher::Dispatcher>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Gives the dispatcher its fleet executor, as the start of the server does.
+fn register_fleet(
+    state: &AppState,
+    tenant: &str,
+    dispatcher: &cloacina::dispatcher::DefaultDispatcher,
+) {
+    use cloacina::dispatcher::Dispatcher;
+    let dal = DAL::new(tenant_database(tenant));
+    let executor = crate::fleet_executor::FleetExecutor::new(
+        dal.clone(),
+        DAL::new(state.database.clone()),
+        state.agent_registry.clone(),
+        state.fleet_coordinator.clone(),
+        state.delivery_wake.clone(),
+        cloacina::executor::TaskResultHandler::new(
+            dal,
+            Default::default(),
+            Default::default(),
+            None,
+        ),
+        Arc::new(cloacina::Runtime::empty()),
+    );
+    dispatcher.register_executor("fleet", Arc::new(executor));
+}
+
 /// [`replica`] with signatures required or not, and a cron registrar.
 fn replica_with(
     state: &AppState,
@@ -717,6 +756,27 @@ fn replica_with(
     server_org: Option<cloacina::UniversalUuid>,
     require_signatures: bool,
     registrar: Option<Arc<dyn cloacina::registry::CronWorkflowRegistrar>>,
+) -> (RegistryReconciler, Arc<cloacina::Runtime>) {
+    let dispatcher = fleet_dispatcher(tenant);
+    register_fleet(state, tenant, &dispatcher);
+    replica_on(
+        state,
+        tenant,
+        server_org,
+        require_signatures,
+        registrar,
+        dispatcher,
+    )
+}
+
+/// [`replica_with`] on the given dispatcher.
+fn replica_on(
+    state: &AppState,
+    tenant: &str,
+    server_org: Option<cloacina::UniversalUuid>,
+    require_signatures: bool,
+    registrar: Option<Arc<dyn cloacina::registry::CronWorkflowRegistrar>>,
+    dispatcher: Arc<cloacina::dispatcher::DefaultDispatcher>,
 ) -> (RegistryReconciler, Arc<cloacina::Runtime>) {
     let mut config = runner_config_for_tenant_cache(
         None,
@@ -728,10 +788,13 @@ fn replica_with(
         cloacina::registry::PackageLoadMode::MetadataOnly,
     );
     config.set_tenant_id(tenant);
+    let dispatcher: Arc<dyn cloacina::dispatcher::Dispatcher> = dispatcher;
+    DISPATCHERS.lock().unwrap().push(dispatcher.clone());
     let database = tenant_database(tenant);
     let registry: Arc<dyn WorkflowRegistry> = Arc::new(
         DAL::new(database.clone())
-            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database)),
+            .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+            .with_dispatcher(Some(&dispatcher)),
     );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = Arc::new(cloacina::Runtime::empty());
@@ -884,11 +947,16 @@ async fn build_state(tenant: &str, package_id: uuid::Uuid) -> (String, Option<St
 
 /// The `package.signer_revoked` audit rows of the tenant.
 async fn signer_revoked_rows(state: &AppState, tenant: &str) -> Vec<serde_json::Value> {
+    audit_rows(state, tenant, "package.signer_revoked").await
+}
+
+/// The audit rows of the tenant with this action.
+async fn audit_rows(state: &AppState, tenant: &str, action: &str) -> Vec<serde_json::Value> {
     DAL::new(state.database.clone())
         .audit_events()
         .list(cloacina::dal::unified::audit_events::AuditEventFilter {
             tenant_id: Some(tenant.to_string()),
-            action: Some("package.signer_revoked".to_string()),
+            action: Some(action.to_string()),
             ..Default::default()
         })
         .await
@@ -1019,6 +1087,488 @@ async fn runs_in_flight_are_cancelled_and_the_schedule_goes_with_the_refusal() {
     let rows = signer_revoked_rows(&state, &tenant).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["detail"]["cancelled_runs"], 2);
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// A run of the workflow that no package version has a pin on yet.
+async fn unpinned_execution(tenant: &str) -> cloacina::UniversalUuid {
+    DAL::new(tenant_database(tenant))
+        .workflow_execution()
+        .create(cloacina::models::workflow_execution::NewWorkflowExecution {
+            workflow_name: T1119_WORKFLOW.to_string(),
+            workflow_version: "1".to_string(),
+            status: "Pending".to_string(),
+            context_id: None,
+        })
+        .await
+        .expect("execution")
+        .id
+}
+
+async fn run_status(tenant: &str, id: cloacina::UniversalUuid) -> String {
+    DAL::new(tenant_database(tenant))
+        .workflow_execution()
+        .get_by_id(id)
+        .await
+        .expect("run")
+        .status
+}
+
+/// From now on, the database of the tenant refuses each update of `table` for
+/// which `condition` is true. Returns the statement that ends it.
+async fn refuse_updates(state: &AppState, tenant: &str, table: &str, condition: &str) -> String {
+    sql(
+        state,
+        format!(
+            "CREATE FUNCTION \"{tenant}\".refuse_{table}() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$"
+        ),
+    )
+    .await;
+    sql(
+        state,
+        format!(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON \"{tenant}\".{table} FOR EACH ROW \
+             WHEN ({condition}) EXECUTE FUNCTION \"{tenant}\".refuse_{table}()"
+        ),
+    )
+    .await;
+    format!("DROP TRIGGER refuse ON \"{tenant}\".{table}")
+}
+
+const NO_CANCEL: (&str, &str) = ("workflow_executions", "NEW.status = 'Cancelled'");
+const NO_REFUSAL: (&str, &str) = ("workflow_packages", "NEW.build_status = 'failed'");
+
+/// CLOACINA-T-1745: the database refuses the cancel after a revoke for two
+/// passes. The package is out of service, the runs are open, and the audit row
+/// does not say that the server cancelled them. The pass after that cancels them, the
+/// run with no pin too, and a second audit row says so.
+#[tokio::test]
+#[serial]
+async fn a_cancel_that_fails_after_a_revoke_is_tried_again() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1745", "cancel").await;
+    let keypair = generate_signing_keypair();
+    let key_id = trust(&state, &tenant, &token, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+    let package_name = package_name_of(&tenant, package_id).await;
+    let (reconciler, runtime) = replica(&state, &tenant, None);
+    reconciler.reconcile().await.expect("reconcile");
+    let runs = [
+        running_execution(&tenant, &package_name).await,
+        unpinned_execution(&tenant).await,
+    ];
+
+    revoke(&state, &tenant, &token, &key_id).await;
+    let end = refuse_updates(&state, &tenant, NO_CANCEL.0, NO_CANCEL.1).await;
+    for _ in 0..2 {
+        reconciler.reconcile().await.expect("reconcile");
+        assert!(runtime.get_workflow(T1119_WORKFLOW).is_none());
+        assert_eq!(build_state(&tenant, package_id).await.0, "failed");
+        assert_eq!(run_status(&tenant, runs[0]).await, "Running");
+        assert_eq!(run_status(&tenant, runs[1]).await, "Pending");
+        let rows = signer_revoked_rows(&state, &tenant).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0]["detail"]["cancelled_runs"].is_null(), "{rows:?}");
+    }
+
+    sql(&state, end).await;
+    // The second pass changes nothing more.
+    for _ in 0..2 {
+        reconciler.reconcile().await.expect("reconcile");
+        for run in runs {
+            assert_eq!(run_status(&tenant, run).await, "Cancelled");
+        }
+        assert_eq!(signer_revoked_rows(&state, &tenant).await.len(), 1);
+        let rows = audit_rows(&state, &tenant, "package.revoked_runs_cancelled").await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["target"], package_id.to_string());
+        assert_eq!(rows[0]["detail"]["cancelled_runs"], 2);
+        assert_eq!(
+            rows[0]["detail"]["fingerprint"],
+            keypair.fingerprint.as_str()
+        );
+    }
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// CLOACINA-T-1745: the record of the refusal fails one time, alone or with
+/// the cancel. The next pass writes the record and leaves no run open.
+#[tokio::test]
+#[serial]
+async fn a_refusal_that_is_not_recorded_after_a_revoke_is_tried_again() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    for cancel_fails_too in [false, true] {
+        let tenant = make_state_tenant(&cleanup, &state, "t1745", "refuse").await;
+        let keypair = generate_signing_keypair();
+        let key_id = trust(&state, &tenant, &token, &keypair).await;
+        let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+        let package_name = package_name_of(&tenant, package_id).await;
+        let (reconciler, runtime) = replica(&state, &tenant, None);
+        reconciler.reconcile().await.expect("reconcile");
+        let run = running_execution(&tenant, &package_name).await;
+
+        revoke(&state, &tenant, &token, &key_id).await;
+        let mut ends = vec![refuse_updates(&state, &tenant, NO_REFUSAL.0, NO_REFUSAL.1).await];
+        if cancel_fails_too {
+            ends.push(refuse_updates(&state, &tenant, NO_CANCEL.0, NO_CANCEL.1).await);
+        }
+        reconciler.reconcile().await.expect("reconcile");
+        assert!(runtime.get_workflow(T1119_WORKFLOW).is_none());
+        assert_eq!(build_state(&tenant, package_id).await.0, "success");
+        assert!(signer_revoked_rows(&state, &tenant).await.is_empty());
+        assert_eq!(
+            run_status(&tenant, run).await == "Cancelled",
+            !cancel_fails_too
+        );
+
+        for end in ends {
+            sql(&state, end).await;
+        }
+        reconciler.reconcile().await.expect("reconcile");
+        assert_eq!(build_state(&tenant, package_id).await.0, "failed");
+        assert_eq!(run_status(&tenant, run).await, "Cancelled");
+        let rows = signer_revoked_rows(&state, &tenant).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            rows[0]["detail"]["cancelled_runs"],
+            i32::from(cancel_fails_too)
+        );
+        clean_up(&state, &[&tenant]).await;
+    }
+}
+
+/// CLOACINA-T-1745: the server stops after the revoke of a key, before the
+/// cancel. The first pass of the next process, which has loaded nothing,
+/// refuses the package and cancels its runs. The same holds for a revoke of the
+/// trust ACL of the key.
+#[tokio::test]
+#[serial]
+async fn a_server_that_stops_after_a_revoke_cancels_the_runs_at_its_start() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    for through_acl in [false, true] {
+        let tenant = make_state_tenant(&cleanup, &state, "t1745", "restart").await;
+        let keypair = generate_signing_keypair();
+        let (child_org, key_id) = if through_acl {
+            let (org, _) = trust_through_acl(&state, &tenant, &keypair).await;
+            (Some(org), String::new())
+        } else {
+            (None, trust(&state, &tenant, &token, &keypair).await)
+        };
+        let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+        let package_name = package_name_of(&tenant, package_id).await;
+        let (before, _runtime) = replica(&state, &tenant, None);
+        before.reconcile().await.expect("reconcile");
+        let runs = [
+            running_execution(&tenant, &package_name).await,
+            unpinned_execution(&tenant).await,
+        ];
+        match child_org {
+            Some(org) => DbKeyManager::new(DAL::new(state.database.clone()))
+                .revoke_trust(tenant_org_id(&tenant), org)
+                .await
+                .expect("revoke the trust ACL"),
+            None => revoke(&state, &tenant, &token, &key_id).await,
+        }
+        drop(before);
+
+        let (after, runtime) = replica(&state, &tenant, None);
+        let result = after.reconcile().await.expect("reconcile");
+        assert!(result.packages_loaded.is_empty(), "{result:?}");
+        assert!(runtime.get_workflow(T1119_WORKFLOW).is_none());
+        let (status, error) = build_state(&tenant, package_id).await;
+        assert_eq!(status, "failed");
+        assert!(error.unwrap_or_default().contains(&keypair.fingerprint));
+        for run in runs {
+            assert_eq!(run_status(&tenant, run).await, "Cancelled");
+        }
+        let rows = signer_revoked_rows(&state, &tenant).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["detail"]["cancelled_runs"], 2);
+        clean_up(&state, &[&tenant]).await;
+    }
+}
+
+/// CLOACINA-T-1745: a package waits for the trust in its key. No revoke took
+/// the trust, so a start of the server refuses nothing for good. The package
+/// loads after a person trusts the key.
+#[tokio::test]
+#[serial]
+async fn a_key_that_nobody_trusted_yet_refuses_nothing_for_good() {
+    let state = state_with(false, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1745", "untrusted").await;
+    let keypair = generate_signing_keypair();
+    let bytes = package_bytes();
+    let answer = upload(&state, &tenant, &token, &bytes, None).await;
+    assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
+    let package_id =
+        uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
+    let _ = state.tenant_runners.shutdown_all().await;
+    mark_built_described(&tenant, package_id).await;
+    let run = running_execution(&tenant, &package_name_of(&tenant, package_id).await).await;
+    let signer = DbPackageSigner::new(DAL::new(tenant_database(&tenant)));
+    let row = signer
+        .sign_package_data(&bytes, &keypair.private_key, &keypair.public_key)
+        .expect("sign");
+    signer
+        .store_signature_for_org(tenant_org_id(&tenant), &row)
+        .await
+        .expect("store the signature");
+
+    let (reconciler, _runtime) = replica(&state, &tenant, None);
+    let result = reconciler.reconcile().await.expect("reconcile");
+    let failure = load_check_failure(&result).expect("the load check refused the package");
+    assert!(failure.contains("untrusted_signer"), "{failure}");
+    assert_eq!(build_state(&tenant, package_id).await.0, "success");
+    assert_eq!(run_status(&tenant, run).await, "Running");
+
+    trust(&state, &tenant, &token, &keypair).await;
+    let (reconciler, _runtime) = replica(&state, &tenant, None);
+    let result = reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(result.packages_loaded, vec![package_id], "{result:?}");
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// How many `workflow_cancelled` events the run has.
+async fn cancel_events(tenant: &str, run: cloacina::UniversalUuid) -> usize {
+    DAL::new(tenant_database(tenant))
+        .execution_event()
+        .list_by_workflow(run)
+        .await
+        .expect("events")
+        .iter()
+        .filter(|event| event.event_type == "workflow_cancelled")
+        .count()
+}
+
+/// CLOACINA-T-1748: a task of the package runs on an agent at the revoke. The
+/// task ends, the server stops its wait, and the server tells the agent to stop
+/// the work, as at a cancel by a person. A later pass changes nothing more.
+#[tokio::test]
+#[serial]
+async fn a_revoke_stops_a_task_that_runs_on_an_agent() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1748", "agent").await;
+    let keypair = generate_signing_keypair();
+    let key_id = trust(&state, &tenant, &token, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+    let package_name = package_name_of(&tenant, package_id).await;
+    let (reconciler, _runtime) = replica(&state, &tenant, None);
+    reconciler.reconcile().await.expect("reconcile");
+    let dal = DAL::new(tenant_database(&tenant));
+    let run = running_execution(&tenant, &package_name).await;
+    let placed = task_on_agent(&state, &dal, &tenant, run).await;
+
+    revoke(&state, &tenant, &token, &key_id).await;
+    for _ in 0..2 {
+        reconciler.reconcile().await.expect("reconcile");
+        assert_eq!(run_status(&tenant, run).await, "Cancelled");
+        let task = dal.task_execution().get_by_id(placed.task).await.unwrap();
+        assert_eq!(task.status, "Cancelled");
+        assert_eq!(task.claimed_by, None);
+        let packets = cancel_packets(&state, &placed.recipient).await;
+        assert_eq!(packets.len(), 1, "one message to the agent");
+        assert_eq!(packets[0].dispatch_id, placed.dispatch_id);
+        assert_eq!(cancel_events(&tenant, run).await, 1);
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), placed.wait)
+            .await
+            .expect("the wait ended")
+            .is_err(),
+        "the wait ends with no report"
+    );
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// CLOACINA-T-1748: at a start, a pass can see the revoke before the server
+/// has its fleet executor. The cancel waits for the executor: without it, no
+/// agent would hear of the cancel.
+#[tokio::test]
+#[serial]
+async fn the_cancel_after_a_revoke_waits_for_the_fleet_executor() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1748", "start").await;
+    let keypair = generate_signing_keypair();
+    let key_id = trust(&state, &tenant, &token, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+    let package_name = package_name_of(&tenant, package_id).await;
+    let dal = DAL::new(tenant_database(&tenant));
+    let run = running_execution(&tenant, &package_name).await;
+    let placed = task_on_agent(&state, &dal, &tenant, run).await;
+    revoke(&state, &tenant, &token, &key_id).await;
+
+    let dispatcher = fleet_dispatcher(&tenant);
+    let (reconciler, _runtime) = replica_on(&state, &tenant, None, true, None, dispatcher.clone());
+    reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(build_state(&tenant, package_id).await.0, "failed");
+    assert_eq!(run_status(&tenant, run).await, "Running");
+
+    register_fleet(&state, &tenant, &dispatcher);
+    reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(run_status(&tenant, run).await, "Cancelled");
+    assert_eq!(cancel_packets(&state, &placed.recipient).await.len(), 1);
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// CLOACINA-T-1745: two replicas see the revoke at the same time. There is one
+/// refusal on record, and the audit rows together count each run one time.
+#[tokio::test]
+#[serial]
+async fn two_replicas_that_see_a_revoke_at_the_same_time_cancel_each_run_once() {
+    const RUNS: u64 = 40;
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1745", "both").await;
+    let keypair = generate_signing_keypair();
+    let key_id = trust(&state, &tenant, &token, &keypair).await;
+    let package_id = upload_signed_described(&state, &tenant, &token, &keypair).await;
+    let package_name = package_name_of(&tenant, package_id).await;
+    let (first, _first_runtime) = replica(&state, &tenant, None);
+    let (second, _second_runtime) = replica(&state, &tenant, None);
+    first.reconcile().await.expect("reconcile");
+    second.reconcile().await.expect("reconcile");
+    let mut runs = Vec::new();
+    for _ in 0..RUNS {
+        runs.push(running_execution(&tenant, &package_name).await);
+    }
+
+    let dal = DAL::new(tenant_database(&tenant));
+    let placed = task_on_agent(&state, &dal, &tenant, runs[0]).await;
+
+    revoke(&state, &tenant, &token, &key_id).await;
+    let (a, b) = tokio::join!(first.reconcile(), second.reconcile());
+    a.expect("reconcile");
+    b.expect("reconcile");
+
+    for run in runs {
+        assert_eq!(run_status(&tenant, run).await, "Cancelled");
+        assert_eq!(cancel_events(&tenant, run).await, 1);
+    }
+    assert_eq!(cancel_packets(&state, &placed.recipient).await.len(), 1);
+    let mut rows = signer_revoked_rows(&state, &tenant).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.extend(audit_rows(&state, &tenant, "package.revoked_runs_cancelled").await);
+    let cancelled: u64 = rows
+        .iter()
+        .map(|r| r["detail"]["cancelled_runs"].as_u64().expect("a number"))
+        .sum();
+    assert_eq!(cancelled, RUNS, "{rows:?}");
+
+    clean_up(&state, &[&tenant]).await;
+}
+
+/// The Python fixture packed again as version 99.0.0 of its package.
+fn later_version_bytes() -> Vec<u8> {
+    use cloacina::cloacina_workflow_plugin::{fidius_core, unpack_limit};
+
+    let work = tempfile::tempdir().expect("temp dir");
+    let source =
+        unpack_limit::unpack_package(&fixture_path("python-workflow.cloacina"), work.path())
+            .expect("unpack the fixture");
+    let manifest_path = source.join("package.toml");
+    let manifest: String = std::fs::read_to_string(&manifest_path)
+        .expect("read package.toml")
+        .lines()
+        .map(|line| {
+            if line.starts_with("version = ") {
+                "version = \"99.0.0\"\n".to_string()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    std::fs::write(&manifest_path, manifest).expect("write package.toml");
+    let archive = work.path().join("later.cloacina");
+    fidius_core::package::pack_package(&source, Some(&archive)).expect("pack the fixture");
+    std::fs::read(&archive).expect("read the archive")
+}
+
+/// CLOACINA-T-1745: a later version, which a live key signed, replaced the
+/// version of the revoked key. The server keeps no earlier version loaded. The
+/// check still cancels the run on the earlier version. The later version and
+/// its runs go on, also through a cancel that fails and runs again.
+#[tokio::test]
+#[serial]
+async fn a_revoke_cancels_the_runs_of_a_replaced_version_and_no_run_of_the_later_one() {
+    let state = state_with(true, None).await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1745", "later").await;
+    let old_key = generate_signing_keypair();
+    let new_key = generate_signing_keypair();
+    let old_id = trust(&state, &tenant, &token, &old_key).await;
+    trust(&state, &tenant, &token, &new_key).await;
+    let replaced = upload_signed_described(&state, &tenant, &token, &old_key).await;
+    let package_name = package_name_of(&tenant, replaced).await;
+    let (reconciler, runtime) = replica(&state, &tenant, None);
+    reconciler.reconcile().await.expect("reconcile");
+    let old_run = running_execution(&tenant, &package_name).await;
+    let dal = DAL::new(tenant_database(&tenant));
+    let on_old = task_on_agent(&state, &dal, &tenant, old_run).await;
+
+    let bytes = later_version_bytes();
+    let answer = upload(
+        &state,
+        &tenant,
+        &token,
+        &bytes,
+        Some(&sign(&bytes, &new_key)),
+    )
+    .await;
+    assert_eq!(answer.0, StatusCode::CREATED, "body: {:?}", answer.1);
+    let later =
+        uuid::Uuid::parse_str(answer.1["package_id"].as_str().expect("package id")).expect("uuid");
+    let _ = state.tenant_runners.shutdown_all().await;
+    mark_built_described(&tenant, later).await;
+    let result = reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(result.packages_loaded, vec![later], "{result:?}");
+    let new_runs = [
+        running_execution(&tenant, &package_name).await,
+        unpinned_execution(&tenant).await,
+    ];
+    let on_new = task_on_agent(&state, &dal, &tenant, new_runs[0]).await;
+
+    revoke(&state, &tenant, &token, &old_id).await;
+    let end = refuse_updates(&state, &tenant, NO_CANCEL.0, NO_CANCEL.1).await;
+    reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(run_status(&tenant, old_run).await, "Running");
+    sql(&state, end).await;
+    reconciler.reconcile().await.expect("reconcile");
+
+    assert_eq!(run_status(&tenant, old_run).await, "Cancelled");
+    assert_eq!(cancel_packets(&state, &on_old.recipient).await.len(), 1);
+    assert!(cancel_packets(&state, &on_new.recipient).await.is_empty());
+    let database = tenant_database(&tenant);
+    let versions = DAL::new(database.clone())
+        .workflow_registry(cloacina::dal::UnifiedRegistryStorage::new(database))
+        .list_package_versions(&package_name)
+        .await
+        .expect("versions");
+    let old = versions.iter().find(|v| v.id == replaced);
+    assert_eq!(old.expect("the replaced version").build_status, "failed");
+    assert_eq!(run_status(&tenant, new_runs[0]).await, "Running");
+    assert_eq!(run_status(&tenant, new_runs[1]).await, "Pending");
+    assert_eq!(build_state(&tenant, later).await.0, "success");
+    assert!(runtime.get_workflow(T1119_WORKFLOW).is_some());
 
     clean_up(&state, &[&tenant]).await;
 }

@@ -127,7 +127,7 @@ pub use trigger_rules::{TriggerCondition, TriggerRule, ValueOperator};
 use std::sync::Arc;
 use std::time::Duration;
 
-use diesel::Connection;
+use crate::database::WriteTransaction;
 use diesel::prelude::*;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -498,11 +498,35 @@ impl TaskScheduler {
     /// Returns the error of the topological sort when the workflow is not valid.
     /// Returns a `ValidationError` when a database read or write fails.
     #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) async fn schedule_workflow_execution_saving_cursor(
+        &self,
+        workflow_name: &str,
+        input_context: Context<serde_json::Value>,
+        run: RunPriority,
+        cursor: Option<CursorSave>,
+    ) -> Result<(Uuid, cloacina_api_types::PriorityGrant), ValidationError> {
+        self.schedule_workflow_execution_as(
+            UniversalUuid::new_v4(),
+            workflow_name,
+            input_context,
+            run,
+            cursor,
+        )
+        .await
+    }
+
+    /// [`schedule_workflow_execution_saving_cursor`](Self::schedule_workflow_execution_saving_cursor)
+    /// with the id of the execution. It fails when an execution has this id
+    /// (CLOACINA-T-1747).
+    ///
+    /// # Errors
+    /// Returns the errors of `schedule_workflow_execution_saving_cursor`.
     // Cognitive complexity 52 (limit 25), 17 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub(crate) async fn schedule_workflow_execution_saving_cursor(
+    pub(crate) async fn schedule_workflow_execution_as(
         &self,
+        workflow_execution_id: UniversalUuid,
         workflow_name: &str,
         input_context: Context<serde_json::Value>,
         run: RunPriority,
@@ -520,7 +544,6 @@ impl TaskScheduler {
         // version pin of each package its tasks were loaded from is read
         // now, next to the workflow, and written with the rows.
         let task_ids = workflow.topological_sort()?;
-        let workflow_execution_id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
         let pins = start_pins(&self.runtime, &task_ids, workflow_execution_id, now);
 
@@ -792,7 +815,7 @@ impl TaskScheduler {
 
         let unpinned = conn
             .interact(move |conn| {
-                conn.transaction(|conn| {
+                conn.write_transaction(|conn| {
                     // CLOACINA-T-1307: the trigger's cursor, with the run.
                     if let Some(save) = cursor {
                         diesel::update(schedules::table.find(save.schedule_id))
@@ -902,7 +925,7 @@ impl TaskScheduler {
             .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
         conn.interact(move |conn| {
-            conn.transaction(|conn| {
+            conn.write_transaction(|conn| {
                 // CLOACINA-T-1307: the trigger's cursor, with the run.
                 if let Some(save) = cursor {
                     diesel::update(schedules::table.find(save.schedule_id))
@@ -1080,6 +1103,7 @@ mod start_pin_tests {
     //! dispatch. The pin is the package version whose workflow made its task rows.
 
     use super::*;
+    use crate::database::test_database;
     use crate::{Task, TaskError};
 
     const PACKAGE: &str = "start_pin_pkg";
@@ -1107,16 +1131,6 @@ mod start_pin_tests {
         fn dependencies(&self) -> &[TaskNamespace] {
             &[]
         }
-    }
-
-    async fn database() -> Database {
-        let url = format!(
-            "file:start_pin_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.expect("migrations");
-        database
     }
 
     /// A built row of the package at `version`. This row replaces the rows made
@@ -1191,7 +1205,7 @@ mod start_pin_tests {
     /// version whose workflow made the task rows.
     #[tokio::test]
     async fn an_upload_between_the_start_and_the_first_dispatch_does_not_move_the_pin() {
-        let database = database().await;
+        let database = test_database().await;
         let dal = DAL::new(database.clone());
         let v1 = built_row(&dal, "1.0.0").await;
         let scheduler =
@@ -1234,7 +1248,7 @@ mod start_pin_tests {
     /// A workflow loaded from no package (embedded use) gets no pin.
     #[tokio::test]
     async fn an_execution_of_an_embedded_workflow_gets_no_pin() {
-        let database = database().await;
+        let database = test_database().await;
         let dal = DAL::new(database.clone());
         let scheduler =
             TaskScheduler::with_poll_interval_sync(database.clone(), Duration::from_millis(100))
@@ -1304,12 +1318,7 @@ mod placement_row_tests {
 
     #[tokio::test]
     async fn the_planner_writes_the_pool_and_requests_on_the_task_rows() {
-        let url = format!(
-            "file:placement_rows_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let database = Database::new(&url, "", 5);
-        database.run_migrations().await.expect("migrations");
+        let database = crate::database::test_database().await;
 
         let build = || {
             Workflow::builder("placement_rows_workflow")

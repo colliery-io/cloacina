@@ -25,6 +25,7 @@
 
 use super::DAL;
 use super::models::{NewUnifiedDeliveryOutbox, NewUnifiedExecutionEvent, UnifiedExecutionEvent};
+use crate::database::WriteTransaction;
 use crate::database::schema::unified::{delivery_outbox, execution_events};
 use crate::database::universal_types::{UniversalBinary, UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
@@ -135,7 +136,7 @@ impl<'a> ExecutionEventDAL<'a> {
         };
         let result: UnifiedExecutionEvent = conn
             .interact(move |conn| {
-                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                     let event: UnifiedExecutionEvent = diesel::insert_into(execution_events::table)
                         .values(&new_unified)
                         .get_result(conn)?;
@@ -189,7 +190,7 @@ impl<'a> ExecutionEventDAL<'a> {
         // row by id after the txn commits — sequence_num is auto-assigned.
         let result: UnifiedExecutionEvent = conn
             .interact(move |conn| {
-                conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                     diesel::insert_into(execution_events::table)
                         .values(&new_unified)
                         .execute(conn)?;
@@ -272,18 +273,10 @@ impl<'a> ExecutionEventDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod substrate_producer_tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:event_outbox_producer_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 

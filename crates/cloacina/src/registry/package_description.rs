@@ -154,6 +154,24 @@ pub struct PackageDescription {
     /// kind and name (format 3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_docs: Vec<GraphNodeDoc>,
+    /// What the build found in the package and did not refuse, such as a graph
+    /// that does not run (CLOACINA-T-1732). A document from before this field
+    /// has none, and the compiler does not describe that version again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// The `warnings` in the JSON of a document. Empty when the JSON has none, or
+/// does not parse.
+pub(crate) fn warnings_of_document_json(json: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct WarningsOnly {
+        #[serde(default)]
+        warnings: Vec<String>,
+    }
+    serde_json::from_str::<WarningsOnly>(json)
+        .map(|document| document.warnings)
+        .unwrap_or_default()
 }
 
 /// The docs that the compiler reads from the package source, other than the
@@ -415,6 +433,7 @@ impl PackageDescription {
             workflow_doc: None,
             graph_docs: BTreeMap::new(),
             node_docs: Vec::new(),
+            warnings: Vec::new(),
         };
         doc.refresh_declared_secrets();
         doc
@@ -552,6 +571,7 @@ impl PackageDescription {
             workflow_doc: None,
             graph_docs: BTreeMap::new(),
             node_docs: Vec::new(),
+            warnings: Vec::new(),
         };
         doc.refresh_declared_secrets();
         doc

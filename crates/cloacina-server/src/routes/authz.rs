@@ -1292,6 +1292,11 @@ pub fn build_authz_table() -> AuthzTable {
     );
     t.add(
         post.clone(),
+        "/v1/agent/key",
+        Row::caller(P::AgentAct).audit(a::AGENT_KEY_RENEW, None),
+    );
+    t.add(
+        post.clone(),
         "/v1/agent/result",
         Row::caller(P::AgentAct)
             .no_audit("one for each task; the execution history holds the outcome"),

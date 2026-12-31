@@ -30,8 +30,8 @@ use anyhow::Result;
 use clap::Parser;
 
 use cloacina_compiler::{
-    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly, OneShot,
-    PythonVendorConfig, WheelSource, run, run_one_shot,
+    BuildRlimits, CompilerConfig, DEFAULT_BUILD_RLIMIT_MEM, DEFAULT_BUILD_RLIMIT_PROCS, FetchOnly,
+    OneShot, PythonVendorConfig, WheelSource, run, run_one_shot,
 };
 
 /// cloacina-compiler — DB-queue-driven build service.
@@ -227,19 +227,34 @@ struct Cli {
     #[arg(long, env = "CLOACINA_COMPILER_DEV_WORKSPACE")]
     dev_workspace: Option<PathBuf>,
 
+    /// A folder of this machine from which a package can use a provider or a
+    /// crate by an absolute path. Repeat it, or give a comma-separated list.
+    /// Default: none, and the compiler refuses a package that names an absolute
+    /// path. The check follows symbolic links. The text of a file in the folder
+    /// can be in the build error that the author of a package reads. The
+    /// compiler allows the folder of `--dev-workspace` too.
+    #[arg(
+        long,
+        env = "CLOACINA_COMPILER_ALLOW_LOCAL_PATH",
+        value_name = "DIR",
+        value_delimiter = ','
+    )]
+    allow_local_path: Vec<PathBuf>,
+
     /// `RLIMIT_CPU` (CPU-seconds) for the cargo subprocess. Linux-only. Default
     /// matches `--build-timeout-s` as a generous upper bound; the wall-clock
     /// timeout is the real bound.
     #[arg(long, env = "CLOACINA_COMPILER_BUILD_RLIMIT_CPU")]
     build_rlimit_cpu: Option<u64>,
 
-    /// `RLIMIT_AS` (virtual address space) for the cargo subprocess.
-    /// Linux-only. Accepts plain bytes or human-readable suffixes (`K`, `M`,
-    /// `G`). Default 4 GiB.
+    /// The memory limit of each process of a build: `RLIMIT_AS` (virtual
+    /// address space). For the describe step it is `RLIMIT_DATA` (writable
+    /// memory). Linux-only. Accepts plain bytes or human-readable suffixes
+    /// (`K`, `M`, `G`). Default 8 GiB.
     #[arg(
         long,
         env = "CLOACINA_COMPILER_BUILD_RLIMIT_MEM",
-        default_value = "4G",
+        default_value = DEFAULT_BUILD_RLIMIT_MEM,
         value_parser = parse_size
     )]
     build_rlimit_mem: u64,
@@ -457,6 +472,20 @@ async fn serve() -> Result<std::process::ExitCode> {
         anyhow::bail!("--describe-timeout-s must be greater than zero");
     }
 
+    // CLOACINA-T-1728: an empty variable gives one empty path.
+    let mut allow_local_paths = cli.allow_local_path;
+    allow_local_paths.retain(|folder| !folder.as_os_str().is_empty());
+    if let Some(folder) = allow_local_paths
+        .iter()
+        .find(|folder| !folder.is_absolute())
+    {
+        anyhow::bail!(
+            "{}: '{}' is not an absolute path",
+            cloacina_workflow_plugin::package_paths::ALLOW_LOCAL_PATH,
+            folder.display()
+        );
+    }
+
     // CLOACINA-T-1073: a setting that cannot work stops the compiler at start.
     let python_defaults = PythonVendorConfig::default();
     let python = PythonVendorConfig {
@@ -530,6 +559,7 @@ async fn serve() -> Result<std::process::ExitCode> {
         build_timeout: Duration::from_secs(cli.build_timeout_s),
         vendor_dir: cli.vendor_dir,
         dev_workspace: cli.dev_workspace,
+        allow_local_paths,
         build_rlimits: BuildRlimits {
             // RLIMIT_CPU default tracks the wall-clock timeout: CLOACINA-T-0573 is
             // the real bound; this is a generous upper ceiling.
@@ -591,6 +621,24 @@ mod tests {
         unsafe { std::env::remove_var("CLOACINA_HOME") };
         assert_eq!(from_env.home, PathBuf::from("/var/lib/cloacina"));
         assert_eq!(from_flag.home, PathBuf::from("/srv/cloacina"));
+    }
+
+    /// CLOACINA-T-1625: the compiler, the Helm chart and the released compose
+    /// file state one memory limit.
+    #[test]
+    fn the_default_memory_limit_is_the_one_of_the_chart_and_the_compose_file() {
+        let cli =
+            Cli::try_parse_from(["cloacina-compiler", "--database-url", "postgres://h/d"]).unwrap();
+        assert_eq!(cli.build_rlimit_mem, 8 * 1024 * 1024 * 1024);
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        let default = super::DEFAULT_BUILD_RLIMIT_MEM;
+        let chart = read("charts/cloacina-server/values.yaml");
+        assert!(chart.contains(&format!("    buildRlimitMem: {default}\n")));
+        let compose = read("deploy/docker-compose/cloacina.yml");
+        assert!(compose.contains(&format!(
+            "- \"--build-rlimit-mem\"\n      - \"{default}\"\n"
+        )));
     }
 
     /// CLOACINA-T-1612: a cargo flag that starts with `--` is a value of

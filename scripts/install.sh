@@ -125,8 +125,8 @@ case "${uname_m}" in
   *)             err "unsupported arch: ${uname_m}" ;;
 esac
 
-# Only offer targets the release train actually builds (see the
-# build-release-binaries matrix in .github/workflows/unified_release.yml).
+# Only offer targets the release train actually builds (see the matrix of
+# the job `binaries` in .github/workflows/release-artifacts.yml).
 # Anything else would 404 mid-install against GitHub Releases.
 target="${arch}-${os}"
 case "${target}" in
@@ -202,7 +202,7 @@ extract_dir="${tmpdir}/extract"
 mkdir -p "${extract_dir}"
 tar -xzf "${tmpdir}/${asset}" -C "${extract_dir}"
 
-# The tarball contains a single binary at the root. Locate it.
+# The tarball has the binary at the root, beside the license texts. Locate it.
 binary_path="$(find "${extract_dir}" -type f -name "${BINARY}" -perm -u+x 2>/dev/null | head -n1)"
 if [ -z "${binary_path}" ]; then
   binary_path="$(find "${extract_dir}" -type f -name "${BINARY}" 2>/dev/null | head -n1)"

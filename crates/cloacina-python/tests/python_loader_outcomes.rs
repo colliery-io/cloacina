@@ -202,3 +202,81 @@ fn a_package_that_shadows_the_stdlib_is_refused() {
         other => panic!("expected ImportError, got {other:?}"),
     }
 }
+
+/// A graph with a reactor, and a graph with none that a task runs.
+const GRAPHS: &str = r#"
+import cloaca
+
+@cloaca.passthrough_accumulator
+def t1732_in(event):
+    return event
+
+@cloaca.reactor(name="t1732_rx", accumulators=["t1732_in"], mode="when_any")
+class Rx:
+    pass
+
+with cloaca.ComputationGraphBuilder(
+    "t1732_lost", reactor=Rx, graph={"seen": {"inputs": ["t1732_in"]}}
+):
+
+    @cloaca.node
+    def seen(t1732_in):
+        return {}
+
+with cloaca.ComputationGraphBuilder("t1732_plain", graph={"mark": {}}) as plain:
+
+    @cloaca.node
+    def mark(context):
+        return {}
+"#;
+
+/// CLOACINA-T-1732: a workflow package with a graph that has a reactor loads,
+/// and the warning names the graph. The next load has no warning of this one.
+#[test]
+#[serial_test::serial(python_import)]
+fn a_graph_that_a_workflow_package_drops_gives_a_warning() {
+    let task = "\n@cloaca.task(id='t', dependencies=[], invokes=plain)\n\
+                def t(context):\n    return context\n";
+    let (_rt, result) = load("outcome_graphs", &format!("{GRAPHS}{task}"));
+    assert_eq!(result.expect("the package loads").len(), 1);
+    let warnings = cloacina_python::take_package_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("'t1732_lost'"), "{warnings:?}");
+    assert!(warnings[0].contains("graph_name"), "{warnings:?}");
+
+    load("outcome_graphs", &format!("{GRAPHS}{task}"))
+        .1
+        .expect("the package loads");
+    load(
+        "outcome_no_graphs",
+        "import cloaca\n\n@cloaca.task(id='t', dependencies=[])\ndef t(context):\n    return context\n",
+    )
+    .1
+    .expect("the package loads");
+    assert!(cloacina_python::take_package_warnings().is_empty());
+}
+
+/// CLOACINA-T-1732: a graph package loads the graph of its manifest, and warns
+/// of each other one.
+#[test]
+#[serial_test::serial(python_import)]
+fn a_second_graph_of_a_graph_package_gives_a_warning() {
+    pyo3::Python::initialize();
+    let dir = TempDir::new().unwrap();
+    let (workflow_dir, vendor_dir) = stage_package(&dir, "outcome_two_graphs", GRAPHS);
+    cloacina_python::loader::import_python_computation_graph(
+        &workflow_dir,
+        &vendor_dir,
+        "outcome_two_graphs",
+        "t1732_lost",
+        Some("public"),
+        Some("outcome-pkg"),
+        Arc::new(cloacina::Runtime::empty()),
+    )
+    .expect("the graph loads");
+    let warnings = cloacina_python::take_package_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    for text in ["'t1732_plain'", "'t1732_lost'"] {
+        assert!(warnings[0].contains(text), "no {text}: {warnings:?}");
+    }
+}

@@ -17,6 +17,7 @@
 //! PostgreSQL CRUD operations for the api_keys table.
 
 use chrono::Utc;
+use cloacina::database::WriteTransaction;
 use diesel::prelude::*;
 use uuid::Uuid;
 
@@ -397,7 +398,7 @@ pub(super) async fn revoke_key_keeping_platform_admin(
     let now = Utc::now().naive_utc();
     let outcome = conn
         .interact(move |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let live_admins: Vec<Uuid> = api_keys::table
                     .filter(api_keys::is_admin.eq(true))
                     .filter(api_keys::revoked_at.is_null())
@@ -412,13 +413,7 @@ pub(super) async fn revoke_key_keeping_platform_admin(
                 if live_admins == [id] {
                     return Ok(RevokeOutcome::LastPlatformAdmin);
                 }
-                let rows = diesel::update(
-                    api_keys::table
-                        .find(id)
-                        .filter(api_keys::revoked_at.is_null()),
-                )
-                .set(api_keys::revoked_at.eq(Some(now)))
-                .execute(conn)?;
+                let rows = revoke_with_renewed(conn, id, now)?;
                 Ok(if rows > 0 {
                     RevokeOutcome::Revoked
                 } else {
@@ -432,6 +427,32 @@ pub(super) async fn revoke_key_keeping_platform_admin(
     Ok(outcome)
 }
 
+/// Revokes the key `id` and each agent key renewed from it (CLOACINA-T-1488).
+/// Without the second part, a stolen key could outlive its revoke through a
+/// renewal. Gives the number of rows for `id` itself: 0 or 1. Call it in a
+/// transaction.
+fn revoke_with_renewed(
+    conn: &mut diesel::PgConnection,
+    id: Uuid,
+    now: chrono::NaiveDateTime,
+) -> diesel::QueryResult<usize> {
+    let renewed = format!("{}{id}", super::RENEWED_AGENT_KEY);
+    diesel::update(
+        api_keys::table
+            .filter(api_keys::issued_via.eq(renewed))
+            .filter(api_keys::revoked_at.is_null()),
+    )
+    .set(api_keys::revoked_at.eq(Some(now)))
+    .execute(conn)?;
+    diesel::update(
+        api_keys::table
+            .find(id)
+            .filter(api_keys::revoked_at.is_null()),
+    )
+    .set(api_keys::revoked_at.eq(Some(now)))
+    .execute(conn)
+}
+
 pub(super) async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationError> {
     let conn = dal
         .database
@@ -442,13 +463,9 @@ pub(super) async fn revoke_key(dal: &DAL, id: Uuid) -> Result<bool, ValidationEr
     let now = Utc::now().naive_utc();
     let rows: usize = conn
         .interact(move |conn| {
-            diesel::update(
-                api_keys::table
-                    .find(id)
-                    .filter(api_keys::revoked_at.is_null()),
-            )
-            .set(api_keys::revoked_at.eq(Some(now)))
-            .execute(conn)
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
+                revoke_with_renewed(conn, id, now)
+            })
         })
         .await
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;

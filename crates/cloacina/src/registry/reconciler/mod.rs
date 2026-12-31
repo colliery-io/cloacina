@@ -232,6 +232,11 @@ pub(super) struct PackageState {
     /// The workflow name that the reconciler registered for this package.
     pub(super) workflow_name: Option<String>,
 
+    /// The workflows that a `WorkflowBuilder` in the Python module of this
+    /// package made, next to the workflow of the manifest (CLOACINA-T-1731).
+    /// Their tasks are in `task_namespaces`.
+    pub(super) builder_workflows: Vec<String>,
+
     /// The trigger names that the reconciler registered for this package.
     pub(super) trigger_names: Vec<String>,
 
@@ -565,6 +570,11 @@ const REVOKE_REFUSAL_CODES: [&str; 2] = ["revoked_signer", "untrusted_signer"];
 
 /// The audit action for a package that the reconciler refuses after a revoke (CLOACINA-T-1119).
 pub(crate) const ACTION_PACKAGE_SIGNER_REVOKED: &str = "package.signer_revoked";
+
+/// The audit action for runs that the reconciler cancels after a revoke with no
+/// new record of the refusal (CLOACINA-T-1745). The refusal is on record
+/// already, or its write failed.
+pub(crate) const ACTION_PACKAGE_REVOKED_RUNS_CANCELLED: &str = "package.revoked_runs_cancelled";
 
 impl RegistryReconciler {
     /// Creates a registry reconciler.
@@ -1174,9 +1184,13 @@ impl RegistryReconciler {
     /// when the marker differs from the marker of the last full check, the pass
     /// checks each loaded package again. It uses the hash that the load check
     /// computed. For a refusal with one of [`REVOKE_REFUSAL_CODES`],
-    /// [`Self::refuse_after_revoke`] refuses the package for good. A check
-    /// that cannot run refuses nothing. It keeps the marker unread, so the next
-    /// pass checks again.
+    /// [`Self::refuse_after_revoke`] refuses the package for good. Then the
+    /// pass does the same for the versions that this process did not load
+    /// ([`Self::recheck_stored_versions`]).
+    ///
+    /// A check that cannot run refuses nothing. It keeps the marker unread, so
+    /// the next pass checks again. A refusal with a step that failed does the
+    /// same (CLOACINA-T-1745).
     // Cognitive complexity 33 (limit 25), 12 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -1203,10 +1217,19 @@ impl RegistryReconciler {
             return Vec::new();
         }
 
+        let in_use = |metadata: &WorkflowMetadata,
+                      workflow_name: Option<String>,
+                      signature: &crate::registry::traits::LoadSignature| {
+            crate::registry::traits::VersionInUse {
+                id: metadata.id,
+                package_name: metadata.package_name.clone(),
+                version: metadata.version.clone(),
+                workflow_name,
+                package_hash: signature.package_hash.clone(),
+            }
+        };
         let to_check: Vec<(
-            WorkflowPackageId,
-            WorkflowMetadata,
-            Option<String>,
+            crate::registry::traits::VersionInUse,
             crate::registry::traits::LoadSignature,
         )> = {
             let signatures = self.loaded_signatures.read().await;
@@ -1217,10 +1240,10 @@ impl RegistryReconciler {
             let earlier: Vec<_> = self
                 .earlier_versions
                 .lock()
-                .iter()
-                .filter_map(|(id, version)| {
+                .values()
+                .filter_map(|version| {
                     let signature = version.signature.clone()?;
-                    Some((*id, version.metadata.clone(), None, signature))
+                    Some((in_use(&version.metadata, None, &signature), signature))
                 })
                 .collect();
             loaded
@@ -1228,9 +1251,7 @@ impl RegistryReconciler {
                 .filter_map(|(id, state)| {
                     signatures.get(id).map(|sig| {
                         (
-                            *id,
-                            state.metadata.clone(),
-                            state.workflow_name.clone(),
+                            in_use(&state.metadata, state.workflow_name.clone(), sig),
                             sig.clone(),
                         )
                     })
@@ -1241,27 +1262,24 @@ impl RegistryReconciler {
 
         let mut refused = Vec::new();
         let mut complete = true;
-        for (id, metadata, workflow_name, signature) in to_check {
+        let mut checked = HashSet::new();
+        for (version, signature) in to_check {
+            checked.insert(version.id);
             match self
                 .registry
-                .recheck_package_signature(&signature.package_hash, &org_ids, trust)
+                .recheck_package_signature(&version.package_hash, &org_ids, trust)
                 .await
             {
                 Ok(Ok(_)) => {}
                 Ok(Err(refusal)) if REVOKE_REFUSAL_CODES.contains(&refusal.code) => {
-                    self.refuse_after_revoke(
-                        id,
-                        &metadata,
-                        workflow_name.as_deref(),
-                        &signature,
-                        &refusal,
-                    )
-                    .await;
-                    refused.push(id);
+                    complete &= self
+                        .refuse_after_revoke(&version, &signature, &refusal)
+                        .await;
+                    refused.push(version.id);
                 }
                 Ok(Err(refusal)) => warn!(
-                    package_name = %metadata.package_name,
-                    package_version = %metadata.version,
+                    package_name = %version.package_name,
+                    package_version = %version.version,
                     code = refusal.code,
                     "the check after a revoke did not pass, with a code that does not \
                      refuse a loaded package; it stays loaded: {}",
@@ -1270,150 +1288,263 @@ impl RegistryReconciler {
                 Err(e) => {
                     complete = false;
                     warn!(
-                        package_name = %metadata.package_name,
-                        package_version = %metadata.version,
+                        package_name = %version.package_name,
+                        package_version = %version.version,
                         "the check after a revoke could not run; it runs again at the \
                          next pass: {e}"
                     );
                 }
             }
         }
+        complete &= self
+            .recheck_stored_versions(&checked, &org_ids, trust)
+            .await;
         if complete {
             *last = Some(marker);
         }
         refused
     }
 
-    /// Refuses a loaded package whose signer is no longer trusted
-    /// (CLOACINA-T-1119). The steps, in order:
-    /// 1. The row goes from `success` to `failed` with the reason. So no
-    ///    replica lists it, and agents stop the fetch of its code.
-    /// 2. The function cancels the runs of the version that have not ended.
-    /// 3. The function unloads the package here, with its schedules.
+    /// The part of the check after a revoke for the versions that this process
+    /// has not loaded (CLOACINA-T-1745). `checked` has the loaded ones. Returns
+    /// `false` when a check or a refusal did not finish.
     ///
-    /// Only the replica whose update changed the row writes the warn line and
-    /// the audit row, so there is one of each. The other replicas only unload
-    /// and cancel.
-    // Cognitive complexity 52 (limit 25), 10 with no tracing macro calls. Clippy
-    // counts the branches in each macro expansion; a split only hides the count.
+    /// A server that stopped between a revoke and the cancel leaves such a
+    /// version with runs that have not ended. So does a refusal with a step that
+    /// failed, because the unload comes first. A server that loads no package
+    /// code keeps no replaced version, and a run can still use one.
+    ///
+    /// Only a revoke refuses a version here. For a key that never had the trust,
+    /// the load check refuses the load, and a person can still trust the key.
+    async fn recheck_stored_versions(
+        &self,
+        checked: &HashSet<WorkflowPackageId>,
+        org_ids: &[crate::UniversalUuid],
+        trust: Option<&crate::Database>,
+    ) -> bool {
+        let versions = match self.registry.versions_in_use().await {
+            Ok(versions) => versions,
+            Err(e) => {
+                warn!(
+                    tenant_id = %self.config.default_tenant_id,
+                    "could not read the package versions for the check after a revoke; it \
+                     runs again at the next pass: {e}"
+                );
+                return false;
+            }
+        };
+        let mut complete = true;
+        for version in versions.iter().filter(|v| !checked.contains(&v.id)) {
+            match self
+                .refusal_of_stored_version(version, org_ids, trust)
+                .await
+            {
+                Ok(None) => {}
+                Ok(Some((signature, refusal))) => {
+                    complete &= self
+                        .refuse_after_revoke(version, &signature, &refusal)
+                        .await;
+                }
+                Err(e) => {
+                    complete = false;
+                    warn!(
+                        package_name = %version.package_name,
+                        package_version = %version.version,
+                        "the check after a revoke could not run; it runs again at the \
+                         next pass: {e}"
+                    );
+                }
+            }
+        }
+        complete
+    }
+
+    /// The signature and the refusal of a version whose trust a revoke took.
+    /// `None` when no revoke did.
+    async fn refusal_of_stored_version(
+        &self,
+        version: &crate::registry::traits::VersionInUse,
+        org_ids: &[crate::UniversalUuid],
+        trust: Option<&crate::Database>,
+    ) -> Result<
+        Option<(
+            crate::registry::traits::LoadSignature,
+            crate::registry::traits::LoadSignatureRefusal,
+        )>,
+        RegistryError,
+    > {
+        let hash = &version.package_hash;
+        let refusal = match self
+            .registry
+            .recheck_package_signature(hash, org_ids, trust)
+            .await?
+        {
+            Err(refusal) if REVOKE_REFUSAL_CODES.contains(&refusal.code) => refusal,
+            _ => return Ok(None),
+        };
+        let signer = self
+            .registry
+            .revoked_signer_of(hash, org_ids, trust)
+            .await?;
+        Ok(signer.map(|signer_fingerprint| {
+            let signature = crate::registry::traits::LoadSignature {
+                package_hash: hash.clone(),
+                signer_fingerprint,
+                trusted_by: org_ids[0],
+            };
+            (signature, refusal)
+        }))
+    }
+
+    /// Refuses a package version whose signer is no longer trusted
+    /// (CLOACINA-T-1119). The steps, in order:
+    /// 1. The function unloads the package here, with its schedules. So this
+    ///    process starts no new run of it after step 3.
+    /// 2. The row goes from `success` to `failed` with the reason. So no
+    ///    replica lists it, and agents stop the fetch of its code.
+    /// 3. The function cancels the runs of the version that have not ended.
+    ///
+    /// A failure of one step does not stop the others. Returns `false` when
+    /// step 2 or 3 failed (CLOACINA-T-1745). The next pass then finds the
+    /// version in the registry and does the steps again. Each step changes
+    /// nothing the second time.
+    ///
+    /// The replica whose update changed the row writes the warn line and the
+    /// audit row of the refusal, so there is one of each. Each other call
+    /// writes an audit row only when it cancelled runs.
+    // Cognitive complexity over the limit (25) through the tracing macro calls.
+    // Clippy counts the branches in each macro expansion; a split only hides
+    // the count.
     #[allow(clippy::cognitive_complexity)]
     async fn refuse_after_revoke(
         &self,
-        id: WorkflowPackageId,
-        metadata: &WorkflowMetadata,
-        workflow_name: Option<&str>,
+        version: &crate::registry::traits::VersionInUse,
         signature: &crate::registry::traits::LoadSignature,
         refusal: &crate::registry::traits::LoadSignatureRefusal,
-    ) {
-        let fingerprint = signature.signer_fingerprint.as_str();
-        let reason = format!(
-            "package {} v{} is refused: the key {} that signed it is no longer trusted ({}): \
-             {}. Its runs that had not ended are cancelled and its schedules removed; \
-             publish a new version signed by a live trusted key",
-            metadata.package_name, metadata.version, fingerprint, refusal.code, refusal.reason
-        );
-        let changed = match self.registry.refuse_package(id, &reason).await {
-            Ok(changed) => changed,
-            Err(e) => {
-                warn!(
-                    package_name = %metadata.package_name,
-                    package_version = %metadata.version,
-                    "could not record the refusal of the package after a revoke; it is \
-                     unloaded here: {e}"
-                );
-                false
-            }
-        };
-
-        let cancel_reason = format!(
-            "cancelled: the key {} that signed package {} v{} is no longer trusted ({})",
-            fingerprint, metadata.package_name, metadata.version, refusal.code
-        );
-        let cancelled = match self
-            .registry
-            .cancel_package_runs(
-                &metadata.package_name,
-                &metadata.version,
-                workflow_name,
-                &cancel_reason,
-            )
-            .await
-        {
-            Ok(n) => n,
-            Err(e) => {
-                warn!(
-                    package_name = %metadata.package_name,
-                    package_version = %metadata.version,
-                    "could not cancel the runs of the package after a revoke: {e}"
-                );
-                0
-            }
-        };
-
+    ) -> bool {
+        let id = version.id;
+        let (package_name, package_version) = (&version.package_name, &version.version);
+        // `PackageNotFound`: this process has not loaded the version.
         if !self.drop_earlier_version(id)
             && let Err(e) = self.unload_package(id).await
+            && !matches!(e, RegistryError::PackageNotFound { .. })
         {
             warn!(
-                package_name = %metadata.package_name,
-                package_version = %metadata.version,
+                package_name = %package_name,
+                package_version = %package_version,
                 "the unload after a revoke did not finish; it is tried again at the next \
                  pass: {e}"
             );
         }
 
-        if changed {
+        let fingerprint = signature.signer_fingerprint.as_str();
+        let reason = format!(
+            "package {} v{} is refused: the key {} that signed it is no longer trusted ({}): \
+             {}. The server cancels its runs that have not ended and removes its schedules; \
+             publish a new version signed by a live trusted key",
+            package_name, package_version, fingerprint, refusal.code, refusal.reason
+        );
+        let refused = self.registry.refuse_package(id, &reason).await;
+        if let Err(e) = &refused {
             warn!(
-                package_name = %metadata.package_name,
-                package_version = %metadata.version,
+                package_name = %package_name,
+                package_version = %package_version,
+                "could not record the refusal of the package after a revoke; it is tried \
+                 again at the next pass: {e}"
+            );
+        }
+
+        let cancel_reason = format!(
+            "cancelled: the key {} that signed package {} v{} is no longer trusted ({})",
+            fingerprint, package_name, package_version, refusal.code
+        );
+        let cancelled = self
+            .registry
+            .cancel_package_runs(
+                package_name,
+                package_version,
+                version.workflow_name.as_deref(),
+                &cancel_reason,
+            )
+            .await;
+        if let Err(e) = &cancelled {
+            warn!(
+                package_name = %package_name,
+                package_version = %package_version,
+                "could not cancel the runs of the package after a revoke; they are not \
+                 cancelled, and it is tried again at the next pass: {e}"
+            );
+        }
+
+        let complete = refused.is_ok() && cancelled.is_ok();
+        // `None`: the cancel failed, so the number is not known.
+        let cancelled = cancelled.ok();
+        let (action, outcome) = if refused.unwrap_or(false) {
+            warn!(
+                package_name = %package_name,
+                package_version = %package_version,
                 tenant_id = %self.config.default_tenant_id,
                 fingerprint = %fingerprint,
                 code = refusal.code,
-                cancelled_runs = cancelled,
+                cancelled_runs = ?cancelled,
                 "{}",
                 reason
             );
             crate::security::audit::log_package_load_failure(
                 signature.trusted_by,
-                &format!("{} v{}", metadata.package_name, metadata.version),
+                &format!("{} v{}", package_name, package_version),
                 &reason,
                 refusal.code,
             );
-            let event = crate::dal::unified::audit_events::NewAuditEvent {
-                tenant_id: Some(self.config.default_tenant_id.clone()),
-                actor_key_id: "server".to_string(),
-                actor_key_name: "server".to_string(),
-                actor_identity: None,
-                action: ACTION_PACKAGE_SIGNER_REVOKED.to_string(),
-                target_kind: "package".to_string(),
-                target: Some(id.to_string()),
-                outcome: crate::dal::unified::audit_events::OUTCOME_DENIED.to_string(),
-                detail: serde_json::json!({
-                    "package": metadata.package_name,
-                    "version": metadata.version,
-                    "fingerprint": fingerprint,
-                    "code": refusal.code,
-                    "cancelled_runs": cancelled,
-                }),
-            };
-            if let Err(e) = self
-                .registry
-                .write_audit_event(event, self.config.signature_trust_database.as_ref())
-                .await
-            {
-                warn!(
-                    package_name = %metadata.package_name,
-                    "could not write the audit row of the refusal after a revoke: {e}"
-                );
-            }
+            (
+                ACTION_PACKAGE_SIGNER_REVOKED,
+                crate::dal::unified::audit_events::OUTCOME_DENIED,
+            )
         } else {
             info!(
-                package_name = %metadata.package_name,
-                package_version = %metadata.version,
+                package_name = %package_name,
+                package_version = %package_version,
                 fingerprint = %fingerprint,
-                cancelled_runs = cancelled,
-                "package unloaded after a revoke; the refusal was recorded by another replica"
+                cancelled_runs = ?cancelled,
+                "checked a package again after a revoke; this pass did not record its refusal"
+            );
+            if cancelled.is_none_or(|runs| runs == 0) {
+                return complete;
+            }
+            (
+                ACTION_PACKAGE_REVOKED_RUNS_CANCELLED,
+                crate::dal::unified::audit_events::OUTCOME_OK,
+            )
+        };
+        let event = crate::dal::unified::audit_events::NewAuditEvent {
+            tenant_id: Some(self.config.default_tenant_id.clone()),
+            actor_key_id: "server".to_string(),
+            actor_key_name: "server".to_string(),
+            actor_identity: None,
+            action: action.to_string(),
+            target_kind: "package".to_string(),
+            target: Some(id.to_string()),
+            outcome: outcome.to_string(),
+            detail: serde_json::json!({
+                "package": package_name,
+                "version": package_version,
+                "fingerprint": fingerprint,
+                "code": refusal.code,
+                "cancelled_runs": cancelled,
+            }),
+        };
+        if let Err(e) = self
+            .registry
+            .write_audit_event(event, self.config.signature_trust_database.as_ref())
+            .await
+        {
+            warn!(
+                package_name = %package_name,
+                action,
+                "could not write the audit row after a revoke: {e}"
             );
         }
+        complete
     }
 
     /// Runs the cleanup operations at shutdown.

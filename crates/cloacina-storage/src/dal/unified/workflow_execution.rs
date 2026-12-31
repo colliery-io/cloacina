@@ -277,6 +277,13 @@ pub struct RunCancel {
     pub stopped_dispatches: Vec<StoppedDispatch>,
 }
 
+/// The package version whose runs a cancel ends, and why.
+struct PackageCancel {
+    name: String,
+    version: String,
+    reason: String,
+}
+
 /// Data access layer for workflow execution operations with runtime backend selection.
 #[derive(Clone)]
 pub struct WorkflowExecutionDAL<'a> {
@@ -301,10 +308,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
         &self,
         new_execution: NewWorkflowExecution,
     ) -> Result<WorkflowExecutionRecord, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let execution: UnifiedWorkflowExecution = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let id = UniversalUuid::new_v4();
                 let now = UniversalTimestamp::now();
 
@@ -497,11 +504,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         notice: bool,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let tenant = self.dal.database.schema().map(str::to_string);
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Only a run that has not ended — prevents duplicate
@@ -602,12 +609,12 @@ impl<'a> WorkflowExecutionDAL<'a> {
         reason: &str,
         notice: bool,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.to_string();
         let tenant = self.dal.database.schema().map(str::to_string);
         crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // Only a run that has not ended — prevents duplicate
@@ -709,208 +716,271 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         notice: bool,
     ) -> Result<Option<RunCancel>, ValidationError> {
-        use crate::database::schema::unified::task_executions;
-        use diesel::connection::Connection;
+        let outcomes = self.cancel_runs(vec![id], notice, None).await?;
+        Ok(outcomes.into_iter().next())
+    }
 
+    /// Cancels each run of `ids` in one transaction, as
+    /// [`cancel_run`](Self::cancel_run) says. Returns one [`RunCancel`] for
+    /// each run that exists. With `package`, each run gets the reason as its
+    /// error, and a run with a pin to a different version stays as it is.
+    async fn cancel_runs(
+        &self,
+        mut ids: Vec<UniversalUuid>,
+        notice: bool,
+        package: Option<PackageCancel>,
+    ) -> Result<Vec<RunCancel>, ValidationError> {
+        use crate::database::WriteTransaction;
+        use crate::database::schema::unified::{
+            task_executions, workflow_execution_package_pins as pins,
+        };
+
+        // One order for each caller: two servers that cancel the same runs
+        // wait for each other and do not deadlock.
+        ids.sort_by_key(|id| id.0);
         let now = UniversalTimestamp::now();
         let tenant = self.dal.database.schema().map(str::to_string);
-        let outcome = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<RunCancel>, diesel::result::Error, _>(|conn| {
-                // CLOACINA-T-1704: a no-change update locks the row before
-                // the read. The end of the run can not come between the read
-                // and the write.
-                let open =
-                    diesel::update(workflow_executions::table.find(id).filter(
+        let outcomes = crate::interact_on_backend!(self.dal, |conn| {
+            conn.write_transaction::<Vec<RunCancel>, diesel::result::Error, _>(|conn| {
+                let mut outcomes = Vec::with_capacity(ids.len());
+                for id in ids {
+                    // CLOACINA-T-1704: a no-change update locks the row before
+                    // the read. The end of the run can not come between the
+                    // read and the write.
+                    let open = diesel::update(workflow_executions::table.find(id).filter(
                         workflow_executions::status.eq_any(CANCELLABLE_RUN_STATUSES.to_vec()),
                     ))
                     .set(workflow_executions::status.eq(workflow_executions::status))
                     .execute(conn)?;
-                let status: Option<String> = workflow_executions::table
-                    .find(id)
-                    .select(workflow_executions::status)
-                    .first(conn)
-                    .optional()?;
-                let Some(previous_status) = status else {
-                    return Ok(None);
-                };
-                if open == 0 {
-                    return Ok(Some(RunCancel {
-                        previous_status,
-                        cancelled: false,
-                        tasks_cancelled: 0,
-                        stopped_dispatches: Vec::new(),
-                    }));
-                }
-                diesel::update(workflow_executions::table.find(id))
-                    .set((
-                        workflow_executions::status.eq("Cancelled"),
-                        workflow_executions::completed_at.eq(Some(now)),
-                        workflow_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
-
-                type OpenTask = (UniversalUuid, Option<String>, Option<String>, Option<i64>);
-                let open: Vec<OpenTask> = task_executions::table
-                    .filter(task_executions::workflow_execution_id.eq(id))
-                    .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec()))
-                    .select((
-                        task_executions::id,
-                        task_executions::fleet_agent_id,
-                        task_executions::fleet_dispatch_id,
-                        task_executions::fleet_packet_row_id,
-                    ))
-                    .load(conn)?;
-                let stopped_dispatches = open
-                    .iter()
-                    .filter_map(|(task, agent, dispatch, row)| match (agent, dispatch) {
-                        (Some(agent_id), Some(dispatch_id)) => Some(StoppedDispatch {
-                            task_execution_id: *task,
-                            agent_id: agent_id.clone(),
-                            dispatch_id: dispatch_id.clone(),
-                            packet_row_id: *row,
-                        }),
-                        _ => None,
-                    })
-                    .collect();
-                let tasks_cancelled = diesel::update(
-                    task_executions::table
-                        .filter(task_executions::workflow_execution_id.eq(id))
-                        .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec())),
-                )
-                .set((
-                    task_executions::status.eq("Cancelled"),
-                    task_executions::completed_at.eq(Some(now)),
-                    task_executions::waiting_since.eq(None::<UniversalTimestamp>),
-                    task_executions::wait_reason.eq(None::<String>),
-                    task_executions::wait_message.eq(None::<String>),
-                    task_executions::claimed_by.eq(None::<UniversalUuid>),
-                    task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
-                    task_executions::fleet_agent_id.eq(None::<String>),
-                    task_executions::fleet_dispatch_id.eq(None::<String>),
-                    task_executions::fleet_packet_row_id.eq(None::<i64>),
-                    task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
-                    task_executions::updated_at.eq(now),
-                ))
-                .execute(conn)?;
-
-                let event_data = serde_json::json!({
-                    "previous_status": previous_status,
-                    "tasks_cancelled": tasks_cancelled,
-                })
-                .to_string();
-                diesel::insert_into(execution_events::table)
-                    .values(&NewUnifiedExecutionEvent {
-                        id: UniversalUuid::new_v4(),
-                        workflow_execution_id: id,
-                        task_execution_id: None,
-                        event_type: ExecutionEventType::WorkflowCancelled.as_str().to_string(),
-                        event_data: Some(event_data),
-                        worker_id: None,
-                        created_at: now,
-                        request_id: None,
-                        runner_id: None,
-                        tenant_id: None,
-                    })
-                    .execute(conn)?;
-                if notice {
-                    diesel::insert_into(delivery_outbox::table)
-                        .values(&run_alerts::outbox_row(
-                            id,
-                            RunOutcome::Cancelled,
-                            tenant,
-                            now,
+                    let status: Option<String> = workflow_executions::table
+                        .find(id)
+                        .select(workflow_executions::status)
+                        .first(conn)
+                        .optional()?;
+                    let Some(previous_status) = status else {
+                        continue;
+                    };
+                    let on_other_version = match &package {
+                        Some(package) if open > 0 => {
+                            pins::table
+                                .filter(pins::workflow_execution_id.eq(id))
+                                .filter(pins::package_name.eq(&package.name))
+                                .filter(pins::version.ne(&package.version))
+                                .count()
+                                .get_result::<i64>(conn)?
+                                > 0
+                        }
+                        _ => false,
+                    };
+                    if open == 0 || on_other_version {
+                        outcomes.push(RunCancel {
+                            previous_status,
+                            cancelled: false,
+                            tasks_cancelled: 0,
+                            stopped_dispatches: Vec::new(),
+                        });
+                        continue;
+                    }
+                    diesel::update(workflow_executions::table.find(id))
+                        .set((
+                            workflow_executions::status.eq("Cancelled"),
+                            workflow_executions::completed_at.eq(Some(now)),
+                            workflow_executions::updated_at.eq(now),
                         ))
                         .execute(conn)?;
-                }
+                    if let Some(package) = &package {
+                        diesel::update(workflow_executions::table.find(id))
+                            .set(workflow_executions::error_details.eq(&package.reason))
+                            .execute(conn)?;
+                    }
 
-                Ok(Some(RunCancel {
-                    previous_status,
-                    cancelled: true,
-                    tasks_cancelled,
-                    stopped_dispatches,
-                }))
+                    type OpenTask = (UniversalUuid, Option<String>, Option<String>, Option<i64>);
+                    let open: Vec<OpenTask> = task_executions::table
+                        .filter(task_executions::workflow_execution_id.eq(id))
+                        .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec()))
+                        .select((
+                            task_executions::id,
+                            task_executions::fleet_agent_id,
+                            task_executions::fleet_dispatch_id,
+                            task_executions::fleet_packet_row_id,
+                        ))
+                        .load(conn)?;
+                    let stopped_dispatches = open
+                        .iter()
+                        .filter_map(|(task, agent, dispatch, row)| match (agent, dispatch) {
+                            (Some(agent_id), Some(dispatch_id)) => Some(StoppedDispatch {
+                                task_execution_id: *task,
+                                agent_id: agent_id.clone(),
+                                dispatch_id: dispatch_id.clone(),
+                                packet_row_id: *row,
+                            }),
+                            _ => None,
+                        })
+                        .collect();
+                    let tasks_cancelled = diesel::update(
+                        task_executions::table
+                            .filter(task_executions::workflow_execution_id.eq(id))
+                            .filter(task_executions::status.eq_any(OPEN_TASK_STATUSES.to_vec())),
+                    )
+                    .set((
+                        task_executions::status.eq("Cancelled"),
+                        task_executions::completed_at.eq(Some(now)),
+                        task_executions::waiting_since.eq(None::<UniversalTimestamp>),
+                        task_executions::wait_reason.eq(None::<String>),
+                        task_executions::wait_message.eq(None::<String>),
+                        task_executions::claimed_by.eq(None::<UniversalUuid>),
+                        task_executions::heartbeat_at.eq(None::<UniversalTimestamp>),
+                        task_executions::fleet_agent_id.eq(None::<String>),
+                        task_executions::fleet_dispatch_id.eq(None::<String>),
+                        task_executions::fleet_packet_row_id.eq(None::<i64>),
+                        task_executions::fleet_dispatch_claimed_by.eq(None::<UniversalUuid>),
+                        task_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+
+                    let mut event_data = serde_json::json!({
+                        "previous_status": previous_status,
+                        "tasks_cancelled": tasks_cancelled,
+                    });
+                    if let Some(package) = &package {
+                        event_data["reason"] = serde_json::json!(package.reason);
+                    }
+                    diesel::insert_into(execution_events::table)
+                        .values(&NewUnifiedExecutionEvent {
+                            id: UniversalUuid::new_v4(),
+                            workflow_execution_id: id,
+                            task_execution_id: None,
+                            event_type: ExecutionEventType::WorkflowCancelled.as_str().to_string(),
+                            event_data: Some(event_data.to_string()),
+                            worker_id: None,
+                            created_at: now,
+                            request_id: None,
+                            runner_id: None,
+                            tenant_id: None,
+                        })
+                        .execute(conn)?;
+                    if notice {
+                        diesel::insert_into(delivery_outbox::table)
+                            .values(&run_alerts::outbox_row(
+                                id,
+                                RunOutcome::Cancelled,
+                                tenant.clone(),
+                                now,
+                            ))
+                            .execute(conn)?;
+                    }
+
+                    outcomes.push(RunCancel {
+                        previous_status,
+                        cancelled: true,
+                        tasks_cancelled,
+                        stopped_dispatches,
+                    });
+                }
+                Ok(outcomes)
             })
         })?;
 
-        Ok(outcome)
+        Ok(outcomes)
     }
 
-    /// Cancels the runs of a package version that have not ended
-    /// (CLOACINA-T-1119). These are the executions with a pin to
+    /// The runs of a package version that have not ended (CLOACINA-T-1119).
+    /// These are the executions with a pin to
     /// `(package_name, version)` (CLOACINA-T-1018). When the caller gives
     /// `workflow_name`, they are also the executions of it with no pin to
-    /// any version of the package yet. That is a run whose first task did not
-    /// go out yet. Each ends `Cancelled`, with `reason` as its error, in one
-    /// transaction. Returns how many runs the call cancelled.
+    /// any version of the package yet. The first task of such a run did not go
+    /// out yet. While another version of the package is active, such a run
+    /// goes to that version, so the answer leaves it out (CLOACINA-T-1745).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a query fails.
+    pub async fn open_package_runs(
+        &self,
+        package_name: &str,
+        version: &str,
+        workflow_name: Option<&str>,
+    ) -> Result<Vec<UniversalUuid>, ValidationError> {
+        use crate::database::schema::unified::{
+            workflow_execution_package_pins as pins, workflow_packages,
+        };
+        use crate::database::universal_types::UniversalBool;
+
+        let (name, ver) = (package_name.to_string(), version.to_string());
+        let workflow = workflow_name.map(str::to_string);
+        let ids = crate::interact_on_backend!(self.dal, |conn| {
+            let is_open =
+                || workflow_executions::status.ne_all(TERMINAL_EXECUTION_STATUSES.to_vec());
+            let mut ids: Vec<UniversalUuid> = workflow_executions::table
+                .filter(is_open())
+                .filter(
+                    workflow_executions::id.eq_any(
+                        pins::table
+                            .filter(pins::package_name.eq(&name))
+                            .filter(pins::version.eq(&ver))
+                            .select(pins::workflow_execution_id),
+                    ),
+                )
+                .select(workflow_executions::id)
+                .load(conn)?;
+            if let Some(workflow) = &workflow {
+                let no_pin: Vec<UniversalUuid> = workflow_executions::table
+                    .filter(is_open())
+                    .filter(workflow_executions::workflow_name.eq(workflow))
+                    .filter(
+                        workflow_executions::id.ne_all(
+                            pins::table
+                                .filter(pins::package_name.eq(&name))
+                                .select(pins::workflow_execution_id),
+                        ),
+                    )
+                    .select(workflow_executions::id)
+                    .load(conn)?;
+                // After the read of the runs: when no other version is
+                // active now, none of these runs started on one.
+                let other_active: i64 = workflow_packages::table
+                    .filter(workflow_packages::package_name.eq(&name))
+                    .filter(workflow_packages::version.ne(&ver))
+                    .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                    .filter(workflow_packages::build_status.eq("success"))
+                    .count()
+                    .get_result(conn)?;
+                if other_active == 0 {
+                    ids.extend(no_pin);
+                }
+            }
+            Ok::<_, diesel::result::Error>(ids)
+        })?;
+        Ok(ids)
+    }
+
+    /// Cancels the runs `ids` of a package version in one transaction, as
+    /// [`cancel_run`](Self::cancel_run) does for one run, with `reason` as the
+    /// error of each. A run that got a pin to a different version of the
+    /// package after [`open_package_runs`](Self::open_package_runs) stays as
+    /// it is.
     ///
     /// # Errors
     ///
     /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
     pub async fn cancel_package_runs(
         &self,
+        ids: &[UniversalUuid],
         package_name: &str,
         version: &str,
-        workflow_name: Option<&str>,
         reason: &str,
-    ) -> Result<usize, ValidationError> {
-        use crate::database::schema::unified::workflow_execution_package_pins as pins;
-        use diesel::connection::Connection;
-
-        let (name, ver) = (package_name.to_string(), version.to_string());
-        let workflow = workflow_name.map(str::to_string);
-        let reason = reason.to_string();
-        let cancelled = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<usize, diesel::result::Error, _>(|conn| {
-                let mut ids: Vec<UniversalUuid> = pins::table
-                    .filter(pins::package_name.eq(&name))
-                    .filter(pins::version.eq(&ver))
-                    .select(pins::workflow_execution_id)
-                    .load(conn)?;
-                if let Some(workflow) = &workflow {
-                    let pinned_to_package: std::collections::HashSet<UniversalUuid> = pins::table
-                        .filter(pins::package_name.eq(&name))
-                        .select(pins::workflow_execution_id)
-                        .load::<UniversalUuid>(conn)?
-                        .into_iter()
-                        .collect();
-                    let open: Vec<UniversalUuid> = workflow_executions::table
-                        .filter(workflow_executions::workflow_name.eq(workflow))
-                        .filter(
-                            workflow_executions::status
-                                .ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
-                        )
-                        .select(workflow_executions::id)
-                        .load(conn)?;
-                    ids.extend(
-                        open.into_iter()
-                            .filter(|id| !pinned_to_package.contains(id)),
-                    );
-                }
-                let now = UniversalTimestamp::now();
-                let mut cancelled = 0usize;
-                // Pins of ended runs stay, so the ids go in chunks to keep
-                // under the bind limits.
-                for chunk in ids.chunks(500) {
-                    cancelled += diesel::update(
-                        workflow_executions::table
-                            .filter(workflow_executions::id.eq_any(chunk.to_vec()))
-                            .filter(
-                                workflow_executions::status
-                                    .ne_all(TERMINAL_EXECUTION_STATUSES.to_vec()),
-                            ),
-                    )
-                    .set((
-                        workflow_executions::status.eq("Cancelled"),
-                        workflow_executions::completed_at.eq(Some(now)),
-                        workflow_executions::error_details.eq(Some(reason.clone())),
-                        workflow_executions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
-                }
-                Ok(cancelled)
-            })
-        })?;
-        Ok(cancelled)
+    ) -> Result<Vec<RunCancel>, ValidationError> {
+        let package = PackageCancel {
+            name: package_name.to_string(),
+            version: version.to_string(),
+            reason: reason.to_string(),
+        };
+        self.cancel_runs(
+            ids.to_vec(),
+            run_alerts::is_enabled(RunOutcome::Cancelled),
+            Some(package),
+        )
+        .await
     }
 
     /// Pauses a workflow execution that is `Pending` or `Running`.
@@ -932,11 +1002,11 @@ impl<'a> WorkflowExecutionDAL<'a> {
         id: UniversalUuid,
         reason: Option<&str>,
     ) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let reason = reason.map(|r| r.to_string());
         let refused_in = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // CLOACINA-T-1704: the condition is in the write, so an end
@@ -1006,10 +1076,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
     /// Returns an error when it cannot get a database connection, or when no workflow execution has this id.
     /// Also returns an error when a statement of the transaction fails.
     pub async fn resume(&self, id: UniversalUuid) -> Result<(), ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let refused_in = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<Option<String>, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<Option<String>, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
 
                 // CLOACINA-T-1704: the condition is in the write, so a cancel
@@ -1231,18 +1301,10 @@ impl<'a> WorkflowExecutionDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod run_alert_notice_tests {
     use super::*;
-    use crate::database::Database;
     use crate::run_alerts::{KIND, RECIPIENT, RunFinishedNotice};
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:run_alert_notice_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1369,18 +1431,10 @@ mod run_alert_notice_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod run_cancel_tests {
     use super::*;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
 
     async fn unique_dal() -> DAL {
-        let url = format!(
-            "file:run_cancel_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = crate::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1548,6 +1602,85 @@ mod run_cancel_tests {
                 .any(|e| e.event_type == ExecutionEventType::WorkflowCancelled.as_str()),
             "no workflow_cancelled event"
         );
+    }
+
+    /// CLOACINA-T-1748: two servers cancel the runs of a refused package at
+    /// one time. Each run ends one time, with its open tasks. It has one event
+    /// with the reason and one notice. One of the two servers gets the
+    /// dispatch to stop.
+    #[tokio::test]
+    async fn the_cancel_of_the_runs_of_a_package_ends_each_run_once() {
+        use crate::run_alerts::RECIPIENT;
+
+        let dal = unique_dal().await;
+        let on_agent = running_execution(&dal).await;
+        let waits = running_execution(&dal).await;
+        let ended = running_execution(&dal).await;
+        dal.workflow_execution()
+            .mark_completed_with_notice(ended, false)
+            .await
+            .unwrap();
+        let sent = task(&dal, on_agent, "t::p::w::sent", "Ready").await;
+        let waiting = task(&dal, waits, "t::p::w::waiting", "NotStarted").await;
+        let runner = UniversalUuid::new_v4();
+        let tasks = dal.task_execution();
+        tasks.claim_for_runner(sent, runner).await.unwrap();
+        assert!(
+            tasks
+                .place_on_fleet_agent(sent, runner, "agent-1", None, None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            tasks
+                .mark_started_in_fleet_dispatch(sent, runner, "dispatch-1", 42)
+                .await
+                .unwrap()
+        );
+
+        let runs = dal.workflow_execution();
+        let cancel = || {
+            runs.cancel_runs(
+                vec![on_agent, waits, ended],
+                true,
+                Some(PackageCancel {
+                    name: "p".into(),
+                    version: "1".into(),
+                    reason: "the key was revoked".into(),
+                }),
+            )
+        };
+        let (first, second) = tokio::join!(cancel(), cancel());
+        let outcomes: Vec<RunCancel> = first.unwrap().into_iter().chain(second.unwrap()).collect();
+
+        assert_eq!(outcomes.iter().filter(|run| run.cancelled).count(), 2);
+        let stopped: Vec<_> = outcomes
+            .iter()
+            .flat_map(|run| &run.stopped_dispatches)
+            .collect();
+        assert_eq!(stopped.len(), 1, "{stopped:?}");
+        assert_eq!(stopped[0].dispatch_id, "dispatch-1");
+        for (run, task) in [(on_agent, sent), (waits, waiting)] {
+            let row = runs.get_by_id(run).await.unwrap();
+            assert_eq!(row.status, "Cancelled");
+            assert_eq!(row.error_details.as_deref(), Some("the key was revoked"));
+            assert_eq!(status_of_task(&dal, task).await, "Cancelled");
+            let events = dal.execution_event().list_by_workflow(run).await.unwrap();
+            let cancels: Vec<_> = events
+                .iter()
+                .filter(|e| e.event_type == ExecutionEventType::WorkflowCancelled.as_str())
+                .collect();
+            assert_eq!(cancels.len(), 1);
+            let data = cancels[0].event_data.as_deref().unwrap();
+            assert!(data.contains("the key was revoked"), "{data}");
+        }
+        assert_eq!(status_of_run(&dal, ended).await, "Completed");
+        let notices = dal
+            .delivery_outbox()
+            .list_open_for_recipient(RECIPIENT, 10)
+            .await
+            .unwrap();
+        assert_eq!(notices.len(), 2);
     }
 
     /// A run that has ended, or that does not exist, stays as it is.
@@ -1749,13 +1882,6 @@ mod list_tests {
         ))
     }
 
-    fn unique_url() -> String {
-        format!(
-            "file:execution_list_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        )
-    }
-
     async fn dal_at(url: &str) -> DAL {
         let db = Database::new(url, "", 5);
         db.run_migrations()
@@ -1818,7 +1944,7 @@ mod list_tests {
 
     #[tokio::test]
     async fn the_list_makes_the_same_queries_for_a_page_of_2_and_of_20() {
-        let url = unique_url();
+        let (_dir, url) = crate::database::test_database_file();
         diesel::connection::set_default_instrumentation(counting).unwrap();
         *COUNTED_URL.lock().unwrap() = Some(url.clone());
         let dal = dal_at(&url).await;
@@ -1847,7 +1973,7 @@ mod list_tests {
 
     #[tokio::test]
     async fn a_row_has_its_failed_task_and_its_waiting_task() {
-        let dal = dal_at(&unique_url()).await;
+        let dal = DAL::new(crate::database::test_database().await);
         let run = failed_with_tasks(&dal, "fields").await;
         let listed = dal
             .workflow_execution()

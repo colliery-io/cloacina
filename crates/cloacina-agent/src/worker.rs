@@ -1010,7 +1010,14 @@ mod spawn {
         let end = loop {
             tokio::select! {
                 status = worker.child.wait() => {
-                    break RunnerEnd::Exited(exit_message(status));
+                    // What the worker left in its process group can hold the
+                    // result pipe open.
+                    kill_child_group(pid);
+                    let reason = late_event(&mut worker.events, |event| {
+                        runner_event(event).map(&mut *on_event).err()
+                    })
+                    .await;
+                    break RunnerEnd::Exited(reason.unwrap_or_else(|| exit_message(status)));
                 }
                 event = worker.events.recv(), if events_open => match event.map(runner_event) {
                     Some(Ok(event)) => {
@@ -1063,7 +1070,7 @@ mod spawn {
                 covered,
                 mark,
             }),
-            WorkerEvent::Done { outcome, .. } => Err(done_message(outcome)),
+            WorkerEvent::Done { outcome, .. } => Err(crate::reactor::failure_message(outcome)),
         }
     }
 
@@ -1090,16 +1097,6 @@ mod spawn {
                 None => format!("the worker exited with {status}"),
             },
             Err(e) => format!("wait for the worker: {e}"),
-        }
-    }
-
-    /// Why a reactor ended, from the result its worker gave.
-    fn done_message(outcome: AgentOutcome) -> String {
-        match outcome {
-            AgentOutcome::Failure { message, .. } | AgentOutcome::Refused { message, .. } => {
-                message
-            }
-            AgentOutcome::Success { .. } => "the reactor ended".to_string(),
         }
     }
 
@@ -1571,8 +1568,8 @@ mod spawn {
         if key.is_some() || info.long_lived {
             rlimits.cpu_s = u64::MAX;
         }
-        let rlimits = rlimits.capped_at_own_limits();
         let mut policy = ChildPolicy::worker(rlimits)
+            .capped_at_own_limits()
             .env(RESULT_FD_ENV, result_fd.to_string())
             .env("TMPDIR", &tmp_dir)
             // CLOACINA-T-1091: a Python task's lines reach the pipe as it
@@ -1880,7 +1877,11 @@ mod spawn {
         // A result written just before the exit may still be on its way.
         if stop.is_none()
             && events_open
-            && let Some(outcome) = late_result(&mut worker.events).await
+            && let Some(outcome) = late_event(&mut worker.events, |event| match event {
+                WorkerEvent::Done { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .await
         {
             return JobEnd::Done {
                 outcome,
@@ -2058,15 +2059,17 @@ mod spawn {
         ))
     }
 
-    /// Waits up to 2 seconds for a result that the worker wrote just before
-    /// it exited.
-    async fn late_result(
+    /// Reads what the worker wrote just before it exited, for up to 2
+    /// seconds. Gives the first thing that `take` gives for an event.
+    async fn late_event<T>(
         events: &mut mpsc::UnboundedReceiver<WorkerEvent>,
-    ) -> Option<AgentOutcome> {
+        mut take: impl FnMut(WorkerEvent) -> Option<T>,
+    ) -> Option<T> {
         let drain = async {
             while let Some(event) = events.recv().await {
-                if let WorkerEvent::Done { outcome, .. } = event {
-                    return Some(outcome);
+                let taken = take(event);
+                if taken.is_some() {
+                    return taken;
                 }
             }
             None
@@ -2205,8 +2208,15 @@ pub fn worker_main() -> ! {
     // memory; and the agent gets the CPU before its workers do. The score is
     // written before the process turns non-dumpable: the file is root-owned
     // after.
+    // Without the score, the worker runs: the line on stderr is in the agent's
+    // log (CLOACINA-T-1581).
     #[cfg(target_os = "linux")]
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    if let Err(e) = std::fs::write("/proc/self/oom_score_adj", "1000") {
+        eprintln!(
+            "cloacina-agent worker: write oom_score_adj: {e}; out of memory, the kernel can pick \
+             the agent before this worker"
+        );
+    }
     // SAFETY: `setpriority` has no memory-safety preconditions.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, WORKER_NICE);

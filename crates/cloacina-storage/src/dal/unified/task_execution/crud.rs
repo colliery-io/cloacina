@@ -44,10 +44,10 @@ impl<'a> TaskExecutionDAL<'a> {
         &self,
         new_task: NewTaskExecution,
     ) -> Result<TaskExecution, ValidationError> {
-        use diesel::connection::Connection;
+        use crate::database::WriteTransaction;
 
         let task: UnifiedTaskExecution = crate::interact_on_backend!(self.dal, |conn| {
-            conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
                 let id = UniversalUuid::new_v4();
                 let now = UniversalTimestamp::now();
 
@@ -152,18 +152,12 @@ impl<'a> TaskExecutionDAL<'a> {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use crate::dal::DAL;
-    use crate::database::Database;
     use crate::models::task_execution::NewTaskExecution;
     use crate::models::workflow_execution::NewWorkflowExecution;
 
     #[tokio::test]
     async fn the_tasks_of_an_execution_come_back_in_task_name_order() {
-        let url = format!(
-            "file:task_order_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+        let db = crate::database::test_database().await;
         let dal = DAL::new(db);
         let wf = dal
             .workflow_execution()

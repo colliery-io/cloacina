@@ -72,6 +72,16 @@ of the old version stay in the database until the end of the pass:
   declares, or the defaults.
 - A cron fire that comes due while no version is loaded stays due. It runs
   after the load, by the catch-up policy of the trigger. No fire runs twice.
+- A poll trigger can answer "fire" while its workflow is unloaded. With no new
+  cursor, the server keeps the fire, and starts its execution after the load.
+  A pause holds it until the resume. The server keeps it in memory: a stop of
+  the server loses it, and so does a new version without the trigger. With a
+  new cursor, the server keeps nothing. The next poll gets the old cursor and
+  sees the same rows.
+- A workflow of another package can subscribe to a poll trigger. When that
+  workflow is unloaded or paused at the fire, the server keeps the fire for it,
+  with or without a new cursor. It does the same after a database error. See
+  [Fan-out](../../primitives/scheduling/trigger/#fan-out).
 - A trigger that the new version does not declare loses its row at the end of
   the pass. A cron trigger with a new expression or a new timezone gets a new
   row, and its first fire counts from the load.
@@ -121,6 +131,39 @@ A restart is not an unload. The supervisor of the graph scheduler restarts a
 reactor that crashed (see
 [Supervision](../../engine/architecture/#supervision)). A restart keeps the
 running entry and replaces only the parts that failed.
+
+## The files of a Python package
+
+A process that imports Python packages unpacks each version into a folder of
+its own. The files stay after the import, because a function of the package can
+import one more module or read a data file at any time.
+
+- **How long.** The files stay while the version is in service, and while an
+  open execution that started with it uses it. A task, a trigger, a graph or a
+  poll function that runs at that moment also keeps them. Then the process
+  removes them. With the limit of 16 old versions for each tenant, an old
+  version can go before its execution ends. It is unpacked again when a task
+  needs it.
+- **Where.** The folders are in `cloacina-packages-<random>` in the temporary
+  folder (`TMPDIR`, else `/tmp`). Give that folder space for the unpacked size
+  of the packages in service, with their vendored libraries, and for the old
+  versions that open executions use.
+- **Vendored libraries.** A library has one version for the process. When a
+  version goes and Python has a library from its vendor folder, that vendor
+  folder stays until the process stops. A later version with the same libraries
+  uses it and leaves no folder of its own.
+- **A stop.** The process holds a lock on its folder. After a kill, the lock is
+  free, and the next process that loads packages removes the folder.
+
+- **A system that empties the temporary folder.** macOS removes a file there
+  that nothing used for 3 days, also one of a process that runs. The modules
+  that the process imported continue to run. The first import of another module
+  fails, and so does a read of a data file, until the process loads the package
+  again. On macOS, give a process that runs for days a `TMPDIR` that the system
+  does not empty. `systemd-tmpfiles` on Linux does not touch the folder,
+  because of the lock.
+
+An agent keeps the files of a package in its own work folder.
 
 ## Failures
 

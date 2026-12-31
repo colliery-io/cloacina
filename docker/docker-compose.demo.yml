@@ -209,11 +209,6 @@ services:
       # crates. Production compilers OMIT this and resolve from crates.io.
       - "--dev-workspace"
       - "/workspace"
-      # The address space of each process of a build. The describe step of a
-      # package with a WASM provider reserves 4 GiB for the guest memory, which
-      # the default limit of 4G refuses (demo-constructor-py).
-      - "--build-rlimit-mem"
-      - "8G"
     environment:
       # Override the compiler's default (line-tables-only) down to NO debuginfo
       # for the memory-tightest build on a constrained Docker VM — full
@@ -266,8 +261,6 @@ services:
       # public `compiler` service.
       - "--dev-workspace"
       - "/workspace"
-      - "--build-rlimit-mem"
-      - "8G"
     environment:
       CARGO_PROFILE_DEV_DEBUG: "0"
     volumes:
@@ -322,8 +315,6 @@ services:
       # public `compiler` service.
       - "--dev-workspace"
       - "/workspace"
-      - "--build-rlimit-mem"
-      - "8G"
     environment:
       CARGO_PROFILE_DEV_DEBUG: "0"
     depends_on:

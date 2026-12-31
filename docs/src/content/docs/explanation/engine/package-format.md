@@ -11,10 +11,9 @@ under `workflow/`. The layout, the manifest fields, the vendor rules and the
 size limits are in [Package manifest](../../../reference/package-manifest/).
 
 A package is an archive of one folder. The server and the compiler see no
-other file of the machine of the author. Thus each crate that a Rust package
-uses by `path` must be in the package folder. `cloacinactl package pack`
-follows a symbolic link in the folder and puts a copy of its files in the
-archive.
+other file of the machine of the author.
+[One folder](../../../how-to/service/creating-your-first-package/#one-folder)
+gives the rule for paths, for a Cargo `[workspace]` and for symbolic links.
 
 ## Why source
 

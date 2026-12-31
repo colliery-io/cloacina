@@ -104,11 +104,27 @@ version in the process:
   After a restart, an old version loads in the same way.
 - A process does not close a Rust library that it opened. So the libraries of
   all versions that it loaded stay in its address space until a restart.
-- One Python interpreter holds one version of a module. A task of an old
-  version keeps the modules that its module imported at the top. An `import` of
-  a module of the package inside a function gets the module of the version in
-  service. A vendored library has one version for the process: the one that was
-  imported first.
+- Each version of a Python package keeps its own modules. An `import` of a
+  module of the package gets the module of the version of the task, at the top
+  of a module and inside a function, also a relative import. The process keeps
+  the files of a version as long as its tasks. So a function can be the first to
+  import a module, and it reads the data files of its own version.
+- The same is true for a module next to the package folder, such as
+  `workflow/helpers.py`. It is of one version of one package. Two packages, also
+  of two tenants, can each have a module of that name, and each gets its own.
+  An installed library with that name comes before the module.
+- `importlib.import_module` and `pickle` read the module table of the
+  interpreter (`sys.modules`). It has the modules of the version in service.
+  So a task of an old version that uses one of the two for a module of its
+  package gets the version in service. When two packages have a module of one
+  name, the table has the module of the package that loaded last. A vendored
+  library with that name keeps its place in the table.
+- An `import` statement does not find the modules of another package, also of
+  another tenant. It fails with `ModuleNotFoundError`, or it finds an installed
+  or vendored library with that name. `importlib.import_module` has no such
+  limit: it can give a package the modules of another package in the process.
+- A vendored library has one version for the process: the one that was imported
+  first.
 
 `cloacinactl daemon` keeps no record of the version of an execution. There, a
 later task runs the version that is loaded.

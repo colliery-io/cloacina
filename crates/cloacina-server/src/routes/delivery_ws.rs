@@ -804,14 +804,7 @@ mod tests {
     use cloacina::models::delivery_outbox::NewDeliveryOutbox;
 
     async fn outbox_db() -> DAL {
-        let url = format!(
-            "file:delivery_ws_test_{}?mode=memory&cache=shared",
-            uuid::Uuid::new_v4()
-        );
-        let db = cloacina::database::Database::new(&url, "", 5);
-        db.run_migrations()
-            .await
-            .expect("migrations should succeed");
+        let db = cloacina::database::test_database().await;
         DAL::new(db)
     }
 
@@ -1415,6 +1408,8 @@ mod connection_tenant_tests {
             tenant_id: tenant.map(str::to_string),
             is_admin,
             max_priority: None,
+            expires_at: None,
+            renewed_from: None,
         }
     }
 

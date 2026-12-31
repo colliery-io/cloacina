@@ -785,6 +785,33 @@ fn the_build_gets_the_python_settings() {
     assert_eq!(volumes[4]["emptyDir"]["sizeLimit"], "6Gi");
 }
 
+/// CLOACINA-T-1728: both containers of a build Job get the folders that a
+/// package can name. Without the setting, neither gets the variable.
+#[test]
+fn both_containers_of_a_build_get_the_allowed_folders() {
+    let mut s = settings();
+    for folders in [vec![], vec!["/workspace/providers", "/srv/crates"]] {
+        s.allow_local_paths = folders.iter().map(ToString::to_string).collect();
+        let m = build_job_manifest(
+            "cloacina-tenant-public",
+            "public",
+            &package(),
+            &s,
+            &s.default_build_resources(),
+        );
+        for container in ["initContainers", "containers"] {
+            let value = m["spec"]["template"]["spec"][container][0]["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == "CLOACINA_COMPILER_ALLOW_LOCAL_PATH")
+                .map(|e| e["value"].as_str().unwrap());
+            let expected = (!folders.is_empty()).then_some("/workspace/providers,/srv/crates");
+            assert_eq!(value, expected, "{container}");
+        }
+    }
+}
+
 /// CLOACINA-T-1484: the Python index URL of the server is in no Job and
 /// in no compiler Secret, for `public` too. The fetch container reads it
 /// from the package sources Secret (CLOACINA-T-1483 puts it there for
@@ -2041,6 +2068,17 @@ fn pins() -> Vec<Pin> {
             "/workspace",
             r#"Some("/workspace")"#,
             None,
+        ),
+        p(
+            "CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH",
+            |s| format!("{:?}", s.allow_local_paths),
+            "[]",
+            "/workspace/providers, /srv/crates",
+            r#"["/workspace/providers", "/srv/crates"]"#,
+            Some((
+                "/srv,providers",
+                "CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH: 'providers' is not an absolute path",
+            )),
         ),
         p(
             "CLOACINA_TENANT_COMPILER_VENDOR_DIR",

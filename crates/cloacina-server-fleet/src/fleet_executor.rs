@@ -46,6 +46,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use cloacina::dal::unified::workflow_execution::StoppedDispatch;
 use cloacina::dal::unified::workflow_packages::DispatchPackage;
 use cloacina::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use cloacina::dispatcher::{
@@ -311,6 +312,33 @@ pub async fn send_cancel(
             error = %e,
             "fleet: could not enqueue the cancel; the work ends at its time limit"
         ),
+    }
+}
+
+/// Stops the dispatches that a cancel of their runs ended (CLOACINA-T-1166).
+/// The server stops its wait for each result at once. It tells each agent to
+/// stop the task ([`send_cancel`]). `outbox_dal` has the global outbox.
+pub async fn stop_dispatches(
+    coordinator: &FleetCoordinator,
+    outbox_dal: &cloacina::dal::DAL,
+    delivery_wake: &cloacina::delivery::WakeHandle,
+    tenant_id: &str,
+    stopped: &[StoppedDispatch],
+    reason: &str,
+) {
+    for dispatch in stopped {
+        coordinator.cancel(dispatch.task_execution_id);
+        send_cancel(
+            outbox_dal,
+            delivery_wake,
+            &dispatch.task_execution_id.0.to_string(),
+            dispatch.packet_row_id,
+            &dispatch.agent_id,
+            Some(tenant_id.to_string()),
+            &dispatch.dispatch_id,
+            reason,
+        )
+        .await;
     }
 }
 
@@ -2289,6 +2317,19 @@ impl TaskExecutor for FleetExecutor {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    async fn stop_dispatches(&self, stopped: &[StoppedDispatch], reason: &str) {
+        let tenant_id = self.dal.database.schema().unwrap_or("public");
+        stop_dispatches(
+            &self.coordinator,
+            &self.outbox_dal,
+            &self.delivery_wake,
+            tenant_id,
+            stopped,
+            reason,
+        )
+        .await;
     }
 }
 
