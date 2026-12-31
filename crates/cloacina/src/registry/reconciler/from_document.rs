@@ -598,11 +598,12 @@ impl RegistryReconciler {
                 trigger_name: t.name.clone(),
                 workflow_name,
                 // CLOACINA-T-1306: a trigger that a provider member runs has
-                // its own poll limit, 60 s when it sets none.
-                poll_timeout: if t.member.is_some() || t.poll_timeout.is_some() {
+                // its own poll limit, 60 s when it sets none. Any other
+                // trigger has one when it sets one (CLOACINA-T-1495).
+                poll_timeout: if t.member.is_some() {
                     Some(crate::trigger::member_poll_timeout(t))
                 } else {
-                    None
+                    crate::trigger::declared_poll_timeout(t)
                 },
             };
             let poll_interval = super::loading::parse_humantime_duration(&t.poll_interval)

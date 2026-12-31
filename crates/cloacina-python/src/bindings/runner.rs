@@ -64,6 +64,15 @@ enum RuntimeMessage {
             >,
         >,
     },
+    GetExecutionResult {
+        execution_id: uuid::Uuid,
+        response_tx: oneshot::Sender<
+            Result<
+                cloacina::executor::WorkflowExecutionResult,
+                cloacina::executor::WorkflowExecutionError,
+            >,
+        >,
+    },
     RegisterCronWorkflow {
         workflow_name: String,
         cron_expression: String,
@@ -333,6 +342,70 @@ impl Drop for AsyncRuntimeHandle {
     }
 }
 
+/// The Python wrapper of the `TaskResult` of one task of an execution
+/// (CLOACINA-T-1613).
+#[pyclass(name = "TaskResult")]
+pub struct PyTaskResult {
+    inner: cloacina::executor::TaskResult,
+}
+
+#[pymethods]
+impl PyTaskResult {
+    /// The full name of the task: tenant, package, workflow and task id.
+    #[getter]
+    pub fn task_name(&self) -> &str {
+        &self.inner.task_name
+    }
+
+    /// The status of the task, as the name of the Rust status value.
+    #[getter]
+    pub fn status(&self) -> &'static str {
+        use cloacina::task::TaskState;
+        match self.inner.status {
+            TaskState::Pending => "Pending",
+            TaskState::Running { .. } => "Running",
+            TaskState::Completed { .. } => "Completed",
+            TaskState::Failed { .. } => "Failed",
+            TaskState::Skipped { .. } => "Skipped",
+            TaskState::Cancelled { .. } => "Cancelled",
+        }
+    }
+
+    /// The start time of the last attempt, as an RFC 3339 string, or `None`.
+    #[getter]
+    pub fn start_time(&self) -> Option<String> {
+        self.inner.start_time.map(|t| t.to_rfc3339())
+    }
+
+    /// The end time of the task, as an RFC 3339 string, or `None`.
+    #[getter]
+    pub fn end_time(&self) -> Option<String> {
+        self.inner.end_time.map(|t| t.to_rfc3339())
+    }
+
+    /// The number of attempts of the task. A task with no retry has `1`.
+    #[getter]
+    pub fn attempt_count(&self) -> i32 {
+        self.inner.attempt_count
+    }
+
+    /// The error message of the task, or `None`.
+    #[getter]
+    pub fn error_message(&self) -> Option<&str> {
+        self.inner.error_message.as_deref()
+    }
+
+    /// Gives the string form, with the name, the status and the attempts.
+    pub fn __repr__(&self) -> String {
+        format!(
+            "TaskResult(task_name={}, status={}, attempt_count={})",
+            self.task_name(),
+            self.status(),
+            self.attempt_count()
+        )
+    }
+}
+
 /// The Python wrapper of `WorkflowExecutionResult`.
 #[pyclass(name = "WorkflowResult")]
 pub struct PyWorkflowResult {
@@ -341,6 +414,23 @@ pub struct PyWorkflowResult {
 
 #[pymethods]
 impl PyWorkflowResult {
+    /// The id of the execution, as a UUID string.
+    #[getter]
+    pub fn execution_id(&self) -> String {
+        self.inner.execution_id.to_string()
+    }
+
+    /// The result of each task of the execution.
+    #[getter]
+    pub fn task_results(&self) -> Vec<PyTaskResult> {
+        self.inner
+            .task_results
+            .iter()
+            .cloned()
+            .map(|inner| PyTaskResult { inner })
+            .collect()
+    }
+
     /// The status of the execution, as the debug form of the Rust status value.
     #[getter]
     pub fn status(&self) -> String {
@@ -578,6 +668,12 @@ async fn handle_message(runner: Arc<cloacina::DefaultRunner>, message: RuntimeMe
             response_tx,
         } => {
             let _ = response_tx.send(runner.execute(&workflow_name, context).await);
+        }
+        RuntimeMessage::GetExecutionResult {
+            execution_id,
+            response_tx,
+        } => {
+            let _ = response_tx.send(runner.get_execution_result(execution_id).await);
         }
         RuntimeMessage::RegisterCronWorkflow {
             workflow_name,
@@ -1226,6 +1322,37 @@ impl PyDefaultRunner {
             response_tx,
         };
         let result = self.send_and_recv(message, response_rx, py, "Workflow execution failed")?;
+        Ok(PyWorkflowResult::from_result(result))
+    }
+
+    /// Reads the result of the execution `execution_id`, as `execute` gives
+    /// it. The execution can have any start: a call, a schedule or a trigger.
+    /// It does not wait: the result of an execution that has not ended has
+    /// its status at this time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `execution_id` is not a UUID, or when no execution has this id.
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    pub fn get_execution_result(
+        &self,
+        execution_id: &str,
+        py: Python,
+    ) -> PyResult<PyWorkflowResult> {
+        let execution_id = execution_id
+            .parse::<uuid::Uuid>()
+            .map_err(|e| PyValueError::new_err(format!("Invalid execution ID: {e}")))?;
+        let (response_tx, response_rx) = oneshot::channel();
+        let message = RuntimeMessage::GetExecutionResult {
+            execution_id,
+            response_tx,
+        };
+        let result = self.send_and_recv(
+            message,
+            response_rx,
+            py,
+            "Failed to read the execution result",
+        )?;
         Ok(PyWorkflowResult::from_result(result))
     }
 
@@ -2671,6 +2798,90 @@ def beside_a_graph():
         let repr = py_result.__repr__();
         assert!(repr.contains("Completed"));
         assert!(repr.contains("None")); // no error
+    }
+
+    /// CLOACINA-T-1613: the result has the id of the execution and the result
+    /// of each task.
+    #[test]
+    fn a_workflow_result_has_its_id_and_its_task_results() {
+        let now = chrono::Utc::now();
+        let id = uuid::Uuid::new_v4();
+        let task =
+            |name: &str, status, attempts, error: Option<&str>| cloacina::executor::TaskResult {
+                task_name: name.to_string(),
+                status,
+                start_time: Some(now),
+                end_time: None,
+                duration: None,
+                attempt_count: attempts,
+                error_message: error.map(str::to_string),
+            };
+        let py_result =
+            PyWorkflowResult::from_result(cloacina::executor::WorkflowExecutionResult {
+                execution_id: id,
+                workflow_name: "wf".to_string(),
+                status: cloacina::executor::WorkflowStatus::Failed,
+                start_time: now,
+                end_time: None,
+                duration: None,
+                final_context: cloacina::Context::new(),
+                task_results: vec![
+                    task(
+                        "load",
+                        cloacina::task::TaskState::Completed {
+                            completion_time: now,
+                        },
+                        3,
+                        None,
+                    ),
+                    task(
+                        "store",
+                        cloacina::task::TaskState::Failed {
+                            error: "disk full".to_string(),
+                            failure_time: now,
+                        },
+                        1,
+                        Some("disk full"),
+                    ),
+                ],
+                error_message: None,
+            });
+
+        assert_eq!(py_result.execution_id(), id.to_string());
+        let tasks = py_result.task_results();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].start_time(), Some(now.to_rfc3339()));
+        assert_eq!(tasks[0].end_time(), None);
+        assert_eq!(tasks[0].error_message(), None);
+        assert_eq!(
+            tasks[0].__repr__(),
+            "TaskResult(task_name=load, status=Completed, attempt_count=3)"
+        );
+        assert_eq!(tasks[1].status(), "Failed");
+        assert_eq!(tasks[1].error_message(), Some("disk full"));
+    }
+
+    /// CLOACINA-T-1613: a value that is not a UUID, and an id of no
+    /// execution, are errors.
+    #[test]
+    #[serial]
+    fn an_unknown_execution_id_is_an_error() {
+        Python::initialize();
+        let url = unique_sqlite_url();
+        let runner =
+            Python::attach(|py| PyDefaultRunner::new(py, &url)).expect("Failed to create runner");
+        Python::attach(|py| {
+            let error = |id: &str| match runner.get_execution_result(id, py) {
+                Ok(_) => panic!("{id} must be an error"),
+                Err(e) => e.to_string(),
+            };
+            assert!(error("run-7").contains("Invalid execution ID"));
+            assert!(
+                error(&uuid::Uuid::new_v4().to_string())
+                    .contains("Failed to read the execution result")
+            );
+            runner.shutdown(py).unwrap();
+        });
     }
 
     #[test]

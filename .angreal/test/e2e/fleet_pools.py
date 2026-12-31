@@ -25,12 +25,12 @@ Requires Docker. Run with: `angreal test e2e fleet-pools`.
 """
 
 import time
-from pathlib import Path
 
 import angreal  # type: ignore
 from harness.cloacinactl import run_workflow, upload_package, wait_build, wait_execution
 from harness.fixtures import stage_fixture
 from harness.fleet_stack import FleetStack
+from harness.markers import marker_records
 from harness.output import print_final_success, print_section_header
 
 test = angreal.command_group(
@@ -41,20 +41,6 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 FIXTURE = "fleet-pools-rust"
 WORKFLOW = "fleet_pools_workflow"
 BIG_SECONDS = 8
-
-
-def _marker(marker: Path) -> list[dict]:
-    """The marker file as records: task, event, unix millis, agent label."""
-    if not marker.exists():
-        return []
-    records = []
-    for line in marker.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 4:
-            records.append(
-                {"task": parts[0], "event": parts[1], "at": int(parts[2]), "agent": parts[3]}
-            )
-    return records
 
 
 @test()
@@ -131,7 +117,7 @@ def fleet_pools():
         print("  ok: both executions Completed, every task on attempt 1")
         time.sleep(1.0)
 
-        records = _marker(marker)
+        records = marker_records(marker, task=str, event=str, at=int, agent=str)
         print("  marker file:")
         for r in records:
             print(f"    {r['task']} {r['event']} {r['at']} {r['agent']}")

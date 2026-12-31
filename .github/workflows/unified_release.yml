@@ -167,12 +167,13 @@ jobs:
           sleep 30
           publish cloacina-workflow-plugin
           sleep 30
-          publish cloacina-testing
-          sleep 30
           # v0.10.0 postmortem: born this cycle (I-0132/I-0139) but never added
           # here — `cloacina` depends on it, so the whole Tier-2+ chain failed
           # with "no matching package named cloacina-constructor-contract".
           publish cloacina-constructor-contract
+          sleep 30
+          # CLOACINA-T-1608: it depends on cloacina-constructor-contract.
+          publish cloacina-testing
           sleep 30
           # COLLIERY-I-0696: the providers' Parquet and CSV writer; no
           # cloacina dependency.

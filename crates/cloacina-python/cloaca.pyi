@@ -61,6 +61,7 @@ __all__ = [
     "var_or",
     "DefaultRunner",
     "WorkflowResult",
+    "TaskResult",
     "DefaultRunnerConfig",
     "_shutdown_all_runners",
     "DatabaseAdmin",
@@ -542,9 +543,38 @@ def var_or(name: str, default: str) -> str:
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 @final
+class TaskResult:
+    """The result of one task of a workflow execution."""
+
+    @property
+    def task_name(self) -> str:
+        """The full name of the task: tenant, package, workflow and task id."""
+    @property
+    def status(self) -> str:
+        """The status of the task."""
+    @property
+    def start_time(self) -> str | None:
+        """The start time of the last attempt, as text, or `None`."""
+    @property
+    def end_time(self) -> str | None:
+        """The end time, as text, or `None`."""
+    @property
+    def attempt_count(self) -> int:
+        """The number of attempts of the task."""
+    @property
+    def error_message(self) -> str | None:
+        """The error message, or `None`."""
+
+@final
 class WorkflowResult:
     """The result of a workflow execution."""
 
+    @property
+    def execution_id(self) -> str:
+        """The id of the execution, a UUID string."""
+    @property
+    def task_results(self) -> list[TaskResult]:
+        """The result of each task of the execution."""
     @property
     def status(self) -> str:
         """The status of the execution."""
@@ -615,6 +645,8 @@ class DefaultRunner:
         """Makes a runner on the PostgreSQL schema of one tenant."""
     def execute(self, workflow_name: str, context: Context) -> WorkflowResult:
         """Runs the workflow `workflow_name` with `context`, and waits for the result."""
+    def get_execution_result(self, execution_id: str) -> WorkflowResult:
+        """Reads the result of the execution `execution_id`. It does not wait for its end."""
     def shutdown(self) -> None:
         """Shuts down the runner and releases its resources."""
     def register_workflow_instance(

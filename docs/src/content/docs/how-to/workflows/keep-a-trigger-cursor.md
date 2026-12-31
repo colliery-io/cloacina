@@ -119,7 +119,7 @@ comes after the server stopped its wait saves no cursor.
 A poll of a trigger function has the time limit of the scheduler. In an
 embedded runner, this is `trigger_poll_timeout` (30 s). On an agent, it is
 `--fleet-poll-timeout-s` (30 s). A poll of a provider member has
-its own limit, 60 s by default. To change it, set `poll_timeout` on the
-trigger, for example `#[trigger(from = .., constructor = .., poll_timeout =
-"90s")]` or `@cloaca.trigger(from_=..., constructor=..., poll_timeout="90s")`.
+a limit of 60 s. To change the limit of one trigger, set `poll_timeout` on it,
+for example `#[trigger(on = .., poll_interval = .., poll_timeout = "90s")]` or
+`@cloaca.trigger(on=..., poll_interval=..., poll_timeout="90s")`.
 At the limit, the poll fails and the cursor stays.

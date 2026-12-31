@@ -50,6 +50,9 @@ def run(database_url: str) -> str:
         result: cloaca.WorkflowResult = runner.execute(
             "typed_example", cloaca.Context({"source": "typing"})
         )
+        read_back: cloaca.WorkflowResult = runner.get_execution_result(result.execution_id)
+        attempts: dict[str, int] = {t.task_name: t.attempt_count for t in read_back.task_results}
+        print(attempts)
         count: Any = result.final_context.get("count")
         return f"{result.status}: {count}"
 

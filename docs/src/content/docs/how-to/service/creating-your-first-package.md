@@ -110,7 +110,7 @@ data-pipeline/
 A Python package module uses **bare decorators**. Do not put the tasks in a
 `WorkflowBuilder`. See
 [Packaging Python Workflows](../../embed/packaging-python-workflows/). A Rust
-package needs no `[lib] crate-type`, no `packaged` feature and no `build.rs`:
+package needs no `[lib] crate-type` and no `build.rs`:
 the compiler adds the build wiring. For the crates that need a `build.rs`,
 see [`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 
@@ -193,7 +193,9 @@ Error: Cargo.toml: the dependency `provider` has the path "../provider", which i
 
 To use a crate that is not in the package folder, do one of these:
 
-- Publish the crate, and use a version or a git dependency.
+- Publish the crate, and use a version or a git dependency. For a crate of your
+  repository, see
+  [Use Crates of Your Repository in a Package](../use-crates-of-your-repository/).
 - Move the crate into the package folder.
 - Put a symbolic link to the crate in the package folder, and give the link
   as the `path`.

@@ -662,6 +662,22 @@ fn expand_task(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenStrea
             cfg: #config_ident,
         }
 
+        // CLOACINA-T-1608: a test builds the member from JSON config, with no
+        // generated name (`cloacina-testing`).
+        #[cfg(not(target_arch = "wasm32"))]
+        impl #contract::TaskMember for #struct_ident {
+            fn manifest() -> #contract::ConstructorManifest {
+                Self::__constructor_manifest()
+            }
+
+            fn from_config(
+                config: ::serde_json::Value,
+            ) -> ::std::result::Result<::std::boxed::Box<dyn #contract::TaskObject>, ::serde_json::Error> {
+                let cfg: #config_ident = ::serde_json::from_value(config)?;
+                ::std::result::Result::Ok(::std::boxed::Box::new(#configured_ident { cfg }))
+            }
+        }
+
         impl #contract::TaskObject for #configured_ident {
             fn execute(&self, invocation_json: String) -> #contract::MemberFuture<'_> {
                 ::std::boxed::Box::pin(async move {
@@ -996,6 +1012,22 @@ fn expand_trigger(args: ConstructorArgs, item: DeriveInput) -> SynResult<TokenSt
     let member_impl = quote! {
         pub struct #configured_ident {
             cfg: #config_ident,
+        }
+
+        // CLOACINA-T-1608: a test builds the member from JSON config, with no
+        // generated name (`cloacina-testing`).
+        #[cfg(not(target_arch = "wasm32"))]
+        impl #contract::TriggerMember for #struct_ident {
+            fn manifest() -> #contract::ConstructorManifest {
+                Self::__constructor_manifest()
+            }
+
+            fn from_config(
+                config: ::serde_json::Value,
+            ) -> ::std::result::Result<::std::boxed::Box<dyn #contract::TriggerObject>, ::serde_json::Error> {
+                let cfg: #config_ident = ::serde_json::from_value(config)?;
+                ::std::result::Result::Ok(::std::boxed::Box::new(#configured_ident { cfg }))
+            }
         }
 
         impl #contract::TriggerObject for #configured_ident {
