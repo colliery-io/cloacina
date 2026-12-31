@@ -186,3 +186,18 @@ def is_standalone_workspace(project_path: Path, repo_root: Path) -> bool:
         if line == "[workspace]":
             return True
     return False
+
+
+_CORE_PIN = re.compile(
+    r'^(cloacina(?!-provider)[a-z-]*\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?")[^"]+(")', re.MULTILINE
+)
+
+
+def with_core_pins(manifest: str, version: str) -> str:
+    """The text of a package manifest with each core crate at the minor of
+    `version` (`0.15.0` gives `0.15`), as an author of that release has it."""
+    major, minor = version.split(".")[:2]
+    text, count = _CORE_PIN.subn(rf"\g<1>{major}.{minor}\g<2>", manifest)
+    if count == 0:
+        raise ValueError("the manifest names no core crate with a version")
+    return text

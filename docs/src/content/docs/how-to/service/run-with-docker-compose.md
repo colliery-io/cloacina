@@ -54,7 +54,7 @@ services:
       retries: 10
 
   cloacina-server:
-    image: ghcr.io/colliery-io/cloacina-server:0.15.0
+    image: ghcr.io/colliery-io/cloacina-server:0.16.0
     command:
       - "--bind"
       - "0.0.0.0:8080"
@@ -72,7 +72,7 @@ services:
       - server-home:/home/cloacina
 
   cloacina-compiler:
-    image: ghcr.io/colliery-io/cloacina-compiler:0.15.0
+    image: ghcr.io/colliery-io/cloacina-compiler:0.16.0
     command:
       - "--bind"
       - "0.0.0.0:9000"
@@ -242,7 +242,7 @@ services:
       - "postgres://cloacina:cloacina@postgres:5432/cloacina"
 
   cloacina-agent:
-    image: ghcr.io/colliery-io/cloacina-agent:0.15.0
+    image: ghcr.io/colliery-io/cloacina-agent:0.16.0
     environment:
       CLOACINA_SERVER: "http://cloacina-server:8080"
       CLOACINA_API_KEY: "${CLOACINA_AGENT_KEY:-}"
@@ -360,7 +360,7 @@ one compiler.
    ---
    services:
      cloacina-compiler-acme:
-       image: ghcr.io/colliery-io/cloacina-compiler:0.15.0
+       image: ghcr.io/colliery-io/cloacina-compiler:0.16.0
        command:
          - "--bind"
          - "0.0.0.0:9000"

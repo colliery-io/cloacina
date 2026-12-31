@@ -27,7 +27,7 @@ crate-type = ["cdylib"]
 # crates — NOT the `cloacina` engine umbrella (Context/TaskError come from
 # cloacina-workflow). (CLOACINA-T-0900 re-author off the pre-T-0887 path deps.)
 [dependencies]
-cloacina-macros = "0.15"
-cloacina-workflow = { version = "0.15", features = ["packaged"] }
-cloacina-workflow-plugin = "0.15"
+cloacina-macros = "0.16"
+cloacina-workflow = { version = "0.16", features = ["packaged"] }
+cloacina-workflow-plugin = "0.16"
 serde_json = "1.0"

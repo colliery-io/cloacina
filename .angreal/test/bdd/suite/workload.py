@@ -376,8 +376,9 @@ PACKAGES = (
     # 0.1.4: built again, as a build Job (CLOACINA-T-1414).
     # 0.1.5: its Rust target pins cloacina 0.14.
     # 0.1.6: its Rust target pins cloacina 0.15.
+    # 0.1.7: its Rust target pins cloacina 0.16.
     Package("standing-driver-py", DRIVER_WORKFLOW, "python",
-            "the self-driving workflow", version="0.1.6"),
+            "the self-driving workflow", version="0.1.7"),
     Package(PROBE_PACKAGE, PROBE_WORKFLOW, "python",
             "reports what a task can reach of another tenant; started by the self-driving workflow",
             version=JOB_BUILD_VERSION),

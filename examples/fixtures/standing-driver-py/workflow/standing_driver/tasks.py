@@ -167,9 +167,9 @@ default = ["packaged"]
 packaged = []
 
 [dependencies]
-cloacina-macros = "0.15"
-cloacina-workflow = { version = "0.15", features = ["packaged"] }
-cloacina-workflow-plugin = "0.15"
+cloacina-macros = "0.16"
+cloacina-workflow = { version = "0.16", features = ["packaged"] }
+cloacina-workflow-plugin = "0.16"
 serde_json = "1.0"
 """
 
