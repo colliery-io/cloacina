@@ -937,7 +937,7 @@ mod postgres_impl {
     }
 
     #[derive(diesel::QueryableByName)]
-    struct Present {
+    struct TablePresent {
         #[diesel(sql_type = diesel::sql_types::Bool)]
         present: bool,
     }
@@ -1034,7 +1034,7 @@ mod postgres_impl {
             let qualified = format!("{}.{}", schema_name, table);
             let present = diesel::sql_query("SELECT to_regclass($1) IS NOT NULL AS present")
                 .bind::<diesel::sql_types::Text, _>(&qualified)
-                .get_result::<Present>(conn)
+                .get_result::<TablePresent>(conn)
                 .map_err(|e| AdminError::SqlExecution {
                     message: format!("Failed to look up table '{}': {}", qualified, e),
                 })?
@@ -1051,7 +1051,7 @@ mod postgres_impl {
         )
         .bind::<diesel::sql_types::Text, _>(&qualified)
         .bind::<diesel::sql_types::Text, _>(column)
-        .get_result::<Present>(conn)
+        .get_result::<TablePresent>(conn)
         .map_err(|e| AdminError::SqlExecution {
             message: format!("Failed to look up column '{}.{}': {}", qualified, column, e),
         })?
@@ -1450,7 +1450,7 @@ mod postgres_impl {
             let qualified = format!("{}.{}", schema_name, table);
             let present = diesel::sql_query("SELECT to_regclass($1) IS NOT NULL AS present")
                 .bind::<diesel::sql_types::Text, _>(&qualified)
-                .get_result::<Present>(conn)
+                .get_result::<TablePresent>(conn)
                 .map_err(|e| sql_error(&format!("Failed to look up table '{qualified}'"), e))?
                 .present;
             if present {
@@ -1536,7 +1536,7 @@ mod postgres_impl {
     fn present(conn: &mut diesel::PgConnection, qualified: &str) -> Result<bool, AdminError> {
         diesel::sql_query("SELECT to_regclass($1) IS NOT NULL AS present")
             .bind::<diesel::sql_types::Text, _>(qualified)
-            .get_result::<Present>(conn)
+            .get_result::<TablePresent>(conn)
             .map(|row| row.present)
             .map_err(|e| AdminError::SqlExecution {
                 message: format!("Failed to look up table '{qualified}': {e}"),
