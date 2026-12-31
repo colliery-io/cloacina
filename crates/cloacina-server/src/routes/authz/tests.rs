@@ -870,6 +870,28 @@ fn every_route_that_changes_state_names_its_audit_row() {
     assert!(bad.faults()[0].contains("audit"));
 }
 
+/// CLOACINA-T-1789: a new route that administers something and leaves out
+/// `audit_refusals` is a fault, so the server does not start.
+#[test]
+fn a_route_that_administers_audits_its_refusals() {
+    assert_eq!(build_authz_table().faults(), Vec::<String>::new());
+    for permission in Permission::ALL {
+        let row = Row::tenant(permission).audit(actions::SECRET_CREATE, None);
+        let mut table = AuthzTable::default();
+        table.add(Method::POST, "/v1/tenants/{tenant_id}/things", row);
+        assert_eq!(
+            table.faults().iter().any(|f| f.contains("refusals")),
+            permission.administers(),
+            "{}",
+            permission.name()
+        );
+        let mut table = AuthzTable::default();
+        let row = row.audit_refusals();
+        table.add(Method::POST, "/v1/tenants/{tenant_id}/things", row);
+        assert_eq!(table.faults(), Vec::<String>::new());
+    }
+}
+
 #[test]
 fn a_row_that_contradicts_itself_is_a_fault() {
     let mut t = AuthzTable::default();
