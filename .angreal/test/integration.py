@@ -200,8 +200,8 @@ def integration(
 
     Two layers run per backend:
       1. Rust integration tests (cargo test -p cloacina --test integration ...).
-         The SQLite backend also runs the test programs sqlite_runner_restart
-         and trigger_cursor_embedded.
+         The SQLite backend also runs the test programs sqlite_runner_restart,
+         trigger_cursor_embedded and sqlite_many_package_versions.
       2. Python pytest scenarios under tests/python/ against a freshly built
          cloaca wheel — these exercise the Python binding surface end-to-end.
     Use --skip-python to run only the Rust layer, --skip-rust to run only the
