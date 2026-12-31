@@ -267,8 +267,6 @@ jobs:
             --output-path target/coverage/cobertura.xml \
             --ignore-filename-regex "(crates/cloacina/tests/|crates/cloacina/src/python/)" \
             -- --test-threads=1
-        env:
-          DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4

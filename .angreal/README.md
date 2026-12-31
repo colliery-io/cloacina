@@ -58,6 +58,7 @@ A lane takes shared code from `harness/`, and never from a second lane.
 | `signing`                      | make a key pair that signs a package                      |
 | `fleet_stack`, `demo_stack`    | a server with agents; the compose stack of the demo       |
 | `k3s`                          | a k3s cluster in Docker, its images and the chart         |
+| `rust_tests`                   | which command runs each Rust test program                 |
 | `scenarios`                    | run one Python scenario, with its known interpreter exits |
 | `build_times`                  | tables from `cargo --timings` and from a CI run           |
 | `shards`                       | divides the examples over the CI runners                  |
@@ -94,11 +95,18 @@ Tasks that destroy state (remove docker volumes, wipe `target/`, scrub
 artifacts) carry `tool=angreal.ToolDescription(..., risk_level="destructive")`
 so AI agents and automation can gate on it.
 
-Currently marked destructive:
+Marked destructive:
 
-- `services purge`   — wipes docker volumes, all `target/` dirs, Python venvs
-- `services clean`   — wipes docker volumes + `target/` dirs
-- `services reset`   — restart; with `--clean`, removes volumes
+- `purge`, `services purge` — wipes docker volumes, all `target/` dirs, Python venvs
+- `services down`, `services clean`, `services reset` — stop the shared dev
+  services; with a flag, or always (`clean`), remove their volumes
+- `ui down`, `ui fleet-down` — stop the shared demo stack; with `--clean`, remove
+  its volumes
+- `test ui-e2e`      — can make the shared Dex container again
+- `test bdd standing` — with `--down`, removes the standing cluster and its data
+- each lane that removes the volumes of a compose project of its own: `test e2e
+  compose`, `build-jobs`, `k8s-fleet` and `k8s-leader`, `test bdd publish` and
+  `upgrade`, and `test soak k8s-fleet`
 
 ## The dev Postgres and its volume
 
@@ -120,6 +128,18 @@ So two runs at the same time do not share data, and the database `cloacina`
 stays as it is. A run that is killed prints the name of its database first, and
 the next run of the same lane drops it. A run starts the services that are
 missing, and stops none: use `angreal services down`.
+
+To keep a run off the dev Postgres, start a Postgres of your own and name it
+with `CLOACINA_DEV_POSTGRES=HOST:PORT`. The superuser is `cloacina`, with the
+password `cloacina`. Do this for tests that make many connections or roles while
+a second session works on the machine:
+
+```sh
+docker run -d --name my-postgres -p 25432:5432 \
+  -e POSTGRES_USER=cloacina -e POSTGRES_PASSWORD=cloacina \
+  postgres:16 postgres -c max_connections=500
+CLOACINA_DEV_POSTGRES=localhost:25432 angreal test integration --backend postgres
+```
 
 Two runs from one checkout share `target/` and the Python venv. For Python
 scenarios in two runs at the same time, use two checkouts.
@@ -171,10 +191,14 @@ both suites of unit tests (`harness/tests/run.py`,
   each `all.py` may);
 - a BDD step file imports a second step file;
 - code outside `services/` and `purge/` removes the volume of the dev Postgres;
-- a command that can remove that volume has no description for agents with the
-  risk level `destructive`;
+- a command that can remove a volume of a compose project, or make a shared
+  container again, has no description for agents with the risk level
+  `destructive`;
 - a root task file has more than imports, or two root task files have one name
   in common.
+
+The unit tests also fail when no task and no CI step runs a Rust test program
+(`crates/<crate>/tests/`): name a new one in a lane or in a workflow.
 
 ## Adding a command
 

@@ -106,6 +106,12 @@ def up(no_build: bool = False):
     ),
     when_to_use=["done with the demo", "resetting to a clean slate (with --clean)"],
     when_not_to_use=[],
+    tool=angreal.ToolDescription(
+        "Stops the demo stack (compose project `cloacina-demo`), which each checkout on this machine "
+        "shares. With `--clean`, it also removes the volumes: the database, the Kafka topics and the "
+        "packages of the demo are gone. Do not use `--clean` unless the user asks for it.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="clean", long="clean",
@@ -215,6 +221,13 @@ def fleet_up(no_build: bool = False, agents: str | None = None):
     ),
     when_to_use=["done with the fleet demo", "cleaning up spawned agent containers"],
     when_not_to_use=[],
+    tool=angreal.ToolDescription(
+        "Stops the demo stack with the Docker actuator (compose project `cloacina-demo`), which each "
+        "checkout on this machine shares. It removes each container that an actuator started on this "
+        "machine. With `--clean`, it also removes the volumes: the database, the Kafka topics and the "
+        "packages of the demo are gone. Do not use `--clean` unless the user asks for it.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="clean", long="clean",
