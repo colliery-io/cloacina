@@ -122,6 +122,9 @@ Each of the two has a link that opens **Executions** with a status filter.
 
 **Workflows** shows the package catalog, with a strip of recent executions for each package. A row and the page of a workflow name the package and the workflow as `package / workflow`. **Upload package** registers a new `.cloacina` archive.
 
+A package with no build shows its build state, and it has no **Pause** and no **Run**.
+The mark `kind not known yet` shows that only the build can tell if the package is a workflow or a graph.
+
 An empty list says how to get its first item. It names the upload page, a `cloacinactl` command or a page of the docs.
 
 <img src="../../../images/web-ui/02-workflows.png" alt="Workflows: each package and workflow with its version, task count, a strip of recent executions, and the pause and run buttons." />
