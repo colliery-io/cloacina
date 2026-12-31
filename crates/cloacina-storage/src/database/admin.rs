@@ -999,9 +999,9 @@ mod postgres_impl {
     }
 
     /// Makes the build role of `schema_name` if it is absent and gives it the
-    /// grants of [`BUILD_ROLE_GRANTS`] on each of those tables that exists, and
-    /// of [`BUILD_ROLE_UPDATE_COLUMN`] when that column exists
-    /// (CLOACINA-T-1063). Safe to run again. Runs inside a transaction that
+    /// grants of [`BUILD_ROLE_GRANTS`] on each of those tables that exists
+    /// (CLOACINA-T-1063). It also gives the grant of
+    /// [`BUILD_ROLE_UPDATE_COLUMN`] when that column exists. Safe to run again. Runs inside a transaction that
     /// holds the migration lock, so two servers never grant at once. Then
     /// [`clear_other_names_in`] runs for the build role.
     fn ensure_build_role_in(
