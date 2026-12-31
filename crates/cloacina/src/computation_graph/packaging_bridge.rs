@@ -40,6 +40,8 @@ use crate::computation_graph::scheduler::{
 };
 use crate::computation_graph::types::{GraphError, GraphResult, InputCache, SourceName};
 use crate::reactor::runtime::{CompiledGraphFn, InputStrategy, ReactionMode};
+use crate::registry::loader::PluginHandleCache;
+use crate::registry::loader::package_loader::LibrarySource;
 
 /// A handle to a loaded FFI graph plugin, which stays loaded.
 ///
@@ -52,8 +54,6 @@ pub struct LoadedGraphPlugin {
     graph_call: std::sync::Mutex<()>,
     /// The accumulators that the library declares as `polling`, read once.
     polling: std::sync::OnceLock<Vec<String>>,
-    // Keep the temp dir alive so the dylib file isn't deleted while loaded
-    _temp_dir: tempfile::TempDir,
 }
 
 // Safety: fidius PluginHandle wraps a libloading::Library which is Send.
@@ -62,8 +62,8 @@ unsafe impl Send for LoadedGraphPlugin {}
 unsafe impl Sync for LoadedGraphPlugin {}
 
 impl LoadedGraphPlugin {
-    /// Loads a graph plugin from library bytes. It writes the library to a temp
-    /// file, loads it with fidius, and keeps it loaded for the next calls.
+    /// Loads a graph plugin from library bytes, and keeps it loaded for the
+    /// next calls.
     ///
     /// # Errors
     /// Returns an error text when the code cannot make or write the temp file, or the library
@@ -71,43 +71,27 @@ impl LoadedGraphPlugin {
     /// Returns an error text when the library has no plugin, or its plugin interface version
     /// does not match.
     pub fn load(library_data: &[u8]) -> Result<Self, String> {
-        let temp_dir =
-            tempfile::TempDir::new().map_err(|e| format!("Failed to create temp dir: {}", e))?;
+        let libraries = PluginHandleCache::new().map_err(|e| e.to_string())?;
+        Self::load_in(&libraries, library_data)
+    }
 
-        let library_extension = if cfg!(target_os = "macos") {
-            "dylib"
-        } else if cfg!(target_os = "windows") {
-            "dll"
-        } else {
-            "so"
-        };
-
-        let temp_path = temp_dir
-            .path()
-            .join(format!("graph_plugin.{}", library_extension));
-        std::fs::write(&temp_path, library_data)
-            .map_err(|e| format!("Failed to write library: {}", e))?;
-
-        let loaded = crate::registry::loader::load_native_library(&temp_path)
-            .map_err(|e| format!("Failed to load library: {}", e))?;
-        // CLOACINA-T-1099: the graph's log lines go to this process's log.
-        crate::registry::loader::package_loader::bind_engine_log(&loaded, &temp_path);
-
-        let plugin = loaded
-            .plugins
-            .into_iter()
-            .next()
-            .ok_or_else(|| "No plugins in library".to_string())?;
+    /// [`load`](Self::load) with the open libraries of a reconciler
+    /// (CLOACINA-T-1758).
+    pub(crate) fn load_in(
+        libraries: &PluginHandleCache,
+        library_data: &[u8],
+    ) -> Result<Self, String> {
         // CLOACINA-T-1209: no graph call into a library of another interface.
-        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
+        let handle = libraries
+            .open(
+                LibrarySource::Bytes(library_data),
+                crate::fleet::PLUGIN_INTERFACE_VERSION,
+            )
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             handle: Arc::new(handle),
             graph_call: std::sync::Mutex::new(()),
             polling: std::sync::OnceLock::new(),
-            _temp_dir: temp_dir,
         })
     }
 
@@ -380,15 +364,18 @@ pub fn declaration_from_plugin(
 /// graph loads that fails at each firing.
 pub(crate) fn try_build_declaration_from_ffi_in(
     graph_meta: &GraphPackageMetadata,
+    libraries: &PluginHandleCache,
     library_data: &[u8],
     provider_root: Option<&std::path::Path>,
 ) -> Result<ComputationGraphDeclaration, String> {
-    let plugin = Arc::new(LoadedGraphPlugin::load(library_data).map_err(|e| {
-        format!(
-            "the library of computation graph '{}' cannot be opened: {}",
-            graph_meta.graph_name, e
-        )
-    })?);
+    let plugin = Arc::new(
+        LoadedGraphPlugin::load_in(libraries, library_data).map_err(|e| {
+            format!(
+                "the library of computation graph '{}' cannot be opened: {}",
+                graph_meta.graph_name, e
+            )
+        })?,
+    );
     declaration_from_plugin(graph_meta, plugin, provider_root)
 }
 

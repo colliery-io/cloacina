@@ -22,6 +22,8 @@ use super::{PackageState, RegistryReconciler, StagedPackage};
 use crate::Runtime;
 use crate::python_runtime::PythonRuntime;
 use crate::registry::error::{LoaderError, RegistryError};
+use crate::registry::loader::PluginHandleCache;
+use crate::registry::loader::package_loader::LibrarySource;
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 use crate::task::TaskNamespace;
 use std::sync::Arc;
@@ -61,44 +63,21 @@ pub(super) fn parse_humantime_duration(s: &str) -> Option<std::time::Duration> {
     }
 }
 
-/// Writes the cdylib bytes to a temp path and opens the library with fidius
-/// (dlopen). The returned `PluginHandle` keeps the library open. Drop it to
-/// release the library. `step_load_custom_triggers` uses it to register FFI
-/// `Trigger` adapters for packaged cdylibs. The inventory submissions of such a
-/// cdylib do not reach the `inventory::iter` of the host, because of the
-/// linker boundary.
-fn load_plugin_handle_from_bytes(library_data: &[u8]) -> Result<fidius_host::PluginHandle, String> {
-    use std::io::Write;
-    let library_extension = crate::registry::loader::package_loader::get_library_extension();
-    let temp_dir = tempfile::TempDir::new().map_err(|e| format!("temp dir: {}", e))?;
-    let temp_path = temp_dir
-        .path()
-        .join(format!("trigger_plugin.{}", library_extension));
-    {
-        let mut f =
-            std::fs::File::create(&temp_path).map_err(|e| format!("create temp library: {}", e))?;
-        f.write_all(library_data)
-            .map_err(|e| format!("write temp library: {}", e))?;
-    }
-    let loaded = crate::registry::loader::load_native_library(&temp_path)
-        .map_err(|e| format!("dlopen failed: {}", e))?;
-    // CLOACINA-T-1099: the trigger's log lines go to this process's log.
-    crate::registry::loader::package_loader::bind_engine_log(&loaded, &temp_path);
-    let plugin = loaded
-        .plugins
-        .into_iter()
-        .next()
-        .ok_or_else(|| "library exposes no fidius plugins".to_string())?;
+/// Opens the library of a package with the open libraries of the reconciler.
+/// `step_load_custom_triggers` uses it to register FFI `Trigger` adapters for
+/// packaged cdylibs. The inventory submissions of such a cdylib do not reach
+/// the `inventory::iter` of the host, because of the linker boundary.
+fn load_plugin_handle_from_bytes(
+    libraries: &PluginHandleCache,
+    library_data: &[u8],
+) -> Result<fidius_host::PluginHandle, String> {
     // CLOACINA-T-1209: no trigger call into a library of another interface.
-    crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)?;
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
-    // Leak the temp_dir so the file path stays valid for the lifetime
-    // of the dlopen handle. The OS reclaims on process exit; for the
-    // long-running daemon/server use case this matches the intended
-    // load lifecycle (one tempdir per package, dropped on full process
-    // restart).
-    std::mem::forget(temp_dir);
-    Ok(handle)
+    libraries
+        .open(
+            LibrarySource::Bytes(library_data),
+            crate::fleet::PLUGIN_INTERFACE_VERSION,
+        )
+        .map_err(|e| e.to_string())
 }
 
 /// Returns the reason that a computation graph did not load into the scheduler
@@ -1049,7 +1028,10 @@ impl RegistryReconciler {
         ) {
             return Ok(None);
         }
-        match crate::computation_graph::packaging_bridge::LoadedGraphPlugin::load(library_data) {
+        match crate::computation_graph::packaging_bridge::LoadedGraphPlugin::load_in(
+            &self.package_loader.handle_cache(),
+            library_data,
+        ) {
             Ok(plugin) => Ok(Some(Arc::new(plugin))),
             Err(e) => Err(self
                 .refuse_graph_load(
@@ -1087,6 +1069,7 @@ impl RegistryReconciler {
                 None => {
                     crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
                         graph,
+                        &self.package_loader.handle_cache(),
                         library_data,
                         provider_root,
                     )
@@ -2634,7 +2617,7 @@ impl RegistryReconciler {
                 .iter()
                 .any(|t| runtime.get_trigger(&t.name).is_none());
             if needs_ffi {
-                match load_plugin_handle_from_bytes(bytes) {
+                match load_plugin_handle_from_bytes(&self.package_loader.handle_cache(), bytes) {
                     Ok(h) => Some(Arc::new(h)),
                     Err(e) => {
                         warn!(
@@ -2961,7 +2944,7 @@ impl RegistryReconciler {
             .iter()
             .any(|m| runtime.get_triggerless_graph(&m.name).is_none());
         let plugin_handle: Option<Arc<fidius_host::PluginHandle>> = if needs_handle {
-            match load_plugin_handle_from_bytes(bytes) {
+            match load_plugin_handle_from_bytes(&self.package_loader.handle_cache(), bytes) {
                 Ok(h) => Some(Arc::new(h)),
                 Err(e) => {
                     return Err(self

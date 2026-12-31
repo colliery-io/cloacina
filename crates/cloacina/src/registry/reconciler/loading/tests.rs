@@ -1105,7 +1105,10 @@ fn from_library(
 ) -> Result<crate::computation_graph::scheduler::ComputationGraphDeclaration, String> {
     move |graph| {
         crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
-            graph, library, None,
+            graph,
+            &PluginHandleCache::new().unwrap(),
+            library,
+            None,
         )
     }
 }
@@ -2486,7 +2489,8 @@ mod constructor_nodes {
 
     fn member_fixture_handle() -> fidius_host::PluginHandle {
         let bytes = std::fs::read(member_cdylib_path()).expect("read member fixture");
-        load_plugin_handle_from_bytes(&bytes).expect("open member fixture")
+        load_plugin_handle_from_bytes(&PluginHandleCache::new().unwrap(), &bytes)
+            .expect("open member fixture")
     }
 
     /// The packaged library holds the reference of each member: the

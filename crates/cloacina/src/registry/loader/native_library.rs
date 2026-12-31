@@ -30,6 +30,11 @@
 //! refuses its ABI. Thus the read runs no tenant code that the refused load
 //! did not run. On a server, only the describe child of the compiler opens a
 //! library (CLOACINA-A-0019).
+//!
+//! macOS gives a process 512 thread-local keys, and each library takes one
+//! until the process ends (CLOACINA-T-1758). At the open with no free key, the
+//! system ends the process. So [`load_native_library`] refuses a library
+//! while some keys are still free.
 
 use std::ffi::{CStr, c_char};
 use std::fmt;
@@ -130,9 +135,15 @@ impl std::error::Error for NativeLoadError {
 ///
 /// Returns a [`NativeLoadError`] when fidius does not load the library. For an
 /// ABI version mismatch, the error also holds the interface version that the
-/// loader reads.
+/// loader reads. On macOS, returns a [`NativeLoadError`] when the process has
+/// fewer than 32 free thread-local keys.
 pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, NativeLoadError> {
     let path = path.as_ref();
+    #[cfg(target_os = "macos")]
+    check_free_keys(KEPT_FREE_KEYS).map_err(|error| NativeLoadError {
+        error: LoadError::Io(error),
+        built_for: None,
+    })?;
     fidius_host::loader::load_library(path).map_err(|error| {
         let built_for = match error {
             LoadError::IncompatibleAbiVersion { got, .. } => old_plugin_interface(path, got),
@@ -140,6 +151,35 @@ pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, Nati
         };
         NativeLoadError { error, built_for }
     })
+}
+
+/// The thread-local keys that stay free for the code of the process itself.
+#[cfg(target_os = "macos")]
+const KEPT_FREE_KEYS: usize = 32;
+
+/// An error when the process cannot make `count` more thread-local keys.
+#[cfg(target_os = "macos")]
+fn check_free_keys(count: usize) -> std::io::Result<()> {
+    let mut keys = Vec::with_capacity(count);
+    while keys.len() < count {
+        let mut key: libc::pthread_key_t = 0;
+        // SAFETY: `key` is a valid place for the new key.
+        if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
+            break;
+        }
+        keys.push(key);
+    }
+    for key in &keys {
+        // SAFETY: the loop above made the key, and no other code has it.
+        unsafe { libc::pthread_key_delete(*key) };
+    }
+    if keys.len() == count {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "this process cannot open more package libraries: macOS limits the libraries of a \
+         process. Start the process again. It then opens only the versions in use",
+    ))
 }
 
 /// The plugin interface version of the workflow library at `path`, which
@@ -296,5 +336,17 @@ mod tests {
         let path = dir.path().join("not-a-library.so");
         std::fs::write(&path, b"not a library").unwrap();
         assert!(load_native_library(&path).is_err());
+    }
+
+    /// CLOACINA-T-1758: the check takes no key, and it fails when the process
+    /// has not enough free keys.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_with_no_free_key_opens_no_library() {
+        for _ in 0..600 {
+            check_free_keys(KEPT_FREE_KEYS).expect("the check gives the keys back");
+        }
+        let error = check_free_keys(600).unwrap_err().to_string();
+        assert!(error.contains("Start the process again"), "{error}");
     }
 }
