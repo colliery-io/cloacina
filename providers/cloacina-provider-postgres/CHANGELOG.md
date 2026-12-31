@@ -3,6 +3,17 @@
 All notable changes to this provider. Providers version independently of
 cloacina core (ADR A-0010); config-schema changes are breaking changes.
 
+## [0.2.0] - UNRELEASED
+
+### Changed
+
+- Core 0.16 and fidius 0.7.0: `cloacina-macros`, `cloacina-constructor-contract` and `cloacina-tabular`
+  "0.16", `fidius-core` and `fidius-macro` "=0.7.0". The library has plugin
+  ABI 700, so it loads on cloacina 0.16 and not on 0.15. On cloacina 0.15,
+  stay on 0.1.0. That is why this is a new minor version. A package that
+  names 0.1.0 must name this version before cloacina 0.16 can build it
+  (CLOACINA-T-1734). No behavior or config-schema change.
+
 ## [0.1.0] - UNRELEASED
 
 ### Changed

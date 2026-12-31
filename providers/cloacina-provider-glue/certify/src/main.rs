@@ -68,7 +68,7 @@ static FIRES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 pub mod catalog {
     constructor!(
         id = "create_database",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "create_database",
         runtime = "native",
         config = {
@@ -79,7 +79,7 @@ pub mod catalog {
 
     constructor!(
         id = "create_table",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "create_table",
         runtime = "native",
         config = {
@@ -94,7 +94,7 @@ pub mod catalog {
 
     constructor!(
         id = "read_schema",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "get_table_schema",
         runtime = "native",
         config = {
@@ -114,7 +114,7 @@ pub mod widen {
 
     constructor!(
         id = "read_schema",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "get_table_schema",
         runtime = "native",
         config = {
@@ -138,7 +138,7 @@ pub mod widen {
 
     constructor!(
         id = "update_schema",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "update_table_schema",
         runtime = "native",
         config = {
@@ -164,7 +164,7 @@ pub mod partitions {
 
     constructor!(
         id = "add_days",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "add_partitions",
         runtime = "native",
         config = {
@@ -176,7 +176,7 @@ pub mod partitions {
 
     constructor!(
         id = "list_late_days",
-        from = "cloacina-provider-glue@0.1.0",
+        from = "cloacina-provider-glue@0.2.0",
         constructor = "list_partitions",
         runtime = "native",
         config = {
@@ -212,7 +212,7 @@ pub mod on_schema_change {
 #[trigger(
     on = "on_schema_change",
     poll_interval = "200ms",
-    from = "cloacina-provider-glue@0.1.0",
+    from = "cloacina-provider-glue@0.2.0",
     constructor = "schema_changed",
     runtime = "native",
     config = {

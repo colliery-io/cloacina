@@ -39,7 +39,7 @@ The trigger members and their cursor are described on the docs page
 ```rust
 constructor!(
     id = "open_orders",
-    from = "cloacina-provider-postgres@0.1.0",
+    from = "cloacina-provider-postgres@0.2.0",
     constructor = "query",
     runtime = "native",
     config = {

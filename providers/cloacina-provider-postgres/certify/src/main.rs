@@ -43,14 +43,14 @@ pub mod setup {
 
     constructor!(
         id = "drop_orders",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { connection = "certify", sql = "DROP TABLE IF EXISTS certify_pg_orders" },
     );
     constructor!(
         id = "drop_flags",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { connection = "certify", sql = "DROP TABLE IF EXISTS certify_pg_flags" },
@@ -58,7 +58,7 @@ pub mod setup {
     );
     constructor!(
         id = "create_orders",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -69,7 +69,7 @@ pub mod setup {
     );
     constructor!(
         id = "create_flags",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { connection = "certify", sql = "CREATE TABLE certify_pg_flags (id int8 PRIMARY KEY)" },
@@ -92,7 +92,7 @@ pub mod etl {
 
     constructor!(
         id = "insert_orders",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -111,7 +111,7 @@ pub mod etl {
 
     constructor!(
         id = "read_orders",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "query",
         runtime = "native",
         config = {
@@ -124,7 +124,7 @@ pub mod etl {
 
     constructor!(
         id = "export_orders",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "query_to_file",
         runtime = "native",
         config = {
@@ -143,7 +143,7 @@ pub mod add_order {
 
     constructor!(
         id = "insert_one",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = {
@@ -159,7 +159,7 @@ pub mod raise_flag {
 
     constructor!(
         id = "insert_flag",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "execute",
         runtime = "native",
         config = { connection = "certify", sql = "INSERT INTO certify_pg_flags VALUES (1)" },
@@ -198,7 +198,7 @@ pub mod on_new_orders {
 #[trigger(
     on = "on_flag",
     poll_interval = "200ms",
-    from = "cloacina-provider-postgres@0.1.0",
+    from = "cloacina-provider-postgres@0.2.0",
     constructor = "rows_present",
     runtime = "native",
     config = { connection = "certify", sql = "SELECT id FROM certify_pg_flags", max_rows = 10 },
@@ -209,7 +209,7 @@ pub struct FlagRaised;
 #[trigger(
     on = "on_new_orders",
     poll_interval = "200ms",
-    from = "cloacina-provider-postgres@0.1.0",
+    from = "cloacina-provider-postgres@0.2.0",
     constructor = "new_rows",
     runtime = "native",
     config = {

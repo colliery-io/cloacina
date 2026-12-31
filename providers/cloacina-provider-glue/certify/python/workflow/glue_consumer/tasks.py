@@ -20,7 +20,7 @@ import os
 import cloaca
 
 DATABASE = os.environ.get("GLUE_CONSUMER_DATABASE", "glue_consumer")
-FROM = "cloacina-provider-glue@0.1.0"
+FROM = "cloacina-provider-glue@0.2.0"
 WHERE = {"region": "", "endpoint": "", "catalog_id": ""}
 TABLE = {**WHERE, "database": DATABASE, "table": "events"}
 

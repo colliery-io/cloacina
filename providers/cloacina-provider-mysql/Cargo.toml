@@ -10,7 +10,7 @@
 [package]
 exclude = ["certify"]
 name = "cloacina-provider-mysql"
-version = "0.1.0"
+version = "0.2.0"
 description = "MySQL provider for cloacina: query, execute, query_to_file, rows_present and new_rows members (native)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
@@ -38,13 +38,13 @@ default = ["native"]
 native = []
 
 [dependencies]
-cloacina-macros = "0.15"
-cloacina-constructor-contract = "0.15"
-cloacina-tabular = "0.15"
+cloacina-macros = "0.16"
+cloacina-constructor-contract = "0.16"
+cloacina-tabular = "0.16"
 # The code that the SQL providers share (CLOACINA-T-1452).
 cloacina-provider-sql-common = "0.1"
-fidius-core = { version = "=0.6.1", features = ["async"] }
-fidius-macro = "=0.6.1"
+fidius-core = { version = "=0.7.0", features = ["async"] }
+fidius-macro = "=0.7.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -36,7 +36,7 @@ WORKFLOW = "standing_mysql"
 RESULT_KEY = "standing_mysql_result"
 RUN_KEY = "standing_mysql_run"
 CONNECTION = "standing"
-MYSQL = "cloacina-provider-mysql@0.1.0"
+MYSQL = "cloacina-provider-mysql@0.2.0"
 
 
 def tenant():

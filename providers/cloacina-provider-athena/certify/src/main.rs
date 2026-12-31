@@ -62,7 +62,7 @@ static FIRES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 pub mod setup {
     constructor!(
         id = "create_database",
-        from = "cloacina-provider-athena@0.1.0",
+        from = "cloacina-provider-athena@0.2.0",
         constructor = "run_query",
         runtime = "native",
         config = {
@@ -74,7 +74,7 @@ pub mod setup {
 
     constructor!(
         id = "create_table",
-        from = "cloacina-provider-athena@0.1.0",
+        from = "cloacina-provider-athena@0.2.0",
         constructor = "run_query",
         runtime = "native",
         config = {
@@ -96,7 +96,7 @@ pub mod report {
 
     constructor!(
         id = "query_orders",
-        from = "cloacina-provider-athena@0.1.0",
+        from = "cloacina-provider-athena@0.2.0",
         constructor = "run_query",
         runtime = "native",
         config = {
@@ -126,7 +126,7 @@ pub mod report {
     // comes from `object_key`, which `run_query` set.
     constructor!(
         id = "read_result",
-        from = "cloacina-provider-s3@0.1.0",
+        from = "cloacina-provider-s3@0.2.0",
         constructor = "get_object",
         runtime = "native",
         config = {
@@ -144,7 +144,7 @@ pub mod report {
 pub mod bad_query {
     constructor!(
         id = "query_missing",
-        from = "cloacina-provider-athena@0.1.0",
+        from = "cloacina-provider-athena@0.2.0",
         constructor = "run_query",
         runtime = "native",
         config = {
@@ -175,7 +175,7 @@ pub mod on_new_orders {
 #[trigger(
     on = "on_new_orders",
     poll_interval = "300ms",
-    from = "cloacina-provider-athena@0.1.0",
+    from = "cloacina-provider-athena@0.2.0",
     constructor = "query_returns_rows",
     runtime = "native",
     config = {

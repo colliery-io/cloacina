@@ -22,7 +22,7 @@ describes each config field, the `new_rows` cursor and the file output.
 ```rust
 constructor!(
     id = "open_orders",
-    from = "cloacina-provider-mysql@0.1.0",
+    from = "cloacina-provider-mysql@0.2.0",
     constructor = "query",
     runtime = "native",
     config = {

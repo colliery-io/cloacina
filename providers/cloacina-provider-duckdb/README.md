@@ -31,7 +31,7 @@ describes each config field and the `new_rows` cursor.
 ```rust
 constructor!(
     id = "daily_totals",
-    from = "cloacina-provider-duckdb@0.1.0",
+    from = "cloacina-provider-duckdb@0.2.0",
     constructor = "query_to_file",
     runtime = "native",
     config = {

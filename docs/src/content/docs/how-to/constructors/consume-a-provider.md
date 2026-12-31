@@ -243,7 +243,7 @@ topic = "tour.ticks"
 group = "my-consumer-group"
 
 [metadata.providers]
-cloacina-provider-kafka = "0.1"        # crates.io, { git = ... } or { path = ... }
+cloacina-provider-kafka = "0.2"        # crates.io, { git = ... } or { path = ... }
 ```
 
 For a Rust package, `[metadata.providers]` adds to the `constructor!` references in the source. Use it when the provider must not be in the Cargo graph of your crate, for example a native rdkafka provider. The compiler builds each declared provider for its own runtime (a WASM component or a native cdylib). The source of the accumulator sends its events directly into the boundary channel of the graph.

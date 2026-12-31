@@ -152,7 +152,7 @@ pub mod export_orders {
 
     constructor!(
         id = "export",
-        from = "cloacina-provider-postgres@0.1.0",
+        from = "cloacina-provider-postgres@0.2.0",
         constructor = "query_to_file",
         runtime = "native",
         config = {
@@ -167,7 +167,7 @@ pub mod export_orders {
 #[trigger(
     on = "export_orders",
     poll_interval = "60s",
-    from = "cloacina-provider-postgres@0.1.0",
+    from = "cloacina-provider-postgres@0.2.0",
     constructor = "new_rows",
     runtime = "native",
     config = {

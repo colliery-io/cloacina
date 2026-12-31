@@ -196,7 +196,7 @@ An object that a writer replaces with the same key does not fire again.
 ```rust
 constructor!(
     id = "fetch_orders",
-    from = "cloacina-provider-s3@0.1.0",
+    from = "cloacina-provider-s3@0.2.0",
     constructor = "get_object",
     runtime = "native",
     config = {
@@ -208,7 +208,7 @@ constructor!(
 #[trigger(
     on = "load_orders",
     poll_interval = "60s",
-    from = "cloacina-provider-s3@0.1.0",
+    from = "cloacina-provider-s3@0.2.0",
     constructor = "new_objects",
     runtime = "native",
     config = {
@@ -328,7 +328,7 @@ large table every minute scans it 1440 times a day. Use a long
 ```rust
 constructor!(
     id = "daily_totals",
-    from = "cloacina-provider-athena@0.1.0",
+    from = "cloacina-provider-athena@0.2.0",
     constructor = "run_query",
     runtime = "native",
     config = {
@@ -340,7 +340,7 @@ constructor!(
 
 constructor!(
     id = "read_totals",
-    from = "cloacina-provider-s3@0.1.0",
+    from = "cloacina-provider-s3@0.2.0",
     constructor = "get_object",
     runtime = "native",
     config = {
@@ -353,7 +353,7 @@ constructor!(
 #[trigger(
     on = "load_late_orders",
     poll_interval = "1h",
-    from = "cloacina-provider-athena@0.1.0",
+    from = "cloacina-provider-athena@0.2.0",
     constructor = "query_returns_rows",
     runtime = "native",
     config = {
@@ -542,7 +542,7 @@ schema that the table has now, clear the cursor of the trigger.
 ```rust
 constructor!(
     id = "orders_table",
-    from = "cloacina-provider-glue@0.1.0",
+    from = "cloacina-provider-glue@0.2.0",
     constructor = "create_table",
     runtime = "native",
     config = {
@@ -557,7 +557,7 @@ constructor!(
 #[trigger(
     on = "rebuild_reports",
     poll_interval = "10m",
-    from = "cloacina-provider-glue@0.1.0",
+    from = "cloacina-provider-glue@0.2.0",
     constructor = "schema_changed",
     runtime = "native",
     config = {
@@ -815,7 +815,7 @@ fire on the current snapshot again, clear the cursor of the trigger.
 ```rust
 constructor!(
     id = "orders_history",
-    from = "cloacina-provider-iceberg@0.2.0",
+    from = "cloacina-provider-iceberg@0.3.0",
     constructor = "list_snapshots",
     runtime = "native",
     config = {
@@ -827,7 +827,7 @@ constructor!(
 #[trigger(
     on = "refresh_orders_report",
     poll_interval = "5m",
-    from = "cloacina-provider-iceberg@0.2.0",
+    from = "cloacina-provider-iceberg@0.3.0",
     constructor = "new_snapshot",
     runtime = "native",
     config = {
@@ -840,7 +840,7 @@ pub struct OrdersCommitted;
 // An earlier task puts `rows` and `append_key` in the context.
 constructor!(
     id = "append_orders",
-    from = "cloacina-provider-iceberg@0.2.0",
+    from = "cloacina-provider-iceberg@0.3.0",
     constructor = "append_rows",
     runtime = "native",
     config = {
