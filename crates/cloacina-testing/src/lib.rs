@@ -36,15 +36,13 @@
 //! Write a test:
 //!
 //! ```rust,ignore
-//! use cloacina_testing::{TestRunner, TestResult};
+//! use cloacina_testing::TestRunner;
 //! use cloacina_workflow::Context;
-//! use std::sync::Arc;
 //!
 //! #[tokio::test]
 //! async fn test_my_pipeline() {
 //!     let result = TestRunner::new()
-//!         .register(Arc::new(NormalizeTask))
-//!         .register(Arc::new(ValidateTask))
+//!         .register_workflow("my_pipeline")
 //!         .run(Context::new())
 //!         .await
 //!         .unwrap();

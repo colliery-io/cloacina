@@ -1216,6 +1216,10 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
                 &self.dependencies
             }
 
+            fn declared_dependencies(&self) -> &[&str] {
+                Self::dependency_task_ids()
+            }
+
             fn retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
                 self.create_retry_policy()
             }

@@ -29,6 +29,8 @@ rust-version.workspace = true
 [dependencies]
 # Local dependencies
 cloacina-workflow = { workspace = true }
+# The list of the tasks that `#[workflow]` declares (CLOACINA-T-1607).
+cloacina-workflow-plugin = { workspace = true }
 
 # External dependencies
 async-trait = { workspace = true }

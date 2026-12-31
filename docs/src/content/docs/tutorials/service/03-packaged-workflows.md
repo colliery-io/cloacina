@@ -46,6 +46,10 @@ name = "data-pipeline"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["packaged"]
+packaged = []
+
 [dependencies]
 cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
 cloacina-workflow-plugin = "0.15"
@@ -54,8 +58,9 @@ serde_json = "1.0"
 ```
 
 :::caution[The compiler adds the build settings]
-The file has **no** `[lib] crate-type`, no `[features]` section, no `build.rs` and no build-dependencies.
-At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]` and the `packaged` feature.
+The file has **no** `[lib] crate-type`, no `build.rs` and no build-dependencies.
+At build time, the `cloacina-compiler` service adds `crate-type = ["cdylib", "rlib"]`, and the `packaged` feature if the file does not have it.
+The `[features]` table lets a local `cargo test` compile the package. See [Test a packaged Rust crate](../../../how-to/embed/testing-workflows/#test-a-packaged-rust-crate).
 A package has only the dependencies above and your workflow source.
 For the crates that need a `build.rs`, see [`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 :::

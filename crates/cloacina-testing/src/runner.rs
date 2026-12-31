@@ -17,11 +17,12 @@
 //! In-process test runner for Cloacina tasks.
 
 use crate::result::{TaskOutcome, TestResult};
-use cloacina_workflow::Task;
+use cloacina_workflow::{Context, TASK_ATTEMPT_KEY, Task, TaskError};
+use cloacina_workflow_plugin::{ConstructorEntry, TaskEntry, inventory};
 use indexmap::IndexMap;
 use petgraph::algo::{is_cyclic_directed, toposort};
 use petgraph::{Directed, Graph};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// A task executor for unit tests. It runs in the test process, with no database.
@@ -36,8 +37,14 @@ use std::sync::Arc;
 ///   fails, the runner keeps the context from before that task.
 /// - If a task fails, the runner marks each transitive dependent `Skipped`
 ///   and does not run it.
+/// - The dependencies of a task come from its workflow. A task that a test
+///   registers alone has the dependencies of its `#[task]` attribute.
 /// - The runner ignores a dependency that has no registered task. Thus a test
-///   can run a subset of a workflow.
+///   can run a subset of a workflow. If such a task fails, its error names the
+///   dependency.
+/// - The runner runs each task one time. [`with_retries`](Self::with_retries)
+///   applies the retry policy of each task.
+/// - The runner does not read trigger rules.
 /// - If the dependencies make a cycle, `run` returns
 ///   [`TestRunnerError::CyclicDependency`].
 /// - The task ID is the key. A second task with the same ID replaces the
@@ -49,12 +56,11 @@ use std::sync::Arc;
 /// ```rust,ignore
 /// use cloacina_testing::TestRunner;
 /// use cloacina_workflow::Context;
-/// use std::sync::Arc;
 ///
 /// #[tokio::test]
 /// async fn test_pipeline() {
 ///     let result = TestRunner::new()
-///         .register(Arc::new(MyTask::new()))
+///         .register_workflow("orders")
 ///         .run(Context::new())
 ///         .await
 ///         .unwrap();
@@ -64,6 +70,7 @@ use std::sync::Arc;
 /// ```
 pub struct TestRunner {
     tasks: IndexMap<String, Arc<dyn Task>>,
+    retries: bool,
 }
 
 impl TestRunner {
@@ -71,7 +78,80 @@ impl TestRunner {
     pub fn new() -> Self {
         Self {
             tasks: IndexMap::new(),
+            retries: false,
         }
+    }
+
+    /// Register each task of the `#[workflow]` with the name `name`, with the
+    /// dependencies that the workflow declares. Returns `self` for chaining.
+    ///
+    /// The test must link the crate that declares the workflow. An import of an
+    /// item of that crate does this.
+    ///
+    /// A later [`register`](Self::register) with a task of the same ID replaces
+    /// the task of the workflow.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no linked crate declares a workflow with this name, or when
+    /// more than one does. In a build with the `packaged` feature, it panics
+    /// when the workflow has a `constructor!` node. The server loads the provider
+    /// of such a node, and the test process cannot.
+    pub fn register_workflow(mut self, name: &str) -> Self {
+        let nodes: Vec<&str> = inventory::iter::<ConstructorEntry>
+            .into_iter()
+            .filter(|entry| entry.workflow == name)
+            .map(|entry| entry.id)
+            .collect();
+        assert!(
+            nodes.is_empty(),
+            "TestRunner cannot run the provider nodes {nodes:?} of the workflow '{name}'. \
+             Register the other tasks of the workflow with `register`"
+        );
+
+        // The tasks of the workflow, for each package that declares the name.
+        let mut packages: BTreeMap<String, Vec<Arc<dyn Task>>> = BTreeMap::new();
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for entry in inventory::iter::<TaskEntry> {
+            let namespace = (entry.namespace)();
+            if namespace.workflow_id == name {
+                packages
+                    .entry(namespace.package_name)
+                    .or_default()
+                    .push((entry.constructor)());
+            }
+            names.insert(namespace.workflow_id);
+        }
+        assert!(
+            packages.len() < 2,
+            "more than one crate declares the workflow '{name}': {:?}",
+            packages.keys().collect::<Vec<_>>()
+        );
+        let Some((_, tasks)) = packages.pop_first() else {
+            panic!(
+                "no linked crate declares a workflow with the name '{name}'. The workflows are \
+                 {names:?}. Import an item of the crate that declares the workflow"
+            );
+        };
+        for task in tasks {
+            self = self.register(task);
+        }
+        self
+    }
+
+    /// Apply the retry policy of each task. Returns `self` for chaining.
+    ///
+    /// The runner runs a task again while its policy allows it: the number of
+    /// attempts and the retry conditions. It does not wait for the delay of the
+    /// policy. Each attempt gets the context from before the task, and reads its
+    /// number from [`Context::attempt`]. The outcome of the task is the one of
+    /// the last attempt.
+    ///
+    /// Without this call, the runner runs each task one time and writes no
+    /// attempt number.
+    pub fn with_retries(mut self) -> Self {
+        self.retries = true;
+        self
     }
 
     /// Register a task with the runner. Returns `self` for chaining.
@@ -93,7 +173,7 @@ impl TestRunner {
     /// Returns an error if the dependency graph contains cycles.
     pub async fn run(
         &self,
-        initial_context: cloacina_workflow::Context<serde_json::Value>,
+        initial_context: Context<serde_json::Value>,
     ) -> Result<TestResult, TestRunnerError> {
         if self.tasks.is_empty() {
             return Ok(TestResult {
@@ -113,11 +193,10 @@ impl TestRunner {
         for task_id in &execution_order {
             let task = self.tasks.get(task_id).unwrap();
 
+            let dependencies = dependency_ids(task.as_ref());
+
             // Check if any dependency has failed
-            let should_skip = task.dependencies().iter().any(|dep| {
-                // Match by task_id field of the namespace
-                failed_tasks.contains(&dep.task_id)
-            });
+            let should_skip = dependencies.iter().any(|dep| failed_tasks.contains(*dep));
 
             if should_skip {
                 failed_tasks.insert(task_id.clone());
@@ -126,18 +205,20 @@ impl TestRunner {
             }
 
             // Execute the task
-            match task.execute(context.clone_data()).await {
+            match self.execute_task(task.as_ref(), &context).await {
                 Ok(new_context) => {
                     context = new_context;
                     task_outcomes.insert(task_id.clone(), TaskOutcome::Completed);
                 }
                 Err(e) => {
                     failed_tasks.insert(task_id.clone());
+                    let absent: Vec<&str> = dependencies
+                        .into_iter()
+                        .filter(|dep| !self.tasks.contains_key(*dep))
+                        .collect();
                     // CLOACINA-T-1261: a context error from `?` names the task.
-                    task_outcomes.insert(
-                        task_id.clone(),
-                        TaskOutcome::Failed(e.with_task_id(task_id)),
-                    );
+                    let error = name_absent_dependencies(e.with_task_id(task_id), &absent);
+                    task_outcomes.insert(task_id.clone(), TaskOutcome::Failed(error));
                 }
             }
         }
@@ -146,6 +227,34 @@ impl TestRunner {
             context,
             task_outcomes,
         })
+    }
+
+    /// Run one task: one time, or as often as its retry policy allows.
+    async fn execute_task(
+        &self,
+        task: &dyn Task,
+        context: &Context<serde_json::Value>,
+    ) -> Result<Context<serde_json::Value>, TaskError> {
+        if !self.retries {
+            return task.execute(context.clone_data()).await;
+        }
+        let policy = task.retry_policy();
+        let mut attempt = 1;
+        loop {
+            let mut input = context.clone_data();
+            input.remove(TASK_ATTEMPT_KEY);
+            input.insert(TASK_ATTEMPT_KEY, serde_json::json!(attempt))?;
+            match task.execute(input).await {
+                Ok(mut output) => {
+                    // As the runner of the application: the number is for this
+                    // task only.
+                    output.remove(TASK_ATTEMPT_KEY);
+                    return Ok(output);
+                }
+                Err(e) if policy.should_retry(&e, attempt) => attempt += 1,
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Build a petgraph from registered tasks and return topological order.
@@ -161,9 +270,7 @@ impl TestRunner {
 
         // Add edges from dependencies
         for (task_id, task) in &self.tasks {
-            for dep in task.dependencies() {
-                // Match dependency by task_id field of the namespace
-                let dep_id = &dep.task_id;
+            for dep_id in dependency_ids(task.as_ref()) {
                 if let Some(&dep_idx) = node_indices.get(dep_id) {
                     let task_idx = node_indices[task_id];
                     // Edge from dependency to dependent (dep must run first)
@@ -219,16 +326,15 @@ impl TestRunner {
         path.push(node.to_string());
 
         if let Some(task) = self.tasks.get(node) {
-            for dep in task.dependencies() {
-                let dep_id = &dep.task_id;
-                if !visited.contains(dep_id.as_str()) {
+            for dep_id in dependency_ids(task.as_ref()) {
+                if !visited.contains(dep_id) {
                     if let Some(cycle) = self.dfs_cycle(dep_id, visited, rec_stack, path) {
                         return Some(cycle);
                     }
-                } else if rec_stack.contains(dep_id.as_str()) {
+                } else if rec_stack.contains(dep_id) {
                     let cycle_start = path.iter().position(|x| x == dep_id).unwrap_or(0);
                     let mut cycle = path[cycle_start..].to_vec();
-                    cycle.push(dep_id.clone());
+                    cycle.push(dep_id.to_string());
                     return Some(cycle);
                 }
             }
@@ -238,6 +344,40 @@ impl TestRunner {
         path.pop();
         None
     }
+}
+
+/// The IDs of the dependencies of `task`. Its workflow gives them. A task with
+/// no workflow has the ones of its `#[task]` attribute.
+fn dependency_ids(task: &dyn Task) -> Vec<&str> {
+    let dependencies = task.dependencies();
+    if dependencies.is_empty() {
+        task.declared_dependencies().to_vec()
+    } else {
+        dependencies
+            .iter()
+            .map(|dep| dep.task_id.as_str())
+            .collect()
+    }
+}
+
+/// Add the dependencies that the runner does not have to the message of
+/// `error` (CLOACINA-T-1607). The usual cause of such a failure is a context
+/// key that one of them writes. An error with no message does not change.
+fn name_absent_dependencies(mut error: TaskError, absent: &[&str]) -> TaskError {
+    if absent.is_empty() {
+        return error;
+    }
+    if let TaskError::ExecutionFailed { message, .. }
+    | TaskError::ExecutionFailedWithHint { message, .. }
+    | TaskError::ValidationFailed { message }
+    | TaskError::Unknown { message, .. } = &mut error
+    {
+        message.push_str(&format!(
+            " (the task depends on {absent:?}, and the TestRunner does not have it: \
+             register the workflow, or put the values of the dependency in the context)"
+        ));
+    }
+    error
 }
 
 impl Default for TestRunner {
@@ -261,7 +401,7 @@ pub enum TestRunnerError {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cloacina_workflow::{Context, TaskError, TaskNamespace};
+    use cloacina_workflow::{RetryCondition, RetryPolicy, TaskNamespace};
     use serde_json::json;
 
     // --- Test task implementations ---
@@ -392,7 +532,233 @@ mod tests {
         }
     }
 
+    /// A task as `#[task]` makes it: it has the declared dependencies and no
+    /// workflow. It fails until the attempt `succeeds_at`.
+    struct DeclaredTask {
+        id: &'static str,
+        declared: &'static [&'static str],
+        succeeds_at: u32,
+        policy: RetryPolicy,
+    }
+
+    impl DeclaredTask {
+        fn new(id: &'static str, declared: &'static [&'static str]) -> Self {
+            Self {
+                id,
+                declared,
+                succeeds_at: 0,
+                policy: RetryPolicy::default(),
+            }
+        }
+
+        fn succeeds_at(mut self, attempt: u32, policy: RetryPolicy) -> Self {
+            self.succeeds_at = attempt;
+            self.policy = policy;
+            self
+        }
+    }
+
+    #[async_trait]
+    impl Task for DeclaredTask {
+        async fn execute(
+            &self,
+            mut context: Context<serde_json::Value>,
+        ) -> Result<Context<serde_json::Value>, TaskError> {
+            let attempt = context.attempt();
+            if attempt.unwrap_or(0) < self.succeeds_at {
+                return Err(TaskError::ExecutionFailed {
+                    message: format!("attempt {attempt:?}"),
+                    task_id: self.id.to_string(),
+                    timestamp: chrono::Utc::now(),
+                });
+            }
+            context.insert(self.id, json!(attempt))?;
+            Ok(context)
+        }
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn dependencies(&self) -> &[TaskNamespace] {
+            &[]
+        }
+        fn declared_dependencies(&self) -> &[&str] {
+            self.declared
+        }
+        fn retry_policy(&self) -> RetryPolicy {
+            self.policy.clone()
+        }
+    }
+
+    macro_rules! declare_task {
+        ($package:literal, $workflow:literal, $id:literal, $task:expr) => {
+            inventory::submit! {
+                TaskEntry {
+                    namespace: || TaskNamespace::new("public", $package, $workflow, $id),
+                    constructor: || Arc::new($task),
+                }
+            }
+        };
+    }
+
+    // The diamond, in an order that does not follow the dependencies.
+    declare_task!(
+        "shop",
+        "diamond",
+        "last",
+        DeclaredTask::new("last", &["left", "right"])
+    );
+    declare_task!(
+        "shop",
+        "diamond",
+        "right",
+        DeclaredTask::new("right", &["first"])
+    );
+    declare_task!(
+        "shop",
+        "diamond",
+        "left",
+        DeclaredTask::new("left", &["first"])
+    );
+    declare_task!("shop", "diamond", "first", DeclaredTask::new("first", &[]));
+    declare_task!("shop", "twice", "a", DeclaredTask::new("a", &[]));
+    declare_task!("store", "twice", "a", DeclaredTask::new("a", &[]));
+    inventory::submit! {
+        ConstructorEntry {
+            workflow: "with_node",
+            id: "fetch",
+            from: "http@0.1",
+            constructor: "get",
+            config: Vec::new,
+            grants: Vec::new,
+            dependencies: Vec::new,
+        }
+    }
+
     // --- Tests ---
+
+    /// CLOACINA-T-1607: one call takes the whole workflow, and the tasks run
+    /// in dependency order.
+    #[tokio::test]
+    async fn a_whole_workflow_runs_in_dependency_order() {
+        let result = TestRunner::new()
+            .register_workflow("diamond")
+            .run(Context::new())
+            .await
+            .unwrap();
+        result.assert_all_completed();
+        let order: Vec<&str> = result.task_outcomes.keys().map(String::as_str).collect();
+        assert_eq!(order.len(), 4);
+        assert_eq!((order[0], order[3]), ("first", "last"));
+    }
+
+    /// A task of the test takes the place of the one of the workflow. The
+    /// runner skips the dependents of a failed task.
+    #[tokio::test]
+    async fn a_failed_task_of_a_workflow_skips_its_dependents() {
+        let result = TestRunner::new()
+            .register_workflow("diamond")
+            .register(Arc::new(FailTask::new("left", "boom")))
+            .run(Context::new())
+            .await
+            .unwrap();
+        result.assert_task_completed("first");
+        result.assert_task_completed("right");
+        result.assert_task_failed("left");
+        result.assert_task_skipped("last");
+    }
+
+    #[test]
+    #[should_panic(expected = "no linked crate declares a workflow with the name 'dimond'")]
+    fn an_unknown_workflow_panics() {
+        let _ = TestRunner::new().register_workflow("dimond");
+    }
+
+    #[test]
+    #[should_panic(expected = "more than one crate declares the workflow 'twice'")]
+    fn a_workflow_of_two_crates_panics() {
+        let _ = TestRunner::new().register_workflow("twice");
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot run the provider nodes [\"fetch\"]")]
+    fn a_workflow_with_a_provider_node_of_a_package_panics() {
+        let _ = TestRunner::new().register_workflow("with_node");
+    }
+
+    /// Tasks that a test registers one by one, in the wrong order, run in the
+    /// order of their `#[task]` attributes.
+    #[tokio::test]
+    async fn single_tasks_have_their_declared_dependencies() {
+        let result = TestRunner::new()
+            .register(Arc::new(DeclaredTask::new("last", &["first"])))
+            .register(Arc::new(DeclaredTask::new("first", &[])))
+            .run(Context::new())
+            .await
+            .unwrap();
+        let order: Vec<&str> = result.task_outcomes.keys().map(String::as_str).collect();
+        assert_eq!(order, ["first", "last"]);
+    }
+
+    /// The error of a task whose dependency is not there names it. A task that
+    /// does not need the dependency still runs alone.
+    #[tokio::test]
+    async fn a_single_task_that_fails_names_its_absent_dependency() {
+        let fails = DeclaredTask::new("last", &["first"]).succeeds_at(1, RetryPolicy::default());
+        let result = TestRunner::new()
+            .register(Arc::new(fails))
+            .run(Context::new())
+            .await
+            .unwrap();
+        let error = result["last"].unwrap_error().to_string();
+        assert!(error.contains("attempt None"), "{error}");
+        assert!(error.contains("depends on [\"first\"]"), "{error}");
+
+        let result = TestRunner::new()
+            .register(Arc::new(DeclaredTask::new("last", &["first"])))
+            .run(Context::new())
+            .await
+            .unwrap();
+        result.assert_all_completed();
+    }
+
+    /// `with_retries` applies the attempts and the conditions of the policy.
+    /// The attempt number does not go to the next task.
+    #[tokio::test]
+    async fn with_retries_applies_the_retry_policy() {
+        let policy = |max_attempts, condition| {
+            RetryPolicy::builder()
+                .max_attempts(max_attempts)
+                .retry_condition(condition)
+                .build()
+        };
+        let run = |runner: TestRunner, policy: RetryPolicy| async move {
+            runner
+                .register(Arc::new(
+                    DeclaredTask::new("flaky", &[]).succeeds_at(3, policy),
+                ))
+                .run(Context::new())
+                .await
+                .unwrap()
+        };
+
+        let all = || policy(3, RetryCondition::AllErrors);
+        let result = run(TestRunner::new().with_retries(), all()).await;
+        result.assert_all_completed();
+        assert_eq!(result.context.get("flaky"), Some(&json!(3)));
+        assert_eq!(result.context.attempt(), None);
+
+        run(TestRunner::new(), all())
+            .await
+            .assert_task_failed("flaky");
+        for refused in [
+            policy(2, RetryCondition::AllErrors),
+            policy(3, RetryCondition::Never),
+        ] {
+            run(TestRunner::new().with_retries(), refused)
+                .await
+                .assert_task_failed("flaky");
+        }
+    }
 
     #[tokio::test]
     async fn test_single_task_completes() {
