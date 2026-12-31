@@ -89,6 +89,9 @@ pub(crate) async fn start_actuator(
     // against the detected host (refuses Docker-on-Kubernetes, refuses with no
     // Docker socket).
     let actuator_kind = crate::actuator::guard::actuator_kind_from_env();
+    // CLOACINA-T-1769: a namespace prefix that cannot be used stops the start.
+    crate::actuator::namespaces::namespace_prefix_from_env()
+        .map_err(|e| anyhow::anyhow!("FATAL: {e}"))?;
     // CLOACINA-T-1034: the settings of the per-tenant compilers. Off unless
     // CLOACINA_TENANT_COMPILERS is true. A value that cannot be used stops the
     // start, as a bad actuator does.

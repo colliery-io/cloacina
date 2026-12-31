@@ -30,8 +30,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cloacina::Context;
+use cloacina::packaging::build_child::ChildPolicy;
+use cloacina::packaging::constructor_provider::{
+    ProviderPackageOptions, package_constructor_provider_with,
+};
 use cloacina::registry::loader::grants::ResolvedGrants;
-use cloacina::registry::loader::load_task_constructor;
+use cloacina::registry::loader::{load_task_constructor, unpack_provider_archive};
 use serde::Serialize;
 
 const PROVIDER: &str = "cloacina-provider-postgres";
@@ -64,52 +68,22 @@ fn provider_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../providers/cloacina-provider-postgres")
 }
 
-fn dylib_ext() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "dylib"
-    } else if cfg!(target_os = "windows") {
-        "dll"
-    } else {
-        "so"
-    }
-}
-
-/// Builds the provider in its own target dir and stages it as the loader
-/// expects: `<root>/<PROVIDER>/{provider.json, <library>}`.
+/// Packages the provider and unpacks it under `root`. The provider names the
+/// last released core. A host opens only a native library of its own fidius
+/// version, so the test builds this checkout.
 fn build_and_stage(root: &Path) -> PathBuf {
-    let dir = provider_dir();
-    let status = std::process::Command::new(env!("CARGO"))
-        .arg("build")
-        .current_dir(&dir)
-        .env("CARGO_TARGET_DIR", dir.join("target"))
-        .status()
-        .expect("spawn cargo build (postgres provider)");
-    assert!(status.success(), "postgres provider build failed");
-    let out = std::process::Command::new(env!("CARGO"))
-        .args(["run", "--quiet", "--bin", "emit_manifest"])
-        .current_dir(&dir)
-        .env("CARGO_TARGET_DIR", dir.join("target"))
-        .output()
-        .expect("run emit_manifest");
-    assert!(out.status.success(), "emit_manifest failed");
-
-    let component = format!("lib{}.{}", PROVIDER.replace('-', "_"), dylib_ext());
-    let pkg_dir = root.join(PROVIDER);
-    std::fs::create_dir_all(&pkg_dir).unwrap();
-    std::fs::copy(
-        dir.join("target/debug").join(&component),
-        pkg_dir.join(&component),
-    )
-    .expect("copy the provider library");
-    let mut manifest: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    manifest["runtime"] = serde_json::json!("native");
-    manifest["component"] = serde_json::json!(component);
-    std::fs::write(
-        pkg_dir.join("provider.json"),
-        serde_json::to_string_pretty(&manifest).unwrap(),
-    )
-    .unwrap();
-    root.to_path_buf()
+    let archive = root.join("provider.cloacina");
+    let opts = ProviderPackageOptions {
+        output: Some(archive.clone()),
+        release: false,
+        ..ProviderPackageOptions::new_native(provider_dir())
+    };
+    let policy =
+        ChildPolicy::inherit().dev_workspace(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    package_constructor_provider_with(&opts, &policy).expect("package the provider");
+    let search_path = root.join("providers");
+    unpack_provider_archive(&archive, &search_path, &[]).expect("unpack the provider");
+    search_path
 }
 
 #[tokio::test(flavor = "multi_thread")]

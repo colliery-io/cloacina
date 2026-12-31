@@ -69,8 +69,8 @@ These stay:
 - The audit rows. A new tenant with the same name does not see them.
   `GET /v1/audit?tenant={name}` (platform admin) gives all of them.
 - The login throttle counters. They expire, and they give no access.
-- On Kubernetes, the empty namespace `cloacina-tenant-<name>`, and the
-  ServiceAccounts that pools named. The server has no `delete` permission on
+- On Kubernetes, the empty namespace `cloacina-tenant-<name>` with its label
+  `cloacina.deployment`, and the ServiceAccounts that pools named. The server has no `delete` permission on
   them. It deletes the Deployments and NetworkPolicies of the tenant. It
   writes an empty value over the secrets in `cloacina-agent-key` and
   `cloacina-compiler-db`.

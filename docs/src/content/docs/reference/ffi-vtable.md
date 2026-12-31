@@ -1,6 +1,6 @@
 ---
 title: "FFI Vtable Reference"
-description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-10, interface version 9, optional-since semantics, and wire types."
+description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-11, interface version 10, optional-since semantics, and wire types."
 sidebar:
   order: 31
 ---
@@ -249,7 +249,7 @@ not use a host interface does not import it.
 
 ## Version history
 
-The interface version is **9**. The loader refuses a library of another
+The interface version is **10**. The loader refuses a library of another
 version (`plugin interface mismatch`); see the
 [generated reference](../api/rust/cloacina-workflow-plugin/) for the rules.
 
@@ -283,9 +283,13 @@ version (`plugin interface mismatch`); see the
   A package from an earlier commit of version 9 does not have the method.
   A host does not load a reactor of that package that has a polling
   accumulator. Build the package again.
+- **9 → 10**: no change of a method or a type. The ABI of the fidius library
+  went from 600 to 700, and a host loads only libraries of its own ABI. The
+  server finds the packages to build again by the interface version, so it
+  goes up with each fidius ABI.
 
 The compiler records the interface version on each Rust package that it
-builds. An agent reports its version when it registers. The server sends a
+builds, and on each Python package with a bundled native provider. An agent reports its version when it registers. The server sends a
 package only to an agent with the same version.
 
 ## Related
