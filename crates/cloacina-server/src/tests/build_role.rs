@@ -472,13 +472,21 @@ async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
     }
     assert_eq!(role_count(&build_role(&tenant)), 0);
 
-    let read = format!("SELECT COUNT(*) FROM {tenant}.package_providers");
-    let before = try_sql(&mut admin_connection(), &read);
-
-    // The start migrates the tenant schema, then makes the role.
-    let migrated = admin.migrate_tenant_schema(&tenant).await;
+    // Before the migration: the role, made with the grants on the tables
+    // that exist, has no `package_providers` to reach.
+    admin.ensure_build_role(&tenant).await.expect("build role");
     let url = build_url(&admin, &tenant).await;
-    let after = try_sql(&mut build_connection(&url, &tenant), &read);
+    let before = try_sql(
+        &mut build_connection(&url, &tenant),
+        &format!("SELECT COUNT(*) FROM {tenant}.package_providers"),
+    );
+
+    // The start migrates the tenant schema, then grants again.
+    let migrated = admin.migrate_tenant_schema(&tenant).await;
+    let after = try_sql(
+        &mut build_connection(&url, &tenant),
+        &format!("SELECT COUNT(*) FROM {tenant}.package_providers"),
+    );
 
     drop_tenants(&admin, &[&tenant]).await;
     admin_db.close();
