@@ -86,7 +86,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - uses: ./.github/actions/free-disk-space
 
@@ -163,7 +162,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - uses: ./.github/actions/free-disk-space
 
@@ -234,7 +232,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - uses: ./.github/actions/free-disk-space
 
@@ -295,7 +292,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - uses: ./.github/actions/free-disk-space
 
@@ -414,7 +410,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       - uses: ./.github/actions/free-disk-space
 
@@ -470,7 +465,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
       # The Simplified Technical English check (CLOACINA-D-0020): each page
       # has the count of findings of docs/ste-baseline.json, and each Rust
