@@ -310,10 +310,12 @@ fn test_plugin_info_populated() {
     //       TriggerPackageMetadata, CLOACINA-T-1308 `cursor_json` on
     //       TriggerInvokeRequest and TriggerInvokeResult (8 was not released)
     //       and CLOACINA-T-1378 the method `invoke_accumulator_poll` at the
-    //       end (same version: 9 is not released)
+    //       end
+    //  10 — CLOACINA-T-1734 the plugin ABI of fidius 0.7; the methods and
+    //       their types are those of 9
     assert_eq!(
-        plugin.info.interface_version, 9,
-        "Interface version should be 9 (CLOACINA-T-1310 async execute_task, log_context)"
+        plugin.info.interface_version, 10,
+        "Interface version should be 10 (CLOACINA-T-1734 the plugin ABI of fidius 0.7)"
     );
     assert_eq!(
         plugin.method_count, 12,
