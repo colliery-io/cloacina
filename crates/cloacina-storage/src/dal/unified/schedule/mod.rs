@@ -29,7 +29,7 @@ use diesel::prelude::*;
 use super::DAL;
 use crate::dal::unified::models::{NewUnifiedSchedule, UnifiedSchedule};
 use crate::database::WriteTransaction;
-use crate::database::schema::unified::{schedule_executions, schedules};
+use crate::database::schema::unified::{schedule_executions, schedules, workflow_packages};
 use crate::database::universal_types::{
     DbTimestamp, DbUuid, UniversalBool, UniversalTimestamp, UniversalUuid,
 };
@@ -73,6 +73,34 @@ const COPY_ORIGIN: &str = "\
           SELECT 1 FROM schedule_executions newer \
           WHERE newer.workflow_execution_id = link.workflow_execution_id \
             AND newer.created_at > link.created_at)";
+
+/// `true` when the package `$user.0` has a version in service that is not in
+/// `$user.1` (CLOACINA-T-1755). With `$lock`, the versions of the package keep
+/// their state until the transaction ends. The lock is a statement of its own:
+/// a statement that waits for a lock does not see each row that the other
+/// transaction changed. It runs on a connection of either backend.
+macro_rules! other_version_in_service {
+    ($conn:expr, $lock:expr, $user:expr) => {{
+        let (package_name, loaded): (String, Vec<UniversalUuid>) = $user;
+        let locked = if $lock {
+            diesel::sql_query("SELECT id FROM workflow_packages WHERE package_name = $1 FOR SHARE")
+                .bind::<diesel::sql_types::Text, _>(&package_name)
+                .execute($conn)
+        } else {
+            Ok(0)
+        };
+        locked.and_then(|_| {
+            workflow_packages::table
+                .filter(workflow_packages::package_name.eq(package_name))
+                .filter(workflow_packages::superseded.eq(UniversalBool::from(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .filter(workflow_packages::id.ne_all(loaded))
+                .count()
+                .get_result::<i64>($conn)
+                .map(|others| others > 0)
+        })
+    }};
+}
 
 /// One fire time that a claim of a cron schedule can take (CLOACINA-T-1020).
 /// It also holds the values that the schedule row gets when this fire is the
@@ -361,22 +389,68 @@ impl<'a> ScheduleDAL<'a> {
     ///
     /// Returns an error when it cannot get a database connection, or when the copy or the delete fails.
     pub async fn delete(&self, id: UniversalUuid) -> Result<(), ValidationError> {
+        self.delete_when(id, None).await.map(|_| ())
+    }
+
+    /// Deletes a schedule of the package `package_name`, as [`Self::delete`]
+    /// does, when the package needs it no more (CLOACINA-T-1755). That is when
+    /// `loaded` has the version in service, or when no version is in service.
+    /// Returns `false` when a different version is in service: the schedule
+    /// then stays.
+    ///
+    /// The last check and the delete are one transaction. On PostgreSQL, a
+    /// share lock on the versions of the package makes a change of them wait.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the read, the copy or the delete fails.
+    pub async fn delete_of_package(
+        &self,
+        id: UniversalUuid,
+        package_name: &str,
+        loaded: Vec<UniversalUuid>,
+    ) -> Result<bool, ValidationError> {
+        let user = (package_name.to_string(), loaded);
+        // On SQLite, a page of the copy deletes its links. So check first.
+        let first = user.clone();
+        let needed = crate::interact_on_backend!(self.dal, |conn| {
+            other_version_in_service!(conn, false, first)
+        })?;
+        if needed {
+            return Ok(false);
+        }
+        self.delete_when(id, Some(user)).await
+    }
+
+    /// The delete of [`Self::delete`], and of [`Self::delete_of_package`] when
+    /// `user` has a package name and its loaded versions.
+    async fn delete_when(
+        &self,
+        id: UniversalUuid,
+        user: Option<(String, Vec<UniversalUuid>)>,
+    ) -> Result<bool, ValidationError> {
+        let lock = super::workflow_packages::row_locks(self.dal);
         let mut after = UniversalTimestamp(DateTime::UNIX_EPOCH);
         while let Some(end) = self.copy_origin_page(id, after).await? {
             after = end;
         }
         crate::interact_on_backend!(self.dal, |conn| {
             conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
+                if let Some(user) = user
+                    && other_version_in_service!(conn, lock, user)?
+                {
+                    return Ok(false);
+                }
                 diesel::sql_query(COPY_ORIGIN)
                     .bind::<DbUuid, _>(id)
                     .bind::<DbTimestamp, _>(after)
                     .bind::<DbTimestamp, _>(NO_END)
                     .execute(conn)?;
-                diesel::delete(schedules::table.find(id)).execute(conn)
+                diesel::delete(schedules::table.find(id)).execute(conn)?;
+                Ok(true)
             })
-        })?;
-
-        Ok(())
+        })
+        .map_err(Into::into)
     }
 
     /// Copies the schedule to the runs of the next full page of links that

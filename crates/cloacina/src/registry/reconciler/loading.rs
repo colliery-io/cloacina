@@ -16,9 +16,9 @@
 
 //! The load and the unload of packages, and the registration of their tasks and workflows.
 
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
-use super::{PackageState, RegistryReconciler};
+use super::{PackageState, RegistryReconciler, StagedPackage};
 use crate::Runtime;
 use crate::python_runtime::PythonRuntime;
 use crate::registry::error::{LoaderError, RegistryError};
@@ -115,38 +115,6 @@ fn reactor_names_of(view: &PackageLoadView) -> Vec<String> {
     view.reactors.iter().map(|r| r.name.clone()).collect()
 }
 
-/// The rollback of a failed package load (CLOACINA-T-0918, CLOACINA-T-1057,
-/// CLOACINA-T-1119). The load phases record in it what a failure must undo,
-/// and [`undo`](Self::undo) undoes it in the reverse order of the phases.
-struct LoadRollback {
-    /// The schedule rows that existed before the load. The undo keeps them,
-    /// because the load did not make them (CLOACINA-T-1057).
-    existing_schedule_ids: std::collections::HashSet<String>,
-    /// Each schedule id that a phase of the load got.
-    created_schedule_ids: Vec<String>,
-}
-
-impl LoadRollback {
-    /// Undoes the phases of a failed load: first the schedule rows that the
-    /// load made, then the signature that the signature phase recorded.
-    async fn undo(&self, reconciler: &RegistryReconciler, metadata: &WorkflowMetadata) {
-        if !self.created_schedule_ids.is_empty() {
-            reconciler
-                .rollback_schedule_rows(
-                    metadata,
-                    &self.created_schedule_ids,
-                    &self.existing_schedule_ids,
-                )
-                .await;
-        }
-        reconciler
-            .loaded_signatures
-            .write()
-            .await
-            .remove(&metadata.id);
-    }
-}
-
 /// What the load phases after the manifest read from the package.
 struct LoadInput<'a> {
     metadata: &'a WorkflowMetadata,
@@ -171,7 +139,8 @@ struct PackageLibrary {
     host_triple: String,
 }
 
-/// What the language phase of a load registered.
+/// What the language phase of a load registered. A phase that fails leaves
+/// here the reactors and the graph that it started.
 #[derive(Default)]
 struct LoadedParts {
     task_namespaces: Vec<TaskNamespace>,
@@ -181,10 +150,15 @@ struct LoadedParts {
     /// The reactor-bound graph of a Rust package, or the Python graph of
     /// step 7.
     graph_name: Option<String>,
+    /// The triggers that the workflow of a Rust package subscribes to.
+    workflow_triggers: Vec<String>,
     reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
     triggerless_graph_names: Vec<String>,
-    /// The reactors of a Rust package, from its FFI metadata.
-    rust_reactor_names: Vec<String>,
+    /// The reactors of the package.
+    reactor_names: Vec<String>,
+    /// The triggers of the package. The end of the load writes their schedule
+    /// rows (CLOACINA-T-1755).
+    triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
 }
 
 /// Load phase (steps 1 and 2): writes the archive to a temporary directory
@@ -282,32 +256,6 @@ fn manifest_migration_hint(raw: &str) -> &'static str {
     }
 }
 
-/// What the runtime held before the import of a Python package
-/// (CLOACINA-T-1631, CLOACINA-T-1642). The import puts the tasks, the
-/// workflow, the triggers, the reactors and the graph of the package into the
-/// runtime. When the load fails,
-/// [`undo_python_import`](RegistryReconciler::undo_python_import) takes out
-/// each one that is not in this record.
-struct RuntimeBeforeImport {
-    tasks: std::collections::HashSet<TaskNamespace>,
-    workflows: std::collections::HashSet<String>,
-    triggers: std::collections::HashSet<String>,
-    reactors: std::collections::HashSet<String>,
-    graphs: std::collections::HashSet<String>,
-}
-
-impl RuntimeBeforeImport {
-    fn of(runtime: &Runtime) -> Self {
-        Self {
-            tasks: runtime.task_namespaces().into_iter().collect(),
-            workflows: runtime.workflow_names().into_iter().collect(),
-            triggers: runtime.trigger_names().into_iter().collect(),
-            reactors: runtime.reactor_names().into_iter().collect(),
-            graphs: runtime.computation_graph_names().into_iter().collect(),
-        }
-    }
-}
-
 /// The result of the reactor step of an unload.
 #[derive(Default)]
 struct ReactorUnload {
@@ -367,7 +315,9 @@ impl ReactorUnload {
 }
 
 impl RegistryReconciler {
-    /// Loads a package into the global registries.
+    /// Loads a package up to its last steps. [`Self::put_into_service`] does
+    /// these. So the package can wait for a trigger of another package that the
+    /// pass loads later (CLOACINA-T-1757).
     ///
     /// The compiler (COLLIERY-I-0096) runs all `cargo build` calls, so the
     /// reconciler compiles nothing. It does these steps:
@@ -380,107 +330,85 @@ impl RegistryReconciler {
     ///
     /// In [`PackageLoadMode::MetadataOnly`](super::PackageLoadMode::MetadataOnly),
     /// it registers the package from its metadata document in place of step 3.
-    /// When the load fails, it deletes the schedule rows that the load made.
-    pub(super) async fn load_package(
+    /// A load that fails writes no schedule row (CLOACINA-T-1755).
+    ///
+    /// No other user of the runtime sees a part of the package before the end
+    /// of the load (CLOACINA-T-1756). A load that fails leaves no part.
+    pub(super) async fn stage_package(
         &self,
         metadata: WorkflowMetadata,
-    ) -> Result<(), RegistryError> {
-        // CLOACINA-T-0918: early load steps persist schedule rows (cron +
-        // poll) through the CronWorkflowRegistrar. If a LATER step fails,
-        // the package never becomes tracked, `unload_package` never runs
-        // for it, and those rows are orphaned ghosts that keep firing /
-        // showing in the Triggers view. Collect every schedule id the load
-        // gets and roll back the ones it made on any failure.
-        //
-        // CLOACINA-T-1057: the register calls are upserts, so a re-load
-        // gets the id of a row that already exists. That row holds
-        // `last_run_at` / `next_run_at`; the rollback must leave it. The
-        // ids that exist before the load tell the two apart.
-        let mut rollback = LoadRollback {
-            existing_schedule_ids: self.schedule_ids_before_load(&metadata).await?,
-            created_schedule_ids: Vec::new(),
-        };
-        let result = self
-            .load_package_inner(metadata.clone(), &mut rollback.created_schedule_ids)
-            .await;
-        if result.is_err() {
-            rollback.undo(self, &metadata).await;
+    ) -> Result<StagedPackage, RegistryError> {
+        if let Some(runtime) = &self.runtime {
+            runtime.begin_load();
         }
-        result
+        let staged = self.stage_package_inner(metadata.clone()).await;
+        let parts = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.take_load());
+        match staged {
+            Ok(staged) => Ok(StagedPackage { parts, ..staged }),
+            Err(e) => {
+                self.forget_load(&metadata).await;
+                Err(e)
+            }
+        }
     }
 
-    /// Returns the ids of the schedule rows that exist before a load starts
-    /// (CLOACINA-T-1057). With no registrar, the set is empty, because the load
-    /// then writes no row. When the read of the rows fails, the load does not
-    /// start. So it writes nothing that it cannot roll back safely.
-    pub(super) async fn schedule_ids_before_load(
-        &self,
-        metadata: &WorkflowMetadata,
-    ) -> Result<std::collections::HashSet<String>, RegistryError> {
-        let Some(registrar) = self.cron_registrar.as_ref() else {
-            return Ok(std::collections::HashSet::new());
+    /// Drops what this process keeps for a load that failed, apart from the
+    /// parts in the runtime.
+    async fn forget_load(&self, metadata: &WorkflowMetadata) {
+        self.loaded_signatures.write().await.remove(&metadata.id);
+        if let Err(e) = self
+            .task_registrar
+            .unregister_package_tasks(&metadata.id.to_string())
+        {
+            warn!("could not unregister the tasks of a package that did not load: {e}");
+        }
+    }
+
+    /// Ends a load that does not go into service.
+    pub(super) async fn abandon_load(&self, staged: StagedPackage) {
+        self.take_down_graph_parts(
+            &staged.state.metadata,
+            staged.state.graph_name.as_deref(),
+            &staged.state.reactor_names,
+        )
+        .await;
+        self.forget_load(&staged.state.metadata).await;
+    }
+
+    /// The triggers that the workflow of the package subscribes to, and that
+    /// neither the package nor the runtime has.
+    pub(super) fn missing_triggers(&self, staged: &StagedPackage) -> Vec<String> {
+        let Some(runtime) = &self.runtime else {
+            return Vec::new();
         };
-        registrar
-            .existing_schedule_ids()
-            .await
-            .map_err(|e| RegistryError::RegistrationFailed {
-                message: format!(
-                    "Package {} v{}: failed to read the existing schedule rows before the load: {}",
-                    metadata.package_name, metadata.version, e
-                ),
+        staged
+            .workflow_triggers
+            .iter()
+            .filter(|name| {
+                !staged.triggers.iter().any(|t| t.name == **name)
+                    && runtime.get_trigger(name).is_none()
             })
+            .cloned()
+            .collect()
     }
 
-    /// Deletes, as well as it can, the schedule rows that a failed load made
-    /// (CLOACINA-T-0918). It does the same as the schedule cleanup of the unload.
-    /// It logs a failure and does not return it, because the load error is the
-    /// main signal. It keeps a row in `existing_before_load`, because this load
-    /// did not make it (CLOACINA-T-1057).
-    // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
-    // counts the branches in each macro expansion; a split only hides the count.
-    #[allow(clippy::cognitive_complexity)]
-    pub(super) async fn rollback_schedule_rows(
-        &self,
+    /// The error of a load whose workflow subscribes to the triggers
+    /// `missing`, which no package has.
+    pub(super) fn missing_triggers_error(
         metadata: &WorkflowMetadata,
-        schedule_ids: &[String],
-        existing_before_load: &std::collections::HashSet<String>,
-    ) {
-        let Some(registrar) = self.cron_registrar.as_ref() else {
-            // Ids can only exist if a registrar was attached during the
-            // load, so this is unreachable in practice — but degrade loudly.
-            warn!(
-                "Package {} v{}: {} schedule row(s) created by a failed load but no \
-                 registrar attached for rollback — rows may stay live in the DB",
-                metadata.package_name,
-                metadata.version,
-                schedule_ids.len()
-            );
-            return;
-        };
-        let mut dropped = 0usize;
-        let mut kept = 0usize;
-        for schedule_id in schedule_ids {
-            if existing_before_load.contains(schedule_id) {
-                kept += 1;
-                continue;
-            }
-            match registrar.unregister_cron_workflow(schedule_id).await {
-                Ok(()) => dropped += 1,
-                Err(e) => warn!(
-                    "Package {} v{}: failed to roll back schedule '{}' after failed load: {}",
-                    metadata.package_name, metadata.version, schedule_id, e
-                ),
-            }
+        missing: &[String],
+    ) -> RegistryError {
+        RegistryError::RegistrationFailed {
+            message: format!(
+                "Package {} v{} declares `#[workflow(triggers = [...])]` referencing \
+                 trigger(s) not registered in this runtime: {:?}. Ensure the package \
+                 declaring those triggers is loaded first, or remove the typo.",
+                metadata.package_name, metadata.version, missing
+            ),
         }
-        info!(
-            "Package {} v{}: rolled back {}/{} schedule row(s) after failed load, \
-             kept {} that existed before it",
-            metadata.package_name,
-            metadata.version,
-            dropped,
-            schedule_ids.len() - kept,
-            kept
-        );
     }
 
     /// Runs the phases of a package load in order. Each phase is one function.
@@ -490,14 +418,12 @@ impl RegistryReconciler {
     /// [`PackageLoadMode::MetadataOnly`](super::PackageLoadMode::MetadataOnly),
     /// the load then registers the package from its document. In the other
     /// mode, the next phases select the library and load the parts of the
-    /// language. Then they load the graph of the manifest and record the
-    /// package.
+    /// language. Then they load the graph of the manifest.
     ///
-    /// Invariants: a phase starts only when the phases before it passed. Each
-    /// schedule id that a phase gets goes into `created_schedule_ids`. When a
-    /// phase fails, [`load_package`](Self::load_package) undoes these ids and
-    /// the signature. A phase that refuses the package removes from the
-    /// runtime what that phase registered. Then it returns the error.
+    /// Invariants: a phase starts only when the phases before it passed. No
+    /// phase writes a schedule row. When a phase fails,
+    /// [`stage_package`](Self::stage_package) removes the signature and the
+    /// parts that the load registered in the runtime.
     ///
     /// Errors: [`RegistryError::PackageNotFound`] when the registry does not
     /// hold the package. [`RegistryError::RegistrationFailed`] when a phase
@@ -506,16 +432,15 @@ impl RegistryReconciler {
     ///
     /// Locking: a phase holds no lock across an `await` of another phase. The
     /// signature phase takes the `loaded_signatures` write lock. The graph
-    /// phases take the `graph_scheduler` read lock. The last phase takes the
-    /// `loaded_packages` write lock. Each phase holds its lock for one step.
+    /// phases take the `graph_scheduler` read lock. Each phase holds its lock
+    /// for one step.
     // Cognitive complexity 26 (limit 25), 12 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    async fn load_package_inner(
+    async fn stage_package_inner(
         &self,
         metadata: WorkflowMetadata,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<StagedPackage, RegistryError> {
         debug!(
             "Loading package: {} v{}",
             metadata.package_name, metadata.version
@@ -541,11 +466,7 @@ impl RegistryReconciler {
         // opens the library or imports the module, so it is not taken.
         if self.config.package_load_mode == super::PackageLoadMode::MetadataOnly {
             return self
-                .load_package_from_document(
-                    &metadata,
-                    &cloacina_manifest.metadata,
-                    created_schedule_ids,
-                )
+                .load_package_from_document(&metadata, &cloacina_manifest.metadata)
                 .await;
         }
 
@@ -559,26 +480,33 @@ impl RegistryReconciler {
         let library = self
             .select_library(&metadata, loaded_workflow.compiled_data.clone())
             .await?;
-        // CLOACINA-T-1631, CLOACINA-T-1642: the import of a Python package
-        // puts its parts into the runtime. A load that fails takes them out
-        // again. A trigger that stayed would not be new to the load of the
-        // next version, which would register no schedule for it. A workflow
-        // that stayed could start a run on the code of the failed version,
-        // and the next version would take in each task that stayed.
-        let before_import = self
-            .runtime
-            .as_deref()
-            .filter(|_| input.manifest.language == "python")
-            .map(RuntimeBeforeImport::of);
-        let loaded = self
-            .load_parts_and_record(&input, &library, created_schedule_ids)
+        let mut parts = LoadedParts::default();
+        if let Err(e) = self.load_parts(&input, &library, &mut parts).await {
+            self.take_down_graph_parts(
+                &metadata,
+                parts.graph_name.as_deref(),
+                &parts.reactor_names,
+            )
             .await;
-        if loaded.is_err()
-            && let Some(before) = &before_import
-        {
-            self.undo_python_import(before, &metadata).await;
+            return Err(e);
         }
-        loaded
+        Ok(StagedPackage {
+            state: PackageState {
+                metadata: metadata.clone(),
+                task_namespaces: parts.task_namespaces,
+                workflow_name: parts.workflow_name,
+                builder_workflows: parts.builder_workflows,
+                trigger_names: parts.trigger_names,
+                graph_name: parts.graph_name,
+                reactor_names: parts.reactor_names,
+                schedule_ids: Vec::new(),
+                triggerless_graph_names: parts.triggerless_graph_names,
+            },
+            triggers: parts.triggers,
+            workflow_triggers: parts.workflow_triggers,
+            reactor_subscriptions: parts.reactor_subscriptions,
+            parts: None,
+        })
     }
 
     /// Loads the tasks of a package version, and no other part of it
@@ -618,84 +546,54 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Takes out of the runtime each part that the import of a Python package
-    /// registered, after its load failed (CLOACINA-T-1642). A part that
-    /// `before` has stays: the import did not add it. A task comes out only
-    /// when it is of the tenant of this reconciler, because the tenants of a
-    /// server share the task registry. A reactor that the load started also
-    /// comes out of the graph scheduler.
-    async fn undo_python_import(&self, before: &RuntimeBeforeImport, metadata: &WorkflowMetadata) {
-        let Some(runtime) = &self.runtime else {
+    /// Takes the graph and the reactors of a load that failed out of the graph
+    /// scheduler. A load from a metadata document has none there.
+    async fn take_down_graph_parts(
+        &self,
+        metadata: &WorkflowMetadata,
+        graph_name: Option<&str>,
+        reactor_names: &[String],
+    ) {
+        if self.config.package_load_mode == super::PackageLoadMode::MetadataOnly {
             return;
-        };
-        for name in runtime.workflow_names() {
-            if !before.workflows.contains(&name) {
-                runtime.unregister_workflow(&name);
-            }
         }
-        for namespace in runtime.task_namespaces() {
-            if namespace.tenant_id == self.config.default_tenant_id
-                && !before.tasks.contains(&namespace)
-            {
-                runtime.unregister_task(&namespace);
-            }
+        if let Some(graph_name) = graph_name
+            && let Some(scheduler) = self.graph_scheduler.read().await.as_ref()
+            && let Err(e) = scheduler
+                .unload_graph(graph_name, self.tenant_scope())
+                .await
+        {
+            warn!(
+                "Package {} v{} did not load; its graph '{}' could not be unloaded: {}",
+                metadata.package_name, metadata.version, graph_name, e
+            );
         }
-        for name in runtime.trigger_names() {
-            if !before.triggers.contains(&name) {
-                runtime.unregister_trigger(&name);
-            }
-        }
-        for name in runtime.computation_graph_names() {
-            if !before.graphs.contains(&name) {
-                runtime.unregister_computation_graph(&name);
-            }
-        }
-        let reactors: Vec<String> = runtime
-            .reactor_names()
-            .into_iter()
-            .filter(|name| !before.reactors.contains(name))
-            .collect();
-        self.unload_reactors_of_refused_load(metadata, &reactors)
+        self.unload_reactors_of_refused_load(metadata, reactor_names)
             .await;
-        for name in &reactors {
-            runtime.unregister_reactor(name);
-        }
     }
 
     /// The last load phases. They load the parts of the package by its
-    /// language and the computation graph of the manifest. Then they record
-    /// the loaded package.
-    async fn load_parts_and_record(
+    /// language and the computation graph of the manifest.
+    async fn load_parts(
         &self,
         input: &LoadInput<'_>,
         library: &PackageLibrary,
-        created_schedule_ids: &mut Vec<String>,
+        parts: &mut LoadedParts,
     ) -> Result<(), RegistryError> {
-        let pre_load_reactor_names = self.runtime_reactor_names();
         let pre_load_workflows = self.runtime.as_ref().map(|rt| rt.workflow_names());
-        let mut parts = self
-            .load_language_parts(input, library, created_schedule_ids)
-            .await?;
+        self.load_language_parts(input, library, parts).await?;
         // --- Step 7: the computation graph of the manifest ---
         if parts.graph_name.is_none() {
-            self.load_graph_of_manifest(input, &mut parts, created_schedule_ids)
-                .await?;
+            self.load_graph_of_manifest(input, parts).await?;
         }
         if input.manifest.language == "python" {
             self.add_builder_parts(
                 input.metadata,
                 &pre_load_workflows.unwrap_or_default(),
-                &mut parts,
+                parts,
             );
         }
-        self.record_loaded_package(
-            input.metadata,
-            &input.manifest.language,
-            parts,
-            &pre_load_reactor_names,
-            created_schedule_ids,
-        )
-        .await
+        Ok(())
     }
 
     /// Adds to `parts` what a `WorkflowBuilder` in the Python module of the
@@ -791,7 +689,7 @@ impl RegistryReconciler {
                     /* signature_verified */ true,
                 );
                 // CLOACINA-T-1119: kept for the check after a revoke.
-                // `load_package` drops it when the load fails later.
+                // `stage_package` drops it when the load fails later.
                 self.loaded_signatures
                     .write()
                     .await
@@ -907,14 +805,6 @@ impl RegistryReconciler {
         })
     }
 
-    /// The names of the reactors in the runtime now. Empty with no runtime.
-    fn runtime_reactor_names(&self) -> std::collections::HashSet<String> {
-        self.runtime
-            .as_ref()
-            .map(|rt| rt.reactor_names().into_iter().collect())
-            .unwrap_or_default()
-    }
-
     /// Load phase (steps 4, 5 and 6): loads the parts of the package by its
     /// language. A Python graph package has no parts here; step 7 loads its
     /// graph.
@@ -922,20 +812,18 @@ impl RegistryReconciler {
         &self,
         input: &LoadInput<'_>,
         library: &PackageLibrary,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<LoadedParts, RegistryError> {
+        parts: &mut LoadedParts,
+    ) -> Result<(), RegistryError> {
         let manifest = input.manifest;
         if manifest.language == "rust" {
-            self.load_rust_parts(input, library, created_schedule_ids)
-                .await
+            self.load_rust_parts(input, library, parts).await
         } else if manifest.language == "python" && !manifest.has_computation_graph() {
-            self.load_python_workflow_parts(input, created_schedule_ids)
-                .await
+            self.load_python_workflow_parts(input, parts).await
         } else if manifest.language == "python" && manifest.has_computation_graph() {
             // Python CG packages: no workflow tasks to register.
             // The CG import happens in step 7 (Python branch only;
             // Rust CG handled in the unified pipeline).
-            Ok(LoadedParts::default())
+            Ok(())
         } else {
             Err(RegistryError::RegistrationFailed {
                 message: format!(
@@ -1014,11 +902,10 @@ impl RegistryReconciler {
         &self,
         input: &LoadInput<'_>,
         library: &PackageLibrary,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<LoadedParts, RegistryError> {
+        parts: &mut LoadedParts,
+    ) -> Result<(), RegistryError> {
         let metadata = input.metadata;
         let (library_data, view) = self.open_rust_library(metadata, library).await?;
-        let rust_reactor_names = view.reactors.iter().map(|r| r.name.clone()).collect();
 
         // Step 0 (CLOACINA-T-0907): stage the package's BUNDLED constructor
         // providers before anything that may consume them spawns. A
@@ -1031,22 +918,17 @@ impl RegistryReconciler {
         // tenant's concurrent load overwrites.
         let provider_root = self.stage_bundled_providers(metadata).await?;
 
-        // Step 1: cron triggers — registered through the attached
-        // CronWorkflowRegistrar (no-op when none is wired).
-        created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &view).await?);
-        // Step 1b: persist poll-trigger schedule rows so the trigger
-        // scheduler polls them and they show in the Triggers view (WS-6).
-        created_schedule_ids.extend(self.step_persist_poll_schedules(metadata, &view).await?);
         // Step 2: custom triggers (validated against runtime).
-        let mut trigger_names =
+        parts.trigger_names =
             self.step_load_custom_triggers(metadata, &view, Some(&library_data))?;
         // Step 2b: triggers that a provider member runs (CLOACINA-T-1292).
-        trigger_names.extend(
+        parts.trigger_names.extend(
             self.step_load_member_triggers(metadata, &view, provider_root.as_deref())
                 .await?,
         );
         // Step 3: reactors → graph scheduler.
         let poll_library = self.open_poll_library(input, &view, &library_data).await?;
+        parts.reactor_names = reactor_names_of(&view);
         self.step_load_reactors_from_library(
             metadata,
             &view,
@@ -1059,49 +941,39 @@ impl RegistryReconciler {
         // declared by the cdylib (cross-cdylib inventory doesn't
         // reach the host runtime; close that gap with FFI dispatch
         // through method index 8).
-        let triggerless_graph_names = self
+        parts.triggerless_graph_names = self
             .step_load_triggerless_cgs(metadata, &view, Some(&library_data))
             .await?;
         // Step 5: reactor-bound CG → graph scheduler.
-        let graph_name = self
+        parts.graph_name = self
             .load_rust_reactor_bound_graph(
                 input,
                 &view,
                 &library_data,
                 poll_library,
                 provider_root.as_deref(),
-                &triggerless_graph_names,
             )
             .await?;
         // Step 5b: packaged `constructor!` nodes (CLOACINA-T-0832/T-0836).
         // Resolve each declared constructor node against the package's
         // BUNDLED providers and register it into the runtime registry,
         // BEFORE step 6 builds the workflow — the DAG builder
-        // (`create_workflow_from_host_registry_static`) enumerates the
+        // (`create_workflow_from_host_registry`) enumerates the
         // registry, so resolved nodes join the topology automatically.
         let nodes = self
             .step_load_constructor_nodes(metadata, &library_data, provider_root.clone())
             .await?;
-        // Step 6: workflows (tasks + workflow + trigger-subscription
-        // validation).
-        let (mut task_namespaces, workflow_name, reactor_subscriptions) =
-            self.step_load_workflows(metadata, &library_data).await?;
+        // Step 6: workflows (tasks + workflow).
+        self.step_load_workflows(metadata, &library_data, parts)
+            .await?;
         if !nodes.is_empty() {
-            task_namespaces.extend(nodes);
-            self.persist_task_graph_with_nodes(metadata, &task_namespaces)
+            parts.task_namespaces.extend(nodes);
+            self.persist_task_graph_with_nodes(metadata, &parts.task_namespaces)
                 .await;
         }
 
-        Ok(LoadedParts {
-            task_namespaces,
-            workflow_name,
-            builder_workflows: Vec::new(),
-            trigger_names,
-            graph_name,
-            reactor_subscriptions,
-            triggerless_graph_names,
-            rust_reactor_names,
-        })
+        parts.triggers = view.triggers;
+        Ok(())
     }
 
     /// Writes the task graph of a Rust package with constructor nodes to its
@@ -1173,8 +1045,7 @@ impl RegistryReconciler {
 
     /// Step 5 of a Rust package: loads its reactor-bound graph into the graph
     /// scheduler. It runs before the workflow step, so that a workflow can
-    /// find the graph by its name. When the step fails, it removes the
-    /// trigger-less graphs of step 4 (CLOACINA-T-1153).
+    /// find the graph by its name.
     async fn load_rust_reactor_bound_graph(
         &self,
         input: &LoadInput<'_>,
@@ -1182,41 +1053,31 @@ impl RegistryReconciler {
         library_data: &[u8],
         poll_library: Option<Arc<crate::computation_graph::packaging_bridge::LoadedGraphPlugin>>,
         provider_root: Option<&std::path::Path>,
-        triggerless_graph_names: &[String],
     ) -> Result<Option<String>, RegistryError> {
-        let loaded = self
-            .step_load_reactor_bound_cgs(
-                input.metadata,
-                view,
-                input.manifest,
-                |graph| match poll_library {
-                    Some(library) => {
-                        crate::computation_graph::packaging_bridge::declaration_from_plugin(
-                            graph,
-                            library,
-                            provider_root,
-                        )
-                    }
-                    None => crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
+        self.step_load_reactor_bound_cgs(
+            input.metadata,
+            view,
+            input.manifest,
+            |graph| match poll_library {
+                Some(library) => {
+                    crate::computation_graph::packaging_bridge::declaration_from_plugin(
+                        graph,
+                        library,
+                        provider_root,
+                    )
+                }
+                None => {
+                    crate::computation_graph::packaging_bridge::try_build_declaration_from_ffi_in(
                         graph,
                         &self.package_loader.handle_cache(),
                         library_data,
                         provider_root,
-                    ),
-                },
-                provider_root,
-            )
-            .await;
-        if loaded.is_err()
-            && let Some(runtime) = &self.runtime
-        {
-            // CLOACINA-T-1153: a refused package leaves no trigger-less
-            // graph of step 4 behind.
-            for name in triggerless_graph_names {
-                runtime.unregister_triggerless_graph(name);
-            }
-        }
-        loaded
+                    )
+                }
+            },
+            provider_root,
+        )
+        .await
     }
 
     /// Loads a Python workflow package. The import runs through the
@@ -1227,8 +1088,8 @@ impl RegistryReconciler {
     async fn load_python_workflow_parts(
         &self,
         input: &LoadInput<'_>,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<LoadedParts, RegistryError> {
+        parts: &mut LoadedParts,
+    ) -> Result<(), RegistryError> {
         let metadata = input.metadata;
         debug!("Loading Python package: {}", metadata.package_name);
         // CLOACINA-T-0554 Phase 2: snapshot scoped runtime registries BEFORE
@@ -1261,15 +1122,14 @@ impl RegistryReconciler {
         {
             return Err(self.refuse_for_host(metadata, &what, reason).await);
         }
-        created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &py_view).await?);
-        created_schedule_ids.extend(self.step_persist_poll_schedules(metadata, &py_view).await?);
         self.step_load_custom_triggers(metadata, &py_view, None)?;
         // CLOACINA-T-1631: the import put each trigger of the view into the
         // runtime, a cron trigger too. The unload takes out each one, so the
         // load of the next version sees them as new.
-        let trigger_names = py_view.triggers.iter().map(|t| t.name.clone()).collect();
+        parts.trigger_names = py_view.triggers.iter().map(|t| t.name.clone()).collect();
         // Reactors: step_load_reactors dispatches each into the scheduler
         // through the same idempotent path the Rust pipeline uses.
+        parts.reactor_names = reactor_names_of(&py_view);
         self.step_load_reactors(metadata, &py_view, input.manifest, provider_root.as_deref())
             .await?;
 
@@ -1284,18 +1144,15 @@ impl RegistryReconciler {
 
         // CLOACINA-T-1224: the reactor subscriptions on the workflow
         // the import registered.
-        let reactor_subscriptions = cloacina_runtime
+        parts.reactor_subscriptions = cloacina_runtime
             .get_workflow(&loaded.workflow_name)
             .map(|w| w.reactor_subscriptions().to_vec())
             .unwrap_or_default();
 
-        Ok(LoadedParts {
-            task_namespaces: loaded.task_namespaces,
-            workflow_name: Some(loaded.workflow_name),
-            trigger_names,
-            reactor_subscriptions,
-            ..LoadedParts::default()
-        })
+        parts.task_namespaces = loaded.task_namespaces;
+        parts.workflow_name = Some(loaded.workflow_name);
+        parts.triggers = py_view.triggers;
+        Ok(())
     }
 
     /// Imports the module of a Python workflow package into the scoped
@@ -1438,7 +1295,6 @@ impl RegistryReconciler {
         &self,
         input: &LoadInput<'_>,
         parts: &mut LoadedParts,
-        created_schedule_ids: &mut Vec<String>,
     ) -> Result<(), RegistryError> {
         let manifest = input.manifest;
         if !manifest.has_computation_graph() {
@@ -1461,9 +1317,11 @@ impl RegistryReconciler {
                 )
                 .await);
         };
-        parts.trigger_names = self
-            .load_python_graph(input, graph_name, entry_module, created_schedule_ids)
+        self.load_python_graph(input, graph_name, entry_module, parts)
             .await?;
+        // The import put each trigger into the runtime, a cron trigger too;
+        // the unload takes out each one, as for a workflow package.
+        parts.trigger_names = parts.triggers.iter().map(|t| t.name.clone()).collect();
         info!(
             "Python computation graph '{}' imported from '{}'",
             graph_name, entry_module
@@ -1478,14 +1336,15 @@ impl RegistryReconciler {
     ///
     /// The Python view goes through the same step helpers as a Rust package
     /// (CLOACINA-T-0554). These steps run before the scheduler gets the
-    /// declaration. Returns the name of each trigger that the module declares.
+    /// declaration. The triggers and the reactors of the module go into
+    /// `parts`.
     async fn load_python_graph(
         &self,
         input: &LoadInput<'_>,
         graph_name: &str,
         entry_module: &str,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<Vec<String>, RegistryError> {
+        parts: &mut LoadedParts,
+    ) -> Result<(), RegistryError> {
         let metadata = input.metadata;
         // CLOACINA-T-0554 Phase 2: pre-snapshot scoped runtime so the
         // post-load view can drive cross-package contract validation.
@@ -1502,12 +1361,8 @@ impl RegistryReconciler {
             &cg_pre_graph_names,
             &input.manifest.accumulators,
         );
-        let cg_cron_ids = self.step_load_cron_triggers(metadata, &cg_view).await?;
-        if !cg_cron_ids.is_empty() {
-            created_schedule_ids.extend(cg_cron_ids);
-        }
-        created_schedule_ids.extend(self.step_persist_poll_schedules(metadata, &cg_view).await?);
-        let _ = self.step_load_custom_triggers(metadata, &cg_view, None)?;
+        self.step_load_custom_triggers(metadata, &cg_view, None)?;
+        parts.reactor_names = reactor_names_of(&cg_view);
         // The graph's reactor runs with the graph's strategy
         // (CLOACINA-T-1135), named by the declaration.
         let graph_reactor = maybe_decl.as_ref().and_then(|decl| {
@@ -1533,12 +1388,11 @@ impl RegistryReconciler {
         // reactor contract check against the running upstream
         // reactor. A list that differs fails it, and the version is
         // refused below (CLOACINA-T-1270).
-        let cg_reactors = reactor_names_of(&cg_view);
         let Some(decl) = maybe_decl else {
             return Err(self
                 .refuse_graph_load(
                     metadata,
-                    &cg_reactors,
+                    &parts.reactor_names,
                     &format!(
                         "the import of '{entry_module}' registered no computation graph \
                          named '{graph_name}'"
@@ -1551,12 +1405,11 @@ impl RegistryReconciler {
             graph_name,
             decl,
             cg_provider_root.as_deref(),
-            &cg_reactors,
+            &parts.reactor_names,
         )
         .await?;
-        // The import put each trigger into the runtime, a cron trigger too;
-        // the unload takes out each one, as for a workflow package.
-        Ok(cg_view.triggers.into_iter().map(|t| t.name).collect())
+        parts.triggers = cg_view.triggers;
+        Ok(())
     }
 
     /// Imports the module of a Python graph package. Returns the declaration
@@ -1691,93 +1544,73 @@ impl RegistryReconciler {
         Ok(())
     }
 
-    /// Last load phase: writes the reactor subscriptions of the workflow and
-    /// records the package as loaded.
-    async fn record_loaded_package(
+    /// The end of each load. The steps, in order:
+    /// 1. It checks the names of the parts again, because the load can wait.
+    ///    It writes the reactor subscriptions of the workflow. These steps can
+    ///    fail: then the load leaves nothing.
+    /// 2. It writes the schedule rows, so a load that fails changes no
+    ///    schedule row (CLOACINA-T-1755).
+    /// 3. The runtime gets the parts of the package, as parts of its version
+    ///    (CLOACINA-T-1756). A fire that comes while the rows change finds no
+    ///    workflow, and waits.
+    /// 4. It records the package as loaded.
+    pub(super) async fn put_into_service(
         &self,
-        metadata: &WorkflowMetadata,
-        language: &str,
-        parts: LoadedParts,
-        pre_load_reactor_names: &std::collections::HashSet<String>,
-        created_schedule_ids: &[String],
+        mut staged: StagedPackage,
     ) -> Result<(), RegistryError> {
-        // A Rust cdylib's `inventory::submit!` entries never reach the
-        // host's `inventory::iter` (each packaged crate has its own
-        // `cloacina-workflow-plugin` compilation), so the cross-cdylib path
-        // goes through the FFI bridges (CLOACINA-T-0553 follow-ups). This
-        // re-seed only catches late host-side submissions and is a no-op for
-        // the typical packaged-cdylib case. Python packages register through
-        // the thread-local scope and don't need it.
-        if let Some(runtime) = &self.runtime
-            && language == "rust"
-        {
-            runtime.seed_from_inventory();
+        let free = match (&self.runtime, &staged.parts) {
+            (Some(runtime), Some(parts)) => runtime.check_load(parts),
+            _ => Ok(()),
+        };
+        let written = match free {
+            Ok(()) => {
+                self.step_write_reactor_subscriptions(
+                    &staged.state.metadata,
+                    staged.state.workflow_name.as_deref(),
+                    &staged.reactor_subscriptions,
+                )
+                .await
+            }
+            Err(e) => Err(RegistryError::RegistrationFailed {
+                message: e.to_string(),
+            }),
+        };
+        if let Err(e) = written {
+            self.abandon_load(staged).await;
+            return Err(e);
         }
-
-        // CLOACINA-T-0554 Phase 2: track reactors this package owns. Rust path
-        // uses FFI metadata (cross-cdylib safe). Python path uses the
-        // pre/post `Runtime::reactor_names()` diff (works because the
-        // scoped Runtime is the authoritative registry for Python).
-        let reactor_names: Vec<String> = if language == "rust" {
-            parts.rust_reactor_names
-        } else {
-            self.runtime_reactor_names()
-                .difference(pre_load_reactor_names)
-                .cloned()
-                .collect()
-        };
-
-        // CLOACINA-T-1224: the reactor subscriptions the workflow declares,
-        // last, so a load that fails before here writes none.
-        self.step_write_reactor_subscriptions(
-            metadata,
-            parts.workflow_name.as_deref(),
-            &parts.reactor_subscriptions,
-        )
-        .await?;
-
-        let package_state = PackageState {
-            metadata: metadata.clone(),
-            task_namespaces: parts.task_namespaces,
-            workflow_name: parts.workflow_name,
-            builder_workflows: parts.builder_workflows,
-            trigger_names: parts.trigger_names,
-            graph_name: parts.graph_name,
-            reactor_names,
-            cron_schedule_ids: created_schedule_ids.to_vec(),
-            triggerless_graph_names: parts.triggerless_graph_names,
-        };
-
-        self.record_task_versions(&package_state);
-        let mut loaded_packages = self.loaded_packages.write().await;
-        loaded_packages.insert(metadata.id, package_state);
-        drop(loaded_packages);
-
+        let parts = staged.parts.take();
+        let StagedPackage {
+            mut state,
+            triggers,
+            ..
+        } = staged;
+        state.schedule_ids = self
+            .step_write_cron_schedules(&state.metadata, &triggers)
+            .await;
+        state.schedule_ids.extend(
+            self.step_write_poll_schedules(&state.metadata, &triggers)
+                .await,
+        );
+        if let Some(runtime) = &self.runtime {
+            // CLOACINA-T-1230: with no package row, no version is recorded,
+            // and an execution runs the loaded tasks unpinned.
+            let version =
+                self.registry
+                    .keeps_package_rows()
+                    .then(|| crate::runtime::LoadedTaskVersion {
+                        package_id: state.metadata.id,
+                        version: state.metadata.version.clone(),
+                    });
+            if let Some(parts) = parts {
+                runtime.publish_load(parts, version.as_ref());
+            }
+        }
+        self.loaded_packages
+            .write()
+            .await
+            .insert(state.metadata.id, state);
         Ok(())
-    }
-
-    /// Records in the runtime the package version of each task of a loaded
-    /// package (CLOACINA-T-1137). The in-process executor pins an execution
-    /// to that version. It fails a later task of the execution when the
-    /// runtime holds a different version.
-    pub(super) fn record_task_versions(&self, state: &PackageState) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
-        // CLOACINA-T-1230: with no package row, no version is recorded, and
-        // an execution runs the loaded tasks unpinned.
-        if !self.registry.keeps_package_rows() {
-            return;
-        }
-        for ns in &state.task_namespaces {
-            runtime.set_task_version(
-                ns.clone(),
-                crate::runtime::LoadedTaskVersion {
-                    package_id: state.metadata.id,
-                    version: state.metadata.version.clone(),
-                },
-            );
-        }
     }
 
     /// Unloads a package from the global registries.
@@ -1969,36 +1802,24 @@ impl RegistryReconciler {
     ///
     /// The triggers that the load tracked come out of the runtime registry.
     /// They are the custom-poll triggers, and each trigger that the import
-    /// of a Python package registered (CLOACINA-T-1631). Cron schedules
-    /// go back through the attached CronWorkflowRegistrar (mirroring the load
-    /// step). A missing registrar here is a best-effort no-op — if it wasn't
-    /// there at load time, there is nothing to deregister either.
+    /// of a Python package registered (CLOACINA-T-1631). The end of the pass
+    /// deletes the schedule rows that no version uses
+    /// ([`Self::delete_replaced_schedules`]).
     async fn unload_triggers_of_package(&self, package_state: &PackageState) {
         if let Some(runtime) = &self.runtime {
             for trigger_name in &package_state.trigger_names {
                 runtime.unregister_trigger(trigger_name);
             }
         }
-        if package_state.cron_schedule_ids.is_empty() {
-            return;
-        }
-        let Some(registrar) = self.cron_registrar.as_ref() else {
-            warn!(
-                "Package {} owns {} cron schedule(s) but no registrar is attached \
-                 for unload — schedules may stay live in the DB",
-                package_state.metadata.package_name,
-                package_state.cron_schedule_ids.len()
-            );
-            return;
-        };
-        for schedule_id in &package_state.cron_schedule_ids {
-            if let Err(e) = registrar.unregister_cron_workflow(schedule_id).await {
-                warn!(
-                    "Failed to drop cron schedule '{}' for package {}: {}",
-                    schedule_id, package_state.metadata.package_name, e
-                );
-            }
-        }
+        self.replaced_schedules
+            .lock()
+            .await
+            .extend(package_state.schedule_ids.iter().map(|id| {
+                super::earlier_version::ReplacedSchedule {
+                    id: id.clone(),
+                    package_name: package_state.metadata.package_name.clone(),
+                }
+            }));
     }
 
     /// Unload step 5: tasks (drops the cdylib via the task registrar).
@@ -2052,7 +1873,7 @@ impl RegistryReconciler {
             trigger_names: Vec::new(),
             graph_name: None,
             reactor_names: remaining_reactors,
-            cron_schedule_ids: Vec::new(),
+            schedule_ids: Vec::new(),
             triggerless_graph_names: Vec::new(),
         };
         let mut loaded_packages = self.loaded_packages.write().await;
@@ -2226,9 +2047,8 @@ impl RegistryReconciler {
         }
     }
 
-    /// Registers the workflow `workflow_name` of a package. The runtime makes
-    /// the workflow from the tasks of the package at each request. Register
-    /// the tasks first.
+    /// Registers the workflow `workflow_name` of a package, with the tasks of
+    /// the package that are in the runtime now. Register the tasks first.
     pub(super) fn register_workflow_of_package(
         &self,
         metadata: &WorkflowMetadata,
@@ -2243,32 +2063,11 @@ impl RegistryReconciler {
                     metadata.package_name
                 ),
             })?;
-        let workflow_name = workflow_name.to_string();
-
-        // Use the actual package name from metadata — the namespaced_id_template
-        // contains unresolved placeholders like {pkg} that don't match registered tasks
-        let task_package_name = metadata.package_name.clone();
-
-        debug!(
-            "Using task_package_name '{}' for task lookup",
-            task_package_name
-        );
-
-        // Create the workflow directly using the runtime-scoped task registry
-        // (avoid FFI isolation issues).
-        let _workflow = self.create_workflow_from_host_registry(
-            &task_package_name, // Use the correct package name from task metadata
-            &workflow_name,
+        let workflow = self.create_workflow_from_host_registry(
+            &metadata.package_name,
+            workflow_name,
             &self.config.default_tenant_id,
         )?;
-
-        // Register workflow constructor on the runtime so it recreates the
-        // workflow from the runtime's task registry each time.
-        let workflow_name_for_closure = workflow_name.clone();
-        let package_name_for_closure = task_package_name.clone();
-        let workflow_name_for_closure_static = workflow_name.clone();
-        let tenant_id_for_closure = self.config.default_tenant_id.clone();
-        let runtime_for_closure: Arc<Runtime> = runtime.clone();
 
         // CLOACINA-T-0924: attribute the registration to this package so a
         // SECOND package claiming the same workflow name inside the same
@@ -2277,27 +2076,7 @@ impl RegistryReconciler {
         // package-reload path depends on it.)
         let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
         runtime
-            .try_register_workflow(&owner, workflow_name.clone(), move || {
-                debug!(
-                    "Creating workflow instance for {} using runtime registry",
-                    workflow_name_for_closure
-                );
-
-                // Recreate the workflow from the runtime task registry each time
-                match Self::create_workflow_from_host_registry_static(
-                    &runtime_for_closure,
-                    &package_name_for_closure,
-                    &workflow_name_for_closure_static,
-                    &tenant_id_for_closure,
-                ) {
-                    Ok(workflow) => workflow,
-                    Err(e) => {
-                        error!("Failed to create workflow from runtime registry: {}", e);
-                        // Fallback to empty workflow
-                        crate::workflow::Workflow::new(&workflow_name_for_closure)
-                    }
-                }
-            })
+            .try_register_workflow(&owner, workflow_name.to_string(), move || workflow.clone())
             .map_err(|e| RegistryError::RegistrationFailed {
                 message: e.to_string(),
             })?;
@@ -2323,21 +2102,6 @@ impl RegistryReconciler {
                 message: "create_workflow_from_host_registry called without a Runtime attached"
                     .to_string(),
             })?;
-        Self::create_workflow_from_host_registry_static(
-            runtime,
-            package_name,
-            workflow_name,
-            tenant_id,
-        )
-    }
-
-    /// The static form of `create_workflow_from_host_registry`, for use in closures.
-    pub(super) fn create_workflow_from_host_registry_static(
-        runtime: &Arc<Runtime>,
-        package_name: &str,
-        workflow_name: &str,
-        tenant_id: &str,
-    ) -> Result<crate::workflow::Workflow, RegistryError> {
         // Create workflow and add registered tasks from the runtime task registry
         let mut workflow = crate::workflow::Workflow::new(workflow_name);
         workflow.set_tenant(tenant_id);
@@ -2390,65 +2154,7 @@ impl RegistryReconciler {
         Ok(workflow.finalize())
     }
 
-    /// Validates that the runtime holds each trigger that `#[workflow(triggers = [...])]`
-    /// names. It returns an error if a name is missing. Those triggers cannot
-    /// start the workflow of the package, and the name probably has a typo.
-    ///
-    /// Returns the reactors that the workflow subscribes to (CLOACINA-T-1224).
-    /// The load writes them as its last step.
-    pub(super) async fn validate_workflow_trigger_subscriptions(
-        &self,
-        metadata: &WorkflowMetadata,
-        package_data: &[u8],
-    ) -> Result<Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>, RegistryError> {
-        let package_metadata = self
-            .package_loader
-            .extract_metadata(package_data)
-            .await
-            .map_err(RegistryError::Loader)?;
-        let reactor_subscriptions = package_metadata.workflow_reactor_subscriptions.clone();
-
-        if package_metadata.workflow_triggers.is_empty() {
-            return Ok(reactor_subscriptions);
-        }
-
-        let Some(runtime) = self.runtime.as_ref() else {
-            warn!(
-                "Package {} v{} declares workflow trigger subscriptions but the reconciler has no \
-                 Runtime attached",
-                metadata.package_name, metadata.version
-            );
-            return Ok(reactor_subscriptions);
-        };
-
-        let mut missing: Vec<String> = Vec::new();
-        for trigger_name in &package_metadata.workflow_triggers {
-            if runtime.get_trigger(trigger_name).is_none() {
-                missing.push(trigger_name.clone());
-            }
-        }
-
-        if !missing.is_empty() {
-            return Err(RegistryError::RegistrationFailed {
-                message: format!(
-                    "Package {} v{} declares `#[workflow(triggers = [...])]` referencing \
-                     trigger(s) not registered in this runtime: {:?}. Ensure the package \
-                     declaring those triggers is loaded first, or remove the typo.",
-                    metadata.package_name, metadata.version, missing
-                ),
-            });
-        }
-
-        info!(
-            "Package {} v{}: validated {} workflow trigger subscription(s)",
-            metadata.package_name,
-            metadata.version,
-            package_metadata.workflow_triggers.len()
-        );
-        Ok(reactor_subscriptions)
-    }
-
-    /// The last step of each load (CLOACINA-T-1224). It makes the package
+    /// The first step of [`Self::put_into_service`] (CLOACINA-T-1224). It makes the package
     /// subscription rows of the workflow equal to the set that it declares, in
     /// the tenant of the reconciler. An empty set removes the rows of an earlier
     /// version. A condition that fails the check fails the load, and the error
@@ -2616,27 +2322,27 @@ impl RegistryReconciler {
         })
     }
 
-    /// Load step 1: cron triggers (the entries with `cron_expression.is_some()`).
+    /// Writes the schedule rows of the cron triggers (the entries with
+    /// `cron_expression.is_some()`), at the end of a load.
     ///
     /// With an attached `CronWorkflowRegistrar`, the step makes a schedule for
-    /// each cron entry. The schedule IDs go into `PackageState::cron_schedule_ids`,
-    /// so the unload can delete them. With no registrar, the step logs one
-    /// warning for the package and returns an empty Vec.
+    /// each cron entry and returns the ids. A failed write of a row gives a
+    /// warning. With no registrar, the step logs one warning for the package
+    /// and returns an empty Vec.
     // Cognitive complexity 33 (limit 25), 5 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub(super) async fn step_load_cron_triggers(
+    pub(super) async fn step_write_cron_schedules(
         &self,
         metadata: &WorkflowMetadata,
-        view: &PackageLoadView,
-    ) -> Result<Vec<String>, RegistryError> {
-        let cron_entries: Vec<&cloacina_workflow_plugin::TriggerPackageMetadata> = view
-            .triggers
+        triggers: &[cloacina_workflow_plugin::TriggerPackageMetadata],
+    ) -> Vec<String> {
+        let cron_entries: Vec<&cloacina_workflow_plugin::TriggerPackageMetadata> = triggers
             .iter()
             .filter(|t| t.cron_expression.is_some())
             .collect();
         if cron_entries.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
 
         let Some(registrar) = self.cron_registrar.as_ref() else {
@@ -2648,7 +2354,7 @@ impl RegistryReconciler {
                 metadata.version,
                 cron_entries.len()
             );
-            return Ok(Vec::new());
+            return Vec::new();
         };
 
         let replaced = self
@@ -2744,11 +2450,11 @@ impl RegistryReconciler {
                 }
             }
         }
-        Ok(schedule_ids)
+        schedule_ids
     }
 
-    /// Makes the names of `entries` free, when a schedule of a version that
-    /// this pass replaces holds one (CLOACINA-T-1697). Returns the ids of
+    /// Makes the names of `entries` free, when a schedule of an unloaded
+    /// version holds one (CLOACINA-T-1697). Returns the ids of
     /// those schedules.
     async fn release_trigger_names(
         &self,
@@ -2757,7 +2463,13 @@ impl RegistryReconciler {
         entries: &[&cloacina_workflow_plugin::TriggerPackageMetadata],
         cron: bool,
     ) -> Vec<String> {
-        let replaced = self.replaced_schedule_ids.lock().await.clone();
+        let replaced: Vec<String> = self
+            .replaced_schedules
+            .lock()
+            .await
+            .iter()
+            .map(|schedule| schedule.id.clone())
+            .collect();
         if replaced.is_empty() {
             return replaced;
         }
@@ -2774,31 +2486,29 @@ impl RegistryReconciler {
         replaced
     }
 
-    /// Load step 1b: stores `trigger`-type schedule rows for custom-poll
-    /// (non-cron) triggers (COLLIERY-I-0123 / WS-6).
+    /// Writes the `trigger`-type schedule rows of the custom-poll (non-cron)
+    /// triggers (COLLIERY-I-0123 / WS-6), at the end of a load.
     ///
     /// `step_load_custom_triggers` registers the in-memory `Trigger` impl. But
     /// the trigger scheduler polls from `get_enabled_triggers()`, which reads
     /// the `schedules` rows. The Triggers read API lists the same rows. So this
     /// step makes the schedule row through the attached `CronWorkflowRegistrar`,
-    /// as `step_load_cron_triggers` does. The IDs go into
-    /// `PackageState::cron_schedule_ids`, because the unload deletes cron rows
-    /// and poll rows by id. With no registrar, the step logs a warning and does nothing.
+    /// as `step_write_cron_schedules` does, and returns the ids. With no
+    /// registrar, the step logs a warning and does nothing.
     // Cognitive complexity 26 (limit 25), 5 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub(super) async fn step_persist_poll_schedules(
+    pub(super) async fn step_write_poll_schedules(
         &self,
         metadata: &WorkflowMetadata,
-        view: &PackageLoadView,
-    ) -> Result<Vec<String>, RegistryError> {
-        let poll_entries: Vec<&cloacina_workflow_plugin::TriggerPackageMetadata> = view
-            .triggers
+        triggers: &[cloacina_workflow_plugin::TriggerPackageMetadata],
+    ) -> Vec<String> {
+        let poll_entries: Vec<&cloacina_workflow_plugin::TriggerPackageMetadata> = triggers
             .iter()
             .filter(|t| t.cron_expression.is_none())
             .collect();
         if poll_entries.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
 
         let Some(registrar) = self.cron_registrar.as_ref() else {
@@ -2809,7 +2519,7 @@ impl RegistryReconciler {
                 metadata.version,
                 poll_entries.len()
             );
-            return Ok(Vec::new());
+            return Vec::new();
         };
 
         self.release_trigger_names(metadata, registrar.as_ref(), &poll_entries, false)
@@ -2853,7 +2563,7 @@ impl RegistryReconciler {
                 }
             }
         }
-        Ok(schedule_ids)
+        schedule_ids
     }
 
     /// Load step 2: custom-poll triggers (the entries with
@@ -3257,14 +2967,10 @@ impl RegistryReconciler {
         // this package may own, reject one a different package holds.
         let owner = crate::tenant_scope::TenantOwner::package(&metadata.package_name);
         let mut registered = Vec::new();
-        let mut newly_registered: Vec<String> = Vec::new();
         for entry in triggerless_meta {
             let free = match runtime.may_claim_triggerless_graph(&owner, &entry.name) {
                 Ok(free) => free,
                 Err(e) => {
-                    for name in &newly_registered {
-                        runtime.unregister_triggerless_graph(name);
-                    }
                     return Err(self
                         .refuse_graph_load(
                             metadata,
@@ -3310,9 +3016,6 @@ impl RegistryReconciler {
                     }
                 })
             {
-                for name in &newly_registered {
-                    runtime.unregister_triggerless_graph(name);
-                }
                 return Err(self
                     .refuse_graph_load(
                         metadata,
@@ -3328,7 +3031,6 @@ impl RegistryReconciler {
                 "Package {} v{}: registered FFI trigger-less graph '{}' (terminals={:?})",
                 metadata.package_name, metadata.version, entry.name, entry.terminal_node_names,
             );
-            newly_registered.push(entry.name.clone());
             registered.push(entry.name);
         }
         Ok(registered)
@@ -3513,11 +3215,8 @@ impl RegistryReconciler {
 
         if let Err(e) = scheduler.load_graph_in(decl, provider_root).await {
             // CLOACINA-T-1135, CLOACINA-T-1153: a graph that does not load
-            // fails the package load, and is not left in the runtime.
+            // fails the package load.
             drop(scheduler_guard);
-            if let Some(runtime) = &self.runtime {
-                runtime.unregister_computation_graph(&graph_meta.graph_name);
-            }
             return Err(self
                 .refuse_graph_load(
                     metadata,
@@ -3949,61 +3648,37 @@ impl RegistryReconciler {
         }
     }
 
-    /// Load step 6: workflows. Registers the tasks and the workflow, and
-    /// validates the `#[workflow(triggers = [...])]` subscriptions against the runtime.
-    ///
-    /// Returns the task namespaces, the workflow name and the reactors that the
-    /// workflow subscribes to (CLOACINA-T-1224).
-    pub(super) async fn step_load_workflows(
+    /// Load step 6: workflows. Registers the tasks and the workflow, and puts
+    /// them into `parts` with the triggers and the reactors that the workflow
+    /// subscribes to.
+    async fn step_load_workflows(
         &self,
         metadata: &WorkflowMetadata,
         library_data: &[u8],
-    ) -> Result<
-        (
-            Vec<TaskNamespace>,
-            Option<String>,
-            Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
-        ),
-        RegistryError,
-    > {
-        let task_namespaces = self.register_package_tasks(metadata, library_data).await?;
+        parts: &mut LoadedParts,
+    ) -> Result<(), RegistryError> {
+        parts.task_namespaces = self.register_package_tasks(metadata, library_data).await?;
         // CLOACINA-T-1027: for a Rust package this is the first moment its
-        // tasks are known (after the compile). A refused package leaves no
-        // task behind.
-        if let Err(refused) = self.check_task_placement(metadata, &task_namespaces).await {
-            if let Some(runtime) = &self.runtime {
-                for ns in &task_namespaces {
-                    runtime.unregister_task(ns);
-                }
-            }
-            if let Err(e) = self
-                .task_registrar
-                .unregister_package_tasks(&metadata.id.to_string())
-            {
-                warn!("could not unregister the tasks of a refused package: {}", e);
-            }
-            return Err(refused);
-        }
-        let workflow_name = self
+        // tasks are known (after the compile).
+        self.check_task_placement(metadata, &parts.task_namespaces)
+            .await?;
+        parts.workflow_name = self
             .register_package_workflows(metadata, library_data)
             .await?;
-        // CLOACINA-T-0554 Phase 2 e2e fix: seed inventory BEFORE the trigger
-        // subscription validator runs. `register_package_tasks` above
-        // dlopened the cdylib, which triggered the package's
-        // `inventory::submit!` blocks. Without this seed call, the
-        // submitted entries sit in inventory but aren't reflected in
-        // the runtime's trigger registry yet, so a workflow that
-        // declares `triggers = [...]` against a trigger from the same
-        // cdylib would always fail validation. The end-of-load seed
-        // call elsewhere covers re-seeds for late lookups; this one
-        // makes the in-package case work.
+        // A trigger of a crate that is compiled into the host can come only
+        // now. The entries of a packaged library do not come this way (see
+        // `load_plugin_handle_from_bytes`).
         if let Some(runtime) = &self.runtime {
             runtime.seed_from_inventory();
         }
-        let reactor_subscriptions = self
-            .validate_workflow_trigger_subscriptions(metadata, library_data)
-            .await?;
-        Ok((task_namespaces, workflow_name, reactor_subscriptions))
+        let package_metadata = self
+            .package_loader
+            .extract_metadata(library_data)
+            .await
+            .map_err(RegistryError::Loader)?;
+        parts.workflow_triggers = package_metadata.workflow_triggers;
+        parts.reactor_subscriptions = package_metadata.workflow_reactor_subscriptions;
+        Ok(())
     }
 }
 

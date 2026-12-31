@@ -264,7 +264,7 @@ impl DefaultRunner {
         // load time without depending on the standalone daemon's
         // bespoke post-reconcile hook (which never fired in
         // server / embedded-runner contexts). Skip when cron is
-        // disabled in config — `step_load_cron_triggers` will warn
+        // disabled in config — `step_write_cron_schedules` will warn
         // explicitly in that case.
         if self.config.enable_cron_scheduling() {
             use crate::runner::default_runner::cron_api::DalCronRegistrar;
