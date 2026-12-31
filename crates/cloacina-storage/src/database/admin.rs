@@ -446,14 +446,18 @@ mod postgres_impl {
         ///
         /// `REMOVE_LOCK_TIMEOUT` limits each lock wait. A lock that a
         /// different connection holds in the schema ends the call with an
-        /// error, not with a wait that has no end.
+        /// error, not with a wait that has no end. Before that, the function
+        /// runs the transaction again, `REMOVE_TRIES` times in all. It does
+        /// the same after a deadlock (CLOACINA-T-1776). A second server runs
+        /// the tenant until its next runner pass, and its transactions are
+        /// short.
         ///
         /// # Errors
         ///
         /// Returns `AdminError::InvalidSchema` or `AdminError::InvalidUsername` when a name is not valid.
         /// Returns `AdminError::Pool` when it cannot get a database connection.
         /// Returns `AdminError::SqlExecution` when a statement or the transaction fails.
-        /// A lock wait that goes past `REMOVE_LOCK_TIMEOUT` is such a failure.
+        /// A lock wait that goes past `REMOVE_LOCK_TIMEOUT` in each try is such a failure.
         pub async fn remove_tenant(
             &self,
             schema_name: &str,
@@ -474,67 +478,25 @@ mod postgres_impl {
 
             let txn_result = conn
                 .interact(move |conn| {
-                    conn.write_transaction::<(), AdminError, _>(
-                        |conn: &mut diesel::PgConnection| {
-                            let sql = format!(
-                                "SET LOCAL lock_timeout = '{}ms'",
-                                REMOVE_LOCK_TIMEOUT.as_millis()
-                            );
-                            diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                                AdminError::SqlExecution {
-                                    message: format!("Failed to set the lock timeout: {}", e),
-                                }
-                            })?;
-
-                            // 0. The tenant's rows in the admin schema
-                            // (CLOACINA-T-1095), and the audit boundary.
-                            remove_tenant_rows(conn, &schema_name, org_id)?;
-
-                            // 1. Drop schema (with CASCADE to remove all objects).
-                            // The schema goes first: its grants and the default
-                            // privileges that `create_tenant` gave the user go
-                            // with it. While they are there, Postgres refuses to
-                            // drop the user.
-                            let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema_name);
-                            diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                                AdminError::SqlExecution {
-                                    message: format!(
-                                        "Failed to drop schema '{}': {}",
-                                        schema_name, e
-                                    ),
-                                }
-                            })?;
-
-                            // 2. Drop user
-                            let sql = format!("DROP USER IF EXISTS {}", username);
-                            diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                                AdminError::SqlExecution {
-                                    message: format!("Failed to drop user '{}': {}", username, e),
-                                }
-                            })?;
-
-                            // 3. Drop the build role (CLOACINA-T-1063) and the
-                            // server role (CLOACINA-T-1080). Their grants went
-                            // with the schema.
-                            let database = current_database(conn)?;
-                            for role in [
-                                build_role_name(&schema_name, &database),
-                                server_role_name(&schema_name, &database),
-                            ] {
-                                let sql = format!("DROP ROLE IF EXISTS \"{}\"", role);
-                                diesel::sql_query(&sql).execute(conn).map_err(|e| {
-                                    AdminError::SqlExecution {
-                                        message: format!("Failed to drop role '{}': {}", role, e),
-                                    }
-                                })?;
+                    let mut tried = 1;
+                    loop {
+                        let result = conn.write_transaction::<(), AdminError, _>(|conn| {
+                            remove_tenant_in_transaction(conn, &schema_name, &username, org_id)
+                        });
+                        match result {
+                            Err(e) if tried < REMOVE_TRIES && lost_a_lock(&e) => {
+                                tracing::warn!(
+                                    tenant = %schema_name,
+                                    tried,
+                                    error = %e,
+                                    "tenant removal: another connection has a lock in the \
+                                     schema; trying again"
+                                );
+                                tried += 1;
                             }
-
-                            // 4. The roles that 0.15 made for the tenant.
-                            drop_old_roles_in(conn, &schema_name);
-
-                            Ok(())
-                        },
-                    )
+                            result => return result,
+                        }
+                    }
                 })
                 .await
                 .map_err(|e| AdminError::SqlExecution {
@@ -2023,11 +1985,14 @@ mod postgres_impl {
         nspname: String,
     }
 
-    /// The longest wait for one lock in [`DatabaseAdmin::remove_tenant`].
-    /// A different connection can hold a lock in the tenant's schema, for
-    /// example a runner on another server. Then the removal fails after this
-    /// time. A retry after that lock ends finishes the removal.
+    /// The longest wait for one lock in one try of
+    /// [`DatabaseAdmin::remove_tenant`]. A different connection can hold a lock
+    /// in the tenant's schema, for example a runner on another server.
     pub(crate) const REMOVE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// How many times [`DatabaseAdmin::remove_tenant`] runs its transaction,
+    /// when a lock of a different connection stops it.
+    const REMOVE_TRIES: u32 = 3;
 
     /// What [`DatabaseAdmin::remove_tenant`] deletes in the admin schema
     /// (CLOACINA-T-1095), in this order, then the rows of
@@ -2194,6 +2159,78 @@ mod postgres_impl {
             })?;
         }
         Ok(())
+    }
+
+    /// The statements of [`DatabaseAdmin::remove_tenant`], in its transaction.
+    fn remove_tenant_in_transaction(
+        conn: &mut diesel::PgConnection,
+        schema_name: &str,
+        username: &str,
+        org_id: uuid::Uuid,
+    ) -> Result<(), AdminError> {
+        let sql = format!(
+            "SET LOCAL lock_timeout = '{}ms'",
+            REMOVE_LOCK_TIMEOUT.as_millis()
+        );
+        diesel::sql_query(&sql)
+            .execute(conn)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to set the lock timeout: {}", e),
+            })?;
+
+        // 0. The tenant's rows in the admin schema
+        // (CLOACINA-T-1095), and the audit boundary.
+        remove_tenant_rows(conn, schema_name, org_id)?;
+
+        // 1. Drop schema (with CASCADE to remove all objects).
+        // The schema goes first: its grants and the default
+        // privileges that `create_tenant` gave the user go
+        // with it. While they are there, Postgres refuses to
+        // drop the user.
+        let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema_name);
+        diesel::sql_query(&sql)
+            .execute(conn)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to drop schema '{}': {}", schema_name, e),
+            })?;
+
+        // 2. Drop user
+        let sql = format!("DROP USER IF EXISTS {}", username);
+        diesel::sql_query(&sql)
+            .execute(conn)
+            .map_err(|e| AdminError::SqlExecution {
+                message: format!("Failed to drop user '{}': {}", username, e),
+            })?;
+
+        // 3. Drop the build role (CLOACINA-T-1063) and the
+        // server role (CLOACINA-T-1080). Their grants went
+        // with the schema.
+        let database = current_database(conn)?;
+        for role in [
+            build_role_name(schema_name, &database),
+            server_role_name(schema_name, &database),
+        ] {
+            let sql = format!("DROP ROLE IF EXISTS \"{}\"", role);
+            diesel::sql_query(&sql)
+                .execute(conn)
+                .map_err(|e| AdminError::SqlExecution {
+                    message: format!("Failed to drop role '{}': {}", role, e),
+                })?;
+        }
+
+        // 4. The roles that 0.15 made for the tenant.
+        drop_old_roles_in(conn, schema_name);
+
+        Ok(())
+    }
+
+    /// True for the error of a statement that waited too long for a lock, or
+    /// that PostgreSQL ended because of a deadlock. The transaction can run
+    /// again. Diesel gives the two only as text.
+    fn lost_a_lock(error: &AdminError) -> bool {
+        let text = error.to_string();
+        text.contains("canceling statement due to lock timeout")
+            || text.contains("deadlock detected")
     }
 
     fn generate_secure_password(length: usize) -> String {

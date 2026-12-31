@@ -170,8 +170,9 @@ earlier steps stay done. Do these steps:
    These are common causes:
    - PostgreSQL refuses `DROP SCHEMA` (the admin user lost `CREATEROLE`).
    - A connection holds a lock in the schema of the tenant for more than
-     5 seconds. For example, the runner of another server before its next
-     runner pass.
+     15 seconds. For example, a `psql` session with an open transaction. The
+     delete tries 3 times, so the short transactions of another server do not
+     stop it.
    - The user of the tenant owns objects outside its schema. Remove them,
      then delete again.
 3. **Last step**: drop the schema manually with `psql`. The caches of the
