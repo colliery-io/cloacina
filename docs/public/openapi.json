@@ -10092,7 +10092,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
+            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace, and a tenant namespace that\nbelongs to a different deployment. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
           },
           "settings": {
             "$ref": "#/components/schemas/AgentPoolSettingsInfo",
@@ -12584,7 +12584,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
+                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace, and a tenant namespace that\nbelongs to a different deployment. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
                 },
                 "settings": {
                   "$ref": "#/components/schemas/AgentPoolSettingsInfo",
