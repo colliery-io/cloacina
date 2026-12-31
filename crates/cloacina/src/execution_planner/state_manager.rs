@@ -864,6 +864,31 @@ mod pinned_edge_tests {
         );
     }
 
+    /// CLOACINA-T-1766: a dependent task waits while the task before it has
+    /// another attempt. After the last attempt fails, the default rule
+    /// `Always` lets it run, and `task_success` skips it.
+    #[tokio::test]
+    async fn a_dependent_task_waits_for_the_last_attempt_of_a_failed_task() {
+        let dal = dal().await;
+        let v1 = built_row(&dal, "1.0.0", &[("extract", &[]), ("load", &["extract"])]).await;
+        let runtime = loaded(&[("extract", &[]), ("load", &["extract"])], v1);
+        let on_success = r#"{"type":"All","conditions":[
+            {"type":"TaskSuccess","task_name":"extract"}]}"#;
+        for (extract, rule, expected) in [
+            ("Ready", None, "NotStarted"),
+            ("Failed", None, "Ready"),
+            ("Failed", Some(on_success), "Skipped"),
+        ] {
+            let (run, mut rows) =
+                execution(&dal, &[("extract", extract), ("load", "NotStarted")]).await;
+            if let Some(rule) = rule {
+                rows.get_mut("load").unwrap().trigger_rules = rule.into();
+            }
+            let status = readiness_pass(&dal, runtime.clone(), &run, &rows, "load").await;
+            assert_eq!(status, expected, "extract is {extract}, rule {rule:?}");
+        }
+    }
+
     /// An execution with no pin yet uses the edges of the loaded workflow.
     #[tokio::test]
     async fn an_execution_with_no_pin_uses_the_loaded_edges() {
