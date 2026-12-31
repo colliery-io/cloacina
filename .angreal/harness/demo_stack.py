@@ -18,8 +18,10 @@ DEMO_COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.demo.yml"
 FLEET_OVERRIDE = REPO_ROOT / "docker" / "docker-compose.demo.fleet.yml"
 DEMO_URL = "http://localhost:8080"
 DEMO_BOOTSTRAP_KEY = "clk_demo_bootstrap_key_0001"
-# The label of a container that the actuator started.
-_MANAGED_LABEL = "label=cloacina.managed"
+# A container that the actuator of this stack started: the label is on the
+# containers of each server on the daemon, and only this stack uses the network
+# (`FLEET_OVERRIDE`).
+_OWN_AGENTS = ("--filter", "label=cloacina.managed", "--filter", "network=cloacina-demo-fleet-net")
 
 
 def demo_compose(
@@ -38,18 +40,19 @@ def wait_demo_server(timeout_s: float) -> bool:
 
 
 def managed_agents(tenant: str | None = None, stopped: bool = False) -> list[str]:
-    """The ids of the agent containers that the actuator started, for one
-    tenant or for all. `stopped` also gives the containers that ended."""
+    """The ids of the agent containers that the actuator of this stack started,
+    for one tenant or for all. `stopped` also gives the containers that ended."""
     scope = ["--filter", f"label=cloacina.tenant={tenant}"] if tenant else []
     return subprocess.run(
-        ["docker", "ps", "-aq" if stopped else "-q", "--filter", _MANAGED_LABEL, *scope],
+        ["docker", "ps", "-aq" if stopped else "-q", *_OWN_AGENTS, *scope],
         capture_output=True, text=True, check=False,
     ).stdout.split()
 
 
 def remove_managed_agents() -> int:
-    """Remove the agent containers that the actuator started: they are not in
-    the compose project, so `down` leaves them. Returns how many there were."""
+    """Remove the agent containers that the actuator of this stack started: they
+    are not in the compose project, so `down` leaves them. Returns how many there
+    were."""
     agents = managed_agents(stopped=True)
     if agents:
         subprocess.run(["docker", "rm", "-f", *agents], check=False)

@@ -14,12 +14,13 @@
  *  limitations under the License.
  */
 
-//! The identity that the Docker actuator writes on its containers, and the keys
-//! that show the owner of an older one (CLOACINA-T-1761).
+//! The identity that an actuator writes on its containers or namespaces, and what
+//! shows the owner of an older one (CLOACINA-T-1761, CLOACINA-T-1769).
 
 use super::*;
 use crate::actuator::deployment::deployment_identity;
 use crate::actuator::docker::{DalKeyMinter, KeyMinter};
+use crate::actuator::namespaces::{DalRecords, OwnRecords};
 use diesel::connection::SimpleConnection;
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
@@ -82,4 +83,50 @@ async fn a_revoked_agent_key_still_shows_its_deployment() {
     let unknown = uuid::Uuid::new_v4().to_string();
     assert!(!minter.has_key("t1761", &unknown).await.unwrap());
     db.close();
+}
+
+/// The records find a package in the schema of its tenant only. A tenant with
+/// no schema has no package, and the read of it is no error.
+#[tokio::test]
+#[serial]
+async fn the_records_know_the_packages_of_each_tenant() {
+    let cleanup = Cleanup::new();
+    let tenant = format!("t1769_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    cleanup.tenant(&tenant);
+    let (of_tenant, of_public) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let mut root = PgConnection::establish(TEST_DB_URL).expect("connect");
+    root.batch_execute(&format!(
+        "CREATE SCHEMA {tenant};
+         CREATE TABLE {tenant}.workflow_packages (id UUID PRIMARY KEY);
+         INSERT INTO {tenant}.workflow_packages (id) VALUES ('{of_tenant}');
+         INSERT INTO public.workflow_registry (id, data) VALUES ('{of_public}', '');
+         INSERT INTO public.workflow_packages
+             (id, registry_id, package_name, version, metadata, storage_type, build_status,
+              superseded)
+           VALUES ('{of_public}', '{of_public}', '{tenant}', '1', '{{}}', 'database', 'success',
+                   true);"
+    ))
+    .expect("make the packages");
+
+    let db = cloacina::Database::new(TEST_DB_URL, "cloacina", 1);
+    let records = DalRecords::new(db.clone());
+    let mut found = Vec::new();
+    for (owner, id) in [
+        (tenant.as_str(), of_tenant),
+        ("public", of_public),
+        (tenant.as_str(), of_public),
+        ("public", of_tenant),
+        ("t1769_no_such_tenant", of_tenant),
+    ] {
+        found.push(records.has_package(owner, id).await);
+    }
+    db.close();
+    root.batch_execute(&format!(
+        "DELETE FROM public.workflow_packages WHERE id = '{of_public}';
+         DELETE FROM public.workflow_registry WHERE id = '{of_public}';"
+    ))
+    .expect("remove the package");
+
+    let found: Vec<bool> = found.into_iter().map(|f| f.expect("read")).collect();
+    assert_eq!(found, [true, true, false, false, false]);
 }

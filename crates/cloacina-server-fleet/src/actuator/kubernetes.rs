@@ -20,10 +20,12 @@
 //! ([`super::docker`]). It makes the running agent count of a tenant agree
 //! with the desired count. It sets `replicas` of one `cloacina-agent`
 //! `Deployment` in the **own namespace of the tenant**
-//! (`cloacina-tenant-<sanitized>`, REQ-007). The agent pods register
-//! themselves through the usual `cloacina-agent` path. They use a key of the
-//! tenant that [`KeyMinter`] mints. A `Secret` of the tenant delivers the key
-//! as `CLOACINA_API_KEY`.
+//! (`cloacina-tenant-<sanitized>`, REQ-007). Before each change in a namespace,
+//! [`super::namespaces`] checks its owner.
+//!
+//! The agent pods register themselves through the usual `cloacina-agent` path.
+//! They use a key of the tenant that [`KeyMinter`] mints. A `Secret` of the
+//! tenant delivers the key as `CLOACINA_API_KEY`.
 //!
 //! [`KubeOps`] holds the Kubernetes API, and [`KeyMinter`] holds the agent key
 //! mint (the Docker actuator uses the same trait). Thus a unit test of
@@ -56,11 +58,12 @@ use cloacina_api_types::{
 };
 
 use super::docker::{DalKeyMinter, KeyMinter, minter_with_notice};
+use super::namespaces::{DalRecords, TenantNamespaces, namespace_prefix};
 use super::settings::{AgentPoolSource, DalPoolSource, DefaultPoolOnly, fixed_agent_count};
 use super::{ActuatorError, FleetActuator, ReconcileOutcome, reconcile_delta};
 
 /// The label that marks a workload as managed by the actuator.
-const LABEL_MANAGED: &str = "cloacina.managed";
+pub(super) const LABEL_MANAGED: &str = "cloacina.managed";
 /// The label that ties a managed workload to its tenant.
 const LABEL_TENANT: &str = "cloacina.tenant";
 /// The Kubernetes app label (the same as the convention of the chart).
@@ -134,9 +137,6 @@ const AGENT_RUN_AS: i64 = 10001;
 /// patch sets. Thus the apply of the actuator never conflicts with its own
 /// scale.
 const FIELD_MANAGER: &str = "cloacina-fleet-actuator";
-
-/// The default namespace prefix (REQ-007: a namespace for each tenant).
-const NAMESPACE_PREFIX: &str = "cloacina-tenant-";
 
 /// The maximum length of a DNS-1123 label (Kubernetes namespace and object
 /// names).
@@ -418,9 +418,14 @@ impl KubernetesConfig {
 /// (uppercase, `_`, and others). The function makes the id lowercase. It
 /// changes each run of other characters to one `-`, and removes `-` at the
 /// start and the end. It cuts the result to fit in the 63 character label
-/// limit after the `cloacina-tenant-` prefix.
+/// limit after the prefix of this server ([`namespace_prefix`]).
 pub fn tenant_namespace(tenant_id: &str) -> String {
-    let budget = DNS_LABEL_MAX - NAMESPACE_PREFIX.len();
+    namespace_in(namespace_prefix(), tenant_id)
+}
+
+/// [`tenant_namespace`] with the given prefix.
+pub(super) fn namespace_in(prefix: &str, tenant_id: &str) -> String {
+    let budget = DNS_LABEL_MAX - prefix.len();
     let mut segment = String::with_capacity(tenant_id.len());
     let mut prev_dash = false;
     for c in tenant_id.to_ascii_lowercase().chars() {
@@ -442,7 +447,7 @@ pub fn tenant_namespace(tenant_id: &str) -> String {
     } else {
         segment
     };
-    format!("{NAMESPACE_PREFIX}{segment}")
+    format!("{prefix}{segment}")
 }
 
 /// The tenant in `existing` whose namespace is the namespace of `tenant`, and
@@ -603,8 +608,6 @@ pub struct DeploymentKeys {
 /// the counts of the ensure, scale and mint calls.
 #[async_trait]
 pub trait KubeOps: Send + Sync {
-    /// Makes sure that the namespace of the tenant exists (REQ-007). Idempotent.
-    async fn ensure_namespace(&self, namespace: &str) -> Result<(), ActuatorError>;
     /// Makes sure that the agent key `Secret` of the tenant exists with
     /// `api_key`. Idempotent.
     async fn ensure_secret(
@@ -873,6 +876,8 @@ pub struct KubernetesActuator {
     minter: Arc<dyn KeyMinter>,
     pools: Arc<dyn AgentPoolSource>,
     config: KubernetesConfig,
+    /// The tenant namespaces, with the check of their owner.
+    namespaces: Arc<TenantNamespaces>,
     /// The tenant builds (CLOACINA-T-1409). `None`: off.
     compilers: Option<super::compiler::KubeBuilds>,
     /// The problems of each pool, `(tenant, pool)`, at the last reconcile
@@ -888,12 +893,14 @@ impl KubernetesActuator {
         ops: Arc<dyn KubeOps>,
         minter: Arc<dyn KeyMinter>,
         config: KubernetesConfig,
+        namespaces: Arc<TenantNamespaces>,
     ) -> Self {
         Self {
             ops,
             minter,
             pools: Arc::new(DefaultPoolOnly),
             config,
+            namespaces,
             compilers: None,
             reported: Default::default(),
         }
@@ -920,12 +927,14 @@ impl KubernetesActuator {
             self.config.dns_namespace.clone(),
             credentials,
             sources,
+            self.namespaces.clone(),
         ));
         self
     }
 
     /// The production constructor: an in-cluster kube `Client` and a key mint on
-    /// the DAL, configured from the environment.
+    /// the DAL, configured from the environment. `deployment` is the identity of
+    /// this deployment ([`super::deployment::deployment_identity`]).
     ///
     /// The client uses the **in-cluster** config (service account token and
     /// `KUBERNETES_SERVICE_HOST`). This is synchronous and makes no API call. The
@@ -938,6 +947,7 @@ impl KubernetesActuator {
     /// Returns `ActuatorError::Substrate` when the in-cluster config or the
     /// client is not available.
     pub fn from_env(
+        deployment: &str,
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
         agent_log_format: cloacina::task_logs::LogFormat,
@@ -949,8 +959,15 @@ impl KubernetesActuator {
         ));
         // CLOACINA-T-1483.
         let sources = Arc::new(super::compiler::AdminPackageSources::new(database.clone()));
+        let namespaces = Arc::new(TenantNamespaces::new(
+            namespace_prefix(),
+            deployment,
+            ops.clone(),
+            Arc::new(DalRecords::new(database.clone())),
+        ));
         let actuator = Self {
             ops: ops.clone(),
+            namespaces,
             // The tenant's agent key expires and is rotated (CLOACINA-T-1083).
             minter: minter_with_notice(
                 Arc::new(
@@ -1312,6 +1329,7 @@ impl KubernetesActuator {
 #[async_trait]
 impl FleetActuator for KubernetesActuator {
     async fn preflight(&self) -> Result<(), ActuatorError> {
+        self.namespaces.check_access().await?;
         self.check_network_policy_access().await
     }
 
@@ -1320,8 +1338,6 @@ impl FleetActuator for KubernetesActuator {
         tenant_id: &str,
         desired: u32,
     ) -> Result<ReconcileOutcome, ActuatorError> {
-        let namespace = tenant_namespace(tenant_id);
-
         // The tenant's pools, `default` first. A failed read stops here: the
         // agents stay as they are instead of being resized to the defaults.
         let pools = self.pools.pools(tenant_id).await?;
@@ -1330,8 +1346,9 @@ impl FleetActuator for KubernetesActuator {
         // them would roll every pool.
         let workflow_secrets = self.pools.workflow_secrets(tenant_id).await?;
 
-        // REQ-007: the tenant's namespace is the isolation boundary.
-        self.ops.ensure_namespace(&namespace).await?;
+        // REQ-007: the tenant's namespace is the isolation boundary. The
+        // namespace of a different deployment stops here (CLOACINA-T-1769).
+        let namespace = self.namespaces.claim(tenant_id).await?;
 
         // CLOACINA-T-1398: the server's extra CA bundle, for the agents'
         // WASM plugins. A pod cannot mount a Secret of another namespace, so
@@ -1467,13 +1484,17 @@ impl FleetActuator for KubernetesActuator {
     }
 
     /// Read now from the pods of the pool and the events of its namespace,
-    /// so each replica answers the same (CLOACINA-T-1511).
+    /// so each replica answers the same (CLOACINA-T-1511). A namespace of a
+    /// different deployment is the one problem of each pool (CLOACINA-T-1769).
     async fn pool_problems(
         &self,
         tenant_id: &str,
         pool: &str,
     ) -> Result<Vec<String>, ActuatorError> {
-        self.read_pool_problems(&tenant_namespace(tenant_id), pool)
+        if let Some(reason) = self.namespaces.refusal(tenant_id).await? {
+            return Ok(vec![reason]);
+        }
+        self.read_pool_problems(&self.namespaces.name(tenant_id), pool)
             .await
     }
 
@@ -1483,7 +1504,10 @@ impl FleetActuator for KubernetesActuator {
                 "the pool 'default' is not removed".to_string(),
             ));
         }
-        let namespace = tenant_namespace(tenant_id);
+        self.forget_problems(tenant_id, pool);
+        let Some(namespace) = self.namespaces.for_removal(tenant_id, "the pool").await? else {
+            return Ok(());
+        };
         self.ops
             .delete_deployment(&namespace, &pool_deployment_name(pool))
             .await?;
@@ -1492,7 +1516,6 @@ impl FleetActuator for KubernetesActuator {
             .await?;
         // The pool's ServiceAccount stays: another pool may name it, and the
         // actuator has no right to delete ServiceAccounts.
-        self.forget_problems(tenant_id, pool);
         info!(tenant = %tenant_id, namespace = %namespace, pool = %pool, "fleet actuator removed pool (kubernetes)");
         Ok(())
     }
@@ -1504,8 +1527,13 @@ impl FleetActuator for KubernetesActuator {
     /// ServiceAccounts also stay. Each delete accepts an object that does not
     /// exist, so a second call succeeds.
     async fn remove_agents(&self, tenant_id: &str) -> Result<(), ActuatorError> {
-        let namespace = tenant_namespace(tenant_id);
         let pools = self.pools.pools(tenant_id).await?;
+        for (pool, _) in &pools {
+            self.forget_problems(tenant_id, pool);
+        }
+        let Some(namespace) = self.namespaces.for_removal(tenant_id, "the agents").await? else {
+            return Ok(());
+        };
         for (pool, _) in &pools {
             if pool == DEFAULT_AGENT_POOL {
                 continue;
@@ -1527,9 +1555,6 @@ impl FleetActuator for KubernetesActuator {
             .ops
             .empty_secret_if_present(&namespace, AGENT_SECRET_NAME, AGENT_SECRET_KEY)
             .await?;
-        for (pool, _) in &pools {
-            self.forget_problems(tenant_id, pool);
-        }
         info!(
             tenant = %tenant_id,
             namespace = %namespace,
@@ -1538,6 +1563,10 @@ impl FleetActuator for KubernetesActuator {
             "fleet actuator removed the tenant's agents (kubernetes)"
         );
         Ok(())
+    }
+
+    async fn build_refusal(&self, tenant_id: &str) -> Result<Option<String>, ActuatorError> {
+        self.namespaces.refusal(tenant_id).await
     }
 
     fn max_builds(&self) -> Option<u32> {
@@ -1591,7 +1620,7 @@ impl FleetActuator for KubernetesActuator {
 // ---------------------------------------------------------------------------
 
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{Event, Namespace, Pod, Secret, ServiceAccount};
+use k8s_openapi::api::core::v1::{Event, Pod, Secret, ServiceAccount};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{DeleteParams, Patch, PatchParams};
 use kube::{Api, Client, Config};
@@ -2054,7 +2083,7 @@ const KUBE_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(60
 
 /// The real [`KubeOps`], on an in-cluster kube `Client`.
 ///
-/// It reconciles the namespace, Secret and Deployment objects with
+/// It reconciles the Secret and Deployment objects with
 /// **server-side apply**: an idempotent create or update under one field
 /// manager. The applied Deployment has no `spec.replicas` on purpose. A
 /// separate merge patch in [`KubeApiOps::scale_deployment`] sets it. Thus the
@@ -2107,6 +2136,40 @@ impl KubeApiOps {
         Ok(Self::new(client))
     }
 
+    /// Whether the identity of the server can do `verb` on `resource` in all
+    /// namespaces: a SelfSubjectAccessReview.
+    pub(super) async fn may(
+        &self,
+        group: &str,
+        resource: &str,
+        verb: &str,
+    ) -> Result<bool, ActuatorError> {
+        use k8s_openapi::api::authorization::v1::SelfSubjectAccessReview;
+        let api: Api<SelfSubjectAccessReview> = Api::all(self.client.clone());
+        // No namespace: every namespace, as the ClusterRole of the chart grants.
+        let review: SelfSubjectAccessReview = serde_json::from_value(serde_json::json!({
+            "apiVersion": "authorization.k8s.io/v1",
+            "kind": "SelfSubjectAccessReview",
+            "spec": {
+                "resourceAttributes": {
+                    "group": group,
+                    "resource": resource,
+                    "verb": verb,
+                }
+            }
+        }))
+        .map_err(|e| ActuatorError::Substrate(format!("build access review: {e}")))?;
+        let answer = api
+            .create(&kube::api::PostParams::default(), &review)
+            .await
+            .map_err(|e| {
+                ActuatorError::Substrate(format!(
+                    "SelfSubjectAccessReview for {verb} on {resource} failed: {e}"
+                ))
+            })?;
+        Ok(answer.status.is_some_and(|s| s.allowed))
+    }
+
     pub(super) fn apply_params() -> PatchParams {
         // `force` so the actuator always wins ownership of the fields it
         // manages (it is the sole owner of these objects).
@@ -2116,22 +2179,6 @@ impl KubeApiOps {
 
 #[async_trait]
 impl KubeOps for KubeApiOps {
-    async fn ensure_namespace(&self, namespace: &str) -> Result<(), ActuatorError> {
-        let api: Api<Namespace> = Api::all(self.client.clone());
-        let ns = serde_json::json!({
-            "apiVersion": "v1",
-            "kind": "Namespace",
-            "metadata": {
-                "name": namespace,
-                "labels": { LABEL_MANAGED: "true" },
-            }
-        });
-        api.patch(namespace, &Self::apply_params(), &Patch::Apply(&ns))
-            .await
-            .map_err(|e| ActuatorError::Substrate(format!("ensure_namespace failed: {e}")))?;
-        Ok(())
-    }
-
     async fn ensure_secret(
         &self,
         namespace: &str,
@@ -2329,30 +2376,7 @@ impl KubeOps for KubeApiOps {
     }
 
     async fn may_on_network_policies(&self, verb: &str) -> Result<bool, ActuatorError> {
-        use k8s_openapi::api::authorization::v1::SelfSubjectAccessReview;
-        let api: Api<SelfSubjectAccessReview> = Api::all(self.client.clone());
-        // No namespace: every namespace, as the ClusterRole of the chart grants.
-        let review: SelfSubjectAccessReview = serde_json::from_value(serde_json::json!({
-            "apiVersion": "authorization.k8s.io/v1",
-            "kind": "SelfSubjectAccessReview",
-            "spec": {
-                "resourceAttributes": {
-                    "group": "networking.k8s.io",
-                    "resource": "networkpolicies",
-                    "verb": verb,
-                }
-            }
-        }))
-        .map_err(|e| ActuatorError::Substrate(format!("build access review: {e}")))?;
-        let answer = api
-            .create(&kube::api::PostParams::default(), &review)
-            .await
-            .map_err(|e| {
-                ActuatorError::Substrate(format!(
-                    "SelfSubjectAccessReview for {verb} on networkpolicies failed: {e}"
-                ))
-            })?;
-        Ok(answer.status.is_some_and(|s| s.allowed))
+        self.may("networking.k8s.io", "networkpolicies", verb).await
     }
 
     async fn list_agent_pods(
