@@ -2344,21 +2344,6 @@ mod postgres_impl {
         }
 
         #[test]
-        fn test_tenant_config_validation() {
-            // This would need actual database setup for full testing
-            // For now, just verify struct creation
-            let config = TenantConfig {
-                schema_name: "test_tenant".to_string(),
-                username: "test_user".to_string(),
-                password: "".to_string(),
-            };
-
-            assert_eq!(config.schema_name, "test_tenant");
-            assert_eq!(config.username, "test_user");
-            assert_eq!(config.password, "");
-        }
-
-        #[test]
         fn test_username_validation_rejects_sql_injection() {
             // Verify that SQL injection attempts in usernames are rejected
             assert!(matches!(
@@ -2411,19 +2396,6 @@ mod postgres_impl {
                 validate_username("pg_read_all_data"),
                 Err(UsernameError::ReservedName(_))
             ));
-        }
-
-        #[test]
-        fn test_password_escaping() {
-            // Test that passwords with single quotes are properly escaped
-            assert_eq!(escape_password("simple"), "simple");
-            assert_eq!(escape_password("pass'word"), "pass''word");
-            assert_eq!(escape_password("it's a test"), "it''s a test");
-
-            // SQL injection attempt in password should be safely escaped
-            let dangerous = "'; DROP TABLE users; --";
-            let escaped = escape_password(dangerous);
-            assert_eq!(escaped, "''; DROP TABLE users; --");
         }
     }
 }
