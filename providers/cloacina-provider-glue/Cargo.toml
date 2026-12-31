@@ -61,6 +61,8 @@ aws-config = { version = "1", default-features = false, features = ["rt-tokio", 
 # emulator pin.
 aws-sdk-glue = { version = "=1.191.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-smithy-types = "1"
+# The id of the runtime, in the key of the client map (`ops::client`).
+tokio = { version = "1.45", default-features = false, features = ["rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
