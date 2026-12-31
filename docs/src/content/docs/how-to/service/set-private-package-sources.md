@@ -337,7 +337,9 @@ platform-io = { git = "https://git.example.com/platform/monorepo.git", tag = "v3
 ```
 
 cargo finds each crate by its name in the repository. Commit `Cargo.lock`, so
-the fetch gets the same commit at each build.
+the fetch gets the same commit at each build. To build with the dependency
+versions that the monorepo tested, see
+[Use Crates of Your Repository in a Package](../use-crates-of-your-repository/).
 
 **2. A token.** Make a read-only token for the repository on the git host.
 Save it in a file with mode 600.

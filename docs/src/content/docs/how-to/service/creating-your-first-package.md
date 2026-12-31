@@ -193,7 +193,9 @@ Error: Cargo.toml: the dependency `provider` has the path "../provider", which i
 
 To use a crate that is not in the package folder, do one of these:
 
-- Publish the crate, and use a version or a git dependency.
+- Publish the crate, and use a version or a git dependency. For a crate of your
+  repository, see
+  [Use Crates of Your Repository in a Package](../use-crates-of-your-repository/).
 - Move the crate into the package folder.
 - Put a symbolic link to the crate in the package folder, and give the link
   as the `path`.
