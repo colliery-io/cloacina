@@ -21,7 +21,7 @@
 # never part of the published crate.
 exclude = ["certify"]
 name = "cloacina-provider-fs"
-version = "0.1.1"
+version = "0.1.2"
 description = "Sandboxed file I/O constructor suite for cloacina — read_file/write_file task constructors, capability-gated by tenant fs grants (default-closed)."
 license = "Apache-2.0"
 repository = "https://github.com/colliery-io/cloacina"
@@ -42,12 +42,12 @@ path = "src/bin/emit_manifest.rs"
 
 [dependencies]
 # The `#[constructor]` authoring macro (crates.io version dep; proc-macro runs on host).
-cloacina-macros = ">=0.14, <0.16"
+cloacina-macros = ">=0.14, <0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared, language-neutral contract types (wire structs + manifest + ConstructorError).
 # serde-only → wasm-safe AND host-safe.
-cloacina-constructor-contract = ">=0.14, <0.16"
+cloacina-constructor-contract = ">=0.14, <0.17"
 
 # fidius guest SDK is needed ONLY for the wasm32 component build (the macro's
 # guest glue is `#[cfg(target_arch = "wasm32")]`). Target-gating it keeps the

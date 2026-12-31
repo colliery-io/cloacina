@@ -122,7 +122,7 @@ fn duplicate_refs_bundle_once() {
         &consumer_dir(),
         &[
             ProviderRef::parse("cloacina-provider-fs"),
-            ProviderRef::parse("cloacina-provider-fs@0.1.1"),
+            ProviderRef::parse("cloacina-provider-fs@0.1.2"),
         ],
         dest.path(),
         false,

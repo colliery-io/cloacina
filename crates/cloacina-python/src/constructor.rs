@@ -36,7 +36,7 @@
 //! with cloaca.WorkflowBuilder("granted") as _:
 //!     cloaca.constructor(
 //!         id="reader",
-//!         from_="cloacina-provider-fs@0.1.1",
+//!         from_="cloacina-provider-fs@0.1.2",
 //!         constructor="read_file",
 //!         config={"path": "/data/secret.txt"},
 //!         grants={"fs": ["ro:/data"]},

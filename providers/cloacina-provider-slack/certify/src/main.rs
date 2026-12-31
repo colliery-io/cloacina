@@ -59,7 +59,7 @@ pub mod notify {
 
     constructor!(
         id = "post",
-        from = "cloacina-provider-slack@0.1.0",
+        from = "cloacina-provider-slack@0.1.1",
         constructor = "post_message",
         config = {
             connection = "certify",
@@ -100,7 +100,7 @@ pub mod notify_blocks {
 
     constructor!(
         id = "post_blocks",
-        from = "cloacina-provider-slack@0.1.0",
+        from = "cloacina-provider-slack@0.1.1",
         constructor = "post_message",
         config = {
             connection = "certify",
@@ -121,7 +121,7 @@ pub mod notify_blocks {
 pub mod notify_retry {
     constructor!(
         id = "post_retry",
-        from = "cloacina-provider-slack@0.1.0",
+        from = "cloacina-provider-slack@0.1.1",
         constructor = "post_message",
         config = {
             connection = "certify",
@@ -139,7 +139,7 @@ pub mod notify_retry {
 pub mod no_token {
     constructor!(
         id = "post_no_token",
-        from = "cloacina-provider-slack@0.1.0",
+        from = "cloacina-provider-slack@0.1.1",
         constructor = "post_message",
         config = {
             connection = "certify-none",

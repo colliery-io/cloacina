@@ -28,7 +28,7 @@ def build_message(context):
 
 cloaca.constructor(
     id="post_alert",
-    from_="cloacina-provider-slack@0.1.0",
+    from_="cloacina-provider-slack@0.1.1",
     constructor="post_message",
     config={
         "connection": "consumer",

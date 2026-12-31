@@ -163,7 +163,7 @@ pub mod notify_deploy {
 
     constructor!(
         id = "post_event",
-        from = "cloacina-provider-http@0.1.0",
+        from = "cloacina-provider-http@0.1.1",
         constructor = "request",
         config = {
             connection = "ops",
@@ -182,7 +182,7 @@ pub mod notify_deploy {
 #[trigger(
     on = "notify_deploy",
     poll_interval = "30s",
-    from = "cloacina-provider-http@0.1.0",
+    from = "cloacina-provider-http@0.1.1",
     constructor = "url_matches",
     config = {
         connection = "ops",
@@ -208,7 +208,7 @@ import cloaca
 
 cloaca.constructor(
     id="post_event",
-    from_="cloacina-provider-http@0.1.0",
+    from_="cloacina-provider-http@0.1.1",
     constructor="request",
     config={
         "connection": "ops",
@@ -297,7 +297,7 @@ pub mod alert_ops {
 
     constructor!(
         id = "post_alert",
-        from = "cloacina-provider-slack@0.1.0",
+        from = "cloacina-provider-slack@0.1.1",
         constructor = "post_message",
         config = {
             connection = "ops",
@@ -318,7 +318,7 @@ import cloaca
 
 cloaca.constructor(
     id="post_alert",
-    from_="cloacina-provider-slack@0.1.0",
+    from_="cloacina-provider-slack@0.1.1",
     constructor="post_message",
     config={
         "connection": "ops",
@@ -416,7 +416,7 @@ pub mod page_oncall {
 
     constructor!(
         id = "page",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "trigger_incident",
         config = {
             connection = "db-oncall",
@@ -437,7 +437,7 @@ pub mod clear_page {
 
     constructor!(
         id = "resolve",
-        from = "cloacina-provider-pagerduty@0.1.0",
+        from = "cloacina-provider-pagerduty@0.1.1",
         constructor = "resolve_incident",
         config = {
             connection = "db-oncall",
@@ -457,7 +457,7 @@ import cloaca
 
 cloaca.constructor(
     id="page",
-    from_="cloacina-provider-pagerduty@0.1.0",
+    from_="cloacina-provider-pagerduty@0.1.1",
     constructor="trigger_incident",
     config={
         "connection": "db-oncall",

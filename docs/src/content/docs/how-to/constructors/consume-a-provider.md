@@ -33,7 +33,7 @@ pub mod constructor_demo {
 
     constructor!(
         id = "reader",
-        from = "cloacina-provider-fs@0.1.1",
+        from = "cloacina-provider-fs@0.1.2",
         constructor = "read_file",
         config = { path = "/etc/hostname" },
         grants = { fs = ["ro:/etc"] },
@@ -63,7 +63,7 @@ provider dependencies:
 
 ```toml
 [metadata.providers]
-cloacina-provider-fs = "0.1.1"
+cloacina-provider-fs = "0.1.2"
 # Or a detailed spec, in the same forms as a Cargo dependency:
 # cloacina-provider-fs = { git = "https://github.com/...", tag = "v0.1.1" }
 # cloacina-provider-fs = { path = "/workspace/providers/cloacina-provider-fs" }
@@ -88,7 +88,7 @@ In the workflow module, add a member as you add a task. A task can then depend o
 ```python
 cloaca.constructor(
     id="reader",
-    from_="cloacina-provider-fs@0.1.1",
+    from_="cloacina-provider-fs@0.1.2",
     constructor="read_file",
     config={"path": "/etc/hostname"},
     grants={"fs": ["ro:/etc"]},
