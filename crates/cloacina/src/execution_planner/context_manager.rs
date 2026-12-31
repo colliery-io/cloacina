@@ -76,7 +76,7 @@ impl<'a> ContextManager<'a> {
         } else {
             // CLOACINA-T-1197: the merge the task gets, in the declared order
             // of the dependencies (CLOACINA-T-1196).
-            let context = TaskContextBuilder::merge_dependency_contexts(
+            let input = TaskContextBuilder::merge_dependency_contexts(
                 self.dal,
                 task_execution.workflow_execution_id,
                 &task_execution.task_name,
@@ -86,6 +86,7 @@ impl<'a> ContextManager<'a> {
             .map_err(|e| ValidationError::ContextEvaluationFailed {
                 key: format!("dependency_context:{}", e),
             })?;
+            let context = input.into_context();
             debug!(
                 "Context loaded: merged from {} dependencies ({} total keys)",
                 dependencies.len(),
