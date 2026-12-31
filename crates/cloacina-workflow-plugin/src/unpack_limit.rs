@@ -266,9 +266,9 @@ mod tests {
         encoder.finish().unwrap();
     }
 
-    /// The limits count the size of a PAX record (CLOACINA-T-1734). fidius
-    /// 0.6.1 counted the size of the tar header, so a small archive could
-    /// fill the disk. The archive of this test unpacks to 2 MiB at most.
+    /// CLOACINA-T-1734: the limits count the size of a PAX record. With only
+    /// the size of the tar header, a small archive can fill the disk.
+    /// The archive of this test unpacks to 2 MiB at most.
     #[test]
     fn unpack_limit_counts_the_size_of_a_pax_record() {
         const UNPACKED: usize = 2 * 1024 * 1024;

@@ -1581,7 +1581,7 @@ pub struct DispatchPackage {
     pub declared_secrets: Option<Vec<String>>,
     /// CLOACINA-T-1086: the plugin interface version of a Rust build, as its
     /// compiler recorded it. Dispatch sends the package only to an agent with
-    /// the same number. A Python package has a number when its build bundles a
+    /// the same number. A Python package has a number when it has a bundled
     /// native provider (CLOACINA-T-1734). `None`: any other Python package, or
     /// a build from before the column. Dispatch sends such a package to any
     /// agent.

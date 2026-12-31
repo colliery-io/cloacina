@@ -213,7 +213,7 @@ To fix each marked package, do these steps:
 
 ### Packages with a native provider
 
-A native provider is a library too. A package that bundles one, in Rust or in Python, needs a release of the provider for the new minor. With an older release of the provider, the compiler refuses a new build of the package. The error names the provider.
+A native provider is a library too. A package with a bundled native provider, in Rust or in Python, needs a release of the provider for the new minor. With an older release of the provider, the compiler refuses a new build of the package. The error names the provider.
 
 The compiler does not build a Python package with an old native provider again. It marks the package, and the mark names the provider. To fix the package, do these steps:
 

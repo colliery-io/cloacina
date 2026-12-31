@@ -334,7 +334,7 @@ fn fetch_retry_delay(failures: u32) -> std::time::Duration {
 /// returns the number of rows it worked on.
 ///
 /// A Python package has no interface, so the pass records it as checked. An
-/// exception is a Python package that bundles a native provider: the library
+/// exception is a Python package with a bundled native provider: the library
 /// of the provider has the fidius ABI of its build (CLOACINA-T-1734). The
 /// describe child opens it. When it does not load here, the pass marks the
 /// row as needing a new publish: only a new release of the provider helps.

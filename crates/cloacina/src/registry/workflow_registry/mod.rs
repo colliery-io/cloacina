@@ -140,7 +140,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         })
     }
 
-    /// `true` when the build of the package bundles a native provider
+    /// `true` when the package has a bundled native provider
     /// (CLOACINA-T-1734). The library of such a provider loads only on an agent
     /// with the plugin interface of the build.
     ///

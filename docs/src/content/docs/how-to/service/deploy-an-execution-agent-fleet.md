@@ -163,7 +163,7 @@ of the agent. So set there what the reactors of the tenant need (for example
 ## Agent and server versions
 
 An agent registers with its release and with the plugin interface version that
-it loads. Rust packages have such a version, and Python packages that bundle a
+it loads. Rust packages have such a version, and Python packages with a bundled
 native provider.
 
 The rules are in

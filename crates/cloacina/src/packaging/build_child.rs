@@ -360,12 +360,13 @@ pub fn inject_dev_patch(source_dir: &std::path::Path, workspace: &std::path::Pat
     }
 }
 
-/// DEV ESCAPE HATCH: give each dependency of the provider crate in `source_dir`
-/// on a cloacina crate or a fidius crate the version of the checkout
-/// `workspace`. [`inject_dev_patch`] applies only when the version of the
-/// checkout is in the range of the crate, and a native provider must have the
-/// fidius version of the host that opens its library. A provider in the source
-/// tree names the last released core until its next release (CLOACINA-T-1734).
+/// DEV ESCAPE HATCH: put the versions of the checkout `workspace` in the
+/// manifest of the provider crate in `source_dir` (CLOACINA-T-1734). The
+/// function changes the dependencies on cloacina crates and on fidius crates.
+///
+/// A provider in the source tree names the last released core until its next
+/// release. The patch of [`inject_dev_patch`] applies only to a version in that
+/// range. And a host opens only a native library of its own fidius version.
 #[cfg(any(test, feature = "constructor-packaging"))]
 pub(crate) fn use_checkout_versions(source_dir: &std::path::Path, workspace: &std::path::Path) {
     let read = |path: &std::path::Path| {
@@ -409,8 +410,8 @@ pub(crate) fn use_checkout_versions(source_dir: &std::path::Path, workspace: &st
     }
 }
 
-/// The workspace dependency that holds the pin of the fidius crate `name`.
-/// All fidius crates have one version, and the workspace names no
+/// The dependency of the checkout that has the version of the fidius crate
+/// `name`. All fidius crates have one version, and the checkout does not name
 /// `fidius-guest`.
 #[cfg(any(test, feature = "constructor-packaging"))]
 fn fidius_pin(name: &str) -> Option<&'static str> {

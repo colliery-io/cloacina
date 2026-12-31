@@ -250,7 +250,8 @@ fn config(home: &Path) -> CompilerConfig {
         vendor_dir: None,
         // No `--dev-workspace`: crates resolve as a user's build resolves them.
         dev_workspace: None,
-        allow_local_paths: Vec::new(),
+        // The path override of the package that pins this release.
+        allow_local_paths: vec![workspace_root()],
         build_rlimits: BuildRlimits {
             cpu_s: 3600,
             mem_bytes: 16 * 1024 * 1024 * 1024,

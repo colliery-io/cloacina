@@ -8,10 +8,11 @@
 
 ### Changed
 
-- **A WASM task run costs less** (CLOACINA-T-1734). fidius compiles a
-  component one time in a process and keeps the 32 components that the process
-  used last. Before, Cloacina compiled the component one more time for each
-  node of a package.
+- **A process compiles a WASM component one time** (CLOACINA-T-1734). Before,
+  each load of a task node compiled it two times. fidius keeps the 32
+  components that the process used last. To find the compiled component, each
+  run computes the SHA-256 of the component. That adds about 2 ms to a run
+  for a component of 1 MB.
 - **An error of a WASM provider has the text that the provider wrote to
   stderr**, for example its panic message (CLOACINA-T-1734).
 

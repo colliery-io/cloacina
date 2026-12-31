@@ -2707,8 +2707,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// new library, its metadata document, the plugin interface of this build
     /// and the record of the check. The builds of the version for other targets
     /// go, because they have the old interface. The compiler of each target
-    /// builds them again. The caller uses it when the rebuild has
-    /// the interface of this build. Returns `true` when the method wrote the
+    /// builds them again.
+    ///
+    /// The caller uses it when the rebuild has the interface of this build. Returns `true` when the method wrote the
     /// row, and `false` when the row is no longer in service.
     ///
     /// # Errors

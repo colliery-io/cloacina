@@ -289,7 +289,7 @@ version (`plugin interface mismatch`); see the
   goes up with each fidius ABI.
 
 The compiler records the interface version on each Rust package that it
-builds, and on each Python package that bundles a native provider. An agent reports its version when it registers. The server sends a
+builds, and on each Python package with a bundled native provider. An agent reports its version when it registers. The server sends a
 package only to an agent with the same version.
 
 ## Related
