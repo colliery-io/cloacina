@@ -112,13 +112,20 @@ pub(crate) fn internal_message(what: &str) -> String {
     )
 }
 
+/// The code of an [`ApiError`], in the extensions of its response. The
+/// authorization middleware reads it for the audit row of a refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ErrorCode(pub(crate) &'static str);
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = cloacina_api_types::ErrorBody {
             error: self.message,
             code: self.code.to_string(),
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        response.extensions_mut().insert(ErrorCode(self.code));
+        response
     }
 }
 
