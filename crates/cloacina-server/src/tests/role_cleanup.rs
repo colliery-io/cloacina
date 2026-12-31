@@ -20,9 +20,10 @@
 //! database that a test drops leaves them. A test that makes a tenant, a build
 //! role or a server role holds a [`Cleanup`], and names each one in it. The
 //! guard goes out of scope at the end of the test, or when the test panics.
-//! Then it drops each schema and each role that the test gave it. The roles
-//! are the user of the tenant, its `$build` and `$server` roles, and each role
-//! that the test gave by name.
+//! Then it drops each schema and each role that the test gave it.
+//!
+//! The roles of a tenant are its user, its build role and its server role. The guard
+//! also drops the build role and the server role with the names of 0.15.
 //!
 //! Hold the guard before the first thing that the test makes. Thus the guard
 //! drops after each connection of the test.
@@ -33,8 +34,40 @@ use diesel::prelude::*;
 
 use cloacina::database::{build_role_name, server_role_name};
 
-/// The roles of the dev database that a test never drops.
-const KEPT: &[&str] = &["cloacina", "public", "public$build", "public$server"];
+/// The names that a test never drops: the user and the public tenant of the
+/// test database.
+const KEPT: &[&str] = &["cloacina", "public"];
+
+/// The build role of a tenant in the test database.
+pub(crate) fn build_role(tenant: &str) -> String {
+    build_role_name(tenant, test_database_name())
+}
+
+/// The server role of a tenant in the test database.
+pub(crate) fn server_role(tenant: &str) -> String {
+    server_role_name(tenant, test_database_name())
+}
+
+/// The name of the test database, from its URL.
+pub(crate) fn test_database_name() -> &'static str {
+    let (_, name) = super::TEST_DB_URL
+        .rsplit_once('/')
+        .expect("a database in the url");
+    name.split('?').next().unwrap_or(name)
+}
+
+/// Drops the roles that a server start made for `public` in the scratch
+/// database `database`. Call it after the drop of the database.
+pub(crate) fn drop_public_roles(conn: &mut PgConnection, database: &str) {
+    for role in [
+        build_role_name("public", database),
+        server_role_name("public", database),
+    ] {
+        if let Err(e) = conn.batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\"")) {
+            eprintln!("clean-up: role {role} stays: {e}");
+        }
+    }
+}
 
 #[derive(QueryableByName)]
 struct Count {
@@ -54,8 +87,8 @@ impl Cleanup {
         Self::default()
     }
 
-    /// A tenant: its schema, its user (same name), and its `$build` and `$server`
-    /// roles. Returns the name.
+    /// A tenant: its schema, its user (same name), its build role and its
+    /// server role. Returns the name.
     pub(crate) fn tenant(&self, name: &str) -> String {
         assert!(
             !KEPT.contains(&name),
@@ -67,8 +100,11 @@ impl Cleanup {
             .push(name.to_string());
         let mut roles = self.roles.lock().unwrap_or_else(|e| e.into_inner());
         roles.push(name.to_string());
-        roles.push(build_role_name(name));
-        roles.push(server_role_name(name));
+        roles.push(build_role(name));
+        roles.push(server_role(name));
+        // The names of 0.15, for a test that makes them (CLOACINA-T-1714).
+        roles.push(format!("{name}$build"));
+        roles.push(format!("{name}$server"));
         name.to_string()
     }
 
@@ -147,8 +183,8 @@ fn a_failing_test_still_drops_its_roles() {
             .batch_execute(&format!(
                 "CREATE SCHEMA \"{made}\"; CREATE ROLE \"{made}\" NOLOGIN; \
                  CREATE ROLE \"{}\" NOLOGIN; GRANT USAGE ON SCHEMA \"{made}\" TO \"{}\"",
-                server_role_name(&made),
-                server_role_name(&made)
+                server_role(&made),
+                server_role(&made)
             ))
             .expect("make the schema and roles");
         panic!("the test fails after it made {made}");
@@ -162,8 +198,8 @@ fn a_failing_test_still_drops_its_roles() {
     )
     .bind::<diesel::sql_types::Array<diesel::sql_types::Text>, _>(vec![
         name.clone(),
-        server_role_name(&name),
-        build_role_name(&name),
+        server_role(&name),
+        build_role(&name),
     ])
     .bind::<diesel::sql_types::Text, _>(&name)
     .load::<Count>(&mut conn)

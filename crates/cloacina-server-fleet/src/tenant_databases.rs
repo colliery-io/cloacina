@@ -47,7 +47,7 @@ impl TenantDatabaseCache {
     }
 
     /// Gives this cache with the own pool of `public` (CLOACINA-T-1080). This is
-    /// the pool of the server on `public`, with `public$server`.
+    /// the pool of the server on `public`, with its server role.
     pub fn with_public(mut self, public: Database) -> Self {
         self.public = Some(public);
         self
@@ -95,7 +95,8 @@ impl TenantDatabaseCache {
             &self.database_url,
             tenant_id,
             TENANT_POOL_SIZE,
-        )?;
+        )
+        .await?;
 
         let mut cache = self.databases.write().await;
         // Double-check after acquiring write lock

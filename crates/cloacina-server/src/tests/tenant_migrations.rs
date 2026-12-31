@@ -100,7 +100,7 @@ fn drop_tenants(tenants: &[&str]) {
         // goes too; its grants went with the schema.
         conn.batch_execute(&format!(
             "DROP SCHEMA IF EXISTS {tenant} CASCADE; DROP ROLE IF EXISTS \"{}\";",
-            cloacina::database::build_role_name(tenant)
+            build_role(tenant)
         ))
         .expect("drop schema");
     }

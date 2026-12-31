@@ -190,8 +190,8 @@ pub(crate) async fn wait_for_database(
 ///
 /// # Errors
 ///
-/// It gives an error when the migration of a schema fails, or the rewrite of
-/// a secret fails.
+/// It gives an error when the migration of a schema or the rewrite of a secret
+/// fails. It also gives one when it cannot read the members of the old roles.
 pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database) -> Result<()> {
     // CLOACINA-T-1056: `public`, then each tenant schema. A tenant schema
     // that cannot be migrated stops the start.
@@ -209,6 +209,17 @@ pub(crate) async fn migrate(config: &ServerRunConfig, admin_database: &Database)
             tracing::error!(target: LOG_TARGET, "{e}");
             anyhow::anyhow!(e)
         })?;
+    // CLOACINA-A-0030: name each membership in a role of 0.15 that the new
+    // roles do not have.
+    startup_migrations::warn_old_role_members(
+        admin_database,
+        startup_migrations::TenantSchemas::All,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(target: LOG_TARGET, "{e}");
+        anyhow::anyhow!(e)
+    })?;
     // CLOACINA-T-1139: name each schema whose data key does not unwrap in the
     // form bound to its tenant. Without a KEK no secret can be read, so there
     // is nothing to check.
@@ -274,9 +285,17 @@ pub(crate) async fn start_public_runner(
     admin_database: &Database,
 ) -> Result<PublicRunner> {
     // CLOACINA-T-1080: `public`'s own pool, as a named tenant's: the admin
-    // user, with `SET ROLE "public$server"` at each checkout. The global
+    // user, with `SET ROLE "public$server$<database>"` at each checkout. The global
     // runner runs on it; the admin pool stays for the global tables.
     // Its size is the global runner's pool size, as before the split.
+    // The role holds the name that the database itself gives (CLOACINA-A-0030).
+    let server_role = cloacina::database::server_role_name(
+        "public",
+        &admin_database
+            .database_name()
+            .await
+            .context("the name of the database")?,
+    );
     let public_database = cloacina::Database::try_new_with_schema(
         &config.database_url,
         "cloacina",
@@ -284,7 +303,7 @@ pub(crate) async fn start_public_runner(
         None,
     )
     .and_then(|db| db.with_search_path_head("public"))
-    .and_then(|db| db.with_session_role(&cloacina::database::server_role_name("public")))
+    .and_then(|db| db.with_session_role(&server_role))
     .context("public pool")?;
     let public_secret_resolver = secrets::runner_secret_resolver("public", &public_database);
     let runner = DefaultRunner::with_database_secrets(
