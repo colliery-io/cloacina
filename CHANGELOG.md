@@ -32,7 +32,6 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   the sign-in enters in the call. Two requests at the same time can get
   `409 login_changed`. The Rust, TypeScript and Python clients have
   `memberships`.
-
 - **The tenant switcher works for the whole sign-in** (CLOACINA-T-1599). The
   web UI refreshes the keys of all the tenants of an OIDC sign-in together,
   so a switch to another tenant works until the sign-in session ends. A
@@ -388,7 +387,7 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   that build. A tenant whose packages wait while no build runs shows
   `backlogged` in the warning colour. The pages also show the name of a
   packaged cron trigger where they showed `cron` and the expression.
-
+- **The Rust code of the embed tutorials compiles** (CLOACINA-T-1603).
   Tutorials 01, 02, 04 and 07 named the task parameter `ctx`, which the
   `#[task]` macro refused. Tutorial 07 also imported `TriggerError` from
   `cloacina`, which is not the type that `#[trigger]` returns. The pages now
@@ -858,8 +857,8 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   compiler read a relative path that left the package folder, in `Cargo.toml`
   or in `[metadata.providers]` of `package.toml`. The build error then showed
   text of a `Cargo.toml` on the machine of the compiler to the tenant. The
-  compiler now refuses the package before cargo runs. An absolute path stays
-  allowed.
+  compiler now refuses the package before cargo runs. For an absolute path, see
+  CLOACINA-T-1728.
 - **After a revoke of a signing key, the server cancels each run of the
   packages that the key signed** (CLOACINA-T-1745). Before, the runs went on
   without a limit in four cases: the database refused the cancel one time, the
@@ -887,20 +886,24 @@ entry file of [`changelog.d/`](changelog.d/README.md).
 
 ### Upgrade notes
 
-- **An upgrade from 0.12 or older passes through 0.13.0 to 0.15.x**
+Upgrade from 0.15 in the
+[upgrade order](https://colliery-io.github.io/cloacina/reference/compatibility-promise/#upgrade-order).
+`plugin_interface` does not change, so no Rust package needs a new publish.
+
+**Operator, before you start the new version**
+
+- **From 0.12 or older, upgrade to a release from 0.13.0 to 0.15.x first**
   (CLOACINA-T-1139). Only those releases rewrite stored secrets of the old
-  form. Upgrade to one of them first, and start it once with
-  `CLOACINA_SECRET_KEK` set. A tenant that was not rewritten shows at start
-  as a warning, `secrets cannot be read: the tenant's data key does not
-  unwrap in the bound form`, with the tenant name. Its secrets are refused:
-  restore the pre-upgrade backup and upgrade through 0.15.x, or create the
-  secrets again. An embedded program that stores secrets with `SecretStore`
-  and did not call `bind_stored_rows` on 0.13.0 to 0.15.x must call it on
-  one of those releases first.
-- A package that uses a provider or a crate by an absolute path does not build
-  after the upgrade, until you allow its folder (CLOACINA-T-1728). Set it before
-  you start the new version: the compiler can build a Rust package in service
-  again after an upgrade, and it tries that build one time.
+  form. Start that release once with `CLOACINA_SECRET_KEK` set. A tenant that
+  was not rewritten shows at the start of 0.16.0 as a warning, `secrets cannot
+  be read: the tenant's data key does not unwrap in the bound form`, with the
+  tenant name. Its secrets are refused: restore the backup from before the
+  upgrade and upgrade through 0.15.x, or create the secrets again.
+- **Allow the folders that packages name by an absolute path**
+  (CLOACINA-T-1728). A package that uses a provider or a crate by an absolute
+  path does not build after the upgrade, until you allow its folder. The
+  default is no folder. Set it before you start the new version: a compiler
+  that must build a stored Rust package again tries that build one time.
   - `cloacina-compiler` and `cloacinactl compiler start`: `--allow-local-path
     <folder>`, or `CLOACINA_COMPILER_ALLOW_LOCAL_PATH`.
   - Builds that the server starts: `CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH`
@@ -910,39 +913,101 @@ entry file of [`changelog.d/`](changelog.d/README.md).
   A compiler with `--dev-workspace` allows that folder with no setting. A
   package with no absolute path needs nothing. A package that is loaded
   continues to run.
-- Migration `119_cloacina_t_1665_package_load_state` adds two nullable columns,
-  `loaded_at` and `load_error`, to `workflow_packages`, on both backends
-  (CLOACINA-T-1665). It fills nothing in: a version in service is `waiting`
-  until a server of this release loads it. A server of the release before keeps
-  working on the new schema and does not write the columns.
-- An agent of 0.15.0 cannot run a Python reactor with no graph, and it does not
-  report why a reactor failed (CLOACINA-T-1736). The server still gives it such
-  a reactor, which then shows as `starting`. Upgrade the agents with the server.
-- Migration `118_cloacina_t_1640_execution_schedule_origin` adds six nullable
-  columns to `workflow_executions`, on both backends (CLOACINA-T-1640,
-  CLOACINA-T-1722). It fills nothing in, so its time does not grow with the
-  number of runs: with 5 million runs, migrations 118 and 119 together took
-  less than 1 second. On PostgreSQL they need an exclusive lock on
-  `workflow_executions` and `workflow_packages`. They wait for each open
+- **End long transactions, such as a `pg_dump`, before the migrations run.**
+  There are two, on both backends. They only add nullable columns, and a
+  server of 0.15 keeps working on the new schema.
+  - `118_cloacina_t_1640_execution_schedule_origin` adds six columns to
+    `workflow_executions` (CLOACINA-T-1640, CLOACINA-T-1722).
+  - `119_cloacina_t_1665_package_load_state` adds `loaded_at` and `load_error`
+    to `workflow_packages` (CLOACINA-T-1665). A version in service shows the
+    load status `waiting` until a server of this release loads it.
+
+  They fill nothing in, so their time does not grow with the number of runs:
+  with 5 million runs, the two together took less than 1 second. On PostgreSQL
+  they need an exclusive lock on the two tables. They wait for each open
   transaction that uses these tables, and new reads and writes of the tables
-  wait behind them. So end long transactions, such as a `pg_dump`, before the
-  upgrade. A server of the release before keeps working on the new schema.
+  wait behind them.
+- **Let the runs of a packaged `WorkflowBuilder` end** (CLOACINA-T-1731). This
+  is for a server with `--single-trust` and for a daemon. An open run of a
+  workflow that a `WorkflowBuilder` in a Python package makes does not go on
+  after the upgrade: its tasks have a new namespace. The run stays `Running`
+  until you cancel it with `cloacinactl execution cancel`. New runs are not
+  affected, and runs of the workflow in `package.toml` are not affected.
+- **Look for Kerberos and LDAP in your PostgreSQL URLs** (CLOACINA-T-1602).
+  The released `cloacinactl` binaries and `cloaca` wheels have no Kerberos
+  (GSSAPI) login and no LDAP lookup of connection parameters. If you use one
+  of them, build from source. The container images do not change.
+
+**Operator, after the upgrade**
+
+- Upgrade the agents with the server (CLOACINA-T-1736). An agent of 0.15.0
+  cannot run a Python reactor with no graph, and it does not report why a
+  reactor failed. The server still gives it such a reactor, which then shows
+  as `starting`.
+- A pause now holds. A fire of a poll trigger starts no paused workflow: the
+  fire waits for the resume (CLOACINA-T-1729). A paused workflow also gets no
+  run from a cron schedule, a reactor or a backfill, and a new version of it
+  stays paused (CLOACINA-T-1698). Look for a workflow that somebody paused and
+  that ran on its schedule anyway: it stops at the upgrade.
+- On a server that requires signatures, a package whose signing key was
+  revoked while the server was down gets the build status `failed` at the next
+  start, and the server cancels its open runs (CLOACINA-T-1745).
+- A tool that reads the audit log must accept `null` in `cancelled_runs` of
+  `package.signer_revoked`: the cancel failed and the server tries it again.
+  The new action `package.revoked_runs_cancelled` has the number of runs that
+  the server cancels later (CLOACINA-T-1745).
+- On a server with `--single-trust`, a `@cloaca.trigger` in a Python
+  computation graph package starts to fire at the next start
+  (CLOACINA-T-1645). The load ignored it before.
 - The delete of a schedule takes longer when it started many runs before the
-  upgrade: 30 seconds to 3 minutes for 1 million runs (CLOACINA-T-1722). This is also so when a new version of a
-  package removes a trigger. The server copies the schedule to these runs in
-  pages of 1000, and other work goes on.
-- **A program that embeds `cloacina` and makes its own `EnvFilter`**
-  (CLOACINA-T-1680): a directive for a module such as `cloacina::dal=debug` no
-  longer matches the lines of the storage layer. Make the filter with
-  `cloacina::logging::env_filter(text)` or
-  `cloacina::logging::env_filter_from_env()`, or add the same directive for
+  upgrade: 30 seconds to 3 minutes for 1 million runs (CLOACINA-T-1722). This
+  is also so when a new version of a package removes a trigger. The server
+  copies the schedule to these runs in pages of 1000, and other work goes on.
+- A tool that reads the target of a log line must know the new targets
+  `cloacina_storage::…` (CLOACINA-T-1680) and `cloacina_server_fleet::…`
+  (CLOACINA-T-1706). Your `RUST_LOG` directives keep their effect.
+
+**Author of a package**
+
+- A Python package cannot import a module that only another package has: not a
+  module next to the package folder of the other package (CLOACINA-T-1746),
+  and not its package folder (CLOACINA-T-1753). The import fails with
+  `ModuleNotFoundError`. Such an import worked in a process that loads
+  packages itself, for example a server with `--single-trust`. Put the module
+  into each package that uses it, or vendor a library.
+- A new version of a Python package that uses `cloaca.WorkflowBuilder` does
+  not build on a server (CLOACINA-T-1731). Use `@cloaca.task` functions, with
+  `workflow_name` in `package.toml`. The version in service continues to load.
+- A package cannot name a file outside its folder by a relative path
+  (CLOACINA-T-1662). For an absolute path, ask the operator to allow the folder
+  (CLOACINA-T-1728).
+- A workflow that subscribes to a packaged reactor gets the payload as JSON,
+  not as a hex string (CLOACINA-T-1727). Remove your own decode step.
+
+**User of the crates or of `cloaca`**
+
+- Add `use cloacina::registry::RegistryDal;` for `DAL::workflow_registry` and
+  `DAL::try_workflow_registry`, and
+  `use cloacina::registry::PackageTaskSettings;` for
+  `WorkflowPackagesDAL::task_settings_in_version` (CLOACINA-T-1680).
+- **A program that makes its own `EnvFilter`** (CLOACINA-T-1680): a directive
+  for a module such as `cloacina::dal=debug` no longer matches the lines of
+  the storage layer. Make the filter with `cloacina::logging::env_filter(text)`
+  or `cloacina::logging::env_filter_from_env()`, or add the same directive for
   `cloacina_storage::dal`. A directive for `cloacina` with no module still
   matches those lines.
-- On a server with `--single-trust`, and on a daemon, an open run of a workflow
-  that a `WorkflowBuilder` in a Python package makes does not go on after the
-  upgrade: its tasks have a new namespace (CLOACINA-T-1731). Let these runs end
-  before the upgrade, or cancel them after it. New runs are not affected, and
-  runs of the workflow in `package.toml` are not affected.
+- `SecretStore::bind_stored_rows` is gone (CLOACINA-T-1139). A program that
+  stores secrets and did not call it on 0.13.0 to 0.15.x must call it on one
+  of those releases first.
+- `WorkflowExecution::cancel` and `DefaultRunner::cancel_execution` return an
+  error when the execution has ended or does not exist (CLOACINA-T-1704).
+- A pool with a tenant schema gives an error, not a connection, when the schema
+  does not exist (CLOACINA-T-1686). `set_strict_search_path(false)` turns the
+  check off.
+- An embedded runner and `cloacinactl daemon` run migrations 118 and 119 at
+  their start.
+- Do not depend on the new crates `cloacina-storage`, `cloacina-service-dal`
+  and `cloacina-server-fleet`: they have no API promise.
 
 ## [0.15.0] - 2026-12-23
 
