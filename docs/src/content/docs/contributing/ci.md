@@ -28,6 +28,8 @@ When `MERGE_QUEUE` is `on`, a push to `main` runs the fast tier only. The merge 
 
 The job `Detect Changes` reads the files that the change touches. Then the script `.github/scripts/ci-plan.sh` decides the tier and the jobs. Its log shows one line for each job. A job runs only when the change touches its paths. For example, a change to the docs only runs Quick Checks, the docs build and the release gate. This is the same in the merge queue.
 
+A change to the root `Cargo.toml`, the root `Cargo.lock` or `rust-toolchain.toml` changes the build of each crate in the folder `crates/`. In the heavy tier, such a change runs each job that builds these crates. These are the jobs of the heavy tier in the table above. A version bump changes the root `Cargo.toml`, so it runs them too.
+
 Quick Checks runs for a change to `crates/`, `examples/`, `providers/`, `docs/`, `scripts/` or `.angreal/`. Its two source checks read these folders. `scripts/check_old_codes.py` refuses a new old Metis code. `scripts/check_dead_code_allows.py` refuses a module-wide `allow(dead_code)`, and an item `allow(dead_code)` with no `//` reason. Each script has an allow-list of the current occurrences; `--update` writes it again. The check of the old codes also fails when a file has fewer codes than its allow-list gives: remove a code, then run `--update`.
 
 Quick Checks also runs the unit tests of the developer harness, and `.angreal/harness/structure.py`. That script checks the structure of the harness: no lane imports a second lane, and no test removes the volume of the development database. The rules are in `.angreal/README.md`.
@@ -64,7 +66,9 @@ GitHub does not start a job after a skipped job, unless the `if` of the job has 
 
 Add the label `full-ci` to a pull request to run the heavy tier before the merge queue. Use it for a change that you think can break a heavy job, for example a change to a Helm chart or to a provider.
 
-The job `Detect Changes` reads the labels when it starts. You can add the label to an open pull request. Then the workflow `.github/workflows/full-ci-label.yml` starts the CI run of the head commit again. The new attempt has the full plan. If the run is in progress and made its plan before the label, the workflow cancels it first. A label that is not `full-ci` starts no CI run.
+The job `Detect Changes` reads the labels when it starts. You can add the label to an open pull request. Then the workflow `.github/workflows/full-ci-label.yml` starts the CI run of the head commit again. The new attempt has the full plan. If the run is in progress and made its plan before the label, the workflow cancels it first.
+
+If you push after you add the label, the workflow does nothing: the CI run of the push reads the label. A label that is not `full-ci` starts no CI run.
 
 The workflow cannot start a run again for a pull request from a fork. There, a maintainer selects **Re-run all jobs** on the page of the run.
 

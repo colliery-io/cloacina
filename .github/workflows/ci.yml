@@ -147,6 +147,13 @@ jobs:
               - 'clients/python/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            # CLOACINA-T-1685: these files change what each crate of the
+            # workspace builds with. The plan runs each heavy job that builds
+            # the crates.
+            root-manifests:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
