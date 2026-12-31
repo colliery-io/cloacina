@@ -368,7 +368,10 @@ impl Scheduler {
             // Hand off to the workflow executor (async — the execution id
             // exists as soon as the handoff is accepted). The schedule
             // execution row was written by the claim, before the handoff.
-            match self.execute_cron_workflow(schedule, scheduled_time).await {
+            match self
+                .execute_cron_workflow(schedule, scheduled_time, audit_record_id)
+                .await
+            {
                 Ok(handle) => {
                     let workflow_execution_id = UniversalUuid(handle.execution_id);
 
@@ -624,13 +627,18 @@ impl Scheduler {
 
     /// Executes a cron workflow: hands it off to the workflow executor.
     ///
-    /// Returns the execution handle from `execute_async_with_priority`. So the
-    /// caller can link the audit record at handoff (the execution id exists at
-    /// once), and wait for completion apart (CLOACINA-T-0914 finding 5).
+    /// Returns the execution handle. So the caller can link the audit record at
+    /// handoff (the execution id exists at once), and wait for completion apart
+    /// (CLOACINA-T-0914 finding 5).
+    ///
+    /// The run gets the id of the audit record of its fire. So when the process
+    /// stops before the link, the cron recovery finds the run by that id and
+    /// starts no second one (CLOACINA-T-1765).
     pub(super) async fn execute_cron_workflow(
         &self,
         schedule: &Schedule,
         scheduled_time: DateTime<Utc>,
+        schedule_execution_id: UniversalUuid,
     ) -> Result<crate::executor::WorkflowExecution, WorkflowExecutionError> {
         let mut context = Context::new();
         // COLLIERY-I-0115: a named instance's bound params are delivered as
@@ -652,12 +660,14 @@ impl Scheduler {
 
         // CLOACINA-T-1123: a schedule created with a priority gives the run
         // that priority, held to its creator's limit at this fire.
-        let (handle, _priority) = self
+        let handle = self
             .executor
-            .execute_async_with_priority(
+            .execute_async_as(
+                schedule_execution_id.0,
                 &schedule.workflow_name,
                 context,
                 crate::execution_planner::RunPriority::fired_by(schedule.id.0),
+                None,
             )
             .await?;
 

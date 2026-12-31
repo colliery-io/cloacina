@@ -47,9 +47,11 @@ several for a catch-up) and claims them in one transaction:
 4. `last_run_at` and `next_run_at` moved past the last fire taken.
 
 Then, for each fire, the scheduler hands the workflow to the runner and links
-the `schedule_executions` row to the workflow execution it got back. A fire
-whose handoff failed, or whose process stopped between the two steps, is a row
-with no workflow execution. That gap is what recovery looks for.
+the `schedule_executions` row to the workflow execution it got back. The
+workflow execution has the id of the row. When the process stops between the
+start and the link, recovery finds the run by that id. So each fire gets one
+run. A fire whose process stopped before the start is a row with no workflow
+execution. That gap is what recovery looks for.
 
 When the package of the workflow is unloaded between the two steps, the
 scheduler gives the fires back: it moves the schedule back to the first of them
@@ -66,6 +68,8 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
 `schedule_executions` rows claimed more than 10 minutes ago
 (`cron_lost_threshold_minutes`) that are not complete. For each one:
 
+- A row with no link, whose workflow execution exists, gets the link. The next
+  rules then apply to it.
 - A row linked to an execution that still runs, or of a schedule that was
   deleted or disabled, is skipped.
 - A row of a paused schedule or a paused workflow waits for the resume and uses
@@ -74,7 +78,7 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
 - A row older than `cron_max_recovery_age` (24 hours) since its claim, or with
   `cron_max_recovery_attempts` (3) spent, is given up and marked complete, so it
   frees its slot.
-- Otherwise the workflow is fired again, with `is_recovery`, `recovery_attempt`
+- Otherwise recovery starts the run, with `is_recovery`, `recovery_attempt`
   and `original_execution_id` in its context, and with the interval of the fire
   time it stands for.
 
