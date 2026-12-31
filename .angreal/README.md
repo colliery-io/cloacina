@@ -151,7 +151,15 @@ scenarios in two runs at the same time, use two checkouts.
    ```
 
 4. Add the lane to a workflow, and its files to the path filter of that
-   workflow in `.github/workflows/ci.yml`.
+   workflow in `.github/workflows/ci.yml`. A lane that no workflow runs breaks
+   unseen.
+
+| Lane                                                    | Where it runs                             |
+| ------------------------------------------------------- | ----------------------------------------- |
+| `test e2e cli`, `ws`, `service-tutorial`, `compose`     | `cli-e2e.yml`: pull requests, nightly     |
+| `test e2e fleet*`, `graph-runner*`                      | `fleet-e2e.yml`: pull requests, nightly   |
+| `test e2e signed-publish`, `signed-revoke`              | `signing-e2e.yml`: pull requests, nightly |
+| `test ui-e2e`, `test soak daemon`                       | `nightly.yml`                             |
 
 ## What CI checks
 

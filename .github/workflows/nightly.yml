@@ -877,6 +877,49 @@ jobs:
     uses: ./.github/workflows/cli-e2e.yml
 
   # -----------------------------------------------------------------------
+  # Daemon soak (CLOACINA-T-1684): `cloacinactl daemon start` refuses a Rust
+  # package, loads a Python package from its folder, and runs its cron trigger
+  # for 2 minutes. It needs no Postgres.
+  # -----------------------------------------------------------------------
+
+  daemon-soak:
+    name: Daemon Soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/free-disk-space
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install angreal
+        uses: ./.github/actions/install-angreal
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Compiled dependencies (CI image)
+        uses: ./.github/actions/ci-image
+        with:
+          image: deps
+
+      - name: Install libpq
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libpq-dev
+
+      - name: Daemon soak (packages, cron, SIGINT)
+        run: angreal test soak daemon --duration 120
+
+      - name: Logs of the daemon
+        if: failure()
+        run: cat target/soak-test/daemon_stderr.log || true
+
+  # -----------------------------------------------------------------------
   # CLOACINA-T-1615: the release that GitHub marks as the latest is a core
   # release (vX.Y.Z), not a provider wave. Not in the run that a release
   # calls: the new release takes the mark after that run.
@@ -1038,7 +1081,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, daemon-soak, latest-release, outside-addresses, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -1102,7 +1145,7 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, daemon-soak, latest-release, outside-addresses, nightly-docker-manifest]
     # Not `success()`: it is false when a job of `needs` is skipped, and a
     # scheduled run always skips `macos-library-daemon` (CLOACINA-T-1744).
     if: ${{ !failure() && !cancelled() }}
@@ -1152,7 +1195,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, daemon-soak, latest-release, outside-addresses, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:
