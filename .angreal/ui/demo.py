@@ -150,7 +150,7 @@ def logs(service: str | None = None):
         "spawn and labelling each `cloacina.managed=true` / `cloacina.tenant=<t>`. "
         "After the server is healthy this provisions the `public` and `acme` "
         "realms so the actuator spawns their agents (watch with "
-        "`docker ps --filter label=cloacina.managed`). Tear down with "
+        "`docker ps --filter network=cloacina-demo-fleet-net`). Tear down with "
         "`angreal ui fleet-down` (which also reaps any managed agent containers)."
     ),
     when_to_use=[
@@ -195,7 +195,7 @@ def fleet_up(no_build: bool = False, agents: str | None = None):
     print("  Server:  " + SERVER_URL + "   key: " + DEMO_BOOTSTRAP_KEY)
     print(f"  Provisioned desired_count → public={pub}  acme={acme}")
     print("  The actuator is spawning agents. Watch them appear:")
-    print("    docker ps --filter label=cloacina.managed")
+    print("    docker ps --filter network=cloacina-demo-fleet-net")
     print(f"    curl -H 'Authorization: Bearer {DEMO_BOOTSTRAP_KEY}' {SERVER_URL}/v1/agents")
     print("  Logs: `angreal ui logs`   Stop: `angreal ui fleet-down`")
     print("=" * 64 + "\n")
@@ -209,7 +209,7 @@ def fleet_up(no_build: bool = False, agents: str | None = None):
     long_about=(
         "Stops the fleet-actuator demo stack (base + override) and force-removes "
         "any leftover actuator-managed `cloacina-agent` containers "
-        "(label cloacina.managed=true) — those are spawned OUTSIDE the compose "
+        "(label cloacina.managed=true, network cloacina-demo-fleet-net) — those are spawned OUTSIDE the compose "
         "project, so `compose down` alone does not reap them. Pass --clean to also "
         "remove volumes for a fresh slate."
     ),
