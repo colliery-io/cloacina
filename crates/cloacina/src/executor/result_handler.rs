@@ -575,7 +575,7 @@ impl TaskResultHandler {
     ///
     /// CLOACINA-T-1723: a runner that lost the claim links nothing, so it does
     /// not replace the context of the runner that has the claim. It leaves a
-    /// context row with no link, which a prune can remove.
+    /// context row with no link.
     async fn complete_task(
         &self,
         claimed_task: &ClaimedTask,

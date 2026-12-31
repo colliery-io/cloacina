@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use cloacina::dal::DAL;
+use cloacina::dal::unified::task_execution::RunnerClaimResult;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::dispatcher::TaskReadyEvent;
 use cloacina::executor::{ClaimedTask, TaskContextBuilder, TaskResultHandler, WorkflowExecutor};
@@ -130,13 +131,13 @@ async fn last_read(workflow: &str) -> Vec<(&'static str, Value)> {
         let mut guard = fixture.lock().unwrap_or_else(|e| e.into_inner());
         guard.reset_database().await;
         guard.initialize().await;
-        let runner = DefaultRunner::builder()
+        let mut builder = DefaultRunner::builder()
             .database_url(&guard.get_database_url())
-            .schema(&guard.get_schema())
-            .runtime_arc(Arc::new(cloacina::Runtime::new()))
-            .build()
-            .await
-            .expect("runner");
+            .runtime_arc(Arc::new(cloacina::Runtime::new()));
+        if backend == "postgres" {
+            builder = builder.schema(&guard.get_schema());
+        }
+        let runner = builder.build().await.expect("runner");
         let result = runner
             .execute(workflow, Context::new())
             .await
@@ -192,6 +193,10 @@ impl Run {
 
     /// A running task, with a content of `task_configuration` that is not ours.
     async fn start(&self, task: &str) -> ClaimedTask {
+        self.create(task, "Running").await
+    }
+
+    async fn create(&self, task: &str, status: &str) -> ClaimedTask {
         let task_name = namespace(task).to_string();
         let row = self
             .dal
@@ -199,7 +204,7 @@ impl Run {
             .create(NewTaskExecution {
                 workflow_execution_id: self.id,
                 task_name: task_name.clone(),
-                status: "Running".into(),
+                status: status.into(),
                 attempt: 1,
                 max_attempts: 3,
                 trigger_rules: r#"{"type":"Always"}"#.into(),
@@ -374,17 +379,19 @@ async fn a_late_runner_does_not_replace_the_context() {
     on_each_backend!(|backend, dal| {
         let run = Run::new(dal, json!({"status": "new"})).await;
         let (late, owner) = (UniversalUuid::new_v4(), UniversalUuid::new_v4());
-        let claimed = run.start("b").await;
+        let claimed = run.create("b", "Ready").await;
         let dal = run.dal.task_execution();
-        dal.claim_for_runner(claimed.task_execution_id, owner)
+        let claim = dal
+            .claim_for_runner(claimed.task_execution_id, owner)
             .await
             .unwrap();
+        assert!(matches!(claim, RunnerClaimResult::Claimed), "{backend}");
 
         // Before the end of the owner.
         run.end(&claimed, &[], Some(late), set("status", json!("late")))
             .await;
         let row = run.row(&claimed).await;
-        assert_eq!(row.status, "Running", "{backend}");
+        assert_eq!(row.status, "Ready", "{backend}");
         assert_eq!(row.task_configuration, r#"{"kept":true}"#, "{backend}");
         assert_eq!(run.got(&["b"]).await, json!({}), "{backend}");
 
