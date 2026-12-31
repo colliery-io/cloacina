@@ -135,10 +135,11 @@ use uuid::Uuid;
 use crate::Runtime;
 use crate::dal::DAL;
 use crate::dal::unified::models::{
-    NewUnifiedTaskExecution, NewUnifiedWorkflowExecution, WorkflowExecutionPackagePin,
+    NewUnifiedDbContext, NewUnifiedTaskExecution, NewUnifiedWorkflowExecution,
+    WorkflowExecutionPackagePin,
 };
 use crate::database::schema::unified::{
-    schedules, task_executions, workflow_execution_package_pins, workflow_executions,
+    contexts, schedules, task_executions, workflow_execution_package_pins, workflow_executions,
 };
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::dispatcher::Dispatcher;
@@ -540,8 +541,9 @@ impl TaskScheduler {
             );
         }
 
-        // Store context first (separate operation - needed before main transaction)
-        let stored_context = self.dal.context().create(&input_context).await?;
+        // CLOACINA-T-1788: the transaction of the run writes the context, so
+        // a start that is refused leaves no context row.
+        let new_context = self.dal.context().new_row(&input_context)?;
 
         // CLOACINA-T-1045: the priority of the run. The limit of what the
         // package's code may declare is read now, at the start of the run:
@@ -604,7 +606,7 @@ impl TaskScheduler {
                 now,
                 wf_name,
                 wf_version,
-                stored_context,
+                new_context,
                 task_data,
                 workflow_priority,
                 pins,
@@ -616,7 +618,7 @@ impl TaskScheduler {
                 now,
                 wf_name,
                 wf_version,
-                stored_context,
+                new_context,
                 task_data,
                 workflow_priority,
                 pins,
@@ -777,7 +779,7 @@ impl TaskScheduler {
         now: UniversalTimestamp,
         workflow_name: String,
         workflow_version: String,
-        stored_context: Option<UniversalUuid>,
+        new_context: Option<NewUnifiedDbContext>,
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
@@ -800,6 +802,12 @@ impl TaskScheduler {
                             .execute(conn)?;
                     }
 
+                    if let Some(row) = &new_context {
+                        diesel::insert_into(contexts::table)
+                            .values(row)
+                            .execute(conn)?;
+                    }
+
                     // Insert workflow execution
                     diesel::insert_into(workflow_executions::table)
                         .values(&NewUnifiedWorkflowExecution {
@@ -807,7 +815,7 @@ impl TaskScheduler {
                             workflow_name,
                             workflow_version,
                             status: "Pending".to_string(),
-                            context_id: stored_context,
+                            context_id: new_context.as_ref().map(|row| row.id),
                             started_at: now,
                             created_at: now,
                             updated_at: now,
@@ -888,7 +896,7 @@ impl TaskScheduler {
         now: UniversalTimestamp,
         workflow_name: String,
         workflow_version: String,
-        stored_context: Option<UniversalUuid>,
+        new_context: Option<NewUnifiedDbContext>,
         task_data: Vec<PlannedTaskRow>,
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
@@ -910,6 +918,12 @@ impl TaskScheduler {
                         .execute(conn)?;
                 }
 
+                if let Some(row) = &new_context {
+                    diesel::insert_into(contexts::table)
+                        .values(row)
+                        .execute(conn)?;
+                }
+
                 // Insert workflow execution
                 diesel::insert_into(workflow_executions::table)
                     .values(&NewUnifiedWorkflowExecution {
@@ -917,7 +931,7 @@ impl TaskScheduler {
                         workflow_name,
                         workflow_version,
                         status: "Pending".to_string(),
-                        context_id: stored_context,
+                        context_id: new_context.as_ref().map(|row| row.id),
                         started_at: now,
                         created_at: now,
                         updated_at: now,
@@ -1214,6 +1228,39 @@ mod start_pin_tests {
             Some((v1, "1.0.0".to_string())),
             "the execution is pinned when it starts"
         );
+    }
+
+    /// CLOACINA-T-1788: a start that the database refuses leaves no context.
+    #[tokio::test]
+    async fn a_refused_start_leaves_no_context_row() {
+        let database = test_database().await;
+        let dal = DAL::new(database.clone());
+        let scheduler =
+            TaskScheduler::with_poll_interval_sync(database.clone(), Duration::from_millis(100))
+                .with_runtime(runtime(None));
+        let mut context = Context::new();
+        context.insert("k", serde_json::json!("v")).unwrap();
+        let run = UniversalUuid::new_v4();
+        let start = async || {
+            let context = context.clone_data();
+            scheduler
+                .schedule_workflow_execution_as(
+                    run,
+                    WORKFLOW,
+                    context,
+                    RunPriority::default(),
+                    None,
+                )
+                .await
+        };
+        start().await.expect("the first start");
+        start().await.expect_err("the id is in use");
+        let rows = dal
+            .context()
+            .list::<serde_json::Value>(10, 0)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
     }
 
     /// A workflow loaded from no package (embedded use) gets no pin.

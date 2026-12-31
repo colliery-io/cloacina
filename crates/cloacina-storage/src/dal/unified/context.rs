@@ -63,8 +63,35 @@ impl<'a> ContextDAL<'a> {
     where
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
     {
-        use super::models::NewUnifiedDbContext;
         use crate::database::schema::unified::contexts;
+
+        let Some(new_context) = self.new_row(context)? else {
+            return Ok(None);
+        };
+        let id = new_context.id;
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::insert_into(contexts::table)
+                .values(&new_context)
+                .execute(conn)
+        })?;
+
+        Ok(Some(id))
+    }
+
+    /// The row of a new context, for a transaction that also writes the link to
+    /// it (CLOACINA-T-1788). `None` for an empty context, which has no row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot serialize the context to JSON.
+    #[doc(hidden)] // Not API: the engine uses it.
+    pub fn new_row<T>(
+        &self,
+        context: &Context<T>,
+    ) -> Result<Option<super::models::NewUnifiedDbContext>, ContextError>
+    where
+        T: serde::Serialize + for<'de> serde::Deserialize<'de> + std::fmt::Debug + Send + 'static,
+    {
         use crate::database::universal_types::UniversalTimestamp;
 
         // Serialize the context data
@@ -80,24 +107,13 @@ impl<'a> ContextDAL<'a> {
             return Ok(None);
         }
 
-        // Generate ID and timestamps
-        let id = UniversalUuid::new_v4();
         let now = UniversalTimestamp::now();
-
-        let new_context = NewUnifiedDbContext {
-            id,
+        Ok(Some(super::models::NewUnifiedDbContext {
+            id: UniversalUuid::new_v4(),
             value,
             created_at: now,
             updated_at: now,
-        };
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            diesel::insert_into(contexts::table)
-                .values(&new_context)
-                .execute(conn)
-        })?;
-
-        Ok(Some(id))
+        }))
     }
 
     /// Read a context from the database.

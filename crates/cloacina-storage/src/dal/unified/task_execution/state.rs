@@ -22,10 +22,12 @@
 use super::claiming::{no_claim, release_stale_claim};
 use super::{StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
-    NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
+    NewUnifiedDbContext, NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
 use crate::dal::unified::task_execution_metadata::{new_row, upsert_row};
-use crate::database::schema::unified::{execution_events, task_attempt_errors, task_executions};
+use crate::database::schema::unified::{
+    contexts, execution_events, task_attempt_errors, task_executions,
+};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use crate::models::execution_event::ExecutionEventType;
@@ -73,12 +75,16 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
-        self.complete(task_id, None, None, runner_id).await
+        self.complete(task_id, None, None, None, runner_id).await
     }
 
-    /// Marks a task as completed, and links its output context to it, in one
-    /// transaction. Thus a runner that lost the claim does not replace the
-    /// context of the runner that has it (CLOACINA-T-1723).
+    /// Marks a task as completed, stores its output context, and links the
+    /// two, in one transaction. Thus a runner that lost the claim does not
+    /// replace the context of the runner that has it (CLOACINA-T-1723), and
+    /// leaves no context row (CLOACINA-T-1788).
+    ///
+    /// `context` is the row that `output.context_id` names. It is `None` for
+    /// an empty context.
     ///
     /// `record` is a name and a value that go into the JSON object of
     /// `task_configuration`. The other names of the object stay.
@@ -94,17 +100,25 @@ impl<'a> TaskExecutionDAL<'a> {
     pub async fn complete_with_output(
         &self,
         output: NewTaskExecutionMetadata,
+        context: Option<NewUnifiedDbContext>,
         record: Option<(&'static str, serde_json::Value)>,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
-        self.complete(output.task_execution_id, Some(output), record, runner_id)
-            .await
+        self.complete(
+            output.task_execution_id,
+            Some(output),
+            context,
+            record,
+            runner_id,
+        )
+        .await
     }
 
     async fn complete(
         &self,
         task_id: UniversalUuid,
         output: Option<NewTaskExecutionMetadata>,
+        context: Option<NewUnifiedDbContext>,
         record: Option<(&'static str, serde_json::Value)>,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
@@ -156,6 +170,11 @@ impl<'a> TaskExecutionDAL<'a> {
 
                 // Only insert event if the update was applied
                 if rows > 0 {
+                    if let Some(context) = &context {
+                        diesel::insert_into(contexts::table)
+                            .values(context)
+                            .execute(conn)?;
+                    }
                     if let Some(output) = &output {
                         upsert_row!(conn, output)?;
                     }
@@ -340,6 +359,8 @@ impl<'a> TaskExecutionDAL<'a> {
                 .set((
                     task_executions::status.eq("Ready"),
                     task_executions::waiting_since.eq(Some(now)),
+                    task_executions::wait_reason.eq(None::<String>),
+                    task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
                 ))
                 .execute(conn)?;

@@ -46,6 +46,12 @@
 //! 11. `contexts` that the removed rows pointed at and that no remaining
 //!     execution or metadata row references
 //!
+//! When no such execution remains, [`RetentionDAL::delete_finished_executions`]
+//! also deletes the contexts made before the cutoff that no execution and no
+//! metadata row references (CLOACINA-T-1788). The output of the last task
+//! replaces the input of a run, and a runner of 0.15.0 that lost its claim
+//! left its output.
+//!
 //! Children go first, because only `execution_events` and
 //! `schedule_executions` cascade on delete. The other foreign keys are plain,
 //! and they reject the delete of a parent. The batch names each table, so it
@@ -341,9 +347,48 @@ impl<'a> RetentionDAL<'a> {
         Ok(deleted)
     }
 
+    /// Deletes up to `CONTEXT_CHUNK` contexts made before `cutoff` that
+    /// nothing references (CLOACINA-T-1788). Returns the rows removed.
+    ///
+    /// The engine writes a context and its reference in one transaction, so
+    /// this never sees a context whose reference comes later. A server of
+    /// 0.15.0 writes the two a moment apart, much less than the shortest
+    /// period of one day. On Postgres, the foreign keys back this up.
+    async fn delete_unlinked_contexts_batch(
+        &self,
+        cutoff: UniversalTimestamp,
+    ) -> Result<usize, ValidationError> {
+        use cloacina::database::WriteTransaction;
+        use diesel::dsl::{exists, not};
+
+        let deleted: usize = cloacina::interact_on_backend!(self.dal, |conn| {
+            conn.write_transaction::<_, diesel::result::Error, _>(|conn| {
+                let unlinked: Vec<UniversalUuid> = contexts::table
+                    .filter(contexts::created_at.lt(cutoff))
+                    .filter(not(exists(workflow_executions::table.filter(
+                        workflow_executions::context_id.eq(contexts::id.nullable()),
+                    ))))
+                    .filter(not(exists(task_execution_metadata::table.filter(
+                        task_execution_metadata::context_id.eq(contexts::id.nullable()),
+                    ))))
+                    .order(contexts::created_at.asc())
+                    .select(contexts::id)
+                    .limit(CONTEXT_CHUNK as i64)
+                    .load(conn)?;
+                if unlinked.is_empty() {
+                    return Ok(0);
+                }
+                diesel::delete(contexts::table.filter(contexts::id.eq_any(unlinked))).execute(conn)
+            })
+        })?;
+
+        Ok(deleted)
+    }
+
     /// Runs `delete_finished_executions_batch`
-    /// until no rows remain or `max_batches` batches ran. Returns the summed
-    /// counts and whether more work remains (the last batch was full).
+    /// until no rows remain or `max_batches` batches ran. When no rows remain,
+    /// it does the same for the contexts that nothing references. Returns the
+    /// summed counts and whether more work remains (the last batch was full).
     pub async fn delete_finished_executions(
         &self,
         cutoff: UniversalTimestamp,
@@ -356,6 +401,25 @@ impl<'a> RetentionDAL<'a> {
             let one = self.delete_finished_executions_batch(cutoff, batch).await?;
             total.add(&one);
             if (one.workflow_executions as i64) < batch {
+                return self
+                    .delete_unlinked_contexts(cutoff, max_batches, total)
+                    .await;
+            }
+        }
+        Ok((total, true))
+    }
+
+    /// The second step of [`delete_finished_executions`](Self::delete_finished_executions).
+    async fn delete_unlinked_contexts(
+        &self,
+        cutoff: UniversalTimestamp,
+        max_batches: usize,
+        mut total: RunHistoryDeleted,
+    ) -> Result<(RunHistoryDeleted, bool), ValidationError> {
+        for _ in 0..max_batches {
+            let deleted = self.delete_unlinked_contexts_batch(cutoff).await?;
+            total.contexts += deleted;
+            if deleted < CONTEXT_CHUNK {
                 return Ok((total, false));
             }
         }
