@@ -20,7 +20,7 @@
 //! It releases their claims and sets them back to Ready, so they execute again.
 //!
 //! It also ends each task that is `Running` with no claim for
-//! [`UNCLAIMED_RUNNING_LIMIT`] (CLOACINA-T-1770). An earlier version could
+//! `UNCLAIMED_RUNNING_LIMIT` (CLOACINA-T-1770). An earlier version could
 //! leave such a row when a database write failed. The sweeper does not run
 //! the task again, because no heartbeat tells if the first run has stopped.
 //!
