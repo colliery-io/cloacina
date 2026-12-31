@@ -130,6 +130,27 @@ fn is_postgres_url(url: &str) -> bool {
 pub struct PyDatabaseAdmin {
     /// The wrapped Rust `DatabaseAdmin`.
     pub inner: DatabaseAdmin,
+    /// The same pool as `inner`, to close it on drop.
+    database: Database,
+}
+
+/// The pool closes a connection in a blocking task, and that needs a tokio
+/// runtime. Python drops the object on a thread with no runtime, so the
+/// function gives it one (CLOACINA-T-1715).
+impl Drop for PyDatabaseAdmin {
+    fn drop(&mut self) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.database.close();
+            return;
+        }
+        match tokio::runtime::Builder::new_current_thread().build() {
+            Ok(runtime) => {
+                let _guard = runtime.enter();
+                self.database.close();
+            }
+            Err(e) => tracing::warn!("DatabaseAdmin: no runtime to close the pool: {e}"),
+        }
+    }
 }
 
 #[pymethods]
@@ -187,8 +208,10 @@ impl PyDatabaseAdmin {
         // CLOACINA-T-1206: an error, not a panic.
         let database = Database::try_new_with_schema(&connection_string, database_name, 10, None)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let admin = DatabaseAdmin::new(database);
-        Ok(Self { inner: admin })
+        Ok(Self {
+            inner: DatabaseAdmin::new(database.clone()),
+            database,
+        })
     }
 
     /// Creates a tenant from `config`, and gives its credentials.
