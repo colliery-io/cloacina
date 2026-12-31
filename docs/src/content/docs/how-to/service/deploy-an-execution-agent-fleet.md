@@ -563,8 +563,8 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
   it uses `/var/run/docker.sock`. The server logs the address at start.
 - `docker` refuses to start if it finds Kubernetes, if the Docker socket does
   not exist, or if `DOCKER_HOST` has a different value.
-- Use one Docker daemon for each server. Two servers with the Docker actuator
-  on one daemon remove the containers of each other.
+- Servers with different databases can use one Docker daemon. See
+  [Two servers on one Docker daemon](#two-servers-on-one-docker-daemon).
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.
@@ -574,6 +574,41 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
   credentials, use the Kubernetes actuator (see
   [Give the agents of a tenant their provider
   credentials](#give-the-agents-of-a-tenant-their-provider-credentials)).
+
+#### Two servers on one Docker daemon
+
+Each container that a server starts has the label `cloacina.deployment`. Its
+value names the database of the server: the system identifier of the
+PostgreSQL cluster and the oid of the database. All replicas of a server have
+the same value. The server logs it at start. A server lists, counts and removes
+only the containers with its own value.
+
+The server reads the value with the PostgreSQL function `pg_control_system()`.
+By default, each role can call it. If the call fails, a server with the Docker
+actuator does not start.
+
+Two servers with different databases on one daemon share:
+
+- the CPU, the memory and the disk of the host. The build limit is for each
+  server;
+- the images of the daemon;
+- the Docker network, when `CLOACINA_AGENT_NETWORK` has the same value for the
+  two.
+
+They do not share the build cache. Each server has its own cache volume for
+each tenant.
+
+A database that you move with a dump, or upgrade with `pg_upgrade`, gets a new
+value. The server then leaves its old containers alone. Before the move, stop
+the server and remove them:
+
+```bash
+docker ps -a --filter label=cloacina.deployment --format '{{.ID}} {{.Label "cloacina.deployment"}}'
+docker rm -f <container id>
+```
+
+A copy of the PostgreSQL data folder keeps the value. Do not use one daemon for
+a server on such a copy and the server on the original.
 
 ### Kubernetes actuator (production)
 

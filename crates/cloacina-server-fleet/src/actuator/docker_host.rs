@@ -274,7 +274,7 @@ mod tests {
         });
 
         let endpoint = read(&format!("tcp://127.0.0.1:{port}"), false).unwrap();
-        let ops = BollardOps::new(endpoint.connect().unwrap());
+        let ops = BollardOps::new(endpoint.connect().unwrap(), "d1".to_string());
         assert!(ops.list_managed("acme").await.unwrap().is_empty());
         assert!(ops.list_containers().await.unwrap().is_empty());
 
