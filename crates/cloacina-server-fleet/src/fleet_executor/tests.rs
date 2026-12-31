@@ -2356,9 +2356,10 @@ mod refusals {
             use diesel::prelude::*;
             let context = value_to_context(value).unwrap();
             let id = dal.context().create(&context).await.unwrap();
+            let run = event.workflow_execution_id;
             let set: Result<usize, diesel::result::Error> =
                 cloacina::interact_on_backend!(dal, |conn| {
-                    diesel::update(workflow_executions::table.find(event.workflow_execution_id))
+                    diesel::update(workflow_executions::table.find(run))
                         .set(workflow_executions::context_id.eq(id))
                         .execute(conn)
                 });
