@@ -44,9 +44,10 @@ pub fn trigger_href(id: &str) -> String {
     format!("/triggers/{}", urlencoding::encode(id))
 }
 
-/// True when `key`, the segment of a trigger URL, is a schedule id (a UUID in
-/// its hyphenated form), not a trigger name or a workflow name.
-pub fn is_schedule_id(key: &str) -> bool {
+/// True when `key`, the segment of a URL, is an id (a UUID in its hyphenated
+/// form) and not a name: a schedule id of a trigger page, or a package id of a
+/// workflow page.
+pub fn is_uuid(key: &str) -> bool {
     key.len() == 36
         && key.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
@@ -183,9 +184,11 @@ pub fn page_title(path: &str) -> String {
         (None, _) => "Overview".to_string(),
         (Some("workflows"), Some(name)) if name == "upload" => "Upload workflow".to_string(),
         (Some("executions"), Some(id)) => format!("Execution {}", short_id(&id)),
-        (Some("triggers"), Some(id)) if is_schedule_id(&id) => {
+        (Some("triggers"), Some(id)) if is_uuid(&id) => {
             format!("Trigger {}", short_id(&id))
         }
+        // The link of the upload page has the package id.
+        (Some("workflows"), Some(id)) if is_uuid(&id) => format!("Workflow {}", short_id(&id)),
         (Some("workflows" | "triggers" | "graphs"), Some(name)) => name,
         // A page of the Platform group has the name of its own segment:
         // /platform/health is "Health".
@@ -231,12 +234,12 @@ mod tests {
 
     #[test]
     fn a_schedule_id_is_a_uuid() {
-        assert!(is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef0123456789"));
-        assert!(is_schedule_id("0A1B2C3D-4E5F-6789-ABCD-EF0123456789"));
-        assert!(!is_schedule_id("nightly load"));
-        assert!(!is_schedule_id("0a1b2c3d4e5f6789abcdef0123456789"));
-        assert!(!is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef012345678g"));
-        assert!(!is_schedule_id("0a1b2c3d-4e5f-6789-abcd-ef01234567890"));
+        assert!(is_uuid("0a1b2c3d-4e5f-6789-abcd-ef0123456789"));
+        assert!(is_uuid("0A1B2C3D-4E5F-6789-ABCD-EF0123456789"));
+        assert!(!is_uuid("nightly load"));
+        assert!(!is_uuid("0a1b2c3d4e5f6789abcdef0123456789"));
+        assert!(!is_uuid("0a1b2c3d-4e5f-6789-abcd-ef012345678g"));
+        assert!(!is_uuid("0a1b2c3d-4e5f-6789-abcd-ef01234567890"));
     }
 
     #[test]
@@ -302,6 +305,10 @@ mod tests {
         assert_eq!(
             page_title("/workflows/demo-slow-rust"),
             "demo-slow-rust | Cloacina"
+        );
+        assert_eq!(
+            page_title("/workflows/0a1b2c3d-4e5f-6789-abcd-ef0123456789"),
+            "Workflow 0a1b2c3d | Cloacina"
         );
         assert_eq!(
             page_title("/triggers/nightly%20load"),

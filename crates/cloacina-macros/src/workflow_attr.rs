@@ -1709,12 +1709,14 @@ fn generate_packaged_registration(
                             success: true,
                             context_json: Some(ctx_json),
                             error: None,
+                            removed_keys: context.removed_keys().map(String::from).collect(),
                         })
                     }
                     Err(e) => Ok(cloacina_workflow_plugin::TaskExecutionResult {
                         success: false,
                         context_json: None,
                         error: Some(e),
+                        removed_keys: Vec::new(),
                     }),
                 }
             }

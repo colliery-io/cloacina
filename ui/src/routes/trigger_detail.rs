@@ -37,9 +37,7 @@ use leptos_router::hooks::{use_navigate, use_params_map};
 
 use crate::auth::{client_for, use_auth};
 use crate::data::poll_resource;
-use crate::nav::{
-    WorkflowLink, is_schedule_id, trigger_href, trigger_label, use_workflow_packages,
-};
+use crate::nav::{WorkflowLink, is_uuid, trigger_href, trigger_label, use_workflow_packages};
 
 /// The most schedules the list API gives in one page.
 const LIST_LIMIT: i64 = 1000;
@@ -73,7 +71,7 @@ pub fn TriggerDetail() -> impl IntoView {
     let lookup = poll_resource(move |c| {
         let key = key.get();
         async move {
-            if is_schedule_id(&key) {
+            if is_uuid(&key) {
                 c.get_trigger(&key, None)
                     .await
                     .map(|d| Lookup::Schedule(Box::new(d)))
@@ -112,7 +110,7 @@ pub fn TriggerDetail() -> impl IntoView {
     });
     let title = Signal::derive(move || match data.get() {
         Some(d) => d.schedule.trigger_name.unwrap_or(d.schedule.workflow_name),
-        None if is_schedule_id(&key.get()) => String::new(),
+        None if is_uuid(&key.get()) => String::new(),
         None => key.get(),
     });
 

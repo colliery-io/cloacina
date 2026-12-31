@@ -24,7 +24,7 @@
 use cloacina::dal::UnifiedRegistryStorage;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 
-use super::support::make_state_tenant;
+use super::support::{make_state_tenant, sql};
 use super::*;
 
 const PACKAGE: &str = "test-fixture-python";
@@ -102,6 +102,61 @@ async fn a_first_version_that_waits_is_listed_on_request_and_opens_by_name() {
 
     assert_eq!(unknown.0, StatusCode::NOT_FOUND, "body: {:?}", unknown.1);
     assert_eq!(unknown.1["code"], "workflow_not_found");
+}
+
+/// CLOACINA-T-1660: the list has the packages in the order of their names. A
+/// write to one row (here a pause) does not move it. The test makes the
+/// statistics of the table: with them, Postgres reads the table and not the
+/// index on the name.
+#[tokio::test]
+#[serial]
+async fn the_list_keeps_its_order_when_a_row_changes() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = make_state_tenant(&cleanup, &state, "t1660", "routes").await;
+    let db = state
+        .tenant_databases
+        .resolve(&tenant, &state.database)
+        .await
+        .unwrap();
+    let mut registry =
+        WorkflowRegistryImpl::new(UnifiedRegistryStorage::new(db.clone()), db).unwrap();
+    for archive in ["python-workflow.cloacina", "rust-workflow.cloacina"] {
+        let id = registry
+            .register_workflow_package(std::fs::read(fixture_path(archive)).unwrap())
+            .await
+            .unwrap();
+        registry.claim_next_build().await.unwrap();
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+    }
+
+    let base = format!("/v1/tenants/{tenant}/workflows");
+    let mut seen = Vec::new();
+    for paused in [None, Some("test-fixture-python"), Some("test-fixture-rust")] {
+        if let Some(package) = paused {
+            assert!(
+                registry
+                    .set_workflow_paused(package, true)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        sql(&state, format!("ANALYZE \"{tenant}\".workflow_packages")).await;
+        let list = get(&state, &token, &base).await;
+        let names: Vec<String> = list.1["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|w| w["package_name"].as_str().unwrap().to_string())
+            .collect();
+        seen.push(names);
+    }
+    clean_up(&state, &tenant).await;
+
+    let by_name = ["test-fixture-python", "test-fixture-rust"];
+    assert_eq!(seen, [by_name, by_name, by_name]);
 }
 
 /// CLOACINA-T-1665: a version that built and did not load. The list, the
