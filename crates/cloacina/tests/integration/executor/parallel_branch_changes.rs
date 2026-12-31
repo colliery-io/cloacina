@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use cloacina::dal::DAL;
 use cloacina::database::universal_types::UniversalUuid;
 use cloacina::dispatcher::TaskReadyEvent;
 use cloacina::executor::{ClaimedTask, TaskContextBuilder, TaskResultHandler, WorkflowExecutor};
@@ -30,7 +31,7 @@ use cloacina::models::task_execution_metadata::NewTaskExecutionMetadata;
 use cloacina::models::workflow_execution::NewWorkflowExecution;
 use cloacina::retry::RetryPolicy;
 use cloacina::runner::DefaultRunner;
-use cloacina::{Context, DAL, TaskError, TaskNamespace, task, workflow};
+use cloacina::{Context, TaskError, TaskNamespace, task, workflow};
 use serde_json::{Value, json};
 
 use crate::fixtures::get_all_fixtures;
@@ -173,7 +174,7 @@ struct Run {
 
 impl Run {
     async fn new(dal: DAL, first: Value) -> Self {
-        let context = Context::from_data(serde_json::from_value(first).unwrap());
+        let context: Context<Value> = Context::from_data(serde_json::from_value(first).unwrap());
         let context_id = dal.context().create(&context).await.unwrap();
         let id = dal
             .workflow_execution()
@@ -281,7 +282,7 @@ impl Run {
     /// Links a context to the task, as a server of 0.15.0 does: with no
     /// record, and before it marks the task.
     async fn save_as_0_15(&self, claimed: &ClaimedTask, value: Value) {
-        let context = Context::from_data(serde_json::from_value(value).unwrap());
+        let context: Context<Value> = Context::from_data(serde_json::from_value(value).unwrap());
         let context_id = self.dal.context().create(&context).await.unwrap();
         self.dal
             .task_execution_metadata()
