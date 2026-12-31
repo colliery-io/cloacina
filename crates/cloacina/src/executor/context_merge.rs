@@ -477,11 +477,7 @@ impl TaskInput {
         changes.removed.retain(|key, _| output.get(key).is_none());
         for (key, value) in output.data() {
             if !of_the_engine(key) {
-                let path = pointer("", key);
-                match self.context.get(key) {
-                    Some(before) => compare(&path, before, value, &mut changes),
-                    None => _ = changes.wrote.insert(path),
-                }
+                compare("", key, self.context.get(key), value, &mut changes);
             }
         }
         let by_call: HashSet<&str> = output.removed_keys().collect();
@@ -632,23 +628,22 @@ fn join<'a>(mut arrays: impl Iterator<Item = &'a Value>) -> Value {
     Value::Array(all)
 }
 
-/// Records at `path` what changed from `before` to `after`.
-fn compare(path: &str, before: &Value, after: &Value, changes: &mut Changes) {
-    let (Value::Object(old), Value::Object(new)) = (before, after) else {
-        if !same(before, after) {
-            changes.wrote.insert(path.to_string());
-        }
+/// Records what changed at `key` below `parent`, from `before` to `after`.
+/// Most keys do not change, so the function makes a path only for a change.
+fn compare(parent: &str, key: &str, before: Option<&Value>, after: &Value, changes: &mut Changes) {
+    if before.is_some_and(|before| same(before, after)) {
+        return;
+    }
+    let path = pointer(parent, key);
+    let (Some(Value::Object(old)), Value::Object(new)) = (before, after) else {
+        changes.wrote.insert(path);
         return;
     };
     for (key, value) in new {
-        let path = pointer(path, key);
-        match old.get(key) {
-            Some(before) => compare(&path, before, value, changes),
-            None => _ = changes.wrote.insert(path),
-        }
+        compare(&path, key, old.get(key), value, changes);
     }
     for key in old.keys().filter(|key| !new.contains_key(*key)) {
-        changes.dropped.insert(pointer(path, key));
+        changes.dropped.insert(pointer(&path, key));
     }
 }
 
