@@ -252,8 +252,8 @@ or to 0.17, are rolling upgrades again.
 Stop these yourself.
 
 If the server of 0.16 finds a server of 0.15, its error starts with the number
-of open connections, and names the process id, the role and the address of
-each one:
+of open connections. It names the process id, the role and the address of the
+first 5:
 
 ```text
 2 connection(s) of a server of an earlier release are open on this database: pid 412 of public$server from 192.0.2.10, ...

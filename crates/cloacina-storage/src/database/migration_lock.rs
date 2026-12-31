@@ -451,8 +451,8 @@ mod tests {
     }
 
     /// CLOACINA-T-1778: 0.16 does not take a schema of 0.15 while a server of
-    /// 0.15 is connected. The error has the count, and nothing changes. When
-    /// the server is gone, the run goes on.
+    /// 0.15 has a connection. The error has the count, and nothing changes.
+    /// After the stop of the server, the run goes on.
     #[test]
     fn a_connected_old_server_stops_the_full_stop() {
         let database = database_written_by(Some("0.15.0"));

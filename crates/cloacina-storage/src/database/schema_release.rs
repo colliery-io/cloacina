@@ -88,18 +88,26 @@ pub(crate) fn crosses_full_stop(own: &str, written_by: Option<&str>) -> bool {
 }
 
 /// The refusal of a full stop while servers of an earlier release have open
-/// connections. `open` has one text for each connection.
+/// connections. `open` has one text for each connection. The error names the
+/// first 5.
 #[cfg(any(feature = "postgres", test))]
 pub(crate) fn old_servers_message(own: &str, open: &[String]) -> String {
+    const NAMED: usize = 5;
+    let named = open.iter().take(NAMED).map(String::as_str);
+    let named = named.collect::<Vec<_>>().join(", ");
+    let more = match open.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
     format!(
-        "{} connection(s) of a server of an earlier release are open on this database: {}. The \
+        "{} connection(s) of a server of an earlier release are open on this database: \
+         {named}{more}. The \
          upgrade to {own} is a full stop. This binary changed nothing in the schema. Stop each \
          server, compiler and agent of the earlier release, then start this binary again. After \
          the stop of a server without a clean end, PostgreSQL can keep its connection: it no \
          longer counts 1 minute after its last statement, or end it with \
          pg_terminate_backend(pid)",
-        open.len(),
-        open.join(", ")
+        open.len()
     )
 }
 
@@ -342,8 +350,8 @@ pub(crate) mod postgres {
     /// has the database behind it, so a server of 0.16 does not match.
     ///
     /// A server that runs uses its pool all the time. A connection with no
-    /// statement in the last minute is from a server that is gone, and does
-    /// not count. PostgreSQL hides the time from a user without the rights on
+    /// statement in the last minute is from a server that no longer runs, and
+    /// does not count. PostgreSQL hides the time from a user without the rights on
     /// the session. Such a connection counts.
     pub(crate) fn old_server_connections(conn: &mut PgConnection) -> Result<Vec<String>, String> {
         #[derive(diesel::QueryableByName)]
@@ -665,6 +673,19 @@ mod tests {
             assert!(parse_of_0_15(own));
             assert_eq!(release_of_row(own), own);
         }
+    }
+
+    #[test]
+    fn the_refusal_names_the_first_connections() {
+        let open: Vec<String> = (1..=8).map(|pid| format!("pid {pid}")).collect();
+        let error = old_servers_message("0.16.0", &open);
+        assert!(error.starts_with("8 connection(s)"), "{error}");
+        assert!(
+            error.contains("pid 1, pid 2, pid 3, pid 4, pid 5 and 3 more."),
+            "{error}"
+        );
+        let error = old_servers_message("0.16.0", &open[..2]);
+        assert!(error.contains(": pid 1, pid 2. The upgrade"), "{error}");
     }
 
     #[test]

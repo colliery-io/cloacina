@@ -435,10 +435,9 @@ mod tests {
         }
     }
 
-    /// CLOACINA-T-1778: on a server of 0.16, the heartbeat of an agent that
-    /// registered with 0.15 is refused. An agent of 0.16
-    /// keeps its session on servers of 0.16 and 0.17, in a roll in each
-    /// direction.
+    /// CLOACINA-T-1778: a server of 0.16 refuses the heartbeat of an agent that
+    /// registered with 0.15. An agent of 0.16 keeps its session on servers of
+    /// 0.16 and 0.17, in a roll in each direction.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn the_heartbeat_of_an_agent_from_before_the_full_stop_is_refused() {
