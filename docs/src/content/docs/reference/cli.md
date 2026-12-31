@@ -856,7 +856,7 @@ file `~/.cloacina/config.toml`.
 `--dry-run` reports what the command would delete, and deletes nothing.
 
 With the global `--tenant <NAME>`, the command cleans the events of that tenant's
-schema only, with the tenant's server role (`<NAME>$server`). It needs
+schema only, with the tenant's server role (`<NAME>$server$<database>`). It needs
 PostgreSQL and the admin database URL. With no `--tenant`, or with
 `--tenant public`, the command cleans the default schema.
 

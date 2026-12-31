@@ -82,7 +82,7 @@ impl Scratch {
     fn public_pool(&self) -> cloacina::Database {
         cloacina::Database::new(&self.url, "cloacina", 2)
             .with_search_path_head("public")
-            .and_then(|db| db.with_session_role(&server_role_name("public")))
+            .and_then(|db| db.with_session_role(&server_role_name("public", &self.name)))
             .expect("public pool")
     }
 }
@@ -90,10 +90,11 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = PgConnection::establish(TEST_DB_URL).map(|mut conn| {
-            conn.batch_execute(&format!(
+            let _ = conn.batch_execute(&format!(
                 "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                 self.name
-            ))
+            ));
+            super::role_cleanup::drop_public_roles(&mut conn, &self.name);
         });
     }
 }
@@ -250,7 +251,7 @@ async fn the_start_moves_the_global_tables_and_keeps_public_notices() {
     assert_eq!(after, 1, "the admin pool writes the global outbox");
 }
 
-/// The pool of `public` takes `public$server`. It reaches the tenant tables of
+/// The pool of `public` takes the server role of `public`. It reaches the tenant tables of
 /// `public` and its own outbox, and no global table. The admin pool reads the
 /// global tables.
 #[tokio::test]
@@ -305,7 +306,7 @@ async fn the_pool_of_public_takes_its_server_role() {
     public_db.close();
     admin_db.close();
 
-    assert_eq!(user, server_role_name("public"));
+    assert_eq!(user, server_role_name("public", &scratch.name));
     for (table, result) in own {
         result.unwrap_or_else(|e| panic!("public.{table}: {e}"));
     }

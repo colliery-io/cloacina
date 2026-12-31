@@ -183,7 +183,7 @@ impl CompilerKubeOps for FakeKube {
     }
 }
 
-/// A fake [`BuildCredentials`]: `<tenant>$build` and a numbered password.
+/// A fake [`BuildCredentials`]: `<tenant>$build$cloacina` and a numbered password.
 #[derive(Default)]
 struct FakeCredentials {
     issued: Mutex<Vec<String>>,
@@ -198,7 +198,7 @@ impl BuildCredentials for FakeCredentials {
         let mut issued = self.issued.lock().unwrap();
         issued.push(tenant_id.to_string());
         Ok(cloacina::database::BuildCredential {
-            role: cloacina::database::build_role_name(tenant_id),
+            role: cloacina::database::build_role_name(tenant_id, "cloacina"),
             password: format!("buildpw{}", issued.len()),
         })
     }

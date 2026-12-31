@@ -89,11 +89,11 @@ Feature: Tenant code runs only on the tenant's agents and in the tenant's compil
     And the package's load-time code ran in that same process
     And no log line of the server carries the mark of the Rust package
     And no log line of the build's compiler process carries the mark of the Rust package
-    And the build of public connects to Postgres with the role public$build
+    And the build of public connects to Postgres with the role public$build$cloacina
 
   Scenario: A tenant's compiler holds a credential that opens only that tenant's build tables
     Given team D has a new build of the Rust mark package in service
-    Then the build of team D connects to Postgres with the role team_d$build
+    Then the build of team D connects to Postgres with the role team_d$build$cloacina
     And that role can read team D's build tables
     And Postgres refuses that role a read of another tenant's tables
     And Postgres refuses that role a read of the server's own tables in public and cloacina_global

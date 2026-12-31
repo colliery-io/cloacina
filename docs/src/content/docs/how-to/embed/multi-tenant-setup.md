@@ -34,7 +34,7 @@ let creds = admin.create_tenant(TenantConfig {
 let runner = DefaultRunner::with_schema(&creds.connection_string, &creds.schema_name).await?;
 ```
 
-`create_tenant` also makes the roles `<schema>$build` and `<schema>$server`. A PostgreSQL role belongs to the PostgreSQL server, not to one database. When two databases of one server have a tenant with the same schema name, they share these two roles. If you set a password on `<schema>$build`, that login opens the build tables of the schema in the two databases. Use a schema name in one database of a PostgreSQL server only, or give each database a PostgreSQL server of its own.
+`create_tenant` also makes the roles `<schema>$build$<database>` and `<schema>$server$<database>`. A PostgreSQL role belongs to the PostgreSQL server, not to one database. The database in the name keeps the roles of two databases with the same schema name apart. The user of the tenant has no database in its name: use a different `username` in each database of a PostgreSQL server.
 
 The tenant user needs no right on the database: its schema exists before the runner starts.
 

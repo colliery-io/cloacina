@@ -248,7 +248,7 @@ fn drop_schema(schema: &str) {
     connect()
         .batch_execute(&format!(
             "DROP SCHEMA IF EXISTS {schema} CASCADE; DROP ROLE IF EXISTS \"{}\";",
-            cloacina::database::build_role_name(schema)
+            build_role(schema)
         ))
         .expect("drop schema");
 }

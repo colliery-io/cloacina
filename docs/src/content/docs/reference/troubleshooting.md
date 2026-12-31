@@ -302,6 +302,11 @@ cloacinactl tenant delete acme
 cloacinactl tenant create acme
 ```
 
+The names of the build role and the server role hold the name of the database.
+When the dropped database had a different name, these two roles stay. See
+[Decommission a tenant](../../how-to/service/decommission-a-tenant/) for the
+statement that finds them, and drop them.
+
 In a program, call `DatabaseAdmin::remove_tenant("acme", "acme")`. For a user
 that is in use, choose a different tenant name. PostgreSQL refuses to drop a
 role that has rights in a database.
