@@ -7,6 +7,7 @@
  * has the same size on each run.
  */
 time.cl-reltime,
+.app-connect__version,
 .cl-feed__actor,
 .app-attention__names .cl-tnum,
 a.app-plainlink[href^="/executions/"] {
@@ -18,6 +19,10 @@ a.app-plainlink[href^="/executions/"] {
 
 time.cl-reltime {
   width: 8ch;
+}
+
+.app-connect__version {
+  width: 10ch;
 }
 
 .cl-feed__actor,

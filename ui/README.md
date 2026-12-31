@@ -101,12 +101,13 @@ The lane seeds three executions and waits until each has ended before it
 takes the shots, so each run shows the same pages. The spec masks only the
 text that changes between two runs: relative times, execution ids, durations
 (the task table of the workflow page included) and the build times on
-Overview. `e2e/visual.css` gives each masked
+Overview. It also masks the version, on the connect screen and on Overview, so
+a release needs no new baselines. `e2e/visual.css` gives each masked
 inline text a fixed width, so a mask has the same size on each run. A shot
 fails when one pixel differs.
 
 Refresh the baselines after a change that you want to show on a page: a new
-layout, a colour, a word, a version number. Do not refresh them to make a
+layout, a colour or a word. Do not refresh them to make a
 failing shot pass that you did not mean to change. To refresh:
 
 1. Delete the darwin images: `rm ui/e2e/visual.spec.ts-snapshots/*-darwin.png`.

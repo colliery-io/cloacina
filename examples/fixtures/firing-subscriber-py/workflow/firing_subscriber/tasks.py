@@ -18,7 +18,7 @@ def record_firing(context):
 
 cloaca.workflow(triggers=[
     # Rust and Python sources that take injected events.
-    cloaca.reactor("market_maker_reactor", when="payload.pricing.mid_price > 100.0"),
+    cloaca.reactor("market_maker_reactor", when="payload.maker_pricing.mid_price > 100.0"),
     cloaca.reactor("demo_py_graph_rx", when="payload.py_alpha.ask > 100.0"),
     # Python and Rust polling accumulators.
     cloaca.reactor("tenant_code_polling_rx", when="payload.tc_poll.polled"),

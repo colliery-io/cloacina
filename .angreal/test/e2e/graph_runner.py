@@ -2,7 +2,7 @@
 
 One live stack from `harness/fleet_stack.py` (a server with no single trust runs its
 reactors on agents), and the fixture `demo-routing-rust` (reactor `market_maker_reactor`, socket
-accumulators `orderbook` and `pricing`). `STEPS` lists the checks, in order.
+accumulators `maker_orderbook` and `maker_pricing`). `STEPS` lists the checks, in order.
 
 The owner and the epoch of the reactor are read with `psql`, and checked
 against what the API shows.
@@ -296,12 +296,12 @@ def reactor_without_an_agent(lane: GraphLane) -> None:
     row = wait_for("the reactor's row", lambda: stack.assignment(REACTOR))
     assert row["agent"] is None and row["epoch"] == 0, row
     # An event with no owner waits.
-    assert _inject(stack, "orderbook", ORDERBOOK) == 0
+    assert _inject(stack, "maker_orderbook", ORDERBOOK) == 0
     assert _events(stack) == {"pending": 1}, _events(stack)
     listed = _reactor(stack)
     assert listed and listed["health"] == {"state": "unassigned"}, listed
     assert listed["owner_agent_id"] is None and listed["epoch"] == 0, listed
-    assert sorted(listed["accumulators"]) == ["orderbook", "pricing"], listed
+    assert sorted(listed["accumulators"]) == ["maker_orderbook", "maker_pricing"], listed
     assert listed["bound_graphs"] == ["market_maker"], listed
     print("  ok: with no agent the reactor is unassigned and an event waits")
 
@@ -321,7 +321,7 @@ def reactor_on_the_first_agent(lane: GraphLane) -> None:
 def events_acked_after_a_checkpoint(lane: GraphLane) -> None:
     """Each event is acked after a stored checkpoint, and the reactor fires."""
     stack = lane.stack
-    assert _inject(stack, "pricing", PRICING) == 1
+    assert _inject(stack, "maker_pricing", PRICING) == 1
     wait_for("the two events to be acked", lambda: _events(stack) == {"acked": 2}, timeout_s=60.0)
     row = stack.assignment(REACTOR)
     assert row["version"] > 0 and row["size"] > 0, row
@@ -345,8 +345,8 @@ def reactor_api_and_manual_fire(lane: GraphLane) -> None:
     graph = stack.api("GET", "/v1/health/graphs/market_maker")
     assert graph["reactor"] == REACTOR and graph["fires"] >= 1, graph
     accumulators = {a["name"]: a for a in stack.api("GET", "/v1/health/accumulators")["items"]}
-    assert accumulators["pricing"]["reactor"] == REACTOR, accumulators
-    assert accumulators["pricing"]["events_total"] >= 1, accumulators["pricing"]
+    assert accumulators["maker_pricing"]["reactor"] == REACTOR, accumulators
+    assert accumulators["maker_pricing"]["events_total"] >= 1, accumulators["maker_pricing"]
     fires = stack.api("GET", f"/v1/health/reactors/{REACTOR}/fires")["items"]
     assert fires and fires[0]["ok"], fires
     # CLOACINA-T-1367: the worker's metrics come to the server's /metrics.
@@ -630,7 +630,7 @@ def firings_start_a_workflow(lane: GraphLane) -> None:
         lambda: (seen := _contexts_of_runs(stack)).keys() >= reactors and seen,
         timeout_s=120.0,
     )
-    assert contexts[REACTOR]["pricing"] == PRICING, contexts[REACTOR]
+    assert contexts[REACTOR]["maker_pricing"] == PRICING, contexts[REACTOR]
     assert contexts[PY_REACTOR]["py_alpha"] == {"bid": 100.0, "ask": 100.5}, contexts[PY_REACTOR]
     assert contexts[POLL_REACTOR]["tc_poll"] == {"polled": True}, contexts[POLL_REACTOR]
     assert contexts[RUST_POLL_REACTOR]["tc_rate"]["source"] == "tc_rate", contexts[RUST_POLL_REACTOR]
@@ -676,7 +676,7 @@ def failover_to_the_second_agent(lane: GraphLane) -> None:
     stack.agent_procs[0].wait(timeout=10)
     killed_at = time.time()
     # Injected while the reactor's owner is dead.
-    _inject(stack, "pricing", {"mid_price": 101.0})
+    _inject(stack, "maker_pricing", {"mid_price": 101.0})
     row = wait_for(
         "the reactor to move to the second agent",
         lambda: (stack.assignment(REACTOR) or {}).get("epoch") == 2 and stack.assignment(REACTOR),
@@ -686,7 +686,7 @@ def failover_to_the_second_agent(lane: GraphLane) -> None:
     wait_for("the worker of the second agent to run", lambda: "the reactor's worker runs" in log_b.read_text())
     print(f"  ok: the reactor moved to {row['agent']} at epoch 2, {time.time() - killed_at:.0f} s after the kill")
     wait_for("the third event to be acked", lambda: _events(stack) == {"acked": 3}, timeout_s=60.0)
-    assert _inject(stack, "orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
+    assert _inject(stack, "maker_orderbook", {"best_bid": 101.0, "best_ask": 101.2}) == 1
     wait_for("the fourth event to be acked", lambda: _events(stack) == {"acked": 4}, timeout_s=60.0)
     wait_for(
         f"a firing on the second agent (there were {lane.fired} before the failover)",
