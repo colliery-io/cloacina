@@ -73,6 +73,11 @@ impl TriggerResult {
 }
 
 /// Errors that can occur during trigger polling.
+///
+/// A `#[trigger]` function and [`Trigger::poll`] return this type. The crate
+/// `cloacina` has a second type with the same name, `cloacina::TriggerError`,
+/// for the errors of the scheduler. It converts to this one with `?`. Import
+/// `TriggerError` from `cloacina_workflow` for a `#[trigger]` function.
 #[derive(Debug, thiserror::Error)]
 pub enum TriggerError {
     /// Error during trigger polling
