@@ -287,6 +287,7 @@ fn cron_sleep_no_schedules_uses_backstop() {
 mod cron_backlog {
     use super::super::*;
     use crate::cron_recovery::{CronRecoveryConfig, CronRecoveryService};
+    use crate::cron_trigger_scheduler::SchedulerConfig;
     use crate::dal::DAL;
     use crate::database::universal_types::UniversalTimestamp;
     use crate::execution_planner::RunPriority;
@@ -1062,6 +1063,14 @@ mod cron_backlog {
         StopBeforeStart,
         /// The process stops after the start of the run, before the link.
         StopAfterStart,
+        /// The server unloads the package, and the scheduler of another
+        /// replica takes the fires that are due then.
+        Unloaded {
+            schedule: UniversalUuid,
+            other: Box<Scheduler>,
+        },
+        /// The database gives no connection.
+        Refused,
     }
 
     /// The executor of a scheduler that has a [`Fault`]. Each other call goes to the
@@ -1106,7 +1115,32 @@ mod cron_backlog {
                         .await?;
                     self.stop().await
                 }
+                Fault::Unloaded { schedule, other } => {
+                    let row = other.dal.schedule().get_by_id(*schedule).await;
+                    other
+                        .process_cron_schedule(&row.expect("row"), Utc::now())
+                        .await
+                        .expect("pass of the other replica");
+                    Err(WorkflowExecutionError::WorkflowNotFound {
+                        workflow_name: workflow_name.to_string(),
+                    })
+                }
+                Fault::Refused => Err(WorkflowExecutionError::Validation(
+                    crate::error::ValidationError::ConnectionPool("no slot".to_string()),
+                )),
             }
+        }
+
+        async fn execute_as(
+            &self,
+            run_id: Uuid,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+            priority: RunPriority,
+        ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+            self.execute_async_as(run_id, workflow_name, context, priority, None)
+                .await?;
+            self.runner.get_execution_result(run_id).await
         }
 
         async fn execute(
@@ -1198,12 +1232,32 @@ mod cron_backlog {
             .expect("runner")
     }
 
+    /// Writes the bound params of a schedule.
+    async fn set_params(dal: &DAL, id: UniversalUuid, params: &str) {
+        use crate::database::schema::unified::schedules;
+        use diesel::prelude::*;
+        let params = params.to_string();
+        let conn = dal
+            .database
+            .get_sqlite_connection()
+            .await
+            .expect("connection");
+        conn.interact(move |conn| {
+            diesel::update(schedules::table.find(id))
+                .set(schedules::params.eq(Some(params)))
+                .execute(conn)
+                .expect("params");
+        })
+        .await
+        .expect("write");
+    }
+
     /// One pass of the cron recovery, for which each open row is old enough.
-    async fn recovery_pass(runner: &DefaultRunner) {
+    async fn recovery_pass(dal: DAL, executor: Arc<dyn WorkflowExecutor>) {
         let (_stop, stopped) = watch::channel(false);
         CronRecoveryService::new(
-            Arc::new(runner.dal()),
-            Arc::new(runner.clone()),
+            Arc::new(dal),
+            executor,
             CronRecoveryConfig {
                 lost_threshold_minutes: -1,
                 ..CronRecoveryConfig::default()
@@ -1248,7 +1302,7 @@ mod cron_backlog {
 
             // The second and the third pass find nothing left to start.
             for _ in 0..3 {
-                recovery_pass(&runner).await;
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
                 assert!(
                     wait_until(Duration::from_secs(15), || async {
                         runner
@@ -1277,6 +1331,125 @@ mod cron_backlog {
             assert!(rows[0].completed_at.is_some(), "the slot is free");
             runner.shutdown().await.expect("shutdown");
         }
+    }
+
+    /// CLOACINA-T-1764. The runs of a batch do not start. In one case the
+    /// server unloads the package, and another replica took a later fire. In
+    /// the other case the database gives no connection.
+    ///
+    /// The cron recovery gives each fire its one run, with the params of the
+    /// schedule. It uses up no attempt before the load of the package. Before
+    /// the fix the scheduler closed the fires with no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fires_that_do_not_start_run_in_the_recovery() {
+        for refused in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let backlog = schedule_with_missed_fires(&dal, "history_workflow", 3, Some(5)).await;
+            let id = backlog.schedule.id;
+            set_params(&dal, id, r#"{"source": "/a", "is_recovery": "param"}"#).await;
+            let (_stop, stopped) = watch::channel(false);
+            let scheduler = |executor: Arc<dyn WorkflowExecutor>| {
+                Scheduler::new(
+                    Arc::new(dal.clone()),
+                    executor,
+                    SchedulerConfig {
+                        max_catchup_executions: 2,
+                        ..SchedulerConfig::default()
+                    },
+                    stopped.clone(),
+                    runtime.clone(),
+                    Arc::new(tokio::sync::Notify::new()),
+                )
+                .with_cron_recovery(true)
+            };
+            let other = scheduler(Arc::new(runner.clone()));
+            let fault = match refused {
+                true => Fault::Refused,
+                false => Fault::Unloaded {
+                    schedule: id,
+                    other: Box::new(other.clone()),
+                },
+            };
+            let faulty = FaultyExecutor::new(&runner, fault);
+            let due = dal.schedule().get_by_id(id).await.expect("row");
+            scheduler(faulty.clone())
+                .process_cron_schedule(&due, Utc::now())
+                .await
+                .expect("pass");
+            if refused {
+                let due = dal.schedule().get_by_id(id).await.expect("row");
+                let third = other.process_cron_schedule(&due, Utc::now()).await;
+                third.expect("pass of the other replica");
+            } else {
+                // More passes than the recovery has attempts.
+                for _ in 0..5 {
+                    recovery_pass(dal.clone(), faulty.clone()).await;
+                }
+            }
+
+            for _ in 0..2 {
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+            }
+            let done = wait_until(Duration::from_secs(15), || async {
+                let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+                rows.is_ok_and(|rows| rows.iter().all(|row| row.completed_at.is_some()))
+            });
+            assert!(done.await, "each slot is free");
+            let mut fires: Vec<String> = seen
+                .lock()
+                .iter()
+                .map(|r| r.scheduled_time.clone())
+                .collect();
+            fires.sort();
+            let expected: Vec<String> = (1..=3).map(|n| backlog.fire(n).to_rfc3339()).collect();
+            assert_eq!(fires, expected, "refused: {refused}");
+
+            let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+            let first = rows
+                .expect("rows")
+                .into_iter()
+                .find(|row| row.scheduled_time.map(|t| t.0) == Some(backlog.fire(1)))
+                .and_then(|row| row.workflow_execution_id)
+                .expect("the run of the first fire");
+            let result = runner.get_execution_result(first.0).await.expect("result");
+            let context = result.final_context;
+            assert_eq!(context.get("source"), Some(&serde_json::json!("/a")));
+            assert_eq!(context.get("is_recovery"), Some(&serde_json::json!(true)));
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// With no cron recovery, nothing frees the slot of an open fire. So the
+    /// scheduler closes a fire that did not start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fire_that_does_not_start_is_closed_with_no_recovery() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runtime = Arc::new(Runtime::empty());
+        register_workflow(&runtime, "history_workflow", true);
+        let runner = runner_with_no_scheduler(&runtime, &dir).await;
+        let dal = runner.dal();
+        let backlog = schedule_with_missed_fires(&dal, "history_workflow", 1, None).await;
+        let id = backlog.schedule.id;
+        let (_stop, stopped) = watch::channel(false);
+        let due = dal.schedule().get_by_id(id).await.expect("row");
+        Scheduler::with_defaults(
+            Arc::new(dal.clone()),
+            FaultyExecutor::new(&runner, Fault::Refused),
+            stopped,
+            runtime,
+        )
+        .process_cron_schedule(&due, Utc::now())
+        .await
+        .expect("pass");
+        let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+        let rows = rows.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].completed_at.is_some());
+        runner.shutdown().await.expect("shutdown");
     }
 
     /// CLOACINA-T-1041. The same restart with a `run_all` schedule that

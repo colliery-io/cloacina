@@ -8,3 +8,11 @@
   - For executor implementations: `WorkflowExecutor` has the new method
     `execute_as`. It has a default, so an implementation from before still
     compiles.
+- **A cron fire whose start the database refuses is not lost**
+  (CLOACINA-T-1764). The scheduler closed such a fire with no run. The cron
+  recovery now starts it, from 10 minutes after the fire was taken. The same
+  holds for a fire whose package was unloaded just before the start, when
+  another server had already taken a later fire.
+- **A recovered cron run has the params of its schedule** (CLOACINA-T-1764).
+  The cron recovery started the run of a named instance with no params, and
+  without the priority of the schedule.

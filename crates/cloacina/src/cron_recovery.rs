@@ -593,25 +593,33 @@ impl CronRecoveryService {
         // Create recovery context
         let mut context = Context::new();
 
-        // Add recovery metadata
-        context
-            .insert("is_recovery", serde_json::json!(true))
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
+        // The bound params of the schedule, as the first fire has them
+        // (CLOACINA-T-1764).
+        if let Some(params) = &schedule.params {
+            crate::workflow_instance::merge_instance_params(&mut context, params).map_err(|e| {
+                WorkflowExecutionError::ExecutionFailed {
+                    message: format!("instance params merge: {}", e),
+                }
             })?;
-        context
-            .insert("recovery_attempt", serde_json::json!(attempt_count))
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
-            })?;
-        context
-            .insert(
+        }
+
+        // Add recovery metadata. It replaces a param of the same name.
+        for (key, value) in [
+            ("is_recovery", serde_json::json!(true)),
+            ("recovery_attempt", serde_json::json!(attempt_count)),
+            (
                 "original_execution_id",
                 serde_json::json!(execution.id.to_string()),
-            )
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
-            })?;
+            ),
+        ] {
+            if context.update(key, value.clone()).is_err() {
+                context.insert(key, value).map_err(|e| {
+                    WorkflowExecutionError::ExecutionFailed {
+                        message: format!("Context error: {}", e),
+                    }
+                })?;
+            }
+        }
 
         // Add original scheduling metadata, with the interval of the run
         // (CLOACINA-T-1020): the same keys and values as the first fire.
@@ -699,6 +707,27 @@ impl CronRecoveryService {
                     );
                 }
 
+                Ok(())
+            }
+            // The package is not loaded at this time. The next sweep looks
+            // again, and the attempts count from zero. The age of the fire
+            // ends it (CLOACINA-T-1764).
+            Err(WorkflowExecutionError::WorkflowNotFound { workflow_name }) => {
+                warn!(
+                    "Execution {}: its workflow '{}' is not loaded; the next sweep looks again",
+                    execution.id, workflow_name
+                );
+                if let Err(e) = self
+                    .dal
+                    .schedule_execution()
+                    .reset_recovery_attempts(execution.id)
+                    .await
+                {
+                    warn!(
+                        "Failed to reset recovery attempts for execution {}: {}",
+                        execution.id, e
+                    );
+                }
                 Ok(())
             }
             Err(e) => {

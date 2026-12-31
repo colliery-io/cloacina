@@ -56,7 +56,10 @@ execution. That gap is what recovery looks for.
 When the package of the workflow is unloaded between the two steps, the
 scheduler gives the fires back: it moves the schedule back to the first of them
 and deletes their `schedule_executions` rows. The schedule is then due, and the
-fires run when the workflow is loaded again.
+fires run when the workflow is loaded again. When another replica has already
+taken a later fire, the schedule cannot go back. The rows then stay, and
+recovery starts the runs. It does the same for a fire whose start the database
+refused.
 
 The row lock and the compare on `next_run_at` are the only coordination, so
 server replicas share one database with no leader: two cannot take the same
@@ -74,13 +77,15 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
   deleted or disabled, is skipped.
 - A row of a paused schedule or a paused workflow waits for the resume and uses
   up no attempt. The time of the pause counts for its age.
+- A row whose workflow is not loaded waits for the next check, and its count of
+  attempts goes back to zero.
 - A row linked to an execution that ended is marked complete, not fired again.
 - A row older than `cron_max_recovery_age` (24 hours) since its claim, or with
   `cron_max_recovery_attempts` (3) spent, is given up and marked complete, so it
   frees its slot.
 - Otherwise recovery starts the run, with `is_recovery`, `recovery_attempt`
-  and `original_execution_id` in its context, and with the interval of the fire
-  time it stands for.
+  and `original_execution_id` in its context, with the bound params of the
+  schedule, and with the interval of the fire time it stands for.
 
 The attempt count and the claim of a recovery live on the row, not in the
 process: a restart does not reset the count, and of several replicas only the
@@ -142,7 +147,8 @@ oldest fire not yet taken.
 A lost handoff holds a slot until recovery fires it again or gives it up;
 recovery measures the age from the claim, so an old catch-up fire is recovered
 like any other. With `cron_enable_recovery` off, nothing frees the slot: a lost
-handoff then holds a `run_all` schedule until its row is completed by hand.
+handoff then holds a `run_all` schedule until its row is completed by hand. A
+fire that the scheduler could not start has no run then, and holds no slot.
 
 ## A limit on active runs
 

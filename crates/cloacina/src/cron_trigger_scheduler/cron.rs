@@ -22,6 +22,7 @@
 //! backfill pass of the same check.
 
 use super::Scheduler;
+use super::fan_out::StartFailure;
 use crate::context::Context;
 use crate::cron_evaluator::CronEvaluator;
 use crate::dal::unified::schedule::{ClaimedCronFire, CronClaimOutcome, CronFireCandidate};
@@ -423,6 +424,9 @@ impl Scheduler {
                         self.cron_held.lock().insert(schedule.id);
                         return Ok(());
                     }
+                    if self.stays_open(schedule, scheduled_time, &e) {
+                        continue;
+                    }
                     error!(
                         "Failed to execute workflow {} for cron schedule {} (scheduled: {}): {}",
                         schedule.workflow_name, schedule.id, scheduled_time, e
@@ -451,8 +455,9 @@ impl Scheduler {
 
     /// Gives the fires of a claim from `from` on back to the schedule
     /// (CLOACINA-T-1697). It is for fires whose workflow this runner does not
-    /// know any more. The first of them is then due again. Returns `false` when it did not give them back, for
-    /// example because another claim moved the schedule.
+    /// know any more. The first of them is then due again. Returns `false` when
+    /// it did not give them back, for example because another claim moved the
+    /// schedule.
     pub(super) async fn return_fires(
         &self,
         schedule: &Schedule,
@@ -497,6 +502,29 @@ impl Scheduler {
                 false
             }
         }
+    }
+
+    /// Tells if the cron recovery gives this fire its run (CLOACINA-T-1764).
+    /// Then its row must stay open. It is so for a fire with no loaded workflow
+    /// that [`Self::return_fires`] did not give back, because another replica
+    /// took a later fire. It is also so after a database error. The recovery
+    /// starts the run with the id of the row. So a start that the database
+    /// recorded in spite of the error gets no second run.
+    pub(super) fn stays_open(
+        &self,
+        schedule: &Schedule,
+        scheduled_time: DateTime<Utc>,
+        error: &WorkflowExecutionError,
+    ) -> bool {
+        let stays = self.has_cron_recovery && StartFailure::of(error) != StartFailure::Final;
+        if stays {
+            warn!(
+                "Schedule {}: the run of workflow '{}' for {} did not start; \
+                 the cron recovery starts it: {}",
+                schedule.id, schedule.workflow_name, scheduled_time, error
+            );
+        }
+        stays
     }
 
     /// Waits for a cron-fired workflow execution to reach a terminal state, and

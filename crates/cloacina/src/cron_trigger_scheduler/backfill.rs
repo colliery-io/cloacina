@@ -322,6 +322,9 @@ impl Scheduler {
                         self.backfill_held.lock().insert(schedule.id);
                         return Ok(());
                     }
+                    if self.stays_open(schedule, scheduled_time, &e) {
+                        continue;
+                    }
                     // The interval counts as failed: its row is closed with
                     // no workflow execution. The backfill goes on.
                     error!(
