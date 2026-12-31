@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "cloacina-provider-fs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cloacina-constructor-contract",
  "cloacina-macros",
