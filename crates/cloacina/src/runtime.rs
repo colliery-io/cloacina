@@ -61,6 +61,19 @@
 //! deployment behaves exactly as before this change: no entry has a tenant,
 //! and every lookup ends at the untenanted entry.
 //!
+//! # The load of a package (CLOACINA-T-1756)
+//!
+//! The handle of the package reconciler has a `LoadStage`. While a package
+//! loads, each registration through that handle goes into the stage. The
+//! handle sees the stage and the registries. The handles of the planner, the
+//! executor and the schedulers see the registries only. So they do not see a
+//! part of a package before `Runtime::publish_load` puts all parts into the
+//! registries: the tasks first and the workflows last.
+//!
+//! A load that fails leaves nothing in the registries, because
+//! `Runtime::take_load` takes the stage away. No thread holds the lock of
+//! the slot when it takes the lock of a registry.
+//!
 //! # Lock order
 //!
 //! A registry of this file is the last lock a thread takes. No constructor
@@ -133,9 +146,22 @@ pub enum RuntimeRegistrationError {
 /// One entry in a [`ScopedRegistry`]: the constructor plus who claimed it.
 struct ScopedEntry<V> {
     owner: TenantOwner,
+    /// The package version that registered the entry. `None` when the entry is
+    /// from no package version.
+    version: Option<LoadedTaskVersion>,
     /// In an `Arc`, so a lookup can release the registry before it calls the
     /// constructor: see "Lock order" in the module docs.
     value: Arc<V>,
+}
+
+impl<V> Clone for ScopedEntry<V> {
+    fn clone(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            version: self.version.clone(),
+            value: self.value.clone(),
+        }
+    }
 }
 
 /// A `(tenant, name)`-keyed registry with owner-checked replacement.
@@ -182,6 +208,7 @@ impl<V> ScopedRegistry<V> {
             key,
             ScopedEntry {
                 owner,
+                version: None,
                 value: Arc::new(value),
             },
         );
@@ -190,17 +217,51 @@ impl<V> ScopedRegistry<V> {
         Ok(())
     }
 
-    /// Resolve `name` within `scope` and apply `f` to the stored value. The
-    /// values are constructor closures, so at every call site this means "call
-    /// the constructor". `f` runs after the read lock releases: see "Lock order"
+    /// The entry that `name` resolves to within `scope`, if any. The caller
+    /// calls the constructor of the entry, with no lock held: see "Lock order"
     /// in the module docs.
-    fn with<R>(&self, scope: TenantScope<'_>, name: &str, f: impl FnOnce(&V) -> R) -> Option<R> {
-        let value = {
-            let guard = self.entries.read();
-            let key = resolve_tenant_key(&*guard, scope, name).ok()?;
-            guard.get(&key).map(|entry| entry.value.clone())
-        }?;
-        Some(f(&value))
+    fn entry(&self, scope: TenantScope<'_>, name: &str) -> Option<ScopedEntry<V>> {
+        let guard = self.entries.read();
+        let key = resolve_tenant_key(&*guard, scope, name).ok()?;
+        guard.get(&key).cloned()
+    }
+
+    /// Checks that `registry` lets each entry of this one take its name.
+    fn check_claims_on(&self, registry: &Self) -> Result<(), RuntimeRegistrationError> {
+        let incoming = self.entries.read();
+        let existing = registry.entries.read();
+        for (key, entry) in incoming.iter() {
+            if let Some(held) = existing.get(key)
+                && !held.owner.may_replace(&entry.owner)
+            {
+                let scope = TenantScope::of(key.tenant_id.as_deref());
+                return Err(self.conflict(scope, &key.name, &held.owner, &entry.owner));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts each entry into `registry`, as an entry of `version`.
+    fn copy_into(&self, registry: &Self, version: Option<&LoadedTaskVersion>) {
+        let entries: Vec<_> = self
+            .entries
+            .read()
+            .iter()
+            .map(|(key, entry)| {
+                let entry = ScopedEntry {
+                    version: version.cloned(),
+                    ..entry.clone()
+                };
+                (key.clone(), entry)
+            })
+            .collect();
+        let mut guard = registry.entries.write();
+        let replaced: Vec<_> = entries
+            .into_iter()
+            .filter_map(|(key, entry)| guard.insert(key, entry))
+            .collect();
+        drop(guard);
+        drop(replaced);
     }
 
     /// Remove the entry that `name` resolves to within `scope`. So a non-admin
@@ -233,13 +294,6 @@ impl<V> ScopedRegistry<V> {
         self.entries.read().keys().cloned().collect()
     }
 
-    /// Provenance of the entry `name` resolves to within `scope`, if any.
-    fn owner(&self, scope: TenantScope<'_>, name: &str) -> Option<TenantOwner> {
-        let guard = self.entries.read();
-        let key = resolve_tenant_key(&*guard, scope, name).ok()?;
-        guard.get(&key).map(|entry| entry.owner.clone())
-    }
-
     /// Build the conflict error for a new claim on `name`.
     fn conflict(
         &self,
@@ -254,22 +308,6 @@ impl<V> ScopedRegistry<V> {
             tenant: scope.own_key(name).tenant_label().to_string(),
             existing: existing.label(),
             incoming: incoming.label(),
-        }
-    }
-
-    /// Whether `incoming` may claim `name` in `scope`. `Ok(true)` when the name
-    /// is free. `Ok(false)` when an entry already exists that `incoming` may
-    /// reuse or replace. `Err` when a different package owns it.
-    fn check_claim(
-        &self,
-        scope: TenantScope<'_>,
-        name: &str,
-        incoming: &TenantOwner,
-    ) -> Result<bool, RuntimeRegistrationError> {
-        match self.owner(scope, name) {
-            None => Ok(true),
-            Some(existing) if existing.may_replace(incoming) => Ok(false),
-            Some(existing) => Err(self.conflict(scope, name, &existing, incoming)),
         }
     }
 
@@ -292,7 +330,15 @@ impl<V> ScopedRegistry<V> {
 pub struct Runtime {
     inner: Arc<RuntimeInner>,
     scope: RuntimeScope,
+    /// The slot for the stage of the load in progress. Only a handle of
+    /// [`Runtime::for_loads`] has one, and its clones share it.
+    load: Option<Arc<RwLock<Option<LoadStage>>>>,
 }
+
+/// The parts that a package load registered, before they go into the
+/// registries: see "The load of a package" in the module docs.
+#[derive(Clone)]
+pub(crate) struct LoadStage(Arc<RuntimeInner>);
 
 /// The package version a loaded task belongs to: its `workflow_packages` row
 /// and the version string (CLOACINA-T-1137).
@@ -328,7 +374,7 @@ struct RuntimeInner {
     /// for why this one keeps [`TaskNamespace`] rather than [`TenantKey`].
     tasks: RwLock<HashMap<TaskNamespace, TaskConstructorFn>>,
     /// The package version that a loaded task belongs to (CLOACINA-T-1137). The
-    /// reconciler sets it for the tasks of a package that it loads. A task that
+    /// end of a package load sets it for the tasks of the package. A task that
     /// registers any other way (macros, embedded use) has none.
     task_versions: RwLock<HashMap<TaskNamespace, LoadedTaskVersion>>,
     workflows: ScopedRegistry<WorkflowConstructor>,
@@ -340,6 +386,21 @@ struct RuntimeInner {
     /// tenant writes. The audit of CLOACINA-T-0921 found this map collision-safe by
     /// construction, so it stays a plain name map.
     stream_backends: RwLock<HashMap<String, StreamBackendFactory>>,
+}
+
+impl RuntimeInner {
+    fn empty() -> Self {
+        Self {
+            tasks: RwLock::new(HashMap::new()),
+            task_versions: RwLock::new(HashMap::new()),
+            workflows: ScopedRegistry::new("workflow"),
+            triggers: ScopedRegistry::new("trigger"),
+            computation_graphs: ScopedRegistry::new("computation graph"),
+            triggerless_graphs: ScopedRegistry::new("trigger-less computation graph"),
+            reactors: ScopedRegistry::new("reactor"),
+            stream_backends: RwLock::new(HashMap::new()),
+        }
+    }
 }
 
 impl Runtime {
@@ -365,17 +426,9 @@ impl Runtime {
     /// generally use [`Runtime::new`].
     pub fn empty() -> Self {
         Self {
-            inner: Arc::new(RuntimeInner {
-                tasks: RwLock::new(HashMap::new()),
-                task_versions: RwLock::new(HashMap::new()),
-                workflows: ScopedRegistry::new("workflow"),
-                triggers: ScopedRegistry::new("trigger"),
-                computation_graphs: ScopedRegistry::new("computation graph"),
-                triggerless_graphs: ScopedRegistry::new("trigger-less computation graph"),
-                reactors: ScopedRegistry::new("reactor"),
-                stream_backends: RwLock::new(HashMap::new()),
-            }),
+            inner: Arc::new(RuntimeInner::empty()),
             scope: RuntimeScope::default(),
+            load: None,
         }
     }
 
@@ -401,6 +454,7 @@ impl Runtime {
                 tenant_id: Some(tenant_id.into()),
                 is_admin: false,
             },
+            load: None,
         }
     }
 
@@ -411,6 +465,7 @@ impl Runtime {
         Self {
             inner: Arc::clone(&self.inner),
             scope: RuntimeScope::default(),
+            load: None,
         }
     }
 
@@ -423,6 +478,7 @@ impl Runtime {
                 tenant_id: None,
                 is_admin: true,
             },
+            load: None,
         }
     }
 
@@ -442,6 +498,171 @@ impl Runtime {
     /// runners share one `RuntimeInner` but hold differently-scoped handles.
     pub fn shares_registries_with(&self, other: &Runtime) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    // -----------------------------------------------------------------------
+    // The load of a package (CLOACINA-T-1756)
+    // -----------------------------------------------------------------------
+
+    /// A handle over the same registries and with the same scope, for the
+    /// package reconciler: see "The load of a package" in the module docs.
+    pub(crate) fn for_loads(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            scope: self.scope.clone(),
+            load: Some(Arc::default()),
+        }
+    }
+
+    /// Starts a load on a handle of [`Runtime::for_loads`]. The registrations
+    /// through the handle go into a new stage.
+    pub(crate) fn begin_load(&self) {
+        if let Some(slot) = &self.load {
+            *slot.write() = Some(LoadStage(Arc::new(RuntimeInner::empty())));
+        }
+    }
+
+    /// Takes the stage off the handle. A drop of the stage drops the parts of
+    /// the load.
+    pub(crate) fn take_load(&self) -> Option<LoadStage> {
+        self.load.as_ref()?.write().take()
+    }
+
+    /// Checks that no other package has a name of the load in service. The load
+    /// checked it at the registration, and it can wait after that.
+    ///
+    /// # Errors
+    /// Returns `OwnershipConflict` for the first name that another package
+    /// has.
+    pub(crate) fn check_load(
+        &self,
+        LoadStage(stage): &LoadStage,
+    ) -> Result<(), RuntimeRegistrationError> {
+        let own = &self.inner;
+        stage.triggers.check_claims_on(&own.triggers)?;
+        stage
+            .triggerless_graphs
+            .check_claims_on(&own.triggerless_graphs)?;
+        stage
+            .computation_graphs
+            .check_claims_on(&own.computation_graphs)?;
+        stage.reactors.check_claims_on(&own.reactors)?;
+        stage.workflows.check_claims_on(&own.workflows)
+    }
+
+    /// Puts the parts of a load into the registries, as parts of `version`. A
+    /// workflow comes last, so each caller that finds it also finds its tasks.
+    pub(crate) fn publish_load(
+        &self,
+        LoadStage(stage): LoadStage,
+        version: Option<&LoadedTaskVersion>,
+    ) {
+        let tasks = stage.tasks.read().clone();
+        if let Some(version) = version {
+            let mut versions = self.inner.task_versions.write();
+            versions.extend(tasks.keys().map(|ns| (ns.clone(), version.clone())));
+        }
+        let mut registry = self.inner.tasks.write();
+        let replaced: Vec<_> = tasks
+            .into_iter()
+            .filter_map(|(ns, constructor)| registry.insert(ns, constructor))
+            .collect();
+        drop(registry);
+        drop(replaced);
+        stage.triggers.copy_into(&self.inner.triggers, version);
+        stage
+            .triggerless_graphs
+            .copy_into(&self.inner.triggerless_graphs, version);
+        stage
+            .computation_graphs
+            .copy_into(&self.inner.computation_graphs, version);
+        stage.reactors.copy_into(&self.inner.reactors, version);
+        stage.workflows.copy_into(&self.inner.workflows, version);
+    }
+
+    /// The stage of the load in progress.
+    fn load_stage(&self) -> Option<LoadStage> {
+        self.load.as_ref()?.read().clone()
+    }
+
+    /// Registers an entry under the tenant of this handle, in the stage of the
+    /// load in progress or else in the registry.
+    fn insert<V>(
+        &self,
+        registry: impl Fn(&RuntimeInner) -> &ScopedRegistry<V>,
+        name: String,
+        owner: TenantOwner,
+        value: V,
+    ) -> Result<(), RuntimeRegistrationError> {
+        let Some(LoadStage(stage)) = self.load_stage() else {
+            return registry(&self.inner).insert(self.scope(), name, owner, value);
+        };
+        let in_service = registry(&self.inner);
+        let own = in_service
+            .entries
+            .read()
+            .get(&self.scope().own_key(&name))
+            .map(|entry| entry.owner.clone());
+        if let Some(existing) = own
+            && !existing.may_replace(&owner)
+        {
+            return Err(in_service.conflict(self.scope(), &name, &existing, &owner));
+        }
+        registry(&stage).insert(self.scope(), name, owner, value)
+    }
+
+    /// The entry that `name` resolves to: of the load in progress, or else of
+    /// the registry.
+    fn entry<V>(
+        &self,
+        registry: impl Fn(&RuntimeInner) -> &ScopedRegistry<V>,
+        name: &str,
+    ) -> Option<ScopedEntry<V>> {
+        self.load_stage()
+            .and_then(|LoadStage(stage)| registry(&stage).entry(self.scope(), name))
+            .or_else(|| registry(&self.inner).entry(self.scope(), name))
+    }
+
+    /// Whether `incoming` may claim `name`. `Ok(true)` when the name is free.
+    /// `Ok(false)` when an entry already exists that `incoming` may reuse or
+    /// replace. `Err` when a different package owns it.
+    fn check_claim<V>(
+        &self,
+        registry: impl Fn(&RuntimeInner) -> &ScopedRegistry<V>,
+        name: &str,
+        incoming: &TenantOwner,
+    ) -> Result<bool, RuntimeRegistrationError> {
+        match self.entry(&registry, name).map(|entry| entry.owner) {
+            None => Ok(true),
+            Some(existing) if existing.may_replace(incoming) => Ok(false),
+            Some(existing) => {
+                Err(registry(&self.inner).conflict(self.scope(), name, &existing, incoming))
+            }
+        }
+    }
+
+    /// Removes the entry that `name` resolves to. Returns true if it existed.
+    fn remove<V>(
+        &self,
+        registry: impl Fn(&RuntimeInner) -> &ScopedRegistry<V>,
+        name: &str,
+    ) -> bool {
+        self.load_stage()
+            .is_some_and(|LoadStage(stage)| registry(&stage).remove(self.scope(), name))
+            || registry(&self.inner).remove(self.scope(), name)
+    }
+
+    /// The distinct names that this handle sees.
+    fn names<V>(&self, registry: impl Fn(&RuntimeInner) -> &ScopedRegistry<V>) -> Vec<String> {
+        let mut names = registry(&self.inner).names(self.scope());
+        if let Some(LoadStage(stage)) = self.load_stage() {
+            for name in registry(&stage).names(self.scope()) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     /// Populate the runtime from the `inventory` entries that the macros emit.
@@ -468,7 +689,7 @@ impl Runtime {
         for entry in inventory::iter::<TaskEntry> {
             let ns = (entry.namespace)();
             let ctor = entry.constructor;
-            self.register_task(ns, move || ctor());
+            global.register_task(ns, move || ctor());
         }
 
         for entry in inventory::iter::<WorkflowEntry> {
@@ -509,8 +730,9 @@ impl Runtime {
     where
         F: Fn() -> Arc<dyn Task> + Send + Sync + 'static,
     {
-        let replaced = self
-            .inner
+        let stage = self.load_stage();
+        let registries = stage.as_ref().map_or(&self.inner, |LoadStage(stage)| stage);
+        let replaced = registries
             .tasks
             .write()
             .insert(namespace, Arc::new(factory));
@@ -520,13 +742,20 @@ impl Runtime {
     /// Remove a task constructor, and the package version recorded for it.
     /// Returns true if the entry existed.
     pub fn unregister_task(&self, namespace: &TaskNamespace) -> bool {
+        if let Some(LoadStage(stage)) = self.load_stage() {
+            let removed = stage.tasks.write().remove(namespace);
+            if removed.is_some() {
+                return true;
+            }
+        }
         self.inner.task_versions.write().remove(namespace);
         let removed = self.inner.tasks.write().remove(namespace);
         removed.is_some()
     }
 
     /// Record the package version a registered task belongs to
-    /// (CLOACINA-T-1137). The in-process executor pins an execution to it.
+    /// (CLOACINA-T-1137). The in-process executor pins an execution with no
+    /// pin to it.
     pub fn set_task_version(&self, namespace: TaskNamespace, version: LoadedTaskVersion) {
         self.inner.task_versions.write().insert(namespace, version);
     }
@@ -556,16 +785,18 @@ impl Runtime {
             return None;
         }
         let constructor = self.inner.tasks.read().get(namespace).cloned()?;
-        // A new version can replace the task between the two reads. An unload
-        // removes the version record before the task, and a load writes it
-        // after the task. So the record is still there only when the
+        // Another version can replace the task between the two reads. An
+        // unload removes the version record before the task, and a load comes
+        // after the unload. So the record is still there only when the
         // constructor is of this version.
         holds_version().then_some(constructor)
     }
 
     /// The constructor of the task `namespace`, of any version.
     pub(crate) fn task_constructor(&self, namespace: &TaskNamespace) -> Option<TaskConstructorFn> {
-        self.inner.tasks.read().get(namespace).cloned()
+        self.load_stage()
+            .and_then(|LoadStage(stage)| stage.tasks.read().get(namespace).cloned())
+            .or_else(|| self.inner.tasks.read().get(namespace).cloned())
     }
 
     /// Look up and instantiate a task by namespace. The constructor runs after
@@ -578,14 +809,19 @@ impl Runtime {
     /// Check if the runtime has a task for the given namespace.
     #[cfg(test)]
     pub(crate) fn has_task(&self, namespace: &TaskNamespace) -> bool {
-        self.inner.tasks.read().contains_key(namespace)
+        self.task_constructor(namespace).is_some()
     }
 
     /// Snapshot of every task namespace in the registry now. For code that must
     /// list the tasks, e.g. all tasks of one tenant/package/workflow triple during
     /// a Python import.
     pub fn task_namespaces(&self) -> Vec<TaskNamespace> {
-        self.inner.tasks.read().keys().cloned().collect()
+        let mut namespaces: HashSet<TaskNamespace> =
+            self.inner.tasks.read().keys().cloned().collect();
+        if let Some(LoadStage(stage)) = self.load_stage() {
+            namespaces.extend(stage.tasks.read().keys().cloned());
+        }
+        namespaces.into_iter().collect()
     }
 
     // -----------------------------------------------------------------------
@@ -601,11 +837,11 @@ impl Runtime {
     where
         F: Fn() -> Workflow + Send + Sync + 'static,
     {
-        let _ = self.inner.workflows.insert(
-            self.scope(),
+        let _ = self.insert(
+            |registries| &registries.workflows,
             name,
             TenantOwner::unknown(),
-            Box::new(constructor),
+            Box::new(constructor) as WorkflowConstructor,
         );
     }
 
@@ -624,24 +860,38 @@ impl Runtime {
     where
         F: Fn() -> Workflow + Send + Sync + 'static,
     {
-        self.inner
-            .workflows
-            .insert(self.scope(), name, owner.clone(), Box::new(constructor))
+        self.insert(
+            |registries| &registries.workflows,
+            name,
+            owner.clone(),
+            Box::new(constructor) as WorkflowConstructor,
+        )
     }
 
     /// Remove a workflow constructor. Returns true if the entry existed.
     pub fn unregister_workflow(&self, name: &str) -> bool {
-        self.inner.workflows.remove(self.scope(), name)
+        self.remove(|registries| &registries.workflows, name)
     }
 
     /// Look up and instantiate a workflow by name, within this handle's scope.
     pub fn get_workflow(&self, name: &str) -> Option<Workflow> {
-        self.inner.workflows.with(self.scope(), name, |ctor| ctor())
+        self.workflow_with_version(name)
+            .map(|(workflow, _)| workflow)
+    }
+
+    /// A workflow and the package version that registered it, from one entry.
+    /// The version is `None` when the workflow is from no package version.
+    pub(crate) fn workflow_with_version(
+        &self,
+        name: &str,
+    ) -> Option<(Workflow, Option<LoadedTaskVersion>)> {
+        let entry = self.entry(|registries| &registries.workflows, name)?;
+        Some(((entry.value)(), entry.version))
     }
 
     /// Get every workflow name visible to this handle's scope.
     pub fn workflow_names(&self) -> Vec<String> {
-        self.inner.workflows.names(self.scope())
+        self.names(|registries| &registries.workflows)
     }
 
     /// Every `(tenant, workflow)` key in the process, unfiltered. Diagnostics
@@ -659,11 +909,11 @@ impl Runtime {
     where
         F: Fn() -> Arc<dyn Trigger> + Send + Sync + 'static,
     {
-        let _ = self.inner.triggers.insert(
-            self.scope(),
+        let _ = self.insert(
+            |registries| &registries.triggers,
             name,
             TenantOwner::unknown(),
-            Box::new(factory),
+            Box::new(factory) as TriggerConstructorFn,
         );
     }
 
@@ -682,9 +932,12 @@ impl Runtime {
     where
         F: Fn() -> Arc<dyn Trigger> + Send + Sync + 'static,
     {
-        self.inner
-            .triggers
-            .insert(self.scope(), name, owner.clone(), Box::new(factory))
+        self.insert(
+            |registries| &registries.triggers,
+            name,
+            owner.clone(),
+            Box::new(factory) as TriggerConstructorFn,
+        )
     }
 
     /// Ask whether `owner` may claim the trigger `name` in the scope of this
@@ -706,22 +959,23 @@ impl Runtime {
         owner: &TenantOwner,
         name: &str,
     ) -> Result<bool, RuntimeRegistrationError> {
-        self.inner.triggers.check_claim(self.scope(), name, owner)
+        self.check_claim(|registries| &registries.triggers, name, owner)
     }
 
     /// Remove a trigger constructor. Returns true if the entry existed.
     pub fn unregister_trigger(&self, name: &str) -> bool {
-        self.inner.triggers.remove(self.scope(), name)
+        self.remove(|registries| &registries.triggers, name)
     }
 
     /// Look up and instantiate a trigger by name, within this handle's scope.
     pub fn get_trigger(&self, name: &str) -> Option<Arc<dyn Trigger>> {
-        self.inner.triggers.with(self.scope(), name, |ctor| ctor())
+        self.entry(|registries| &registries.triggers, name)
+            .map(|entry| (entry.value)())
     }
 
     /// Get every trigger name visible to this handle's scope.
     pub fn trigger_names(&self) -> Vec<String> {
-        self.inner.triggers.names(self.scope())
+        self.names(|registries| &registries.triggers)
     }
 
     /// Every `(tenant, trigger)` key in the process, unfiltered.
@@ -739,11 +993,11 @@ impl Runtime {
     where
         F: Fn() -> ComputationGraphRegistration + Send + Sync + 'static,
     {
-        let _ = self.inner.computation_graphs.insert(
-            self.scope(),
+        let _ = self.insert(
+            |registries| &registries.computation_graphs,
             name,
             TenantOwner::unknown(),
-            Box::new(constructor),
+            Box::new(constructor) as ComputationGraphConstructor,
         );
     }
 
@@ -762,29 +1016,28 @@ impl Runtime {
     where
         F: Fn() -> ComputationGraphRegistration + Send + Sync + 'static,
     {
-        self.inner.computation_graphs.insert(
-            self.scope(),
+        self.insert(
+            |registries| &registries.computation_graphs,
             name,
             owner.clone(),
-            Box::new(constructor),
+            Box::new(constructor) as ComputationGraphConstructor,
         )
     }
 
     /// Remove a computation graph constructor. Returns true if the entry existed.
     pub fn unregister_computation_graph(&self, name: &str) -> bool {
-        self.inner.computation_graphs.remove(self.scope(), name)
+        self.remove(|registries| &registries.computation_graphs, name)
     }
 
     /// Look up and instantiate a computation graph registration by name.
     pub fn get_computation_graph(&self, name: &str) -> Option<ComputationGraphRegistration> {
-        self.inner
-            .computation_graphs
-            .with(self.scope(), name, |ctor| ctor())
+        self.entry(|registries| &registries.computation_graphs, name)
+            .map(|entry| (entry.value)())
     }
 
     /// Get every computation graph name visible to this handle's scope.
     pub fn computation_graph_names(&self) -> Vec<String> {
-        self.inner.computation_graphs.names(self.scope())
+        self.names(|registries| &registries.computation_graphs)
     }
 
     /// Every `(tenant, graph)` key in the process, unfiltered.
@@ -806,11 +1059,11 @@ impl Runtime {
     where
         F: Fn() -> TriggerlessGraphRegistration + Send + Sync + 'static,
     {
-        let _ = self.inner.triggerless_graphs.insert(
-            self.scope(),
+        let _ = self.insert(
+            |registries| &registries.triggerless_graphs,
             name,
             TenantOwner::unknown(),
-            Box::new(constructor),
+            Box::new(constructor) as TriggerlessGraphConstructor,
         );
     }
 
@@ -829,11 +1082,11 @@ impl Runtime {
     where
         F: Fn() -> TriggerlessGraphRegistration + Send + Sync + 'static,
     {
-        self.inner.triggerless_graphs.insert(
-            self.scope(),
+        self.insert(
+            |registries| &registries.triggerless_graphs,
             name,
             owner.clone(),
-            Box::new(constructor),
+            Box::new(constructor) as TriggerlessGraphConstructor,
         )
     }
 
@@ -849,26 +1102,23 @@ impl Runtime {
         owner: &TenantOwner,
         name: &str,
     ) -> Result<bool, RuntimeRegistrationError> {
-        self.inner
-            .triggerless_graphs
-            .check_claim(self.scope(), name, owner)
+        self.check_claim(|registries| &registries.triggerless_graphs, name, owner)
     }
 
     /// Remove a trigger-less graph constructor. Returns true if the entry existed.
     pub fn unregister_triggerless_graph(&self, name: &str) -> bool {
-        self.inner.triggerless_graphs.remove(self.scope(), name)
+        self.remove(|registries| &registries.triggerless_graphs, name)
     }
 
     /// Look up and instantiate a trigger-less graph registration by name.
     pub fn get_triggerless_graph(&self, name: &str) -> Option<TriggerlessGraphRegistration> {
-        self.inner
-            .triggerless_graphs
-            .with(self.scope(), name, |ctor| ctor())
+        self.entry(|registries| &registries.triggerless_graphs, name)
+            .map(|entry| (entry.value)())
     }
 
     /// Get every trigger-less graph name visible to this handle's scope.
     pub fn triggerless_graph_names(&self) -> Vec<String> {
-        self.inner.triggerless_graphs.names(self.scope())
+        self.names(|registries| &registries.triggerless_graphs)
     }
 
     /// Every `(tenant, trigger-less graph)` key in the process, unfiltered.
@@ -888,11 +1138,11 @@ impl Runtime {
     where
         F: Fn() -> ReactorRegistration + Send + Sync + 'static,
     {
-        let _ = self.inner.reactors.insert(
-            self.scope(),
+        let _ = self.insert(
+            |registries| &registries.reactors,
             name,
             TenantOwner::unknown(),
-            Box::new(constructor),
+            Box::new(constructor) as ReactorConstructor,
         );
     }
 
@@ -911,24 +1161,28 @@ impl Runtime {
     where
         F: Fn() -> ReactorRegistration + Send + Sync + 'static,
     {
-        self.inner
-            .reactors
-            .insert(self.scope(), name, owner.clone(), Box::new(constructor))
+        self.insert(
+            |registries| &registries.reactors,
+            name,
+            owner.clone(),
+            Box::new(constructor) as ReactorConstructor,
+        )
     }
 
     /// Remove a reactor constructor. Returns true if the entry existed.
     pub fn unregister_reactor(&self, name: &str) -> bool {
-        self.inner.reactors.remove(self.scope(), name)
+        self.remove(|registries| &registries.reactors, name)
     }
 
     /// Look up and instantiate a reactor registration by name.
     pub fn get_reactor(&self, name: &str) -> Option<ReactorRegistration> {
-        self.inner.reactors.with(self.scope(), name, |ctor| ctor())
+        self.entry(|registries| &registries.reactors, name)
+            .map(|entry| (entry.value)())
     }
 
     /// Get every reactor name visible to this handle's scope.
     pub fn reactor_names(&self) -> Vec<String> {
-        self.inner.reactors.names(self.scope())
+        self.names(|registries| &registries.reactors)
     }
 
     /// Every `(tenant, reactor)` key in the process, unfiltered.
@@ -1420,5 +1674,96 @@ mod tests {
         );
         assert!(shared.reactor_keys().iter().all(|k| k.tenant_id.is_none()));
         assert!(shared.trigger_keys().iter().all(|k| k.tenant_id.is_none()));
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1756: the load of a package
+    // -----------------------------------------------------------------------
+
+    fn register_package(rt: &Runtime, workflow: &'static str) -> TaskNamespace {
+        let ns = TaskNamespace::new("acme", "pkg", workflow, "only");
+        rt.register_task(ns.clone(), || Arc::new(StubTask) as Arc<dyn Task>);
+        rt.register_workflow(workflow.to_string(), move || wf(workflow));
+        rt.register_reactor(workflow.to_string(), || unreachable!());
+        ns
+    }
+
+    /// The parts of a load are in the registries only from its end. The
+    /// handle of the load sees them at once, and sees the rest too.
+    #[test]
+    fn a_load_is_in_the_registries_from_its_end() {
+        let rt = Runtime::empty().scoped_to_tenant("acme");
+        register_package(&rt, "other");
+        let load = rt.for_loads();
+        load.begin_load();
+        let ns = register_package(&load, "new");
+
+        assert!(rt.get_workflow("new").is_none() && !rt.has_task(&ns));
+        assert_eq!(rt.workflow_names(), vec!["other".to_string()]);
+        assert_eq!(rt.reactor_names(), vec!["other".to_string()]);
+        assert_eq!(rt.task_namespaces().len(), 1);
+        assert!(load.get_workflow("new").is_some() && load.has_task(&ns));
+        assert!(load.get_workflow("other").is_some());
+        assert_eq!(load.workflow_names().len(), 2);
+        assert_eq!(load.task_namespaces().len(), 2);
+
+        let version = LoadedTaskVersion {
+            package_id: uuid::Uuid::new_v4(),
+            version: "1.0.0".to_string(),
+        };
+        load.publish_load(load.take_load().expect("the load"), Some(&version));
+        let (_, found) = rt.workflow_with_version("new").expect("the workflow");
+        assert_eq!(found.as_ref(), Some(&version));
+        assert_eq!(rt.task_version(&ns).as_ref(), Some(&version));
+        assert!(rt.has_task(&ns));
+        assert_eq!(rt.reactor_names().len(), 2);
+        let (_, other) = rt.workflow_with_version("other").expect("the workflow");
+        assert_eq!(other, None);
+
+        // With no load in progress, the handle works on the registries.
+        assert!(load.unregister_task(&ns) && load.unregister_workflow("new"));
+        assert!(rt.get_workflow("new").is_none() && !rt.has_task(&ns));
+    }
+
+    /// A load that the caller takes away leaves nothing. It can wait, and go
+    /// into the registries later.
+    #[test]
+    fn a_load_that_fails_leaves_nothing() {
+        let rt = Runtime::empty();
+        let load = rt.for_loads();
+        load.begin_load();
+        let ns = register_package(&load, "new");
+        let stage = load.take_load().expect("the load");
+        assert!(load.get_workflow("new").is_none() && !load.has_task(&ns));
+        assert!(rt.workflow_keys().is_empty() && rt.reactor_keys().is_empty());
+
+        load.publish_load(stage, None);
+        assert!(rt.get_workflow("new").is_some() && rt.has_task(&ns));
+    }
+
+    /// A load cannot take a name that another package has in service.
+    #[test]
+    fn a_load_cannot_take_the_name_of_another_package() {
+        let rt = Runtime::empty();
+        let first = TenantOwner::package("pkg-a");
+        rt.try_register_workflow(&first, "reports".to_string(), || wf("reports"))
+            .expect("the first claim");
+        let load = rt.for_loads();
+        load.begin_load();
+        let second = TenantOwner::package("pkg-b");
+        let taken = load.try_register_workflow(&second, "reports".to_string(), || wf("reports"));
+        assert!(taken.is_err());
+        assert!(
+            load.try_register_workflow(&first, "reports".to_string(), || wf("reports"))
+                .is_ok()
+        );
+        let stage = load.take_load().expect("the load");
+        assert!(rt.check_load(&stage).is_ok());
+
+        // The other package took the name while the load waited.
+        rt.unregister_workflow("reports");
+        rt.try_register_workflow(&second, "reports".to_string(), || wf("reports"))
+            .expect("the name is free");
+        assert!(rt.check_load(&stage).is_err());
     }
 }

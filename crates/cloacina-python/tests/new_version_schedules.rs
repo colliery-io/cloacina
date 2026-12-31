@@ -21,6 +21,8 @@
 //!
 //! CLOACINA-T-1642: a version whose load fails leaves nothing in the runtime.
 //!
+//! CLOACINA-T-1756: no run starts on a version before the end of its load.
+//!
 //! CLOACINA-T-1664: when the load of a new version fails, the same pass goes
 //! back to the version before it.
 
@@ -98,10 +100,6 @@ impl CronWorkflowRegistrar for Schedules {
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String> {
         self.live.lock().unwrap().remove(schedule_id);
         Ok(())
-    }
-
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        Ok(self.live.lock().unwrap().keys().cloned().collect())
     }
 
     async fn register_poll_trigger(
@@ -1459,4 +1457,314 @@ async fn a_trigger_that_moves_to_another_package_keeps_its_schedule() {
     let rows = running.rows().await;
     assert_eq!(rows.keys().collect::<Vec<_>>(), vec!["watch"]);
     assert_eq!(rows["watch"].id, before);
+}
+
+/// The workflow of the package `t1755-gate`.
+const GATE_WORKFLOW: &str = "t1755_gate";
+
+/// A registrar that stops the load of the first package with a cron trigger
+/// for `workflow`, until the test opens it. The versions that load after it in
+/// the pass wait.
+struct Gate {
+    inner: Arc<dyn CronWorkflowRegistrar>,
+    workflow: &'static str,
+    shut: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+}
+
+impl Gate {
+    fn new(inner: Arc<dyn CronWorkflowRegistrar>, workflow: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            workflow,
+            shut: true.into(),
+            reached: tokio::sync::Notify::new(),
+            open: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// Runs `during` while the load waits.
+    async fn while_shut(&self, during: impl Future<Output = ()>) {
+        self.reached.notified().await;
+        during.await;
+        self.open.notify_one();
+    }
+
+    /// The package that a gate on [`GATE_WORKFLOW`] stops.
+    fn package(tmp: &Path) -> Vec<u8> {
+        let module = format!(
+            "{TASK}\n@cloaca.trigger(name=\"gate\", on=\"{GATE_WORKFLOW}\", cron=\"0 2 * * *\")\ndef gate():\n    pass\n"
+        );
+        pack_package(
+            tmp,
+            "t1755-gate",
+            "1.0.0",
+            &format!("workflow_name = \"{GATE_WORKFLOW}\""),
+            GATE_WORKFLOW,
+            &module,
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl CronWorkflowRegistrar for Gate {
+    async fn register_cron_workflow(
+        &self,
+        workflow_name: &str,
+        cron_expression: &str,
+        timezone: &str,
+    ) -> Result<String, String> {
+        if workflow_name == self.workflow
+            && self.shut.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.reached.notify_one();
+            self.open.notified().await;
+        }
+        self.inner
+            .register_cron_workflow(workflow_name, cron_expression, timezone)
+            .await
+    }
+
+    async fn name_cron_schedule(&self, id: &str, trigger_name: &str) -> Result<(), String> {
+        self.inner.name_cron_schedule(id, trigger_name).await
+    }
+
+    async fn unregister_cron_workflow(&self, id: &str) -> Result<(), String> {
+        self.inner.unregister_cron_workflow(id).await
+    }
+
+    async fn unregister_replaced_schedule(
+        &self,
+        id: &str,
+        package_name: &str,
+        loaded: &[uuid::Uuid],
+    ) -> Result<bool, String> {
+        self.inner
+            .unregister_replaced_schedule(id, package_name, loaded)
+            .await
+    }
+
+    async fn register_poll_trigger(
+        &self,
+        trigger_name: &str,
+        workflow_name: &str,
+        poll_interval_ms: i32,
+        allow_concurrent: bool,
+    ) -> Result<String, String> {
+        self.inner
+            .register_poll_trigger(
+                trigger_name,
+                workflow_name,
+                poll_interval_ms,
+                allow_concurrent,
+            )
+            .await
+    }
+}
+
+/// The id and the cursor of each schedule row of the package `t1631-py`, by
+/// the name of its trigger.
+async fn rows_in_use(running: &RunningServer) -> Vec<(String, String, Option<String>)> {
+    running
+        .rows()
+        .await
+        .into_iter()
+        .filter(|(name, _)| name != "gate")
+        .map(|(name, row)| (name, row.id.to_string(), row.trigger_cursor))
+        .collect()
+}
+
+/// A runner database with the version 1.0.0 of `t1631-py`, which has a cron
+/// trigger and a poll trigger with a cursor. Returns the module of the version.
+async fn server_with_cursor(tmp: &Path) -> (RunningServer, String) {
+    let running = RunningServer::start(false).await;
+    let module = format!(
+        "{TASK}{}{}",
+        named_cron("hourly", "0 * * * *", ""),
+        named_poll("watch")
+    );
+    assert_eq!(
+        running.server.upload(pack(tmp, "1.0.0", &module)).await,
+        None
+    );
+    let watch = running.rows().await["watch"].id;
+    running
+        .dal()
+        .schedule()
+        .set_trigger_cursor(watch, Some("7".to_string()))
+        .await
+        .expect("the cursor");
+    (running, module)
+}
+
+/// CLOACINA-T-1755: a newer version supersedes a version that a pass is about
+/// to load. The pass loads no version of the package. Its schedules and its
+/// cursor stay, and the newer version takes them. A trigger that the newer
+/// version does not declare loses its schedule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_version_superseded_before_its_load_leaves_the_schedules() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (mut running, module) = server_with_cursor(tmp.path()).await;
+    let before = rows_in_use(&running).await;
+    assert_eq!(before.len(), 2);
+
+    let gate = Gate::new(running.runner.cron_registrar(), GATE_WORKFLOW);
+    running.server.restart(gate.clone());
+    running.server.reconciler.reconcile().await.expect("load");
+    let server = &running.server;
+    server.publish(Gate::package(tmp.path())).await;
+    server.publish(pack(tmp.path(), "1.1.0", &module)).await;
+    let (pass, ()) = tokio::join!(
+        server.reconciler.reconcile(),
+        gate.while_shut(async {
+            server.publish(pack(tmp.path(), "1.2.0", &module)).await;
+        })
+    );
+    assert_eq!(pass.expect("reconcile").packages_failed.len(), 1);
+    assert_eq!(server.loaded().await, vec!["t1755-gate 1.0.0".to_string()]);
+    assert_eq!(rows_in_use(&running).await, before, "after the pass");
+
+    server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(server.loaded().await.len(), 2);
+    assert_eq!(rows_in_use(&running).await, before, "after the next pass");
+
+    let one = format!("{TASK}{}", named_poll("watch"));
+    assert_eq!(server.upload(pack(tmp.path(), "1.3.0", &one)).await, None);
+    assert_eq!(rows_in_use(&running).await, before[1..], "one removed");
+}
+
+/// CLOACINA-T-1755: two servers on one database load a version that fails. One
+/// goes back to the version before it. The other one finds that the registry
+/// went back already, and must not delete the schedules of that version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn a_failed_version_on_two_servers_leaves_the_schedules() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (running, _) = server_with_cursor(tmp.path()).await;
+    let first = &running.server;
+    let gate = Gate::new(running.runner.cron_registrar(), GATE_WORKFLOW);
+    let runtime = Arc::new(cloacina::Runtime::empty());
+    let (second, _stop) = reconciler(&first.db, runtime, gate.clone());
+    second.reconcile().await.expect("load on the second server");
+    let before = rows_in_use(&running).await;
+    assert_eq!(before.len(), 2);
+
+    first.publish(Gate::package(tmp.path())).await;
+    first
+        .publish(pack(tmp.path(), "1.1.0", "raise RuntimeError('no')\n"))
+        .await;
+    let (pass, ()) = tokio::join!(
+        second.reconcile(),
+        gate.while_shut(async {
+            first.reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(first.versions().await[0].1, "active", "1.0.0 again");
+        })
+    );
+    assert_eq!(pass.expect("reconcile").packages_failed.len(), 1);
+    assert_eq!(rows_in_use(&running).await, before, "after the pass");
+
+    second.reconcile().await.expect("reconcile");
+    assert_eq!(second.get_status().await.packages_loaded, 2);
+    assert_eq!(rows_in_use(&running).await, before, "after the next pass");
+}
+
+/// CLOACINA-T-1756: a load that a test stops at the end of the import, and at
+/// the write of the schedule rows. No run starts while the version loads. No
+/// run starts on a version whose load fails. After the load, a run has the
+/// version as its pin, and runs its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(python_import)]
+async fn no_run_starts_on_a_version_that_loads() {
+    use cloacina::executor::WorkflowExecutor;
+
+    const BUILDER: &str = "t1756_builder";
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut running = RunningServer::start(false).await;
+    let gate = Gate::new(running.runner.cron_registrar(), WORKFLOW);
+    (running.server.reconciler, running.server._stop) = reconciler(
+        &running.server.db,
+        running.server.runtime.clone(),
+        gate.clone(),
+    );
+    let server = &running.server;
+    let runner = &running.runner;
+    let starts = async |when: &str| {
+        for name in [WORKFLOW, BUILDER] {
+            let run = runner.execute_async(name, cloacina::Context::new()).await;
+            assert!(run.is_err(), "a run of {name} started {when}");
+        }
+    };
+    let file = |name: &str| tmp.path().join(name);
+    let module = |version: &str, end: &str| {
+        let task = count_task(version);
+        let body = task.lines().skip(2).map(|line| format!("    {line}\n"));
+        format!(
+            "{task}{}\nwith cloaca.WorkflowBuilder(\"{BUILDER}\"):\n{}\n\
+             import os\nimport time\nopen({:?}, \"w\").close()\n\
+             while not os.path.exists({:?}):\n    time.sleep(0.02)\n{end}\n",
+            cron_trigger("0 * * * *"),
+            body.collect::<String>(),
+            file(&format!("reached-{version}")),
+            file(&format!("open-{version}")),
+        )
+    };
+    let imported = async |version: &str| {
+        while !file(&format!("reached-{version}")).exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+
+    server
+        .publish(pack(
+            tmp.path(),
+            "1.0.0",
+            &module("1.0.0", "raise RuntimeError(\"no\")"),
+        ))
+        .await;
+    let (pass, ()) = tokio::join!(server.reconciler.reconcile(), async {
+        imported("1.0.0").await;
+        starts("at the end of the import of 1.0.0").await;
+        std::fs::write(file("open-1.0.0"), "").unwrap();
+    });
+    assert_eq!(pass.expect("reconcile").packages_failed.len(), 1);
+    starts("after the failed load of 1.0.0").await;
+    server.assert_empty("after the failed load").await;
+
+    server
+        .publish(pack(tmp.path(), "1.1.0", &module("1.1.0", "")))
+        .await;
+    let (pass, (), ()) = tokio::join!(
+        server.reconciler.reconcile(),
+        async {
+            imported("1.1.0").await;
+            starts("at the end of the import of 1.1.0").await;
+            std::fs::write(file("open-1.1.0"), "").unwrap();
+        },
+        gate.while_shut(async { starts("at the write of the schedules").await }),
+    );
+    assert_eq!(pass.expect("reconcile").packages_loaded.len(), 1);
+
+    for name in [WORKFLOW, BUILDER] {
+        let run = runner
+            .execute(name, cloacina::Context::new())
+            .await
+            .expect("a run after the load");
+        assert_eq!(
+            run.final_context.get("version"),
+            Some(&"1.1.0".into()),
+            "{name}: {:?}",
+            run.error_message
+        );
+        let pin = running
+            .dal()
+            .workflow_packages()
+            .get_execution_pin(run.execution_id.into(), "t1631-py")
+            .await
+            .expect("read the pin")
+            .map(|pin| pin.version);
+        assert_eq!(pin.as_deref(), Some("1.1.0"), "{name}");
+    }
+    runner.shutdown().await.expect("shutdown");
 }

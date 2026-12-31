@@ -182,7 +182,7 @@ the [default executor](../../explanation/service/execution-agent-fleet/) of
 the server is `fleet`.
 
 :::caution
-The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `docker`, the server does not start in Kubernetes (a service-account token mount or `KUBERNETES_SERVICE_HOST`). It also does not start with no Docker host (`DOCKER_HOST` or the Docker socket). `kubernetes` does not start when the server does not run in a cluster. A wrong actuator always stops the start.
+The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `docker`, the server does not start in Kubernetes (a service-account token mount or `KUBERNETES_SERVICE_HOST`). It also does not start when `DOCKER_HOST` has a value that does not work, or when the Docker socket does not exist. `kubernetes` does not start when the server does not run in a cluster. A wrong actuator always stops the start.
 :::
 
 ### Capacity limits and provisioning
@@ -197,6 +197,8 @@ The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `doc
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `CLOACINA_FLEET_ACTUATOR` | The substrate on which the actuator reconciles the agent count of each tenant. `none`: actuation off. `docker`: for one user only (a laptop, one machine, development). It starts labelled `cloacina-agent` containers. The containers of all tenants share one Docker host and one network, with no namespaces, no network policies and no hardened pods, so it is not for several teams on one server. The server logs a warning at start when more than one tenant exists. `kubernetes`: scales a `cloacina-agent` Deployment for each tenant, in the namespace of the tenant. | `none` |
+| `DOCKER_HOST` | **Docker actuator only.** The Docker daemon on which the server runs the agents and the builds. `unix:///<path>`: a Unix socket. `tcp://<host>:<port>`: a daemon that listens on TCP with no TLS. The traffic is plain text and has the agent keys and the database URL of the builds, so use it only on a private network. Each other value (also `ssh://`, `npipe://`, `http://` and an empty value) stops the server at start. | `unix:///var/run/docker.sock` |
+| `DOCKER_TLS_VERIFY` | **Docker actuator only.** The actuator does not support TLS to the Docker daemon. With a `tcp://` address and a value here, the server does not start. | None |
 | `CLOACINA_AGENT_IMAGE` | The agent image that the actuator runs for each tenant. | `cloacina-agent:latest` |
 | `CLOACINA_AGENT_SERVER_URL` | The server URL that each agent gets as `CLOACINA_SERVER` (where the agent registers). | `http://server:8080` |
 | `CLOACINA_AGENT_NETWORK` | **Docker actuator only.** The Docker network of each agent container, so that the agent can reach the server (for example the compose network). Not set: the network of the Docker daemon. | None |

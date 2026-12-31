@@ -409,11 +409,22 @@ async fn load(
     metadata: &WorkflowMetadata,
     language: &str,
 ) -> Result<Vec<String>, RegistryError> {
-    let mut ids = Vec::new();
-    reconciler
-        .load_package_from_document(metadata, &manifest(language), &mut ids)
-        .await
-        .map(|()| ids)
+    let runtime = reconciler.runtime.as_ref().expect("a runtime");
+    runtime.begin_load();
+    let staged = reconciler
+        .load_package_from_document(metadata, &manifest(language))
+        .await;
+    let parts = runtime.take_load();
+    let staged = StagedPackage { parts, ..staged? };
+    let missing = reconciler.missing_triggers(&staged);
+    if !missing.is_empty() {
+        return Err(RegistryReconciler::missing_triggers_error(
+            metadata, &missing,
+        ));
+    }
+    reconciler.put_into_service(staged).await?;
+    let loaded = reconciler.loaded_packages.read().await;
+    Ok(loaded[&metadata.id].schedule_ids.clone())
 }
 
 /// After a load from the document alone, the tasks, the workflow and the

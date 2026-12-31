@@ -60,7 +60,8 @@ class CoreTestCommands(unittest.TestCase):
         self.assertEqual(
             embedded,
             ["cargo", "test", "-p", "cloacina"] + self.FEATURES
-            + ["--test", "sqlite_runner_restart", "--test", "trigger_cursor_embedded"],
+            + ["--test", "sqlite_runner_restart", "--test", "trigger_cursor_embedded"]
+            + ["--test", "sqlite_many_package_versions"],
         )
 
     def test_postgres_runs_the_integration_tests_only(self):
