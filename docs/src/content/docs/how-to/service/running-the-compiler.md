@@ -453,11 +453,12 @@ result of each package is on the package. With the Docker actuator, the exit
 code of the build container has the same meaning.
 
 With the Docker actuator, a build is one container with the labels
-`cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>`,
-`cloacina.build-id=<package id>` (or `maintenance`) and
-`cloacina.deployment=<identity>` (see [Two servers on one Docker
-daemon](../deploy-an-execution-agent-fleet/#two-servers-on-one-docker-daemon)). The container has no
-hardening and no NetworkPolicy, and no resource limits.
+`cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
+`cloacina.build-id=<package id>` (or `maintenance`). The label
+`cloacina.deployment` names the server that started it (see [Two servers on
+one Docker
+daemon](../deploy-an-execution-agent-fleet/#two-servers-on-one-docker-daemon)).
+The container has no hardening and no NetworkPolicy, and no resource limits.
 
 **The resources.** A build pod has a request of 1 CPU and 4Gi of memory, and
 a limit of 2 CPU and 6Gi (`fleet.compiler.resources`). The address space of
