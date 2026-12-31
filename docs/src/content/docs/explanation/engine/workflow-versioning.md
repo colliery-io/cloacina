@@ -103,7 +103,9 @@ version in the process:
   the server loads it again from the registry, and the task waits for the load.
   After a restart, an old version loads in the same way.
 - A process does not close a Rust library that it opened. So the libraries of
-  all versions that it loaded stay in its address space until a restart.
+  all versions that it loaded stay in its address space until a restart. On
+  macOS, a process can load a
+  [limited number of versions](../packaging/#a-library-is-loaded-once-and-never-closed).
 - Each version of a Python package keeps its own modules. An `import` of a
   module of the package gets the module of the version of the task, at the top
   of a module and inside a function, also a relative import. The process keeps

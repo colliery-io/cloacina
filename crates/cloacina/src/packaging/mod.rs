@@ -34,6 +34,9 @@ pub mod platform;
 /// `constructor-packaging` feature turns it on.
 #[cfg(feature = "constructor-packaging")]
 pub mod provider_bundle;
+/// The lock of a cargo target folder that more than one build uses
+/// (CLOACINA-T-1759).
+pub mod target_folder;
 pub mod types;
 pub mod validation;
 

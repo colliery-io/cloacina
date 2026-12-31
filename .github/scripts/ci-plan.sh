@@ -138,6 +138,9 @@ rust_lanes=$(yes_if any rust harness workflows)
 quick_checks=$(yes_if any rust api workflows harness scripts source-checks)
 # `build-jobs`: Build Jobs e2e starts only after the lint (CLOACINA-T-1750).
 helm_lint=$(yes_if any charts harness workflows build-jobs)
+# CLOACINA-T-1685: a root manifest runs Helm chart e2e and Build Jobs e2e in
+# the heavy tier, and the two start only after the lint.
+if $heavy && any root-manifests; then helm_lint=true; fi
 provider_guard=$(yes_if any provider-any)
 spec_check=$(yes_if any api flags workflows)
 ui_checks=$(yes_if any ui api workflows)
@@ -188,10 +191,11 @@ emit docs_build "$docs_build"
 # queue read.
 emit build_caches "$(yes_if all $push_main "$rust_lanes")"
 
-# Heavy tier.
+# Heavy tier. A change to a root manifest (`root-manifests`) runs each job that
+# builds the crates of the workspace (CLOACINA-T-1685).
 # The duckdb leg runs its S3 tests against the AWS Emulator (CLOACINA-T-1374).
-provider_tests=$(yes_if any providers workflows aws-emulator-core)
-http_provider_tests=$(yes_if any http-providers workflows)
+provider_tests=$(yes_if any providers workflows aws-emulator-core root-manifests)
+http_provider_tests=$(yes_if any http-providers workflows root-manifests)
 if $on_push; then
   provider_tests=true
   http_provider_tests=true
@@ -201,12 +205,12 @@ if $pr_or_queue || $push_main; then aws_event=true; fi
 
 tests_heavy=$(yes_if all $heavy "$tests")
 examples=$(yes_if all $heavy $main_base "$docs_from_code")
-helm_e2e=$(yes_if all $heavy $main_base "$(yes_if any charts workflows)")
+helm_e2e=$(yes_if all $heavy $main_base "$(yes_if any charts workflows root-manifests)")
 # CLOACINA-T-1412: package builds as Kubernetes Jobs.
-build_jobs_e2e=$(yes_if all $heavy $main_base "$(yes_if any build-jobs charts workflows)")
-fleet_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any fleet)")
-cli_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any cli)")
-signing_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any signing)")
+build_jobs_e2e=$(yes_if all $heavy $main_base "$(yes_if any build-jobs charts workflows root-manifests)")
+fleet_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any fleet root-manifests)")
+cli_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any cli root-manifests)")
+signing_e2e=$(yes_if all $heavy $pr_or_queue "$(yes_if any signing root-manifests)")
 # CLOACINA-T-1374: one build of the four debug binaries, for the jobs that
 # start them. It runs when one of those jobs runs.
 debug_binaries=false
@@ -217,8 +221,8 @@ fi
 
 provider_tests=$(yes_if all $heavy $main_base "$provider_tests")
 http_provider_tests=$(yes_if all $heavy $main_base "$http_provider_tests")
-aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws)")
-images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images)")
+aws_emulator=$(yes_if all $heavy $aws_event "$(yes_if any aws root-manifests)")
+images=$(yes_if all $heavy $pr_or_queue "$(yes_if any images root-manifests)")
 # CLOACINA-T-1602: the wheels and the cloacinactl archives of a release.
 release_artifacts=$(yes_if all $heavy $pr_or_queue "$(yes_if any release-artifacts)")
 # CLOACINA-T-1673: one build of the release images, for the jobs that load

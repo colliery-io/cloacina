@@ -22,6 +22,8 @@ on:
 permissions:
   actions: write
   contents: read
+  # The current head of the pull request.
+  pull-requests: read
 
 concurrency:
   group: full-ci-label-${{ github.ref }}

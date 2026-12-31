@@ -35,10 +35,12 @@ pub mod ffi_triggerless_graph;
 /// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
+pub mod library_cache;
 pub mod native_library;
 pub mod package_loader;
 pub mod task_registrar;
 
+pub use library_cache::PluginHandleCache;
 pub(crate) use native_library::NativeLoadError;
 pub use native_library::load_native_library;
 pub use package_loader::PackageLoader;
