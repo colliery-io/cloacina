@@ -590,13 +590,15 @@ answer. Such a poll fires nothing. The reasons:
 - Its agents are of a release before poll packets (they do not register
   `job:poll`).
 - Each agent is full.
-- No answer came within `--fleet-poll-timeout-s` plus 10 seconds.
+- No answer came within the time limit of the poll plus 10 seconds. The limit
+  is the `poll_timeout` of the trigger, or `--fleet-poll-timeout-s`.
 - The agent refused the poll, or the trigger returned an error.
 
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a poll trigger; with agents that
 register themselves, keep one running. If a poll runs past its limit, make it
-faster or increase `--fleet-poll-timeout-s`.
+faster or set `poll_timeout` on the trigger. To change the limit of all
+triggers, increase `--fleet-poll-timeout-s`.
 `cloacina_fleet_polls_missed_total{reason}` counts the missed polls.
 
 ### A Python polling accumulator sends nothing

@@ -777,7 +777,7 @@ pub(crate) fn python_load_view(
             catchup_policy: impl_.cron_catchup_policy(),
             max_active_runs: impl_.cron_max_active_runs(),
             member: None,
-            // CLOACINA-T-1306: a provider member trigger has its own poll limit.
+            // CLOACINA-T-1306, CLOACINA-T-1495: the poll limit of the trigger.
             poll_timeout: impl_.poll_wait().map(|d| format!("{}ms", d.as_millis())),
         });
     }

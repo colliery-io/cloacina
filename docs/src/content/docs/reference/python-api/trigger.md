@@ -35,7 +35,7 @@ Rust's [`#[trigger]`](../../macros/) macro.
 | `catchup` (str) | The catch-up policy of the `cron` schedule: `"skip"` or `"run_all"`. With `"run_all"`, the schedule runs each fire time that it missed while no scheduler ran, the oldest first. If you do not give it, a new schedule gets `skip`, and a schedule that exists keeps its policy. |
 | `max_active_runs` (int) | The maximum number of runs of the `cron` schedule that can be active at the same time, 1 or more. At the limit, the scheduler starts no new run and keeps the schedule due. If you do not give it, a `"run_all"` schedule runs one fire time at a time, and a `"skip"` schedule has no limit. |
 | `allow_concurrent` (bool) | Whether the trigger can start an execution while another execution with the same context runs. The default is `False`. See [Deduplication](#deduplication). |
-| `poll_timeout` (str) | The time limit of one poll of a provider member (for example `"90s"`). The default is `"60s"`. At the limit, the host stops the call and the poll fails. Use it only with `from_` and `constructor`. |
+| `poll_timeout` (str) | The time limit of one poll (for example `"90s"`). At the limit, the poll fails and fires nothing. The default for a function is 30 s: `trigger_poll_timeout` of an embedded runner, or `--fleet-poll-timeout-s` on an agent. The default for a provider member is 60 s. The maximum on an agent is 24 hours. Do not use it with `cron`. |
 
 The decorator raises `ValueError` in these cases:
 
@@ -45,7 +45,7 @@ The decorator raises `ValueError` in these cases:
 - `catchup` is not one of the two values.
 - `max_active_runs` is 0.
 - `poll_interval` is not a valid duration.
-- You set `poll_timeout` without `from_` and `constructor`, or it is 0 or not a valid duration.
+- You set `poll_timeout` with `cron`, or it is 0 or not a valid duration.
 
 In an embedded application, declare the cron trigger before you create the
 `DefaultRunner`. The runner then registers one cron schedule for the `on`

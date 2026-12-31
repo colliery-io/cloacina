@@ -2320,7 +2320,7 @@ static T1074_MARK: extern "C" fn() = {{
         let poll_code = format!(
             r#"
 // CLOACINA-T-1077: a poll trigger that leaves the id of the process it runs in.
-#[cloacina_macros::trigger(on = "compiler_happy_workflow", poll_interval = "7s")]
+#[cloacina_macros::trigger(on = "compiler_happy_workflow", poll_interval = "7s", poll_timeout = "90s")]
 pub async fn t1077_marking_poll() -> Result<cloacina_workflow::TriggerResult, cloacina_workflow::TriggerError> {{
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open({mark:?}) {{
@@ -2389,6 +2389,11 @@ pub async fn t1077_marking_poll() -> Result<cloacina_workflow::TriggerResult, cl
         assert_eq!(
             stand_in.polls.lock().unwrap()[0].package_name,
             "compiler-happy-rust"
+        );
+        // CLOACINA-T-1495: the `poll_timeout` of the source goes with the poll.
+        assert_eq!(
+            stand_in.polls.lock().unwrap()[0].poll_timeout,
+            Some(Duration::from_secs(90))
         );
         assert!(
             !marks(&mark).contains(&std::process::id()),
@@ -2483,7 +2488,7 @@ pub async fn t1633_only_in_the_second_source() -> Result<cloacina_workflow::Trig
         let mark = home.path().join("polled-by.txt");
         let poll_code = format!(
             "\n\nimport os as _t1077_os\n\n\
-             @cloaca.trigger(on=\"demo_py_cron_workflow\", poll_interval=\"9s\")\n\
+             @cloaca.trigger(on=\"demo_py_cron_workflow\", poll_interval=\"9s\", poll_timeout=\"45s\")\n\
              def t1077_marking_poll():\n    \
              with open({mark:?}, \"a\") as _t1077_f:\n        \
              _t1077_f.write(f\"{{_t1077_os.getpid()}}\\n\")\n    \
@@ -2532,6 +2537,10 @@ pub async fn t1633_only_in_the_second_source() -> Result<cloacina_workflow::Trig
             .expect("the trigger, from the document");
         assert!(trigger.poll().await.expect("an answer").should_fire());
         assert_eq!(stand_in.polls.lock().unwrap().len(), 1);
+        assert_eq!(
+            stand_in.polls.lock().unwrap()[0].poll_timeout,
+            Some(Duration::from_secs(45))
+        );
         assert!(
             marks(&mark).is_empty(),
             "the server process ran the poll trigger's code"

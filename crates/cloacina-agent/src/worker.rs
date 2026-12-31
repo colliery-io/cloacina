@@ -44,7 +44,7 @@
 //!
 //! A poll of a poll trigger also runs in a worker (CLOACINA-T-1143). Its job
 //! is a [`PollJob`]. It gets the memory share of a task with no request, and
-//! the packet's time limit (the server's `--fleet-poll-timeout-s`).
+//! the packet's time limit (the `poll_timeout` of the trigger, or `--fleet-poll-timeout-s`).
 //!
 //! **Warm workers** (CLOACINA-T-1126). After a job, a worker can keep its
 //! package loaded and wait for the next job of the same [`WarmKey`]. The key
