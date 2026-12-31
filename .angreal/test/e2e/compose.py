@@ -26,6 +26,7 @@ from pathlib import Path
 import angreal  # type: ignore
 
 from harness.binaries import binary, build_binaries
+from harness.cargo import with_core_pins
 from harness.output import flush_each_line, print_final_success, print_section_header
 from harness.paths import REPO_ROOT
 from harness.processes import require_free_ports
@@ -100,6 +101,19 @@ def _pull_images():
         subprocess.run(["docker", "tag", f"{name}:latest", image], check=True)
         made.append(image)
     return made
+
+
+def _release_of_compiler_image() -> str:
+    """The release of the compiler image that this run uses."""
+    name, tag = next(
+        found for found in IMAGE.findall((REPO_ROOT / BASE_FILE).read_text())
+        if found[0].endswith("-compiler")
+    )
+    out = subprocess.run(
+        ["docker", "run", "--rm", f"{name}:{tag}", "--version"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return out.split()[-1]
 
 
 class _Page:
@@ -261,6 +275,13 @@ def compose(cloacinactl=None):
 
         # A Rust build fetches and compiles the dependencies of the package.
         page.run("cloacinactl package new hello-rust --lang rust")
+        if made_tags:
+            # The crates of the new version are not on crates.io before its
+            # release either: the package gets those of the release of the images.
+            release = _release_of_compiler_image()
+            print(f"  WARNING: hello-rust uses the crates of {release}, the release of the images")
+            manifest = home / "hello-rust/Cargo.toml"
+            manifest.write_text(with_core_pins(manifest.read_text(), release))
         page.upload_and_load("hello-rust", "hello_rust", timeout_s=900.0)
         page.run_to_completed("hello_rust")
 

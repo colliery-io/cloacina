@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness.cargo import is_standalone_workspace, is_template_manifest
+from harness.cargo import is_standalone_workspace, is_template_manifest, with_core_pins
 
 
 def project(root: Path, name: str, manifest: str) -> Path:
@@ -86,6 +86,23 @@ class IsTemplateManifest(unittest.TestCase):
         path = self.root / "empty"
         path.mkdir()
         self.assertFalse(is_template_manifest(path))
+
+
+class WithCorePins(unittest.TestCase):
+    def test_each_core_crate_moves(self):
+        manifest = (
+            '[package]\nversion = "0.1.0"\n\n[dependencies]\n'
+            'cloacina-workflow = { version = "0.16", features = ["packaged"] }\n'
+            'cloacina-workflow-plugin = "0.16"\n'
+            'cloacina-provider-fs = "0.1"\nserde_json = "1.0"\n'
+        )
+        self.assertEqual(
+            with_core_pins(manifest, "0.15.2"), manifest.replace('"0.16"', '"0.15"')
+        )
+
+    def test_no_core_crate(self):
+        with self.assertRaises(ValueError):
+            with_core_pins('[dependencies]\nserde = "1"\n', "0.15.0")
 
 
 if __name__ == "__main__":
