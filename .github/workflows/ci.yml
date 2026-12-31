@@ -679,7 +679,8 @@ jobs:
 
       # CLOACINA-T-1087: a migration leaves the previous minor's server
       # working (no drop, rename, NOT NULL without default or unique index
-      # without a `-- compat:` line). Stdlib-only script.
+      # without a `-- compat:` line). CLOACINA-T-1725: and it fills no table
+      # that grows with the runs without a measured time. Stdlib-only script.
       - name: Migration compat lint
         run: |
           python3 scripts/check_migration_compat.py --self-test
