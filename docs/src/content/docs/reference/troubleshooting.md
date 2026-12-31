@@ -494,6 +494,21 @@ counts the packages of all tenants, and its `tenants` list names each tenant
 that has a package that waits or builds. The Health page of the web UI shows
 that list to a platform admin, under "Builds by tenant".
 
+On a server that starts the builds itself (`CLOACINA_TENANT_COMPILERS=true`,
+`fleet.compiler.enabled` in the Helm chart), no compiler runs all the time.
+There the `Pending` line tells what the server knows of the build:
+
+| The line says | What to do |
+|---|---|
+| `the most at one time` | Wait: the build starts after a different one ends. A tenant has 4 builds at one time. `CLOACINA_TENANT_COMPILER_MAX_BUILDS` sets the limit for all tenants |
+| `the build did not start` | Read the log line `builds: start failed` of the server. It has the error of Kubernetes or Docker |
+| `the build has not reported` | The build started, and its compiler does not run yet. Look at the pod `cloacina-build-<package_id>-…` in the namespace of the tenant: it can wait for a node or for its image. The fetch of the dependencies does not report, so a long fetch gives this line too |
+| `the server has not started the build` | Read the log lines `builds:` and `build waits:` of the server |
+
+With more than one server replica, one replica starts the builds. A different
+replica does not know a limit or a failed start. It gives the last line of the
+table, or no line while the row is `building`.
+
 A compiler whose `--tenant-schema` names a tenant that does not exist builds
 nothing: its log says `waiting for the tenant schema`, and
 `cloacinactl compiler status` shows `status: waiting_for_schema`. Create the

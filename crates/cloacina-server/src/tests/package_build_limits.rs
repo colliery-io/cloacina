@@ -48,7 +48,7 @@ fn package_with_build(fixture: &str, build: Option<&str>) -> Vec<u8> {
     std::fs::read(produced.path).unwrap()
 }
 
-fn policy() -> BuildPolicy {
+pub(super) fn policy() -> BuildPolicy {
     let values = |cpu: &str, memory_request: &str, memory_limit: &str, timeout_s| BuildValues {
         cpu_request: cpu.to_string(),
         cpu_limit: cpu.to_string(),
@@ -63,7 +63,7 @@ fn policy() -> BuildPolicy {
     .unwrap()
 }
 
-async fn make_tenant(cleanup: &Cleanup, state: &AppState) -> String {
+pub(super) async fn make_tenant(cleanup: &Cleanup, state: &AppState) -> String {
     let name = cleanup.tenant(&format!("t1485_{}", uuid::Uuid::new_v4().simple()));
     cloacina::database::DatabaseAdmin::new(state.database.clone())
         .create_tenant(cloacina::database::TenantConfig {
@@ -76,7 +76,7 @@ async fn make_tenant(cleanup: &Cleanup, state: &AppState) -> String {
     name
 }
 
-async fn clean_up(state: &AppState, tenant: &str) {
+pub(super) async fn clean_up(state: &AppState, tenant: &str) {
     let _ = state.tenant_runners.shutdown_all().await;
     state.tenant_databases.evict(tenant).await;
     let _ = cloacina::database::DatabaseAdmin::new(state.database.clone())
@@ -84,7 +84,7 @@ async fn clean_up(state: &AppState, tenant: &str) {
         .await;
 }
 
-async fn upload(
+pub(super) async fn upload(
     state: &AppState,
     tenant: &str,
     token: &str,
