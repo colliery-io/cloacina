@@ -62,7 +62,7 @@ fn load_handle(name: &str) -> Option<fidius_host::PluginHandle> {
     let loaded = fidius_host::loader::load_library(&path)
         .unwrap_or_else(|e| panic!("Failed to load {} dylib: {}", name, e));
     let plugin = loaded.plugins.into_iter().next()?;
-    Some(fidius_host::PluginHandle::from_loaded(plugin))
+    Some(fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle"))
 }
 
 #[test]

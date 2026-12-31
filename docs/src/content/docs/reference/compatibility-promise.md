@@ -47,12 +47,13 @@ against this page.
 |---|---|
 | Agents | Minor N up to the patch of the server, and minor N−1. The server refuses an older or a newer agent at register, with the two releases in the error. The agent waits, and its tasks wait for an agent that fits. See [Agent and server versions](../../how-to/service/deploy-an-execution-agent-fleet/#agent-and-server-versions). |
 | `cloacinactl` and the SDKs | Minor N and minor N−1, never newer than the server. The server refuses no client because of its version. `cloacinactl` writes a warning one time when its minor is different. A client of minor N−1 gets the answers of minor N: `CHANGELOG.md` lists each changed answer under `### Changed (breaking)`. See [`x-cloacina-version`](../http-api/#server-release-x-cloacina-version). |
-| Rust packages | Each package whose recorded plugin interface version an agent of the tenant can load. The server dispatches a package only to such an agent. If there is no such agent, the task waits. |
-| Python packages | Any agent. A Python package is source and has no plugin interface version. |
+| Rust packages | Each package whose recorded plugin interface version an agent of the tenant can load. The server dispatches a package only to such an agent. If the agents of the tenant and pool load only another version, a task of a package of the previous minor fails at once, with the reason and the step. If the pool has no live agent, the task waits. |
+| Python packages | Any agent. A Python package is source and has no plugin interface version. The exception is a package with a bundled native provider: the provider is a library, so the row for Rust packages applies to the package. |
 
 The plugin interface version changes only at a minor. The changelog names it
 as `plugin_interface`. After such a minor, each team sets the pin of its
-package to the new minor and publishes the package again.
+package to the new minor and publishes the package again. A package that
+has a bundled native provider needs a release of that provider for the new minor.
 
 ## Upgrade order
 

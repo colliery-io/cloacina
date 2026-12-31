@@ -4970,8 +4970,9 @@ export interface components {
                 paused?: boolean;
                 /**
                  * Format: int32
-                 * @description The plugin interface version of the Rust build of the package. Absent
-                 *     for a Python package, and for a build with no recorded interface yet.
+                 * @description The plugin interface version of the build of the package. Absent for a
+                 *     Python package with no native provider, and for a build with no recorded
+                 *     interface yet.
                  */
                 plugin_interface_version?: number | null;
                 /** @description IDs of the tasks in this package. */
@@ -5636,8 +5637,9 @@ export interface components {
             paused?: boolean;
             /**
              * Format: int32
-             * @description The plugin interface version of the Rust build of the package. Absent
-             *     for a Python package, and for a build with no recorded interface yet.
+             * @description The plugin interface version of the build of the package. Absent for a
+             *     Python package with no native provider, and for a build with no recorded
+             *     interface yet.
              */
             plugin_interface_version?: number | null;
             /** @description IDs of the tasks in this package. */
