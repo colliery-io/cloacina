@@ -23,7 +23,7 @@
 use crate::error::ContextError;
 use crate::secret::{SecretAccessError, SecretResolver, SecretResolverError};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::sync::Arc;
 use tracing::{debug, warn};
@@ -76,6 +76,12 @@ where
     /// context, `schedules.params` and the fires log (NFR-001). The [`Debug`]
     /// impl below also redacts it, so it cannot leak through logs.
     secrets: Option<Arc<dyn SecretResolver>>,
+
+    /// The keys that [`Context::remove`] took out and that are still absent
+    /// (CLOACINA-T-1723). Like `secrets`, it exists only at run time. The
+    /// engine reads it when the task ends: a key that is only missing in the
+    /// result of a task is not a removal.
+    removed: BTreeSet<String>,
 }
 
 // Manual `Debug` (the struct can no longer derive it because
@@ -115,6 +121,7 @@ where
         Self {
             data: HashMap::new(),
             secrets: None,
+            removed: BTreeSet::new(),
         }
     }
 
@@ -135,6 +142,7 @@ where
             // Carry the resolver handle (cheap Arc clone) so a cloned execution
             // scope can still resolve secrets.
             secrets: self.secrets.clone(),
+            removed: self.removed.clone(),
         }
     }
 
@@ -175,6 +183,7 @@ where
             return Err(ContextError::KeyExists(key));
         }
         debug!("Inserting value for key: {}", key);
+        self.removed.remove(&key);
         self.data.insert(key, value);
         Ok(())
     }
@@ -274,7 +283,28 @@ where
     /// ```
     pub fn remove(&mut self, key: &str) -> Option<T> {
         debug!("Removing value for key: {}", key);
-        self.data.remove(key)
+        let value = self.data.remove(key);
+        if value.is_some() {
+            self.removed.insert(key.to_string());
+        }
+        value
+    }
+
+    /// The keys that [`Context::remove`] took out of this context and that are
+    /// still absent (CLOACINA-T-1723).
+    #[doc(hidden)] // Not API: the engine uses it.
+    pub fn removed_keys(&self) -> impl Iterator<Item = &str> {
+        self.removed.iter().map(String::as_str)
+    }
+
+    /// Takes over the removed keys of the context that a task returned in a
+    /// different process or library. A key that is present here is taken out.
+    #[doc(hidden)] // Not API: the engine uses it.
+    pub fn take_out(&mut self, removed_keys: impl IntoIterator<Item = String>) {
+        for key in removed_keys {
+            self.data.remove(&key);
+            self.removed.insert(key);
+        }
     }
 
     /// Gets a reference to the underlying data HashMap.
@@ -325,6 +355,7 @@ where
         Self {
             data,
             secrets: None,
+            removed: BTreeSet::new(),
         }
     }
 
@@ -369,6 +400,7 @@ where
         Ok(Self {
             data,
             secrets: None,
+            removed: BTreeSet::new(),
         })
     }
 
@@ -633,6 +665,7 @@ impl Context<serde_json::Value> {
                 message: format!("context key '{}' could not be serialized: {}", key, e),
             })?;
         // Upsert: overwrite if present, insert otherwise.
+        self.removed.remove(&key);
         self.data.insert(key, json);
         Ok(())
     }
@@ -703,6 +736,50 @@ mod tests {
         let cloned = context.clone_data();
         assert_eq!(cloned.get("a"), Some(&1));
         assert_eq!(cloned.get("b"), Some(&2));
+    }
+
+    /// CLOACINA-T-1723: only a call of `remove` counts as a removal.
+    #[test]
+    fn test_context_knows_the_keys_that_remove_took_out() {
+        let removed = |context: &Context<i32>| -> Vec<String> {
+            context.removed_keys().map(String::from).collect()
+        };
+        let mut context = Context::from_data(HashMap::from([
+            ("a".to_string(), 1),
+            ("b".to_string(), 2),
+            ("c".to_string(), 3),
+        ]));
+        context.remove("absent");
+        assert!(removed(&context).is_empty());
+        context.remove("a");
+        context.remove("b");
+        assert_eq!(removed(&context.clone_data()), ["a", "b"]);
+        // A key that comes back is not removed.
+        context.insert("a", 4).unwrap();
+        assert_eq!(removed(&context), ["b"]);
+        assert!(removed(&Context::new()).is_empty());
+        assert!(!context.to_json().unwrap().contains(""b""));
+
+        context.take_out(["c".to_string(), "never".to_string()]);
+        assert_eq!(context.get("c"), None);
+        assert_eq!(removed(&context), ["b", "c", "never"]);
+    }
+
+    /// CLOACINA-T-1723: each task saves and loads the context one time. A
+    /// float that moves looks like a change.
+    #[test]
+    fn test_a_float_keeps_its_value_through_saves_and_loads() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..100_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            #[allow(clippy::cast_precision_loss)]
+            let value = (seed >> 11) as f64 / (1_u64 << 40) as f64;
+            let context = Context::from_data(HashMap::from([("rate".to_string(), value)]));
+            let loaded = Context::<f64>::from_json(context.to_json().unwrap()).unwrap();
+            assert_eq!(loaded.get("rate"), Some(&value));
+        }
     }
 
     #[test]

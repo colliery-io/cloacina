@@ -148,6 +148,7 @@ use crate::dal::DAL;
 use crate::database::universal_types::UniversalUuid;
 use crate::dispatcher::{ExecutionResult, TaskReadyEvent};
 use crate::error::{ContextError, ExecutorError, ValidationError};
+use crate::executor::context_merge::{TaskChanges, TaskInput};
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
 #[cfg(test)]
@@ -344,11 +345,31 @@ impl TaskResultHandler {
     /// - The handler reads `retry_policy` only on the error branch.
     /// - `duration` is the wall-clock time of the task closure. The handler uses
     ///   it for logs and puts it into the returned `ExecutionResult`.
+    ///
+    /// This function saves no record of the changes of the task: a later merge
+    /// does not see who changed a value. An executor calls
+    /// [`handle_outcome_of`](Self::handle_outcome_of).
+    pub async fn handle_outcome(
+        &self,
+        event: &TaskReadyEvent,
+        claimed_task: &ClaimedTask,
+        outcome: Result<Context<serde_json::Value>, ExecutorError>,
+        retry_policy: &RetryPolicy,
+        duration: Duration,
+    ) -> ExecutionResult {
+        self.handle_outcome_of(None, event, claimed_task, outcome, retry_policy, duration)
+            .await
+    }
+
+    /// [`handle_outcome`](Self::handle_outcome) for a task that got `input`.
+    /// A completed task then also saves which keys it changed, so that the
+    /// merge for a later task knows it (CLOACINA-T-1723).
     // Cognitive complexity 58 (limit 25), 16 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    pub async fn handle_outcome(
+    pub async fn handle_outcome_of(
         &self,
+        input: Option<TaskInput>,
         event: &TaskReadyEvent,
         claimed_task: &ClaimedTask,
         outcome: Result<Context<serde_json::Value>, ExecutorError>,
@@ -409,13 +430,20 @@ impl TaskResultHandler {
                 // context save was failing tasks that SUCCEEDED (the reproduced
                 // 'Failed' == 'Completed' assertion flake class).
                 // CLOACINA-T-1766: and wait for a connection. The whole save
-                // is safe to do again: the metadata row is an upsert, and
-                // `mark_completed` changes nothing in a task that has ended.
+                // is safe to do again: it changes nothing in a task that has
+                // ended.
+                let changes = input.map(|input| {
+                    input.changes(
+                        &super::context_builder::task_id(&claimed_task.task_name),
+                        &result_context,
+                    )
+                });
                 match retry_state_write(true, || {
-                    self.complete_task_transaction(
+                    self.complete_task(
                         claimed_task,
-                        result_context.clone_data(),
+                        &result_context,
                         context_size_bytes,
+                        changes.clone(),
                     )
                 })
                 .await
@@ -538,40 +566,48 @@ impl TaskResultHandler {
         }
     }
 
-    /// Completes a task: it saves its context and then marks it completed.
+    /// Completes a task: it saves the context, and then links the context and
+    /// marks the task completed in one transaction.
     ///
-    /// **Order (COR-10):** first save the context, then mark the task completed.
-    /// The old order (`mark_completed` first) had a CRITICAL hole.
-    /// If the context save failed after the Completed mark, the task looked
-    /// done, but the tasks after it saw a missing or empty context. The new
-    /// order can fail only in the other, harmless direction: an orphan
-    /// context row, which a prune can remove. See the history of ThreadTaskExecutor.
-    async fn complete_task_transaction(
+    /// **Order (COR-10):** the context comes first. If its save fails, the task
+    /// is still marked Running with our claim, and a later attempt drives it
+    /// through this path again. So no task is Completed with no context.
+    ///
+    /// CLOACINA-T-1723: a runner that lost the claim links nothing, so it does
+    /// not replace the context of the runner that has the claim. It leaves a
+    /// context row with no link, which a prune can remove.
+    async fn complete_task(
         &self,
         claimed_task: &ClaimedTask,
-        context: Context<serde_json::Value>,
+        context: &Context<serde_json::Value>,
         context_size_bytes: Option<u64>,
+        changes: Option<TaskChanges>,
     ) -> Result<(), ExecutorError> {
-        // 1. Save context FIRST. If this fails, the task is still marked
-        //    Running with our claim — the heartbeat-loss / claim-sweep
-        //    cycle will reset it to Ready and another attempt drives it
-        //    through this path again. No "marked Completed but no
-        //    context" state is reachable.
-        self.save_task_context(claimed_task, context, context_size_bytes)
-            .await?;
+        use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
 
-        // 2. Mark completed — guarded by claim ownership.
+        let context_id = self.dal.context().create(context).await?;
+        let output = NewTaskExecutionMetadata {
+            task_execution_id: claimed_task.task_execution_id,
+            workflow_execution_id: claimed_task.workflow_execution_id,
+            task_name: claimed_task.task_name.clone(),
+            context_id,
+            context_size_bytes: context_size_bytes.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+        };
         let applied = self
             .dal
             .task_execution()
-            .mark_completed(claimed_task.task_execution_id, self.runner_id)
+            .complete_with_output(
+                output,
+                changes.map(|changes| changes.of_context(context_id)),
+                self.runner_id,
+            )
             .await?;
 
         if !applied {
             warn!(
                 task_id = %claimed_task.task_execution_id,
                 task_name = %claimed_task.task_name,
-                "Claim lost between context save and mark_completed — context row is orphaned (harmless), another runner now owns this task"
+                "The task has ended, or another runner now owns it. Its result is not saved: the context row has no link (harmless)"
             );
             return Ok(());
         }
@@ -580,43 +616,11 @@ impl TaskResultHandler {
             task_id = %claimed_task.task_execution_id,
             task_name = %claimed_task.task_name,
             workflow_id = %claimed_task.workflow_execution_id,
+            context_id = ?context_id,
+            keys = ?context.data().keys().collect::<Vec<_>>(),
             "Task state change: -> Completed"
         );
 
-        Ok(())
-    }
-
-    /// Saves the context that a task produced to the contexts table, and links it through
-    /// task_execution_metadata, with its serialized size (CLOACINA-T-1047).
-    async fn save_task_context(
-        &self,
-        claimed_task: &ClaimedTask,
-        context: Context<serde_json::Value>,
-        context_size_bytes: Option<u64>,
-    ) -> Result<(), ExecutorError> {
-        use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
-
-        let context_id = self.dal.context().create(&context).await?;
-
-        let task_metadata_record = NewTaskExecutionMetadata {
-            task_execution_id: claimed_task.task_execution_id,
-            workflow_execution_id: claimed_task.workflow_execution_id,
-            task_name: claimed_task.task_name.clone(),
-            context_id,
-            context_size_bytes: context_size_bytes.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-        };
-
-        self.dal
-            .task_execution_metadata()
-            .upsert_task_execution_metadata(task_metadata_record)
-            .await?;
-
-        let key_count = context.data().len();
-        let keys: Vec<_> = context.data().keys().collect();
-        info!(
-            "Context saved: {} (workflow: {}, {} keys: {:?}, context_id: {:?})",
-            claimed_task.task_name, claimed_task.workflow_execution_id, key_count, keys, context_id
-        );
         Ok(())
     }
 

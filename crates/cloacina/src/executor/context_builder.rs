@@ -28,8 +28,9 @@
 //! gets them from `Task::dependencies()` of the task that it loaded. The fleet
 //! executor gets them from the same `Runtime` on the server.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use cloacina_workflow::secret::SecretResolver;
 
@@ -37,6 +38,7 @@ use crate::context::Context;
 use crate::dal::DAL;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::ExecutorError;
+use crate::executor::context_merge::{self, Lineage, Parent, TaskInput, differ};
 use crate::executor::context_size::{ContextKind, ContextSizeLimits, check_context_size};
 use crate::executor::types::ClaimedTask;
 use crate::security::secret_grant::{
@@ -118,9 +120,10 @@ impl TaskContextBuilder {
     /// Builds the execution context of `claimed_task` from its `dependencies`.
     ///
     /// - **No dependencies**: loads the first context of the workflow (if any).
-    /// - **With dependencies**: `Self::merge_dependency_contexts`. It merges the
-    ///   saved context of each dependency, in the declared order. The last value wins
-    ///   for primitives, objects merge recursively, and arrays join without duplicates.
+    /// - **With dependencies**: merges the saved context of each dependency (CLOACINA-T-1723).
+    ///   When two dependencies differ in a value, the value of the task that has seen the
+    ///   other value wins. When there is no such task, objects merge key by key, arrays join
+    ///   without duplicates, and for other values the dependency listed last wins.
     ///   A dependency context that does not parse gives a hard
     ///   `ContextLoadFailed` (COR-11), never a silent partial context.
     ///
@@ -131,50 +134,75 @@ impl TaskContextBuilder {
     /// Returns `ContextLoadFailed` when the dependency contexts do not load or a context does
     /// not parse.
     /// Returns `ContextTooLarge` when the context is over the hard size limit.
-    // Cognitive complexity 30 (limit 25), 9 with no tracing macro calls. Clippy
-    // counts the branches in each macro expansion; a split only hides the count.
-    #[allow(clippy::cognitive_complexity)]
     pub async fn build(
         &self,
         claimed_task: &ClaimedTask,
         dependencies: &[TaskNamespace],
     ) -> Result<Context<serde_json::Value>, ExecutorError> {
-        debug!(
-            "Building context for task '{}' with {} dependencies: {:?}",
-            claimed_task.task_name,
-            dependencies.len(),
-            dependencies
-        );
+        let input = self.input(claimed_task, dependencies).await?;
+        self.context_of(claimed_task, dependencies, input.context)
+            .await
+    }
 
-        // Load initial workflow context if task has no dependencies.
+    /// [`build`](Self::build), and the input that the record of the task needs
+    /// when the task ends (CLOACINA-T-1723).
+    pub(crate) async fn build_with_input(
+        &self,
+        claimed_task: &ClaimedTask,
+        dependencies: &[TaskNamespace],
+    ) -> Result<(Context<serde_json::Value>, TaskInput), ExecutorError> {
+        let input = self.input(claimed_task, dependencies).await?;
+        let context = self
+            .context_of(claimed_task, dependencies, input.context.clone())
+            .await?;
+        Ok((context, input))
+    }
+
+    /// The merged input of `claimed_task`, for
+    /// [`TaskResultHandler::handle_outcome_of`](super::TaskResultHandler::handle_outcome_of)
+    /// (CLOACINA-T-1723). The dependencies have ended, so each call gives the
+    /// same input.
+    ///
+    /// # Errors
+    /// Returns `ContextLoadFailed` when the dependency contexts do not load or a context does
+    /// not parse.
+    pub async fn input(
+        &self,
+        claimed_task: &ClaimedTask,
+        dependencies: &[TaskNamespace],
+    ) -> Result<TaskInput, ExecutorError> {
         if dependencies.is_empty() {
-            let mut context = Context::new();
-            if let Some(initial_context) = self.initial_context(claimed_task).await {
-                for (key, value) in initial_context.data() {
-                    let _ = context.insert(key, value.clone());
-                }
-                debug!(
-                    "Loaded initial workflow context with {} keys",
-                    initial_context.data().len()
-                );
-            }
-            return self.finish(claimed_task, context).await;
+            let initial = self.initial_context(claimed_task).await;
+            return Ok(TaskInput::first(
+                initial.map(Context::into_data).unwrap_or_default(),
+            ));
         }
-
-        let mut context = Self::merge_dependency_contexts(
+        Self::merge_dependency_contexts(
             &self.dal,
             claimed_task.workflow_execution_id,
             &claimed_task.task_name,
             dependencies,
         )
-        .await?;
+        .await
+    }
 
+    /// The context that the task gets, from its merged input.
+    async fn context_of(
+        &self,
+        claimed_task: &ClaimedTask,
+        dependencies: &[TaskNamespace],
+        input: HashMap<String, serde_json::Value>,
+    ) -> Result<Context<serde_json::Value>, ExecutorError> {
+        let mut context = Context::from_data(input);
         debug!(
-            "Final context for task {} has {} keys: {:?}",
+            "Input context for task {} has {} keys: {:?}",
             claimed_task.task_name,
             context.data().len(),
             context.data().keys().collect::<Vec<_>>()
         );
+        if dependencies.is_empty() {
+            return self.finish(claimed_task, context).await;
+        }
 
         // CLOACINA-T-1081: the secret bindings are the caller's, from the
         // run's first context. A task's output cannot change which stored
@@ -195,59 +223,44 @@ impl TaskContextBuilder {
         self.finish(claimed_task, context).await
     }
 
-    /// The merge of the saved output contexts of `dependencies`. A task and a
-    /// `context_value` trigger rule both read this one merge
-    /// (CLOACINA-T-1196, CLOACINA-T-1197).
+    /// The merge of the saved output contexts of `dependencies`, in the order
+    /// that the task declares them. A task and a `context_value` trigger rule
+    /// both read this one merge (CLOACINA-T-1196, CLOACINA-T-1197).
     ///
-    /// The contexts merge in the order of `dependencies`, which is the declared order
-    /// of the dependencies of the task. The value of a later dependency is the "new"
-    /// value of [`Self::merge_context_values`], so it wins a shared scalar
-    /// key. A dependency with no saved context adds nothing. A dependency
+    /// The rule of the merge is that of [`super::context_merge`]
+    /// (CLOACINA-T-1723). The records of the run are read only when two
+    /// dependencies differ. With a record that is missing, damaged or of a
+    /// different version, the merge does not look at who changed a value. It
+    /// logs a warning, and the run goes on.
+    ///
+    /// A dependency with no saved context adds nothing. A dependency
     /// context that does not parse gives [`ExecutorError::ContextLoadFailed`]
     /// (COR-11), never a partial context.
-    // Cognitive complexity 28 (limit 25), 7 with no tracing macro calls. Clippy
-    // counts the branches in each macro expansion; a split only hides the count.
-    #[allow(clippy::cognitive_complexity)]
     pub(crate) async fn merge_dependency_contexts(
         dal: &DAL,
         workflow_execution_id: UniversalUuid,
         task_name: &str,
         dependencies: &[TaskNamespace],
-    ) -> Result<Context<serde_json::Value>, ExecutorError> {
-        let mut context = Context::new();
-        debug!(
-            "Loading dependency contexts for {} dependencies: {:?}",
-            dependencies.len(),
-            dependencies
-        );
-        let dep_metadata_with_contexts = dal
+    ) -> Result<TaskInput, ExecutorError> {
+        let failed = |e: String| {
+            error!("The dependency contexts of task '{task_name}' did not load: {e}");
+            ExecutorError::ContextLoadFailed(format!(
+                "dependency context load failed for '{task_name}': {e}"
+            ))
+        };
+        let outputs = dal
             .task_execution_metadata()
-            .get_dependency_metadata_with_contexts(workflow_execution_id, dependencies)
+            .saved_outputs(workflow_execution_id, dependencies)
             .await
-            .map_err(|e| {
-                error!(
-                    "Failed to load dependency contexts for task '{}': {}",
-                    task_name, e
-                );
-                ExecutorError::ContextLoadFailed(format!(
-                    "dependency context load failed for '{}': {}",
-                    task_name, e
-                ))
-            })?;
-
-        debug!(
-            "Found {} dependency metadata records",
-            dep_metadata_with_contexts.len()
-        );
-        for (_task_metadata, context_json) in dep_metadata_with_contexts {
-            let Some(json_str) = context_json else {
-                continue;
-            };
+            .map_err(|e| failed(e.to_string()))?;
+        let mut parents = Vec::with_capacity(outputs.len());
+        for (output, context) in outputs {
             // COR-11: a parse failure here fails the task explicitly rather
             // than silently continuing with a partial context.
-            let dep_context = match Context::<serde_json::Value>::from_json(json_str) {
-                Ok(c) => c,
-                Err(e) => {
+            let context = match context.map(Context::<serde_json::Value>::from_json) {
+                Some(Ok(context)) => context.into_data(),
+                None => HashMap::new(),
+                Some(Err(e)) => {
                     metrics::counter!(
                         "cloacina_context_merge_failures_total",
                         "kind" => "parse",
@@ -259,31 +272,37 @@ impl TaskContextBuilder {
                     )));
                 }
             };
-            debug!(
-                "Merging dependency context with {} keys: {:?}",
-                dep_context.data().len(),
-                dep_context.data().keys().collect::<Vec<_>>()
-            );
-            for (key, value) in dep_context.data() {
-                if let Some(existing_value) = context.get(key) {
-                    let merged_value = Self::merge_context_values(existing_value, value);
-                    if context.update(key, merged_value).is_err() {
-                        metrics::counter!(
-                            "cloacina_context_merge_failures_total",
-                            "kind" => "merge",
-                        )
-                        .increment(1);
-                    }
-                } else if context.insert(key, value.clone()).is_err() {
-                    metrics::counter!(
-                        "cloacina_context_merge_failures_total",
-                        "kind" => "merge",
-                    )
-                    .increment(1);
-                }
-            }
+            parents.push(Parent::new(
+                task_id(&output.task_name),
+                context,
+                &output.task_configuration,
+                output.context_id,
+            ));
         }
-        Ok(context)
+        if !differ(&parents) {
+            return Ok(TaskInput::merge(&parents, None));
+        }
+
+        let saved = dal
+            .task_execution_metadata()
+            .saved_outputs_of_run(workflow_execution_id)
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .into_iter()
+            .map(|output| (task_id(&output.task_name), output))
+            .collect();
+        let lineage = Lineage::read(&saved, &parents)
+            .inspect_err(|task| {
+                warn!(
+                    task_name,
+                    dependency = %task,
+                    "The dependencies hold different values, and the task `{task}` has no \
+                     record of its changes that this version can read. The dependency \
+                     listed last wins"
+                );
+            })
+            .ok();
+        Ok(TaskInput::merge(&parents, lineage.as_ref()))
     }
 
     /// The first context of the run, as the caller wrote it.
@@ -373,41 +392,20 @@ impl TaskContextBuilder {
         .into_arc()
     }
 
-    /// Merges two context values. Arrays join and drop duplicates, objects merge
+    /// Merges two context values with no knowledge of who changed them. Arrays join and drop duplicates, objects merge
     /// recursively, and for all other values the new value wins.
     pub fn merge_context_values(
         existing: &serde_json::Value,
         new: &serde_json::Value,
     ) -> serde_json::Value {
-        use serde_json::Value;
-
-        match (existing, new) {
-            (Value::Array(existing_arr), Value::Array(new_arr)) => {
-                let mut merged = existing_arr.clone();
-                for item in new_arr {
-                    if !merged.contains(item) {
-                        merged.push(item.clone());
-                    }
-                }
-                Value::Array(merged)
-            }
-            (Value::Object(existing_obj), Value::Object(new_obj)) => {
-                let mut merged = existing_obj.clone();
-                for (key, value) in new_obj {
-                    if let Some(existing_value) = merged.get(key) {
-                        merged.insert(
-                            key.clone(),
-                            Self::merge_context_values(existing_value, value),
-                        );
-                    } else {
-                        merged.insert(key.clone(), value.clone());
-                    }
-                }
-                Value::Object(merged)
-            }
-            (_, new_value) => new_value.clone(),
-        }
+        context_merge::merge_two(existing, new)
     }
+}
+
+/// The task part of the full name of a task. All tasks of a run are of one
+/// workflow, so it is a name of its own in the run.
+pub(super) fn task_id(task_name: &str) -> String {
+    task_name.rsplit("::").next().unwrap_or(task_name).to_string()
 }
 
 #[cfg(test)]

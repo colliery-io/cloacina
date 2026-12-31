@@ -1253,7 +1253,7 @@ impl FleetExecutor {
         // returns.)
         run.event.admission.release();
 
-        let context = self.build_input_context(run, &pinned).await?;
+        let (context, dependencies) = self.build_input_context(run, &pinned).await?;
         let artifact = self.artifact_for_agent(&pinned, &agent.target_triple).await;
         let secrets = self
             .secrets_for_packet(run, &pinned, &agent.agent_id, &context)
@@ -1302,6 +1302,7 @@ impl FleetExecutor {
                 &agent.agent_id,
                 waiting_before,
                 fetch_wait_before,
+                Some(&dependencies),
                 report,
             )
             .await)
@@ -1720,11 +1721,14 @@ impl FleetExecutor {
     /// from the task list on its row. A row with no task list uses the loaded
     /// task. CLOACINA-T-1047: an input context above the size limit goes to
     /// the result handler as itself, so the task gets no retry for it.
+    ///
+    /// Gives the dependencies too. The report of the agent needs them
+    /// ([`reconcile_report`](Self::reconcile_report)).
     async fn build_input_context(
         &self,
         run: &Dispatch<'_>,
         pinned: &PinnedTask,
-    ) -> Result<serde_json::Value, ExecutionResult> {
+    ) -> Result<(serde_json::Value, Vec<TaskNamespace>), ExecutionResult> {
         let event = run.event;
         let retry_policy = &pinned.retry_policy;
         let pinned_dependencies = match self
@@ -1760,7 +1764,7 @@ impl FleetExecutor {
             .build(&run.claimed_task, &dependencies)
             .await
         {
-            Ok(context) => Ok(context_to_json(&context)),
+            Ok(context) => Ok((context_to_json(&context), dependencies)),
             Err(e @ ExecutorError::ContextTooLarge { .. }) => Err(self
                 .result_handler
                 .handle_outcome(
@@ -2818,6 +2822,9 @@ impl FleetExecutor {
         };
         match waited {
             Some(Ok(report)) => {
+                let dependencies = self
+                    .dependencies_in_run(task.workflow_execution_id, &namespace)
+                    .await;
                 self.reconcile_report(
                     &event,
                     &claimed_task,
@@ -2826,6 +2833,7 @@ impl FleetExecutor {
                     &agent_id,
                     None,
                     task.artifact_fetch_wait_since,
+                    dependencies.as_deref(),
                     report,
                 )
                 .await;
@@ -2904,6 +2912,7 @@ impl FleetExecutor {
     /// CLOACINA-T-1084). Thus a report has the same effect on both.
     /// `waiting_before` and `fetch_wait_before` are the values of the task row
     /// before the start. A refusal that puts the task back uses them.
+    /// `dependencies` are those of the pinned version.
     #[allow(clippy::too_many_arguments)]
     // Cognitive complexity 43 (limit 25), 15 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
@@ -2917,6 +2926,7 @@ impl FleetExecutor {
         agent_id: &str,
         waiting_before: Option<cloacina::database::universal_types::UniversalTimestamp>,
         fetch_wait_before: Option<cloacina::database::universal_types::UniversalTimestamp>,
+        dependencies: Option<&[TaskNamespace]>,
         mut result_req: AgentResultRequest,
     ) -> ExecutionResult {
         // ── 8. Map AgentOutcome → Result<Context, ExecutorError>.
@@ -3004,8 +3014,14 @@ impl FleetExecutor {
         }
         let was_refused = matches!(result_req.outcome, AgentOutcome::Refused { .. });
         let outcome: Result<Context<serde_json::Value>, ExecutorError> = match result_req.outcome {
-            AgentOutcome::Success { context } => match value_to_context(context) {
-                Ok(c) => Ok(c),
+            AgentOutcome::Success {
+                context,
+                removed_keys,
+            } => match value_to_context(context) {
+                Ok(mut c) => {
+                    c.take_out(removed_keys);
+                    Ok(c)
+                }
                 Err(e) => Err(ExecutorError::TaskExecution(TaskError::ExecutionFailed {
                     message: format!("invalid Success.context from agent: {}", e),
                     task_id: event.task_name.clone(),
@@ -3059,9 +3075,80 @@ impl FleetExecutor {
                 "fleet: agent reported; reconciling via shared TaskResultHandler"
             );
         }
+        let input = match dependencies {
+            Some(dependencies) if outcome.is_ok() => {
+                self.input_of(claimed_task, dependencies).await
+            }
+            _ => None,
+        };
         self.result_handler
-            .handle_outcome(event, claimed_task, outcome, retry_policy, start.elapsed())
+            .handle_outcome_of(
+                input,
+                event,
+                claimed_task,
+                outcome,
+                retry_policy,
+                start.elapsed(),
+            )
             .await
+    }
+
+    /// The dependencies of `task` in the version that the run pins, as
+    /// [`build_input_context`](Self::build_input_context) finds them. `None`
+    /// when a read fails: the dependencies of a different version are no help.
+    async fn dependencies_in_run(
+        &self,
+        run: UniversalUuid,
+        task: &TaskNamespace,
+    ) -> Option<Vec<TaskNamespace>> {
+        let packages = self.dal.workflow_packages();
+        let pin = packages.get_execution_pin(run, &task.package_name).await;
+        let listed = match pin {
+            Ok(Some(pin)) => {
+                packages
+                    .task_dependencies_in_version(pin.package_id.0, task)
+                    .await
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        };
+        listed
+            .inspect_err(|e| {
+                warn!(
+                    task = %task,
+                    error = %e,
+                    "fleet: could not read the dependencies of the task; its result has no \
+                     record of its changes"
+                );
+            })
+            .ok()?
+            .or_else(|| {
+                let loaded = self.runtime.get_task(task)?;
+                Some(loaded.dependencies().to_vec())
+            })
+    }
+
+    /// The input that the task got, merged again (CLOACINA-T-1723). The
+    /// executor does not keep it while the agent works: a replica can wait for
+    /// many tasks, and the replica that dispatched the task can stop. With
+    /// `None`, the result is saved with no record of the changes.
+    async fn input_of(
+        &self,
+        claimed_task: &ClaimedTask,
+        dependencies: &[TaskNamespace],
+    ) -> Option<cloacina::executor::TaskInput> {
+        self.context_builder
+            .input(claimed_task, dependencies)
+            .await
+            .inspect_err(|e| {
+                warn!(
+                    task_id = %claimed_task.task_execution_id,
+                    error = %e,
+                    "fleet: could not read the input of the task again; its result has no \
+                     record of its changes"
+                );
+            })
+            .ok()
     }
 
     /// Stores the output of the attempt in the tenant's schema (CLOACINA-T-1091),

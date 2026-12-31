@@ -940,6 +940,7 @@ mod refusals {
             0,
             AgentOutcome::Success {
                 context: serde_json::json!({}),
+                removed_keys: Vec::new(),
             },
         )
         .await;
@@ -980,6 +981,7 @@ mod refusals {
                 after,
                 AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
             )
             .await;
@@ -1087,6 +1089,7 @@ mod refusals {
                 duration_ms: 500,
                 outcome: AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
                 output: None,
             },
@@ -1366,6 +1369,7 @@ mod refusals {
         // The second try: the agent has a free slot and runs the task.
         let done = AgentOutcome::Success {
             context: serde_json::json!({"done": true}),
+            removed_keys: Vec::new(),
         };
         let second = dispatch(&stack, &event, first, done).await;
         assert!(second > first, "the second try is a new packet");
@@ -1482,6 +1486,7 @@ mod refusals {
 
         let done = AgentOutcome::Success {
             context: serde_json::json!({"done": true}),
+            removed_keys: Vec::new(),
         };
         let third = dispatch(&stack, &event, second, done).await;
         assert!(third > second, "each try is a new packet");
@@ -1710,6 +1715,7 @@ mod refusals {
             first,
             AgentOutcome::Success {
                 context: serde_json::json!({"done": true, TASK_ATTEMPT_KEY: 2}),
+                removed_keys: Vec::new(),
             },
             None,
             2,
@@ -1827,6 +1833,7 @@ mod refusals {
             0,
             AgentOutcome::Success {
                 context: serde_json::json!({}),
+                removed_keys: Vec::new(),
             },
             None,
             1,
@@ -2339,6 +2346,77 @@ mod refusals {
         fn done() -> AgentOutcome {
             AgentOutcome::Success {
                 context: serde_json::json!({"done": true}),
+                removed_keys: Vec::new(),
+            }
+        }
+
+        /// CLOACINA-T-1723: gives the run of `event` a first context.
+        async fn first_context(dal: &DAL, event: &TaskReadyEvent, value: serde_json::Value) {
+            use cloacina::database::schema::unified::workflow_executions;
+            use diesel::prelude::*;
+            let context = value_to_context(value).unwrap();
+            let id = dal.context().create(&context).await.unwrap();
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(workflow_executions::table.find(event.workflow_execution_id))
+                        .set(workflow_executions::context_id.eq(id))
+                        .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+        }
+
+        /// The record of the changes of the task, without its first fields.
+        async fn record(dal: &DAL, event: &TaskReadyEvent) -> serde_json::Value {
+            let row = row(dal, event).await;
+            let mut configuration: serde_json::Value =
+                serde_json::from_str(&row.task_configuration).unwrap();
+            let mut record = configuration["context_writes"].take();
+            assert_eq!(record["version"], 1);
+            let fields = record.as_object_mut().unwrap();
+            fields.remove("version");
+            fields.remove("context_id");
+            record
+        }
+
+        /// CLOACINA-T-1723: the server records what the task changed, from the
+        /// report of the agent. A key that is only missing is not a removal: a
+        /// task that returns a new context, or an agent of 0.15.0, sends no
+        /// removed keys. The replica that takes over a dispatch records the
+        /// same.
+        #[tokio::test]
+        async fn the_changes_of_a_reported_task_are_recorded() {
+            for (removed, expected) in [
+                (vec!["draft"], serde_json::json!({"wrote": ["/n"], "removed": {"draft": "long_task"}})),
+                (vec![], serde_json::json!({"wrote": ["/n"], "dropped": ["/draft"]})),
+            ] {
+                let outcome = || AgentOutcome::Success {
+                    context: serde_json::json!({"id": 7, "n": 1}),
+                    removed_keys: removed.iter().map(|key| (*key).to_string()).collect(),
+                };
+                let first = serde_json::json!({"id": 7, "draft": 1});
+
+                let a = stack(policy(3, RetryCondition::AllErrors)).await;
+                let event = waiting_task(&a.dal).await;
+                first_context(&a.dal, &event, first.clone()).await;
+                let (executor, dispatched) = (a.executor.clone(), event.clone());
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                agent_reports(&a, &event, 0, outcome()).await;
+                run.await.unwrap().unwrap();
+                assert_eq!(record(&a.dal, &event).await, expected);
+
+                let a = stack(policy(3, RetryCondition::AllErrors)).await;
+                let b = another_replica(&a);
+                let event = waiting_task(&a.dal).await;
+                first_context(&a.dal, &event, first).await;
+                let (_, packet) = dispatched_then_replica_stops(&a, &event).await;
+                b.executor.take_over_stale_dispatches().await;
+                b.coordinator
+                    .accept(&b.dal, event.task_execution_id, report(&packet, outcome()))
+                    .await
+                    .unwrap();
+                b.coordinator.collect_stored(&b.dal).await.unwrap();
+                until_status(&b.dal, &event, "Completed").await;
+                assert_eq!(record(&b.dal, &event).await, expected);
             }
         }
 
@@ -3198,6 +3276,7 @@ mod refusals {
                 0,
                 AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
             )
             .await;
