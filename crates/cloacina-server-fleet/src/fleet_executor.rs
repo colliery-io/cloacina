@@ -2058,7 +2058,7 @@ impl FleetExecutor {
                 None => {
                     self.dal
                         .task_execution()
-                        .mark_started(event.task_execution_id)
+                        .mark_started_by(event.task_execution_id, Some(self.instance_id))
                         .await
                 }
             };
