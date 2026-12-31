@@ -62,6 +62,7 @@ use uuid::Uuid;
 use cloacina::database::Database;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL};
 
+use super::docker_host::DockerEndpoint;
 use super::settings::{
     AgentPoolSource, DalPoolSource, DefaultPoolOnly, Quantity, fixed_agent_count,
 };
@@ -662,22 +663,25 @@ impl DockerActuator {
         self
     }
 
-    /// The production constructor: a bollard client and a key mint on the DAL,
-    /// configured from the environment. The client connects only on first use, so
-    /// this makes no call to the daemon. The substrate guard already probed the
-    /// socket.
+    /// The production constructor: a client of the daemon `endpoint` and a key
+    /// mint on the DAL. The rest of the configuration is from the environment.
+    /// The client connects only on first use, so this makes no call to the
+    /// daemon. The substrate guard gives the `endpoint` that it checked.
     ///
     /// # Errors
     ///
-    /// Returns `ActuatorError::Substrate` when the connect of the Docker client fails.
+    /// Returns `ActuatorError::Substrate` when `bollard` gives no client for `endpoint`.
     pub fn from_env(
+        endpoint: &DockerEndpoint,
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
         agent_log_format: cloacina::task_logs::LogFormat,
         notice: Option<Arc<dyn super::KeyRevocationNotice>>,
     ) -> Result<Self, ActuatorError> {
-        let docker = Docker::connect_with_local_defaults()
-            .map_err(|e| ActuatorError::Substrate(format!("docker connect failed: {e}")))?;
+        let docker = endpoint.connect().map_err(|e| {
+            ActuatorError::Substrate(format!("docker connect to {endpoint} failed: {e}"))
+        })?;
+        info!(%endpoint, "docker actuator: the Docker daemon of the agents and the builds");
         let config = DockerConfig {
             agent_log_format,
             ..DockerConfig::from_env()
