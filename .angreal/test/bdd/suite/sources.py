@@ -32,6 +32,11 @@ from .engine import parse_time
 SCHEMA_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 PSQL_NAMES = ("psql", "psql17", "psql16", "psql15")
 
+# The server sets its waiting gauge and its lag gauge again each 5 s. The second
+# read of the metrics is at least this long after the database reads, so it
+# shows what the database showed (CLOACINA-T-1590).
+GAUGE_SETTLE_SECONDS = 10
+
 # How long the checker keeps the lines of a log source (`Logs`). A line older
 # than its source's keep is gone from the store. The agents' marks are kept
 # for the failure rules' lookback (`rules.failure.LOOKBACK_HOURS`), so those
@@ -119,7 +124,9 @@ class Logs:
     keep of output; later reads ask for the time since the last one, with a
     margin. Each entry says from when its lines are kept (`kept_from`, an
     epoch): a line older than that is gone, so a rule cannot count it
-    (CLOACINA-T-1352). `keep` sets the keep of named sources in place of
+    (CLOACINA-T-1352). That is the start of the keep, or, for a store that
+    started later, the start of the oldest pod its first read found: the
+    lines of an earlier pod went with it (CLOACINA-T-1768). `keep` sets the keep of named sources in place of
     `LOG_KEEP_BY_SOURCE`.
 
     `kubectl logs` gives only the current log file of a container. The
@@ -279,20 +286,43 @@ class Logs:
             found.extend(more)
             gaps.extend(missed)
             whole.extend(read)
-        rows = {(row.get("pod"), row.get("at"), row.get("text")): row
+        rows = {(row.get("pod"), same_time(row.get("at")), row.get("text")): row
                 for row in kept.get("rows") or [] if isinstance(row, dict)}
         for row in found:
-            rows.setdefault((row["pod"], row["at"], row["text"]), row)
+            rows.setdefault((row["pod"], same_time(row["at"]), row["text"]), row)
         fresh = sorted((row for row in rows.values()
                         if (parse_time(row.get("at")) or now) >= now - keep_s),
                        key=lambda row: (str(row.get("at")), str(row.get("pod"))))
         gaps = kept_gaps(old_gaps, gaps, whole, now - keep_s)
+        first = parse_time(kept.get("kept_from"))
+        if first is None or not last or now - last > keep_s:
+            first = first_readable(items, fresh, now)
+        kept_from = max(now - keep_s, first)
         os.makedirs(self.store, exist_ok=True)
         temporary = path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump({"read_at": now, "rows": fresh, "gaps": gaps}, handle)
+            json.dump({"read_at": now, "rows": fresh, "gaps": gaps,
+                       "kept_from": kept_from}, handle)
         os.replace(temporary, path)
-        return {"rows": fresh, "pods": pods, "kept_from": now - keep_s, "gaps": gaps}
+        return {"rows": fresh, "pods": pods, "kept_from": kept_from, "gaps": gaps}
+
+
+def same_time(at):
+    """The time of a log line in one form. `kubectl logs` drops the zeros at
+    the end of the fraction, and a rotated log file keeps them."""
+    text = str(at)
+    if "." in text and text.endswith("Z"):
+        return text[:-1].rstrip("0").rstrip(".") + "Z"
+    return text
+
+
+def first_readable(pods, rows, now):
+    """The first time from which the lines of a place can be read: the start
+    of its oldest pod (`pods`, the items of `kubectl get pods -o json`), or
+    the first line kept of an earlier pod (`rows`). With neither, `now`."""
+    times = [parse_time((pod.get("status") or {}).get("startTime")) for pod in pods]
+    times += [parse_time(row.get("at")) for row in rows]
+    return min((time_ for time_ in times if time_ is not None), default=now)
 
 
 def _ready(pod):
@@ -659,7 +689,8 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
     """Take one snapshot: every source the registered rules need, for each
     tenant that has a key. `logs` is a `Logs` reader, or None. With
     `alerts_url` and `metrics_url`, also the alerts of the last three hours
-    and the server's metrics. With `wall` (a `tenant_wall.Wall`), also the
+    and the server's metrics, read before the database reads and again after
+    them (`metrics_after`, CLOACINA-T-1590). With `wall` (a `tenant_wall.Wall`), also the
     checker's own calls across tenants (CLOACINA-T-1113). With
     `replica_metrics` (a `ReplicaMetrics`), also the metrics of each server
     replica (CLOACINA-T-1165). With `kafka` (a `Kafka`), also each tenant's
@@ -706,6 +737,7 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
             else:
                 entry["db"][name] = database.query(sql.replace("{schema}", tenant))
         snapshot["tenants"][tenant] = entry
+    tenants_read = time.monotonic()
     for name, sql in sorted(registry.admin_db_needs.items()):
         if database is None:
             snapshot["admin"]["db"][name] = {"error": "no database URL was given"}
@@ -726,6 +758,9 @@ def collect(registry, api, database, keys, disturbances_path=None, now=None, log
     for name, (place, marker) in sorted(registry.log_needs.items()):
         if place == "server":
             snapshot["admin"]["logs"][name] = _log_entry(logs, place, None, name, marker)
+    if metrics_url and not snapshot["metrics"].get("error"):
+        time.sleep(max(0.0, tenants_read + GAUGE_SETTLE_SECONDS - time.monotonic()))
+        snapshot["metrics_after"] = fetch(metrics_url, as_json=False)
     return snapshot
 
 
