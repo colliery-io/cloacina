@@ -24,10 +24,12 @@ use super::{StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
+use crate::dal::unified::task_execution_metadata::{new_row, upsert_row};
 use crate::database::schema::unified::{execution_events, task_attempt_errors, task_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use crate::models::execution_event::ExecutionEventType;
+use crate::models::task_execution_metadata::NewTaskExecutionMetadata;
 use diesel::prelude::*;
 
 /// The statuses of a task that has ended. No later write moves a task out of
@@ -47,6 +49,18 @@ enum AbandonIf {
     /// The task is `Running` with no claim, and its last write is before this
     /// time.
     Unclaimed(UniversalTimestamp),
+}
+
+/// `task_configuration` with `value` under `name`. A text that is no JSON object
+/// stays as it is.
+fn with_record(task_configuration: String, name: &str, value: serde_json::Value) -> String {
+    match serde_json::from_str(&task_configuration) {
+        Ok(serde_json::Value::Object(mut object)) => {
+            object.insert(name.to_string(), value);
+            serde_json::Value::Object(object).to_string()
+        }
+        _ => task_configuration,
+    }
 }
 
 impl<'a> TaskExecutionDAL<'a> {
@@ -70,8 +84,44 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         runner_id: Option<UniversalUuid>,
     ) -> Result<bool, ValidationError> {
+        self.complete(task_id, None, None, runner_id).await
+    }
+
+    /// Marks a task as completed, and links its output context to it, in one
+    /// transaction. Thus a runner that lost the claim does not replace the
+    /// context of the runner that has it (CLOACINA-T-1723).
+    ///
+    /// `record` is a name and a value that go into the JSON object of
+    /// `task_configuration`. The other names of the object stay.
+    ///
+    /// The guard and the return value are those of
+    /// [`mark_completed`](Self::mark_completed). When the return value is
+    /// `false`, the function wrote nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when no task execution has this id.
+    /// Also returns an error when an update or an insert of the transaction fails.
+    pub async fn complete_with_output(
+        &self,
+        output: NewTaskExecutionMetadata,
+        record: Option<(&'static str, serde_json::Value)>,
+        runner_id: Option<UniversalUuid>,
+    ) -> Result<bool, ValidationError> {
+        self.complete(output.task_execution_id, Some(output), record, runner_id)
+            .await
+    }
+
+    async fn complete(
+        &self,
+        task_id: UniversalUuid,
+        output: Option<NewTaskExecutionMetadata>,
+        record: Option<(&'static str, serde_json::Value)>,
+        runner_id: Option<UniversalUuid>,
+    ) -> Result<bool, ValidationError> {
         use crate::database::WriteTransaction;
 
+        let output = output.map(new_row);
         let applied = crate::interact_on_backend!(self.dal, |conn| {
             conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
@@ -79,6 +129,10 @@ impl<'a> TaskExecutionDAL<'a> {
                 // Get task info for event
                 let task: UnifiedTaskExecution =
                     task_executions::table.find(task_id).first(conn)?;
+                let task_configuration = match record {
+                    Some((name, value)) => with_record(task.task_configuration, name, value),
+                    None => task.task_configuration,
+                };
 
                 // Update task status — guarded by claimed_by when runner_id provided
                 let set_clause = (
@@ -88,6 +142,7 @@ impl<'a> TaskExecutionDAL<'a> {
                     task_executions::wait_reason.eq(None::<String>),
                     task_executions::wait_message.eq(None::<String>),
                     task_executions::updated_at.eq(now),
+                    task_executions::task_configuration.eq(task_configuration),
                 );
                 // The result of a task that has ended, for example with a
                 // cancelled run (CLOACINA-T-1166), changes nothing.
@@ -112,6 +167,9 @@ impl<'a> TaskExecutionDAL<'a> {
 
                 // Only insert event if the update was applied
                 if rows > 0 {
+                    if let Some(output) = &output {
+                        upsert_row!(conn, output)?;
+                    }
                     let event = NewUnifiedExecutionEvent {
                         id: UniversalUuid::new_v4(),
                         workflow_execution_id: task.workflow_execution_id,

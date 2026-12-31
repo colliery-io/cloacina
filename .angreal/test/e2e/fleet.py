@@ -34,6 +34,13 @@ e2e = angreal.command_group(name="e2e", about="end-to-end tests against a live s
 FIXTURE_SRC = "compiler-happy-rust"
 WORKFLOW_NAME = "compiler_happy_workflow"
 
+# CLOACINA-T-1723: a Rust and a Python package whose last task fails when the
+# merge of its dependency contexts is wrong. Folder and workflow name.
+PARALLEL_CHANGES = {
+    "parallel-changes-rust": "parallel_changes_rust",
+    "parallel-changes-py": "parallel_changes_py",
+}
+
 
 @test()
 @e2e()
@@ -87,5 +94,15 @@ def fleet():
         if [t["attempt"] for t in tasks] != [1]:
             raise AssertionError(f"expected one task on attempt 1, got {tasks}")
         print("  ok: the agent executed and reported the work on attempt 1 (fleet path)")
+
+        for fixture, workflow in PARALLEL_CHANGES.items():
+            stack.compile_fixture(fixture)
+            execution_id = run_workflow(stack.home, workflow, timeout_s=120.0)
+            status = wait_execution(stack.home, execution_id, timeout_s=120.0)
+            if status != "Completed":
+                raise AssertionError(
+                    f"{fixture}: the run ended in {status!r}. Tasks: {stack.tasks(execution_id)}"
+                )
+            print(f"  ok: {fixture}: a change and a removal of one branch stay")
 
     print_final_success("cloacina fleet e2e")

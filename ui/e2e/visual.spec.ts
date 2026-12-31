@@ -48,8 +48,8 @@ type Theme = (typeof THEMES)[number];
 const VISUAL_WORKFLOW = process.env.E2E_VISUAL_WORKFLOW ?? "demo-py-workflow";
 const VISUAL_GRAPH = process.env.E2E_VISUAL_GRAPH ?? "market_pipeline";
 
-/** The text that changes between two runs of the seeded lane. Everything
- *  else on a page is the same on each run, so it is not masked. */
+/** The text that changes between two runs of the seeded lane or between two
+ *  releases. Everything else on a page is the same on each run, so it is not masked. */
 function masks(page: Page): Locator[] {
   return [
     // Relative times ("12s ago"): the clock moves between two runs.
@@ -66,6 +66,9 @@ function masks(page: Page): Locator[] {
     // The task table of the workflow page lists the tasks in one fixed order
     // (CLOACINA-T-1579), so only its Duration column is masked.
     page.locator('table[aria-label="Tasks"] tbody td:nth-child(4)'),
+    // The version: a release changes it (CLOACINA-T-1638).
+    page.locator(".app-connect__version"), // the footer of the connect gate
+    page.locator('[data-testid="platform-row-server"] td:nth-child(3)'), // Overview
     // The time of the last build, in the Compiler and Reconciler rows.
     page.locator('[data-testid="platform-row-compiler"] td:nth-child(3)'),
     page.locator('[data-testid="platform-row-reconciler"] td:nth-child(3)'),
