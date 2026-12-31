@@ -107,7 +107,7 @@ async fn a_tenants_server_connection_cannot_read_another_tenants_table() {
     admin_db.close();
 
     let (user, own, theirs) = outcome.expect("tenant pool");
-    assert_eq!(user, format!("{tenant}$server"), "the tenant's server role");
+    assert_eq!(user, server_role(&tenant), "the tenant's server role");
     own.expect("the tenant's own table");
     let err = theirs.expect_err("another tenant's table is refused");
     assert!(err.contains("permission denied"), "refused: {err}");
@@ -141,8 +141,8 @@ async fn pg_stat_activity_shows_the_role_of_each_tenant_connection() {
     let admin = DatabaseAdmin::new(admin_db.clone());
     let tenant = make_tenant(&cleanup, &admin, &unique("seen")).await;
     let broken = make_tenant(&cleanup, &admin, &unique("broken")).await;
-    let role = cloacina::database::server_role_name(&tenant);
-    let broken_role = cloacina::database::server_role_name(&broken);
+    let role = server_role(&tenant);
+    let broken_role = server_role(&broken);
 
     let cache = TenantDatabaseCache::new(TEST_DB_URL.to_string());
     let outcome = async {
@@ -336,7 +336,7 @@ async fn an_older_tenant_gets_its_server_role_at_start_and_delete_drops_it() {
     let admin_db = admin_database();
     let admin = DatabaseAdmin::new(admin_db.clone());
     let tenant = make_tenant(&cleanup, &admin, &unique("older")).await;
-    let role = cloacina::database::server_role_name(&tenant);
+    let role = server_role(&tenant);
     // As an older server left it: no server role.
     PgConnection::establish(TEST_DB_URL)
         .expect("connect")
@@ -395,8 +395,8 @@ async fn a_server_user_with_createrole_only_takes_the_server_role() {
     for name in [&tenant, &other] {
         for role in [
             name.clone(),
-            cloacina::database::build_role_name(name),
-            cloacina::database::server_role_name(name),
+            cloacina::database::build_role_name(name, &database),
+            cloacina::database::server_role_name(name, &database),
         ] {
             cleanup.role(&role);
         }
@@ -465,7 +465,51 @@ async fn a_server_user_with_createrole_only_takes_the_server_role() {
     let _ = root.batch_execute(&format!("DROP ROLE IF EXISTS {user}"));
 
     let (tenant, current, own, theirs) = outcome.expect("tenant as a CREATEROLE user");
-    assert_eq!(current, cloacina::database::server_role_name(&tenant));
+    assert_eq!(
+        current,
+        cloacina::database::server_role_name(&tenant, &database)
+    );
     own.expect("its own table");
     refused(theirs, "another tenant's table");
+}
+
+/// CLOACINA-A-0030, point 6: the start names each role that is a member of a
+/// role of 0.15, and the old roles stay as they are. The user of the server is
+/// a member too, and the start does not name it.
+#[tokio::test]
+#[serial]
+async fn the_start_names_the_members_of_the_roles_of_the_release_before() {
+    let cleanup = Cleanup::new();
+    let admin_db = admin_database();
+    let admin = DatabaseAdmin::new(admin_db.clone());
+    let tenant = make_tenant(&cleanup, &admin, &unique("members")).await;
+    let old_role = format!("{tenant}$build");
+    let member = unique("member");
+    cleanup.role(&member);
+    PgConnection::establish(TEST_DB_URL)
+        .expect("connect")
+        .batch_execute(&format!(
+            "CREATE ROLE \"{old_role}\" LOGIN; CREATE ROLE {member} NOLOGIN; \
+             GRANT \"{old_role}\" TO {member}, CURRENT_USER"
+        ))
+        .expect("the role of 0.15 and its members");
+
+    let named = crate::startup_migrations::warn_old_role_members(
+        &admin_db,
+        crate::startup_migrations::TenantSchemas::Named(std::slice::from_ref(&tenant)),
+    )
+    .await;
+    let kept = role_count(&old_role);
+    remove_tenants(&admin, &[&tenant]).await;
+    admin_db.close();
+
+    // `public` of a database that a server of 0.15 used can have members too.
+    let named: Vec<(String, String)> = named
+        .expect("the members")
+        .into_iter()
+        .filter(|found| found.role == old_role)
+        .map(|found| (found.role, found.member))
+        .collect();
+    assert_eq!(named, [(old_role, member)]);
+    assert_eq!(kept, 1);
 }

@@ -837,7 +837,7 @@ in memory, so a new leader starts it again. The Docker actuator has the same
 rule. A failed package stays `failed` until the next publish.
 
 A Job connects to the database as the build role of its tenant
-(`<tenant>$build`), with the URL in the Secret `cloacina-compiler-db`. The
+(`<tenant>$build$<database>`), with the URL in the Secret `cloacina-compiler-db`. The
 server sets a new password only when the tenant has no live build, so a Job
 that runs keeps a password that works.
 
