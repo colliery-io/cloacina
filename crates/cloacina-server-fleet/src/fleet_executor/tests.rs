@@ -2386,8 +2386,14 @@ mod refusals {
         #[tokio::test]
         async fn the_changes_of_a_reported_task_are_recorded() {
             for (removed, expected) in [
-                (vec!["draft"], serde_json::json!({"wrote": ["/n"], "removed": {"draft": "long_task"}})),
-                (vec![], serde_json::json!({"wrote": ["/n"], "dropped": ["/draft"]})),
+                (
+                    vec!["draft"],
+                    serde_json::json!({"wrote": ["/n"], "removed": {"draft": "long_task"}}),
+                ),
+                (
+                    vec![],
+                    serde_json::json!({"wrote": ["/n"], "dropped": ["/draft"]}),
+                ),
             ] {
                 let outcome = || AgentOutcome::Success {
                     context: serde_json::json!({"id": 7, "n": 1}),

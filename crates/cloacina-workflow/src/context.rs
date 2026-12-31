@@ -758,7 +758,7 @@ mod tests {
         context.insert("a", 4).unwrap();
         assert_eq!(removed(&context), ["b"]);
         assert!(removed(&Context::new()).is_empty());
-        assert!(!context.to_json().unwrap().contains(""b""));
+        assert!(!context.to_json().unwrap().contains('b'));
 
         context.take_out(["c".to_string(), "never".to_string()]);
         assert_eq!(context.get("c"), None);

@@ -117,7 +117,10 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
             if let Some(context) = context {
                 answer["context"] = context;
             }
-            AgentOutcome::Success { context: answer, removed_keys: Vec::new() }
+            AgentOutcome::Success {
+                context: answer,
+                removed_keys: Vec::new(),
+            }
         }
         Err(e) => AgentOutcome::Failure {
             message: e.to_string(),
@@ -137,7 +140,10 @@ pub fn poll_outcome_with_cursor(
         Ok((result, cursor)) => match poll_outcome(Ok(result)) {
             AgentOutcome::Success { mut context, .. } => {
                 context["cursor"] = cursor.unwrap_or(serde_json::Value::Null);
-                AgentOutcome::Success { context, removed_keys: Vec::new() }
+                AgentOutcome::Success {
+                    context,
+                    removed_keys: Vec::new(),
+                }
             }
             other => other,
         },

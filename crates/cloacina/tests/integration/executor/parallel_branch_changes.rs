@@ -42,7 +42,10 @@ fn note(context: &mut Context<Value>) -> Result<(), TaskError> {
     Ok(())
 }
 
-#[workflow(name = "branches_diamond", description = "One dependency changes the keys")]
+#[workflow(
+    name = "branches_diamond",
+    description = "One dependency changes the keys"
+)]
 pub mod diamond {
     use super::*;
 
@@ -84,7 +87,10 @@ pub mod diamond {
     }
 }
 
-#[workflow(name = "branches_long", description = "The change is one task before the dependency")]
+#[workflow(
+    name = "branches_long",
+    description = "The change is one task before the dependency"
+)]
 pub mod long_branch {
     use super::*;
 
@@ -388,8 +394,16 @@ async fn a_late_runner_does_not_replace_the_context() {
         // After it.
         run.end(&claimed, &[], Some(late), set("status", json!("late")))
             .await;
-        assert_eq!(run.got(&["b"]).await, json!({"status": "owner"}), "{backend}");
-        assert_eq!(run.row(&claimed).await.task_configuration, saved, "{backend}");
+        assert_eq!(
+            run.got(&["b"]).await,
+            json!({"status": "owner"}),
+            "{backend}"
+        );
+        assert_eq!(
+            run.row(&claimed).await.task_configuration,
+            saved,
+            "{backend}"
+        );
     });
 }
 
@@ -428,7 +442,8 @@ async fn a_run_with_a_task_of_0_15_keeps_the_rule_of_0_15() {
             .mark_completed(split.task_execution_id, None)
             .await
             .unwrap();
-        run.task("b", &["split"], set("status", json!("done"))).await;
+        run.task("b", &["split"], set("status", json!("done")))
+            .await;
         run.task("c", &["split"], |_| {}).await;
         assert_eq!(run.got(&["b", "c"]).await["status"], "new", "{backend}");
         assert_eq!(run.got(&["c", "b"]).await["status"], "done", "{backend}");

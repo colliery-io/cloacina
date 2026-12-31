@@ -59,7 +59,9 @@ packaged task go to the placement of the fleet.
 
 This method runs a named task (`TaskExecutionRequest`: `task_name`,
 `context_json`, `resolved_secrets`, `task_execution_id`, `log_context`). The
-`context_json` of the result holds the updated context.
+`context_json` of the result holds the updated context, and `removed_keys` the
+keys that the task removed with `Context::remove`. The host lays the context over
+the input and then takes out the removed keys.
 
 It is an `async fn` since version 9. The host calls it with fidius's
 `call_method_async`. The task runs on the async runtime of the package, with

@@ -74,3 +74,84 @@ class TestParallelBranchChanges:
 
         assert result.status == "Completed"
         assert result.final_context.get("last_read") == "done"
+
+    def test_removal_stays_and_a_new_context_removes_nothing(self, shared_runner):
+        """`del` is a removal. A key that is only missing in a new context is not."""
+        import cloaca
+
+        with cloaca.WorkflowBuilder("parallel_change_removal") as builder:
+            builder.description("One branch removes a key, one returns a new context")
+
+            @cloaca.task(id="split")
+            def split(context):
+                context.set("draft", True)
+                context.set("notes", "x")
+                context.set("other", 1)
+                return context
+
+            @cloaca.task(id="with_del", dependencies=["split"])
+            def with_del(context):
+                del context["draft"]
+                return context
+
+            @cloaca.task(id="with_remove", dependencies=["split"])
+            def with_remove(context):
+                context.remove("notes")
+                return context
+
+            @cloaca.task(id="fresh", dependencies=["split"])
+            def fresh(context):
+                return cloaca.Context({"fresh": 1})
+
+            @cloaca.task(id="keep", dependencies=["split"])
+            def keep(context):
+                return context
+
+            @cloaca.task(id="last", dependencies=["with_del", "with_remove", "fresh", "keep"])
+            def last(context):
+                context.set("last_read", sorted(context.to_dict()))
+                return context
+
+        result = shared_runner.execute("parallel_change_removal", cloaca.Context({}))
+
+        assert result.status == "Completed"
+        assert result.final_context.get("last_read") == ["fresh", "other", "task_attempt"]
+
+    def test_removal_stays_after_a_graph_callback(self, shared_runner):
+        """`post_invocation` gets a copy of the context, and the removal goes with it."""
+        import cloaca
+
+        with cloaca.WorkflowBuilder("parallel_change_callback") as builder:
+            builder.description("The task that removes the key also runs a graph")
+            graph = cloaca.ComputationGraphBuilder("parallel_change_graph", graph={"emit": {}})
+            with graph:
+
+                @cloaca.node
+                def emit(context):
+                    return {"emitted": True}
+
+            @cloaca.task(id="split")
+            def split(context):
+                context.set("draft", True)
+                return context
+
+            @cloaca.task(
+                id="removes", dependencies=["split"], invokes=graph, post_invocation=lambda c: c
+            )
+            def removes(context):
+                del context["draft"]
+                return context
+
+            @cloaca.task(id="keep", dependencies=["split"])
+            def keep(context):
+                return context
+
+            @cloaca.task(id="last", dependencies=["removes", "keep"])
+            def last(context):
+                context.set("last_read", "draft" in context)
+                return context
+
+        result = shared_runner.execute("parallel_change_callback", cloaca.Context({}))
+
+        assert result.status == "Completed"
+        assert result.final_context.get("last_read") is False

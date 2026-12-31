@@ -282,8 +282,14 @@ fn a_newer_array_replaces_and_independent_arrays_join() {
     let got = run.task("joined", &["b", "d"], pass);
     assert_eq!(got["tags"], json!(["a", "d"]));
     run.task("b2", &["b"], pass);
-    assert_eq!(run.input(&["joined", "b2"]).context["tags"], json!(["a", "d"]));
-    assert_eq!(run.input(&["b2", "joined"]).context["tags"], json!(["a", "d"]));
+    assert_eq!(
+        run.input(&["joined", "b2"]).context["tags"],
+        json!(["a", "d"])
+    );
+    assert_eq!(
+        run.input(&["b2", "joined"]).context["tags"],
+        json!(["a", "d"])
+    );
 }
 
 #[test]
@@ -395,8 +401,9 @@ fn a_long_chain_needs_no_deep_stack() {
 /// changed keys and not the count of the keys.
 #[test]
 fn the_size_of_a_record_follows_the_changes() {
-    let keys: serde_json::Map<String, Value> =
-        (0..10_000).map(|n| (format!("key-number-{n:09}"), json!(n))).collect();
+    let keys: serde_json::Map<String, Value> = (0..10_000)
+        .map(|n| (format!("key-number-{n:09}"), json!(n)))
+        .collect();
     let mut run = Run::new(Value::Object(keys.clone()));
     run.task("pass", &[], pass);
     run.task("one", &["pass"], set("key-number-000000001", json!("x")));
@@ -404,7 +411,11 @@ fn the_size_of_a_record_follows_the_changes() {
     assert!(run.record_size("one") < 200, "{}", run.record_size("one"));
     let mut run = Run::new(json!({}));
     run.task("all", &[], return_only(Value::Object(keys)));
-    assert!(run.record_size("all") < 250_000, "{}", run.record_size("all"));
+    assert!(
+        run.record_size("all") < 250_000,
+        "{}",
+        run.record_size("all")
+    );
 }
 
 // ── Random graphs ───────────────────────────────────────────────────

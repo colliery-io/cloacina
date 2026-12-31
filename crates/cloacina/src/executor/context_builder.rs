@@ -405,7 +405,11 @@ impl TaskContextBuilder {
 /// The task part of the full name of a task. All tasks of a run are of one
 /// workflow, so it is a name of its own in the run.
 pub(super) fn task_id(task_name: &str) -> String {
-    task_name.rsplit("::").next().unwrap_or(task_name).to_string()
+    task_name
+        .rsplit("::")
+        .next()
+        .unwrap_or(task_name)
+        .to_string()
 }
 
 #[cfg(test)]

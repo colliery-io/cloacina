@@ -318,6 +318,9 @@ jobs:
               - 'examples/fixtures/fleet-long-task-rust/**'
               - 'examples/fixtures/fleet-pools-rust/**'
               - 'examples/fixtures/fleet-workers-rust/**'
+              - 'examples/fixtures/parallel-changes-*/**'
+              # CLOACINA-T-1723: the merge of the dependency contexts.
+              - 'crates/cloacina/src/executor/context_*.rs'
               - 'crates/cloacina/src/packaging/build_child.rs'
               - 'crates/cloacina-server-fleet/src/placement_check.rs'
               - '.angreal/test/e2e/fleet*.py'

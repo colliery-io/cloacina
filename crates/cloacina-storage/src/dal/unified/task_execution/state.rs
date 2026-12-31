@@ -21,10 +21,10 @@
 
 use super::claiming::{no_claim, release_stale_claim};
 use super::{StaleClaim, TaskExecutionDAL};
-use crate::dal::unified::task_execution_metadata::{new_row, upsert_row};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
 };
+use crate::dal::unified::task_execution_metadata::{new_row, upsert_row};
 use crate::database::schema::unified::{execution_events, task_attempt_errors, task_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;

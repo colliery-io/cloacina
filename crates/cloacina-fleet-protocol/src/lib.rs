@@ -1025,7 +1025,9 @@ mod tests {
         let json = serde_json::to_string(&success).unwrap();
         assert_eq!(json, r#"{"kind":"success","context":{}}"#);
         let back: AgentOutcome = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back, AgentOutcome::Success { removed_keys, .. } if removed_keys.is_empty()));
+        assert!(
+            matches!(back, AgentOutcome::Success { removed_keys, .. } if removed_keys.is_empty())
+        );
 
         let failure = AgentOutcome::Failure {
             message: "oops".into(),

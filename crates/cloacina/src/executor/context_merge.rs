@@ -563,8 +563,7 @@ fn settle_removal<'a>(
 pub(super) fn differ(parents: &[Parent]) -> bool {
     parents.len() > 1
         && keys_of(parents).any(|key| {
-            let values: Vec<&Value> =
-                parents.iter().filter_map(|p| p.context.get(key)).collect();
+            let values: Vec<&Value> = parents.iter().filter_map(|p| p.context.get(key)).collect();
             let mut removals = parents.iter().filter_map(|p| p.removed.get(key));
             let removal = removals.next();
             if values.is_empty() {
