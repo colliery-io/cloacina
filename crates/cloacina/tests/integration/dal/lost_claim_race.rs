@@ -235,3 +235,126 @@ async fn a_recovery_that_fails_leaves_the_claim_for_the_next_sweep() {
     })
     .await;
 }
+
+/// CLOACINA-T-1770. The write of the end of a task failed, so the task is still
+/// `Running`. Its runner releases nothing, and the sweeper recovers the task.
+/// Before the fix the release left it `Running` with no claim, for ever.
+#[tokio::test]
+async fn a_release_of_a_running_task_leaves_it_to_the_sweeper() {
+    on_each_database(async |backend, dal| {
+        let id = task(&dal).await;
+        let runner = start(&dal, id).await;
+        let tasks = dal.task_execution();
+        assert!(
+            !tasks.release_runner_claim(id, runner).await.unwrap(),
+            "[{backend}]"
+        );
+        assert_untouched(backend, &row(&dal, id).await, runner);
+
+        let sweeper = sweeper(&dal);
+        tokio::time::sleep(STALE * 2).await;
+        sweeper.sweep().await;
+        let row = row(&dal, id).await;
+        assert_eq!(row.status, "Ready", "[{backend}]");
+        assert_eq!(row.claimed_by, None, "[{backend}]");
+        assert_eq!(row.recovery_attempts, 1, "[{backend}]");
+    })
+    .await;
+}
+
+/// CLOACINA-T-1770. A runner that lost its claim before the start does not
+/// set the task to `Running`: the row would have no claim, or the claim of
+/// another runner.
+#[tokio::test]
+async fn a_runner_without_the_claim_does_not_start_the_task() {
+    on_each_database(async |backend, dal| {
+        let id = task(&dal).await;
+        let tasks = dal.task_execution();
+        let lost = UniversalUuid::new_v4();
+        tasks.mark_started_by(id, Some(lost)).await.unwrap();
+        let unclaimed = row(&dal, id).await;
+        assert_eq!(unclaimed.status, "Ready", "[{backend}]");
+        assert!(unclaimed.started_at.is_none(), "[{backend}]");
+
+        let holder = UniversalUuid::new_v4();
+        tasks.claim_for_runner(id, holder).await.unwrap();
+        tasks.mark_started_by(id, Some(lost)).await.unwrap();
+        assert_eq!(row(&dal, id).await.status, "Ready", "[{backend}]");
+        tasks.mark_started_by(id, Some(holder)).await.unwrap();
+        assert_untouched(backend, &row(&dal, id).await, holder);
+    })
+    .await;
+}
+
+/// CLOACINA-T-1770. An earlier version left a task `Running` with no claim. The
+/// sweeper ends it, and does not run it again. It leaves a younger row, and a
+/// row with a claim.
+#[tokio::test]
+async fn the_sweeper_ends_an_old_running_task_with_no_claim() {
+    on_each_database(async |backend, dal| {
+        const NO_CLAIM: &str = "UPDATE task_executions SET claimed_by = NULL, heartbeat_at = NULL";
+        const LONG_AGO: &str =
+            "UPDATE task_executions SET updated_at = '2020-01-01T00:00:00+00:00'";
+        let old = task(&dal).await;
+        start(&dal, old).await;
+        run_sql(&dal, NO_CLAIM).await;
+        run_sql(&dal, LONG_AGO).await;
+        let young = task(&dal).await;
+        start(&dal, young).await;
+        run_sql(&dal, NO_CLAIM).await;
+
+        let sweeper = sweeper(&dal);
+        tokio::time::sleep(STALE * 2).await;
+        let claimed = task(&dal).await;
+        let runner = start(&dal, claimed).await;
+        sweeper.sweep().await;
+
+        let ended = row(&dal, old).await;
+        assert_eq!(ended.status, "Failed", "[{backend}]");
+        assert!(ended.completed_at.is_some(), "[{backend}]");
+        assert_eq!(ended.recovery_attempts, 0, "[{backend}]");
+        let error = ended.error_details.unwrap();
+        assert!(
+            error.starts_with("ABANDONED: running with no claim"),
+            "[{backend}] {error}"
+        );
+        let events = dal
+            .execution_event()
+            .list_by_workflow(ended.workflow_execution_id)
+            .await
+            .unwrap();
+        assert!(
+            events.iter().any(|e| e.event_type == "task_abandoned"),
+            "[{backend}]"
+        );
+        let young = row(&dal, young).await;
+        assert_eq!(young.status, "Running", "[{backend}]");
+        assert_eq!(young.claimed_by, None, "[{backend}]");
+        assert_untouched(backend, &row(&dal, claimed).await, runner);
+    })
+    .await;
+}
+
+/// CLOACINA-T-1770. A person can cancel a run whose task is `Running` with no
+/// claim. The sweeper leaves the cancelled task.
+#[tokio::test]
+async fn a_cancel_ends_a_running_task_with_no_claim() {
+    on_each_database(async |backend, dal| {
+        const UNCLAIMED_LONG_AGO: &str = "UPDATE task_executions SET claimed_by = NULL, \
+            heartbeat_at = NULL, updated_at = '2020-01-01T00:00:00+00:00'";
+        let id = task(&dal).await;
+        start(&dal, id).await;
+        run_sql(&dal, UNCLAIMED_LONG_AGO).await;
+        let run = row(&dal, id).await.workflow_execution_id;
+        dal.workflow_execution().cancel(run).await.unwrap();
+        run_sql(&dal, UNCLAIMED_LONG_AGO).await;
+
+        let sweeper = sweeper(&dal);
+        tokio::time::sleep(STALE * 2).await;
+        sweeper.sweep().await;
+        assert_eq!(row(&dal, id).await.status, "Cancelled", "[{backend}]");
+        let run = dal.workflow_execution().get_by_id(run).await.unwrap();
+        assert_eq!(run.status, "Cancelled", "[{backend}]");
+    })
+    .await;
+}

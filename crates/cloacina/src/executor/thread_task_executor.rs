@@ -625,7 +625,7 @@ impl ThreadTaskExecutor {
         if let Err(e) = self
             .dal
             .task_execution()
-            .mark_started(event.task_execution_id)
+            .mark_started_by(event.task_execution_id, self.claim_runner_id())
             .await
         {
             tracing::warn!(

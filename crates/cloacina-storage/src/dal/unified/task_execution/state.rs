@@ -19,7 +19,7 @@
 //! Each state transition that writes an execution event is transactional. The
 //! status update and the execution event commit together, or neither commits.
 
-use super::claiming::{no_claim, release_stale_claim};
+use super::claiming::{no_claim, release_stale_claim, stale_cutoff};
 use super::{StaleClaim, TaskExecutionDAL};
 use crate::dal::unified::models::{
     NewUnifiedExecutionEvent, TaskAttemptError, UnifiedTaskExecution,
@@ -37,6 +37,17 @@ pub(crate) const ENDED_TASK_STATUSES: [&str; 4] = ["Completed", "Failed", "Skipp
 /// The statuses in which a runner can hold a task: the recovery of a stale
 /// claim writes over these only (CLOACINA-T-1704).
 pub(super) const CLAIMABLE_TASK_STATUSES: [&str; 2] = ["Ready", "Running"];
+
+/// What must be true for the abandon of a task that has not ended.
+enum AbandonIf {
+    /// No other condition.
+    NotEnded,
+    /// The claim is still stale. The abandon releases it.
+    Stale(StaleClaim),
+    /// The task is `Running` with no claim, and its last write is before this
+    /// time.
+    Unclaimed(UniversalTimestamp),
+}
 
 impl<'a> TaskExecutionDAL<'a> {
     /// Marks a task execution as completed.
@@ -332,23 +343,44 @@ impl<'a> TaskExecutionDAL<'a> {
     ///
     /// Returns `ValidationError::ConnectionPool` when it cannot get a database connection, or when the update fails.
     pub async fn mark_started(&self, task_id: UniversalUuid) -> Result<(), ValidationError> {
+        self.mark_started_by(task_id, None).await
+    }
+
+    /// [`mark_started`](Self::mark_started) by the runner that has the claim
+    /// (CLOACINA-T-1770). With a `runner`, a task that this runner has no claim
+    /// on stays as it is. A `None` is a runner that does not claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`mark_started`](Self::mark_started).
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn mark_started_by(
+        &self,
+        task_id: UniversalUuid,
+        runner: Option<UniversalUuid>,
+    ) -> Result<(), ValidationError> {
         crate::interact_on_backend!(self.dal, |conn| {
             let now = UniversalTimestamp::now();
-            diesel::update(
-                task_executions::table
-                    .filter(task_executions::id.eq(task_id))
-                    .filter(task_executions::started_at.is_null())
-                    .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec())),
-            )
-            .set((
+            let not_started = task_executions::table
+                .find(task_id)
+                .filter(task_executions::started_at.is_null())
+                .filter(task_executions::status.ne_all(ENDED_TASK_STATUSES.to_vec()));
+            let start = (
                 task_executions::status.eq("Running"),
                 task_executions::started_at.eq(Some(now)),
                 task_executions::waiting_since.eq(None::<UniversalTimestamp>),
                 task_executions::wait_reason.eq(None::<String>),
                 task_executions::wait_message.eq(None::<String>),
                 task_executions::updated_at.eq(now),
-            ))
-            .execute(conn)
+            );
+            match runner {
+                Some(_) => {
+                    diesel::update(not_started.filter(task_executions::claimed_by.eq(runner)))
+                        .set(start)
+                        .execute(conn)
+                }
+                None => diesel::update(not_started).set(start).execute(conn),
+            }
         })
         .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
 
@@ -442,7 +474,9 @@ impl<'a> TaskExecutionDAL<'a> {
         task_id: UniversalUuid,
         reason: &str,
     ) -> Result<(), ValidationError> {
-        self.abandon(task_id, reason, None).await.map(|_| ())
+        self.abandon(task_id, reason, AbandonIf::NotEnded)
+            .await
+            .map(|_| ())
     }
 
     /// [`mark_abandoned`](Self::mark_abandoned) of the task of a stale claim.
@@ -459,17 +493,36 @@ impl<'a> TaskExecutionDAL<'a> {
         claim: &StaleClaim,
         reason: &str,
     ) -> Result<bool, ValidationError> {
-        self.abandon(claim.task_id, reason, Some(claim.clone()))
+        self.abandon(claim.task_id, reason, AbandonIf::Stale(claim.clone()))
             .await
     }
 
-    /// Writes the abandon of a task. With a `claim`, only when it can release
-    /// that stale claim. Returns whether the call changed the task.
+    /// [`mark_abandoned`](Self::mark_abandoned) of a task that
+    /// [`find_unclaimed_running`](Self::find_unclaimed_running) gave
+    /// (CLOACINA-T-1770). Returns `false` and changes nothing when the row
+    /// changed since the read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`mark_abandoned`](Self::mark_abandoned).
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn abandon_unclaimed(
+        &self,
+        task_id: UniversalUuid,
+        reason: &str,
+        limit: std::time::Duration,
+    ) -> Result<bool, ValidationError> {
+        self.abandon(task_id, reason, AbandonIf::Unclaimed(stale_cutoff(limit)))
+            .await
+    }
+
+    /// Writes the abandon of a task, only when `condition` is true. Returns
+    /// whether the call changed the task.
     async fn abandon(
         &self,
         task_id: UniversalUuid,
         reason: &str,
-        claim: Option<StaleClaim>,
+        condition: AbandonIf,
     ) -> Result<bool, ValidationError> {
         use crate::database::WriteTransaction;
 
@@ -477,9 +530,21 @@ impl<'a> TaskExecutionDAL<'a> {
         let applied = crate::interact_on_backend!(self.dal, |conn| {
             conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
                 let now = UniversalTimestamp::now();
-                if let Some(claim) = &claim
-                    && release_stale_claim!(conn, claim, now)? == 0
-                {
+                // The first write tests the condition and locks the row.
+                let holds = match &condition {
+                    AbandonIf::NotEnded => 1,
+                    AbandonIf::Stale(claim) => release_stale_claim!(conn, claim, now)?,
+                    AbandonIf::Unclaimed(cutoff) => diesel::update(
+                        task_executions::table
+                            .find(task_id)
+                            .filter(task_executions::status.eq("Running"))
+                            .filter(task_executions::claimed_by.is_null())
+                            .filter(task_executions::updated_at.lt(*cutoff)),
+                    )
+                    .set(task_executions::updated_at.eq(now))
+                    .execute(conn)?,
+                };
+                if holds == 0 {
                     return Ok(false);
                 }
 

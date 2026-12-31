@@ -575,6 +575,12 @@ async fn test_fleet_placement_and_waiting_by_pool() {
         );
 
         // The end of the dispatch releases the claim: the task is on no agent.
+        assert!(
+            dal.task_execution()
+                .mark_completed(task_id, Some(runner))
+                .await
+                .expect("mark_completed")
+        );
         dal.task_execution()
             .release_runner_claim(task_id, runner)
             .await

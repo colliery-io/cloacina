@@ -111,7 +111,7 @@ fn cancelled_runs() -> diesel::dsl::Select<
 }
 
 /// The heartbeat time before which a claim is stale.
-fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
+pub(super) fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
     UniversalTimestamp(
         chrono::Utc::now()
             - chrono::Duration::from_std(threshold).unwrap_or(chrono::Duration::seconds(60)),
@@ -624,6 +624,10 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Release the claim of a runner on a task (on completion or failure).
     ///
+    /// A `Running` task keeps its claim (CLOACINA-T-1770): the write of its end
+    /// failed. The heartbeat has stopped, so the claim gets stale, and the
+    /// stale claim sweeper recovers the task. Nothing recovers it with no claim.
+    ///
     /// Clears `claimed_by` and `heartbeat_at`, and `fleet_agent_id`
     /// (CLOACINA-T-1027): a task with no dispatch is on no agent. It also
     /// clears the fleet dispatch (`fleet_dispatch_id`, `fleet_packet_row_id`,
@@ -648,7 +652,8 @@ impl<'a> TaskExecutionDAL<'a> {
             diesel::update(
                 task_executions::table
                     .find(task_id)
-                    .filter(task_executions::claimed_by.eq(Some(runner_id))),
+                    .filter(task_executions::claimed_by.eq(Some(runner_id)))
+                    .filter(task_executions::status.ne("Running")),
             )
             .set(no_claim!(now))
             .execute(conn)
@@ -901,6 +906,29 @@ impl<'a> TaskExecutionDAL<'a> {
                 })
             })
             .collect())
+    }
+
+    /// The `Running` tasks that no runner has a claim on, with no write for
+    /// `limit` (CLOACINA-T-1770). No heartbeat tells if the body of such a task
+    /// still runs. So the caller ends the task and does not run it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn find_unclaimed_running(
+        &self,
+        limit: std::time::Duration,
+    ) -> Result<Vec<UniversalUuid>, ValidationError> {
+        let cutoff = stale_cutoff(limit);
+        Ok(crate::interact_on_backend!(self.dal, |conn| {
+            task_executions::table
+                .filter(task_executions::status.eq("Running"))
+                .filter(task_executions::claimed_by.is_null())
+                .filter(task_executions::updated_at.lt(cutoff))
+                .select(task_executions::id)
+                .load(conn)
+        })?)
     }
 
     /// Retrieves the `Ready` tasks that are due: `retry_at` is NULL or has
@@ -1607,12 +1635,9 @@ mod fleet_dispatch_tests {
             Some("d1")
         );
 
-        assert!(
-            dal.task_execution()
-                .release_runner_claim(task_id, runner)
-                .await
-                .unwrap()
-        );
+        let tasks = dal.task_execution();
+        assert!(tasks.mark_completed(task_id, Some(runner)).await.unwrap());
+        assert!(tasks.release_runner_claim(task_id, runner).await.unwrap());
         let task = row(&dal, task_id).await;
         assert_eq!(task.fleet_dispatch_id, None);
         assert_eq!(task.fleet_packet_row_id, None);
@@ -1647,6 +1672,7 @@ mod fleet_dispatch_tests {
         assert_eq!(task.fleet_packet_row_id, Some(7));
         assert_eq!(task.fleet_dispatch_claimed_by, Some(second));
 
+        assert!(tasks.mark_completed(task_id, Some(second)).await.unwrap());
         assert!(tasks.release_runner_claim(task_id, second).await.unwrap());
         let task = row(&dal, task_id).await;
         assert_eq!(task.claimed_by, None);
