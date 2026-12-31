@@ -86,7 +86,13 @@ pq-sys = { version = "0.7", features = ["bundled"] }
 # 0.6.1 (CLOACINA-T-1398) keeps the ABI at 600. It adds `TlsRoots`, extra CA
 # roots for the `wasi:http` calls of WASM plugins, and releases a call's
 # executor before the caller wakes.
-fidius = { version = "=0.6.1" }
-fidius-core = { version = "=0.6.1" }
-fidius-host = { version = "=0.6.1" }
-fidius-macro = { version = "=0.6.1" }
+#
+# 0.7.0 (CLOACINA-T-1734) moves the ABI to 700: build each native library
+# again. `CloacinaPlugin` goes to interface version 10 in the same change, so
+# that the server finds the packages to build again. The process compiles a
+# WASM component one time and shares it, and the unpack limits count the size
+# of a PAX record.
+fidius = { version = "=0.7.0" }
+fidius-core = { version = "=0.7.0" }
+fidius-host = { version = "=0.7.0" }
+fidius-macro = { version = "=0.7.0" }

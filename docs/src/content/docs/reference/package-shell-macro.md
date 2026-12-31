@@ -55,7 +55,7 @@ the crate does not compile. The macro emits a marker module,
 
 ## Interface version mismatch
 
-The current interface version is **8**. Before the first method call, the
+The current interface version is **10**. Before the first method call, the
 loader compares the interface version of the library with the version of
 the host build. If they differ, the loader refuses the library with an error
 that starts with `plugin interface mismatch` and names the two versions.

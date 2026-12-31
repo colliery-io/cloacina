@@ -19,13 +19,15 @@
 //! The Docker actuator writes it in the label [`LABEL_DEPLOYMENT`] of each
 //! container that it starts, and it lists only the containers with its own
 //! identity. Thus two servers with two databases can use one Docker daemon. The
+//! Kubernetes actuator writes the label on each tenant namespace
+//! ([`super::namespaces`]). The
 //! replicas of one deployment share the database, so they share the identity.
 
 use cloacina::database::Database;
 
 use super::ActuatorError;
 
-/// The label of a container that names the deployment which started it.
+/// The label that names the deployment of a container or a tenant namespace.
 pub const LABEL_DEPLOYMENT: &str = "cloacina.deployment";
 
 /// The identity of the deployment of `database`: `<system identifier of the
@@ -47,7 +49,7 @@ pub async fn deployment_identity(database: &Database) -> Result<String, Actuator
     {
         let _ = database;
         Err(ActuatorError::Substrate(
-            "the Docker actuator needs a PostgreSQL database".to_string(),
+            "the fleet actuator needs a PostgreSQL database".to_string(),
         ))
     }
 }

@@ -667,9 +667,17 @@ mod through_the_compiler {
     type Registry = WorkflowRegistryImpl<UnifiedRegistryStorage>;
 
     async fn sqlite_registry() -> Registry {
+        sqlite_registry_and_dal().await.0
+    }
+
+    async fn sqlite_registry_and_dal() -> (Registry, cloacina::dal::DAL) {
         let db = cloacina::database::test_database().await;
         let storage = UnifiedRegistryStorage::new(db.clone());
-        WorkflowRegistryImpl::new(storage, db).expect("registry")
+        let dal = cloacina::dal::DAL::new(db.clone());
+        (
+            WorkflowRegistryImpl::new(storage, db).expect("registry"),
+            dal,
+        )
     }
 
     fn test_config(home: &Path) -> CompilerConfig {
@@ -1384,9 +1392,17 @@ static T1074_MARK: extern "C" fn() = {{
     #[serial]
     async fn a_rust_package_whose_rebuild_has_this_interface_runs_with_no_publish() {
         let home = tempfile::TempDir::new().unwrap();
-        let mut registry = sqlite_registry().await;
+        let (mut registry, dal) = sqlite_registry_and_dal().await;
         let mut config = test_config(home.path());
         let id = built_with_no_interface(&mut registry, &config).await;
+        // The build of another target has the old interface too.
+        let (name, version, target) = ("compiler-happy-rust", "0.1.0", "other-target");
+        let packages = dal.workflow_packages();
+        store_old_provider(&registry, name, Some(target)).await;
+        packages
+            .upsert_artifact(name, version, None, target, "old-digest", vec![1])
+            .await
+            .unwrap();
 
         // The stored library is refused; the rebuilt one is described by the
         // real describe child.
@@ -1410,6 +1426,187 @@ static T1074_MARK: extern "C" fn() = {{
         assert_eq!(inspected.build_status, "success");
         let stored = registry.get_package_description(id).await.unwrap().unwrap();
         assert!(stored.document.is_some());
+        assert_eq!(interface_pass(&registry, &config).await, 0);
+
+        // CLOACINA-T-1734: the compiler of the other target finds the package
+        // again, because the build with the old interface is gone.
+        let missing = packages
+            .find_packages_missing_target_artifact(target, None, None)
+            .await
+            .unwrap();
+        assert_eq!(missing.len(), 1);
+        assert!(
+            packages
+                .get_providers_for_package(name, version, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A C library with the fidius registry of one plugin of ABI 600, as the
+    /// library of a provider built with fidius 0.6.
+    const OLD_PROVIDER_C: &str = r#"
+#include <stdint.h>
+struct descriptor {
+    uint32_t size, abi;
+    const char *interface;
+    uint64_t hash;
+    uint32_t version;
+    uint64_t rest[64];
+};
+struct registry {
+    char magic[8];
+    uint32_t version, count;
+    const struct descriptor *const *plugins;
+};
+static const struct descriptor plugin = {sizeof(struct descriptor), 600, "TaskConstructor", 1, 2, {0}};
+static const struct descriptor *const plugins[] = {&plugin};
+static const struct registry registry = {{'F', 'I', 'D', 'I', 'U', 'S', 0, 0}, 1, 1, plugins};
+const struct registry *fidius_get_registry(void) { return &registry; }
+"#;
+
+    /// The archive of a native provider that was built with fidius 0.6.
+    fn old_provider_archive() -> Vec<u8> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let source = dir.path().join("old.c");
+        std::fs::write(&source, OLD_PROVIDER_C).unwrap();
+        let package = dir.path().join("package");
+        std::fs::create_dir(&package).unwrap();
+        let library = format!("libold_provider.{}", library_extension());
+        let status = Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(package.join(&library))
+            .arg(&source)
+            .status()
+            .expect("run cc");
+        assert!(status.success(), "compile the old provider");
+        std::fs::write(
+            package.join("package.toml"),
+            "[package]\nname = \"old-provider\"\nversion = \"0.1.0\"\n\
+             interface = \"task-constructor\"\ninterface_version = 2\n\
+             extension = \"cloacina\"\n\n[metadata]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("provider.json"),
+            serde_json::json!({
+                "name": "old-provider",
+                "version": "0.1.0",
+                "component": library,
+                "runtime": "native",
+                "constructors": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // The library is almost all zeros. A file with no pattern keeps the
+        // archive under the limit of the unpack for compressed data.
+        let filler: Vec<u8> = (0..4096)
+            .flat_map(|_| *uuid::Uuid::new_v4().as_bytes())
+            .collect();
+        std::fs::write(package.join("filler"), filler).unwrap();
+        pack_dir(&package)
+    }
+
+    /// Store the provider of [`old_provider_archive`] as a bundled provider of
+    /// version 0.1.0 of `package`.
+    async fn store_old_provider(registry: &Registry, package: &str, target: Option<&str>) {
+        let row = (
+            "old-provider".to_string(),
+            "0.1.0".to_string(),
+            "native".to_string(),
+            old_provider_archive(),
+        );
+        registry
+            .store_package_providers(package, "0.1.0", target, vec![row])
+            .await
+            .unwrap();
+    }
+
+    /// CLOACINA-T-1734: a rebuild of a package in service that fails its
+    /// describe step does not change the providers that its agents load.
+    #[tokio::test]
+    #[serial]
+    async fn a_build_that_fails_its_describe_stores_no_provider() {
+        let home = tempfile::TempDir::new().unwrap();
+        let mut registry = sqlite_registry().await;
+        let mut config = test_config(home.path());
+        // The fixture is a template: put the path of this repository in it.
+        let provider = stage_dir_with(
+            &workspace_root()
+                .join("examples/constructor-contract/native-reactive-provider-fixture"),
+            "src/lib.rs",
+            "",
+        );
+        let provider = provider.path();
+        let manifest = provider.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("__WORKSPACE__", &workspace_root().display().to_string());
+        std::fs::write(&manifest, text).unwrap();
+        config.allow_local_paths.push(provider.to_path_buf());
+        let stage = stage_fixture_with(
+            "demo-py-workflow",
+            "package.toml",
+            &format!(
+                "\n[metadata.providers]\nnative-reactive-provider-fixture = {{ path = {:?} }}\n",
+                provider.display().to_string()
+            ),
+        );
+        let id = register_and_claim(&mut registry, pack_dir(stage.path())).await;
+
+        config.describe_program = Some(old_interface_describer(home.path(), None));
+        let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+        let BuildOutcome::Failed(reason) = outcome else {
+            panic!("the describe step refuses the build");
+        };
+        assert!(reason.contains("plugin interface mismatch"), "{reason}");
+        assert!(!registry.has_native_provider(id).await.unwrap());
+
+        config.describe_program = Some(compiler_bin());
+        let outcome = cloacina_compiler::execute_build(&registry, id, &config).await;
+        assert!(matches!(outcome, BuildOutcome::Success { .. }));
+        assert!(registry.has_native_provider(id).await.unwrap());
+    }
+
+    /// CLOACINA-T-1734: a Python package has no library, but the library of a
+    /// native provider that it bundles has the fidius ABI of its build. The
+    /// pass lists the package, with the provider and the step. Dispatch sends
+    /// it only to agents of the old interface.
+    #[tokio::test]
+    #[serial]
+    async fn a_python_package_with_an_old_native_provider_is_listed_as_needing_a_new_build() {
+        let home = tempfile::TempDir::new().unwrap();
+        let (mut registry, dal) = sqlite_registry_and_dal().await;
+        let config = test_config(home.path());
+        let id = register_and_claim(&mut registry, fixture_archive("demo-py-workflow")).await;
+        registry.mark_build_success(id, Vec::new()).await.unwrap();
+        store_old_provider(&registry, "demo-py-workflow", None).await;
+
+        assert_eq!(interface_pass(&registry, &config).await, 1);
+
+        let listed = registry.list_packages_needing_new_build().await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((listed[0].id, listed[0].built_for), (id, Some(9)));
+        let reason = &listed[0].reason;
+        for part in [
+            "built for plugin interface 9",
+            "native provider 'old-provider' 0.1.0",
+            "got 600, expected 700",
+            "publish the package again",
+        ] {
+            assert!(reason.contains(part), "{part}: {reason}");
+        }
+        let inspected = registry.inspect_package_by_id(id).await.unwrap().unwrap();
+        assert_eq!(inspected.build_status, "success");
+        let dispatch = dal
+            .workflow_packages()
+            .get_active_dispatch("demo-py-workflow", None)
+            .await
+            .unwrap()
+            .expect("in service");
+        assert_eq!(dispatch.plugin_interface_version, Some(9));
+        assert_eq!(dispatch.needs_new_build.as_ref(), Some(reason));
         assert_eq!(interface_pass(&registry, &config).await, 0);
     }
 
@@ -1583,6 +1780,12 @@ static T1074_MARK: extern "C" fn() = {{
     /// Copy a fixture folder of `examples/fixtures`, with `extra` added to the
     /// end of the file `module` (a path in the fixture).
     fn stage_fixture_with(fixture: &str, module: &str, extra: &str) -> tempfile::TempDir {
+        let source = workspace_root().join("examples/fixtures").join(fixture);
+        stage_dir_with(&source, module, extra)
+    }
+
+    /// Copy the folder `source`, with `extra` at the end of its file `module`.
+    fn stage_dir_with(source: &Path, module: &str, extra: &str) -> tempfile::TempDir {
         fn copy_dir(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for entry in std::fs::read_dir(from).unwrap() {
@@ -1596,10 +1799,7 @@ static T1074_MARK: extern "C" fn() = {{
             }
         }
         let stage = tempfile::TempDir::new().unwrap();
-        copy_dir(
-            &workspace_root().join("examples/fixtures").join(fixture),
-            stage.path(),
-        );
+        copy_dir(source, stage.path());
         let file = stage.path().join(module);
         let mut text = std::fs::read_to_string(&file).unwrap();
         text.push_str(extra);
