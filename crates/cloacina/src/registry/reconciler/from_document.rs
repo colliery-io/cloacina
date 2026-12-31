@@ -418,6 +418,7 @@ impl RegistryReconciler {
                 workflow_name,
                 builder_workflows: Vec::new(),
                 trigger_names,
+                triggers: Vec::new(),
                 graph_name,
                 reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),
                 schedule_ids: Vec::new(),

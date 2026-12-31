@@ -1239,6 +1239,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "syn 3.0.8",
  "tempfile",
  "tokio",
  "toml 1.1.8+spec-1.1.0",

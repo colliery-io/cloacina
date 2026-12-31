@@ -87,6 +87,7 @@ pub use placement_check::{
 pub use reconciler::{
     CronWorkflowRegistrar, PackageLoadMode, PackageStatusDetail, ReactorSubscriptionRegistrar,
     ReconcileNow, ReconcileResult, ReconcilerConfig, ReconcilerStatus, RegistryReconciler,
+    TriggerSchedule,
 };
 pub use traits::{
     LoadSignature, LoadSignatureRefusal, RegistryStorage, SignerRevokeMarker, VersionInUse,

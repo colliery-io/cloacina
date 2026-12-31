@@ -564,7 +564,8 @@ agents for each tenant. If each tenant has the same trust as the server, add
 row, and the workflow page has the alert "Not loaded".
 
 - `load_status` `failed` on the workflow detail: `not_loaded_reason` and
-  `load_error` have the error of the last load. Examples are a condition of a
+  `load_error` have the error of the last load. One example is a trigger with
+  the name of a trigger of another package. Other examples are a condition of a
   reactor subscription that does not parse, and an import that raises.
 
 Without single trust, the server loads a package from the metadata document that

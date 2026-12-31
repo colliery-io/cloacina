@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 
 use tracing::{debug, error, info, warn};
 
+use super::trigger_names::InService;
 use super::{RegistryReconciler, StagedPackage};
 use crate::registry::error::RegistryError;
 use crate::registry::plugin_interface::{
@@ -57,6 +58,9 @@ pub(super) struct PassLoads {
     /// The loads that failed because a reactor of another package was not
     /// there.
     no_reactor: Vec<MissedReactor>,
+    /// The versions in service and their triggers, from the first load that
+    /// reads them.
+    pub(super) in_service: Option<Vec<InService>>,
 }
 
 /// A load that did not find the reactor of its graph.
@@ -122,7 +126,7 @@ impl RegistryReconciler {
             };
             let metadata = staged.state.metadata.clone();
             let loaded = if missing.is_empty() {
-                self.put_into_service(staged).await
+                self.enter_service(staged, pass).await
             } else {
                 self.abandon_load(staged).await;
                 Err(Self::missing_triggers_error(&metadata, &missing))
@@ -189,7 +193,14 @@ impl RegistryReconciler {
             "Reconciler: loading {} v{} (id={})",
             package.package_name, package.version, package.id
         );
-        let loaded = match self.stage_package(package.clone()).await {
+        let staged = match self.described_triggers(package.id).await {
+            Ok(triggers) => match self.check_trigger_names(&package, &triggers, pass).await {
+                Ok(()) => self.stage_package(package.clone()).await,
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        let loaded = match staged {
             Ok(staged) => {
                 let missing = self.missing_triggers(&staged);
                 if !missing.is_empty() {
@@ -200,7 +211,7 @@ impl RegistryReconciler {
                     pass.waiting.push(staged);
                     return Ok(());
                 }
-                self.put_into_service(staged).await
+                self.enter_service(staged, pass).await
             }
             Err(error) => match self.wait_for_reactor(&package, error, pass) {
                 Ok(()) => return Ok(()),
@@ -208,6 +219,24 @@ impl RegistryReconciler {
             },
         };
         self.end_load(package, loaded, pass).await
+    }
+
+    /// Puts a load into service, when its trigger names are still free. The
+    /// load can have waited, and a package with no metadata document shows its
+    /// triggers only now.
+    async fn enter_service(
+        &self,
+        staged: StagedPackage,
+        pass: &mut PassLoads,
+    ) -> Result<(), RegistryError> {
+        let names = self
+            .check_trigger_names(&staged.state.metadata, &staged.triggers, pass)
+            .await;
+        if let Err(e) = names {
+            self.abandon_load(staged).await;
+            return Err(e);
+        }
+        self.put_into_service(staged).await
     }
 
     /// Keeps a load that failed because it missed a reactor for the end of the
@@ -271,6 +300,7 @@ impl RegistryReconciler {
         }
         pass.failed.push((package.id, message));
         if let Some(earlier) = earlier {
+            pass.in_service = None;
             Box::pin(self.load_in_pass(earlier, pass)).await?;
         }
         if self.config.continue_on_package_error {
@@ -325,4 +355,4 @@ impl RegistryReconciler {
 }
 
 #[cfg(all(test, feature = "sqlite"))]
-mod tests;
+pub(super) mod tests;

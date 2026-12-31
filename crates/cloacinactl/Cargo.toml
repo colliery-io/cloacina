@@ -65,6 +65,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 # CLOACINA-T-0629: WS client for `cloacinactl execution events --follow` (substrate consumer).
 futures-util = "0.3"
 serde_yaml = "0.9"
+syn = { version = "3", features = ["full"] }
 
 # No code names these two: they turn on features of the libpq that diesel links
 # (feature `bundled-libpq`).

@@ -508,6 +508,10 @@ fn schedule_to_cron_dict(
 ) -> PyResult<Py<PyAny>> {
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("id", schedule.id.to_string())?;
+    dict.set_item(
+        "trigger_name",
+        schedule.trigger_name.as_deref().unwrap_or(""),
+    )?;
     dict.set_item("workflow_name", &schedule.workflow_name)?;
     dict.set_item(
         "cron_expression",
@@ -1002,8 +1006,9 @@ async fn register_embedded_python_triggers(
                     message: format!("Failed to read trigger schedule '{}': {}", name, e),
                 },
             )?;
-        if let Some(existing) = existing {
-            schedule.enabled = Some(existing.enabled);
+        match existing {
+            Some(existing) => schedule.enabled = Some(existing.enabled),
+            None => free_name_of_cron_schedule(&dal, &name, None).await,
         }
         dal.schedule().upsert_trigger(schedule).await.map_err(|e| {
             cloacina::executor::WorkflowExecutionError::Configuration {
@@ -1048,15 +1053,66 @@ async fn register_embedded_cron_trigger(
         .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
         .await
     {
-        Ok(id) => info!(
-            "Registered embedded Python cron trigger '{}' for workflow '{}' \
-             (cron='{}', timezone='{}', id={})",
-            name, workflow, cron, timezone, id
-        ),
+        Ok(id) => {
+            info!(
+                "Registered embedded Python cron trigger '{}' for workflow '{}' \
+                 (cron='{}', timezone='{}', id={})",
+                name, workflow, cron, timezone, id
+            );
+            name_embedded_cron_schedule(&runner.dal(), id, name).await;
+        }
         Err(e) => warn!(
             "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
             name, workflow, e
         ),
+    }
+}
+
+/// Gives the cron schedule `id` the name of its trigger (CLOACINA-T-1632).
+async fn name_embedded_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    id: cloacina::UniversalUuid,
+    name: &str,
+) {
+    free_name_of_cron_schedule(dal, name, Some(id)).await;
+    match dal.schedule().name_cron_schedule(id, name).await {
+        Ok(true) => {}
+        Ok(false) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: a poll trigger \
+             has the same name",
+            name
+        ),
+        Err(e) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: {}",
+            name, e
+        ),
+    }
+}
+
+/// Takes the trigger name `name` from each cron schedule other than `keep`.
+/// The trigger had such a schedule when it had another expression, or when it
+/// was a cron trigger before. The name is unique.
+async fn free_name_of_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    name: &str,
+    keep: Option<cloacina::UniversalUuid>,
+) {
+    let freed = async {
+        let held: Vec<_> = dal
+            .schedule()
+            .list(Some("cron"), false, i64::MAX, 0)
+            .await?
+            .into_iter()
+            .filter(|s| s.trigger_name.as_deref() == Some(name) && Some(s.id) != keep)
+            .map(|s| s.id)
+            .collect();
+        dal.schedule()
+            .release_trigger_names(held, vec![name.to_string()], false)
+            .await
+    };
+    let freed: Result<(), cloacina::error::ValidationError> = freed.await;
+    if let Err(e) = freed {
+        warn!("The trigger name '{}' is not free: {}", name, e);
     }
 }
 
@@ -2302,6 +2358,7 @@ def beside_a_graph():
                             get("timezone"),
                             get("catchup_policy"),
                             get("max_active_runs"),
+                            get("trigger_name"),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -2313,6 +2370,7 @@ def beside_a_graph():
             "UTC".to_string(),
             "run_all".to_string(),
             "2".to_string(),
+            "hourly_cron".to_string(),
         )];
 
         let runner = Python::attach(|py| {
