@@ -288,6 +288,7 @@ mod cron_backlog {
     use super::super::*;
     use crate::cron_recovery::{CronRecoveryConfig, CronRecoveryService};
     use crate::cron_trigger_scheduler::SchedulerConfig;
+    use crate::cron_trigger_scheduler::triggers::TriggerPoll;
     use crate::dal::DAL;
     use crate::database::universal_types::UniversalTimestamp;
     use crate::execution_planner::RunPriority;
@@ -298,6 +299,7 @@ mod cron_backlog {
     use crate::models::schedule::NewSchedule;
     use crate::runner::{DefaultRunner, DefaultRunnerConfig};
     use crate::runtime::Runtime;
+    use crate::trigger::TriggerResult;
     use crate::{Task, TaskError, TaskNamespace, Workflow};
     use async_trait::async_trait;
     use chrono::Timelike;
@@ -1267,6 +1269,105 @@ mod cron_backlog {
         .check_and_recover_lost_executions()
         .await
         .expect("recovery pass");
+    }
+
+    /// Makes a fire of the poll trigger `watch` that stops at `fault`. Gives the
+    /// schedule.
+    async fn stopped_trigger_fire(
+        runner: &DefaultRunner,
+        runtime: &Arc<Runtime>,
+        fault: Fault,
+        result: TriggerResult,
+        cursor: Option<&str>,
+    ) -> Schedule {
+        let dal = runner.dal();
+        let row = NewSchedule::trigger("watch", "history_workflow", Duration::from_secs(60));
+        let id = dal.schedule().upsert_trigger(row).await.expect("row").id;
+        dal.schedule()
+            .set_trigger_cursor(id, cursor.map(String::from))
+            .await
+            .expect("cursor");
+        let schedule = dal.schedule().get_by_id(id).await.expect("row");
+        let executor = FaultyExecutor::new(runner, fault);
+        let (_stop, stopped) = watch::channel(false);
+        let scheduler =
+            Scheduler::with_defaults(Arc::new(dal), executor.clone(), stopped, runtime.clone());
+        let fired = schedule.clone();
+        let poll = TriggerPoll {
+            result,
+            cursor: None,
+        };
+        let fire = tokio::spawn(async move { scheduler.apply_poll(&fired, Ok(poll)).await });
+        executor.reached.notified().await;
+        fire.abort();
+        let _ = fire.await;
+        schedule
+    }
+
+    /// CLOACINA-T-1771. The process stops during the start of a run of a poll
+    /// trigger. The recovery links the run that started. It does not have the
+    /// context of a run that did not start. So it starts that run only for a
+    /// trigger that gave no context and has no cursor. Before the fix it
+    /// started a run with the context of a cron fire in each case.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_poll_fire_whose_process_stops_gets_no_run_with_a_wrong_context() {
+        let rows = || {
+            let mut context = Context::new();
+            context
+                .insert("rows", serde_json::json!([7]))
+                .expect("insert");
+            TriggerResult::Fire(Some(context))
+        };
+        let none = || TriggerResult::Fire(None);
+        for (fault, result, cursor, runs) in [
+            (Fault::StopAfterStart, rows(), None, 1),
+            (Fault::StopAfterStart, none(), None, 1),
+            (Fault::StopBeforeStart, rows(), None, 0),
+            (Fault::StopBeforeStart, none(), Some("1"), 0),
+            (Fault::StopBeforeStart, none(), None, 1),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (_seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let schedule = stopped_trigger_fire(&runner, &runtime, fault, result, cursor).await;
+
+            for _ in 0..3 {
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+                assert!(
+                    wait_until(Duration::from_secs(15), || async {
+                        runner
+                            .list_executions()
+                            .await
+                            .is_ok_and(|all| all.iter().all(|run| run.status.is_terminal()))
+                    })
+                    .await
+                );
+            }
+            let started = runner.list_executions().await.expect("runs");
+            assert_eq!(started.len(), runs);
+            let fires = dal
+                .schedule_execution()
+                .list_by_schedule(schedule.id, 10, 0)
+                .await
+                .expect("rows");
+            assert_eq!(fires.len(), 1);
+            assert!(fires[0].completed_at.is_some(), "the fire is closed");
+            assert_eq!(
+                fires[0].workflow_execution_id.map(|run| run.0),
+                started.first().map(|run| run.execution_id)
+            );
+            if let Some(run) = started.first() {
+                let context = run.final_context.data();
+                assert_eq!(
+                    context.get("trigger_name"),
+                    Some(&serde_json::json!("watch"))
+                );
+                assert_eq!(context.get("scheduled_time"), None);
+            }
+            runner.shutdown().await.expect("shutdown");
+        }
     }
 
     /// CLOACINA-T-1765. The process stops between the claim of a fire and the

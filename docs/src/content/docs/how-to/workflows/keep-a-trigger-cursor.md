@@ -98,6 +98,7 @@ the database reads the same value.
 | Fires, but a run with the same context is active (`allow_concurrent = false`) | Saved, as for a skip. The active run has that work. |
 | Fails (an error, a time limit) | The old cursor stays. |
 | Fires, but the run is not created | The old cursor stays. The next poll sees the same data again. |
+| Fires, but the server or the runner stops before the run starts | The old cursor stays. The next poll sees the same data again. |
 
 - The limit is 64 KiB of JSON text. A larger cursor fails the poll. The
   trigger's `last_poll_error` gives the size and the limit.
