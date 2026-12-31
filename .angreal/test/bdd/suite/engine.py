@@ -329,16 +329,25 @@ class Snapshot:
             raise Missing("the alert receiver gave no list")
         return body
 
-    def metrics(self, name):
+    def metrics(self, name, source="metrics"):
         """The series of one metric of the server: [(labels, value)]
         (CLOACINA-T-1115)."""
-        entry = self.data.get("metrics")
+        entry = self.data.get(source)
         if entry is None:
             raise Missing("the metrics listener was not read")
         if entry.get("error"):
             raise Missing(f"the metrics listener is away: {entry['error']}")
         return [(labels, value) for metric, labels, value in parse_metrics(entry.get("text") or "")
                 if metric == name]
+
+    def metrics_reads(self, name):
+        """The series of one metric in each read of the pass: before the
+        database reads, and after them (CLOACINA-T-1590). A snapshot from
+        before the second read has one."""
+        reads = [self.metrics(name)]
+        if "metrics_after" in self.data:
+            reads.append(self.metrics(name, "metrics_after"))
+        return reads
 
     def wall(self):
         """What the checker's own calls across tenants answered

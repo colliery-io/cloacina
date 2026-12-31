@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 from suite import alerts, engine, rules, sources, workload
 from suite.rules import operations
@@ -365,6 +366,33 @@ class MetricsTest(unittest.TestCase):
         self.assertNotIn("alerts", sources.collect(rules.load(), _NoApi(), None, {}, now=1.0))
 
 
+    def test_collect_reads_the_metrics_again_after_the_database(self):
+        calls = []
+        answers = iter([{"text": "first 1\n"}, {"text": "second 1\n"}])
+
+        class Api:
+            def get(self, path, key):
+                return {"status": 200, "body": {"items": []}}
+
+        class Database:
+            def query(self, sql):
+                calls.append("db")
+                return {"rows": []}
+
+        def fetch(*_args, **_kwargs):
+            calls.append("metrics")
+            return next(answers)
+
+        with mock.patch.object(sources, "fetch", fetch), \
+                mock.patch.object(sources.time, "sleep", calls.append):
+            data = sources.collect(rules.load(), Api(), Database(), {"team_a": "k"}, now=1.0,
+                                   metrics_url="http://127.0.0.1:1/metrics")
+        self.assertEqual((data["metrics"], data["metrics_after"]),
+                         ({"text": "first 1\n"}, {"text": "second 1\n"}))
+        self.assertEqual((calls[0], calls[-1]), ("metrics", "metrics"))
+        self.assertGreater(calls[-2], sources.GAUGE_SETTLE_SECONDS - 5)
+
+
 class _NoApi:
     def get(self, path, key):
         raise AssertionError("no tenant, no call")
@@ -508,13 +536,13 @@ class AuditTest(unittest.TestCase):
 
 
 class GaugeTest(unittest.TestCase):
-    def set_metrics(self, data, waiting=None, lag=None):
+    def set_metrics(self, data, waiting=None, lag=None, source="metrics"):
         lines = []
         for tenant, value in (waiting or {}).items():
             lines.append(f'cloacina_waiting_tasks{{pool="default",priority="5",tenant="{tenant}"}} {value}')
         for tenant, value in (lag or {}).items():
             lines.append(f'cloacina_schedule_lag_seconds{{tenant="{tenant}"}} {value}')
-        data["metrics"] = {"text": "\n".join(lines) + "\n"}
+        data[source] = {"text": "\n".join(lines) + "\n"}
 
     def test_a_gauge_at_0_while_tasks_wait(self):
         data = healthy()
@@ -551,6 +579,45 @@ class GaugeTest(unittest.TestCase):
         verdict = judge(data)["operations.lag_gauge"]
         self.assertEqual(verdict.state, engine.BROKEN)
         self.assertIn("team_a: no schedule is late, and the gauge says 400", verdict.evidence)
+
+    def soak_pass(self, after):
+        """The gauges and the waiting tasks of the soak on 2026-12-22 at
+        12:15 UTC (CLOACINA-T-1590). `after` gives the second read."""
+        data = healthy()
+        for tenant, waiting in {"team_a": 0, "team_b": 2, "team_c": 0}.items():
+            data["tenants"][tenant]["db"]["operations_waiting"] = {"rows": [{"waiting": waiting}]}
+        self.set_metrics(data, waiting={"team_a": 1, "team_b": 1, "team_c": 4})
+        self.set_metrics(data, waiting=after, source="metrics_after")
+        return judge(data)["operations.backlog_gauge"]
+
+    def test_tasks_that_left_between_the_two_reads_are_not_a_fault(self):
+        verdict = self.soak_pass({"team_a": 0, "team_b": 0, "team_c": 0})
+        self.assertEqual(verdict.state, engine.HOLDS, verdict.evidence)
+        self.assertIn("team_c 0/4 then 0", verdict.evidence)
+
+    def test_a_gauge_that_is_wrong_in_the_two_reads_is_a_fault(self):
+        verdict = self.soak_pass({"team_a": 0, "team_b": 0, "team_c": 4})
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertEqual("team_c: no task waits, and the gauge says 4", verdict.evidence)
+
+    def test_a_gauge_at_0_in_the_two_reads_while_tasks_wait_is_a_fault(self):
+        data = healthy()
+        for source in ("metrics", "metrics_after"):
+            self.set_metrics(data, waiting={"team_a": 0, "team_b": 0, "team_c": 0}, source=source)
+        self.assertEqual(judge(data)["operations.backlog_gauge"].state, engine.BROKEN)
+
+    def test_the_lag_gauge_is_wrong_only_in_the_two_reads(self):
+        for after, state in ((0, engine.HOLDS), (400, engine.BROKEN)):
+            data = healthy()
+            self.set_metrics(data, lag={"team_a": 400, "team_b": 93})
+            self.set_metrics(data, lag={"team_a": after, "team_b": 93}, source="metrics_after")
+            verdict = judge(data)["operations.lag_gauge"]
+            self.assertEqual(verdict.state, state, verdict.evidence)
+
+    def test_the_second_read_away_is_cannot_judge(self):
+        data = healthy()
+        data["metrics_after"] = {"error": "URLError: refused"}
+        self.assertEqual(judge(data)["operations.backlog_gauge"].state, engine.UNKNOWN)
 
     def test_the_metrics_away_is_cannot_judge(self):
         data = healthy()

@@ -55,11 +55,12 @@ class FakeKubectl:
         self.files = {}
         self.fail = set()
         self.calls = []
+        self.started = {}  # pod -> its start, when it is not STARTED
 
     def _pod(self, name):
         return {"metadata": {"name": name, "uid": f"uid-{name}"},
                 "spec": {"nodeName": NODE, "containers": [{"name": CONTAINER}]},
-                "status": {"startTime": STARTED, "containerStatuses": [{"ready": True}]}}
+                "status": {"startTime": self.started.get(name, STARTED), "containerStatuses": [{"ready": True}]}}
 
     def _answer(self, args):
         if args[:2] == ["get", "pods"]:
@@ -179,6 +180,30 @@ class RotatedLogTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertEqual(self.judge_with(entry).state, engine.HOLDS)
 
+    def test_a_time_that_ends_in_zeros_is_the_same_line_in_the_two_sources(self):
+        # `kubectl logs` drops the zeros at the end of the fraction, and the
+        # rotated file keeps them (CLOACINA-T-1768).
+        text = "task_output: " + self.mark["text"]
+        self.reader.fake.logs += prefixed(A1, "2026-11-27T12:00:02.61167Z", text)
+        self.reader.read("2026-11-27T12:00:04Z")
+        self.reader.fake.logs = "".join(prefixed(row["pod"], row["at"], row["text"])
+                                        for row in self.after)
+        self.reader.fake.files[folder(A1)] = {"0.log": "", self.ROTATED: self.rotated.replace(
+            self.mark["at"], "2026-11-27T12:00:02.611670000Z")}
+        entry = self.reader.read("2026-11-27T12:20:00Z")
+        found = [row["at"] for row in entry["rows"] if "standing_archive" in row["text"]]
+        self.assertEqual(found, ["2026-11-27T12:00:02.61167Z"])
+        self.assertEqual(self.judge_with(entry).state, engine.HOLDS)
+
+    def test_two_starts_with_near_times_are_two_lines(self):
+        text = "task_output: " + self.mark["text"]
+        self.reader.fake.files[folder(A1)] = {"0.log": "", self.ROTATED: self.rotated.replace(
+            self.mark["at"], "2026-11-27T12:00:02.611670000Z")}
+        self.reader.fake.logs += prefixed(A1, "2026-11-27T12:00:02.611670001Z", text)
+        verdict = self.judge_with(self.reader.read("2026-11-27T12:20:00Z"))
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("its body started 2 times", verdict.details[0])
+
     def test_a_folder_that_cannot_be_read_is_a_gap_and_cannot_judge(self):
         self.reader.fake.files[folder(A1)] = {"0.log": "", self.ROTATED: self.rotated}
         self.reader.fake.fail.add(folder(A1))
@@ -235,6 +260,62 @@ class RotatedLogTest(unittest.TestCase):
         entry = self.reader.read("2026-11-27T12:20:00Z")
         self.assertNotIn(self.mark["at"], [row["at"] for row in entry["rows"]])
         self.assertEqual(self.judge_with(entry).state, engine.BROKEN)
+
+
+class NewStoreTest(unittest.TestCase):
+    """A checker with an empty store that starts after the agent pods were
+    replaced (CLOACINA-T-1768): the marks of the earlier pods are gone. The
+    archive task of the recorded snapshot started at 12:00:02 and ended at
+    12:05:03."""
+
+    def setUp(self):
+        self.data = healthy()
+        self.reader = Reader(self)
+
+    def started(self, first, second):
+        self.reader.fake.started = {A1: first, A2: second}
+
+    def judge_at_1220(self):
+        # One mark of a different task is there, so the marks are read.
+        self.reader.fake.logs = prefixed(A2, "2026-11-27T12:19:00.5Z", 'STANDING_MARK {"task": "x"}')
+        entry = self.reader.read("2026-11-27T12:20:00Z")
+        self.data["tenants"]["team_a"]["logs"]["marks"] = entry
+        return entry, judge(self.data, "run_once.long_task")
+
+    def test_a_run_that_ended_before_the_oldest_pod_cannot_be_judged(self):
+        self.started("2026-11-27T12:15:00Z", "2026-11-27T12:10:00Z")
+        entry, verdict = self.judge_at_1220()
+        self.assertEqual(entry["kept_from"], engine.parse_time("2026-11-27T12:10:00Z"))
+        self.assertEqual(verdict.state, engine.UNKNOWN, verdict.evidence)
+        self.assertIn("cannot judge, the marks kept start at 2026-11-27T12:10:00Z",
+                      verdict.details[0])
+
+    def test_a_run_with_no_mark_that_ended_after_the_oldest_pod_is_a_fault(self):
+        self.started("2026-11-27T12:15:00Z", "2026-11-27T11:59:00Z")
+        _entry, verdict = self.judge_at_1220()
+        self.assertEqual(verdict.state, engine.BROKEN)
+        self.assertIn("never ran (no mark)", verdict.details[0])
+
+    def test_two_starts_before_the_oldest_pod_are_still_a_fault(self):
+        self.started("2026-11-27T12:15:00Z", "2026-11-27T12:10:00Z")
+        entry, _verdict = self.judge_at_1220()
+        mark = archive_mark(healthy())
+        entry["rows"] += [mark, dict(mark, at="2026-11-27T12:01:00.000Z")]
+        self.assertEqual(judge(self.data, "run_once.long_task").state, engine.BROKEN)
+
+    def test_the_store_keeps_the_limit_when_the_pods_are_replaced_later(self):
+        self.reader.read("2026-11-27T12:10:00Z")
+        self.started("2026-11-27T12:18:00Z", "2026-11-27T12:18:00Z")
+        entry, verdict = self.judge_at_1220()
+        # The first pods started at 06:00, before the keep of 6 h.
+        self.assertEqual(entry["kept_from"], engine.parse_time("2026-11-27T06:20:00Z"))
+        self.assertEqual(verdict.state, engine.BROKEN, verdict.evidence)
+
+    def test_a_store_not_read_for_longer_than_its_keep_starts_again(self):
+        self.reader.read("2026-11-27T06:10:00Z")
+        self.started("2026-11-27T12:10:00Z", "2026-11-27T12:10:00Z")
+        entry, _verdict = self.judge_at_1220()
+        self.assertEqual(entry["kept_from"], engine.parse_time("2026-11-27T12:10:00Z"))
 
 
 class RotatedServerLogTest(unittest.TestCase):

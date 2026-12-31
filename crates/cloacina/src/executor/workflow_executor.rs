@@ -487,6 +487,28 @@ pub trait WorkflowExecutor: Send + Sync {
             .map(|(execution, _)| execution)
     }
 
+    /// [`execute`](Self::execute) for a lost cron fire (CLOACINA-T-1765):
+    /// starts the workflow as the execution `run_id` at `priority`, and waits
+    /// until it completes. When an execution with this id is there already,
+    /// the method starts nothing and waits for that one.
+    ///
+    /// The default implementation ignores `run_id` and `priority`: each call
+    /// starts an execution. An executor that overrides it must keep the rule
+    /// of the id.
+    ///
+    /// # Errors
+    /// Returns an error when the execution cannot start, or when the executor
+    /// cannot read its result.
+    async fn execute_as(
+        &self,
+        _run_id: Uuid,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        _priority: crate::execution_planner::RunPriority,
+    ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+        self.execute(workflow_name, context).await
+    }
+
     /// Gets the current status of an execution that runs.
     ///
     /// # Arguments

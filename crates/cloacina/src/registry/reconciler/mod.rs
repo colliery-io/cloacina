@@ -560,6 +560,11 @@ pub struct RegistryReconciler {
     /// thread takes, as a registry of the runtime is.
     earlier_versions: parking_lot::Mutex<run_versions::EarlierVersions>,
 
+    /// CLOACINA-T-1767: the reactor of another package that the load of a graph
+    /// missed. The load sets it when it fails for that reason, and the pass
+    /// takes it.
+    missing_reactor: parking_lot::Mutex<Option<String>>,
+
     /// CLOACINA-T-1027: the check of the task placements of a package (agent
     /// pool, CPU and memory requests) at load. `None` loads every package.
     /// The constructor takes it from the process-wide registration
@@ -644,6 +649,7 @@ impl RegistryReconciler {
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
             replaced_schedules: tokio::sync::Mutex::new(Vec::new()),
             earlier_versions: parking_lot::Mutex::new(HashMap::new()),
+            missing_reactor: parking_lot::Mutex::new(None),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),

@@ -178,6 +178,19 @@ def gauge_by_tenant(series):
     return sums
 
 
+def gauges_of(reads, tenant):
+    """The gauge of a tenant in each read of the pass (`metrics_reads`), or
+    None when a read has no series of it. The database is read between the
+    two reads, so a gauge is wrong only when each read disagrees with the
+    database (CLOACINA-T-1590)."""
+    gauges = [gauge_by_tenant(series).get(tenant) for series in reads]
+    return None if None in gauges else [int(gauge) for gauge in gauges]
+
+
+def _said(gauges):
+    return " then ".join(str(gauge) for gauge in dict.fromkeys(gauges))
+
+
 def register(registry):
     _shared.need_clock(registry)
     _shared.need_driver_runs(registry)
@@ -329,22 +342,22 @@ def register(registry):
                    about="the waiting gauge of each tenant shows its waiting tasks while they wait, "
                          "and goes back to 0 when none waits")
     def backlog_gauge(snapshot):
-        sums = gauge_by_tenant(snapshot.metrics(WAITING_GAUGE))
+        reads = snapshot.metrics_reads(WAITING_GAUGE)
         wrong = []
         moved = []
         seen = []
         for tenant in _shared.workload_tenants(snapshot):
             rows = snapshot.db(tenant, "operations_waiting")
             waiting = _int(rows[0].get("waiting")) if rows else None
-            gauge = sums.get(tenant)
-            if waiting is None or gauge is None:
+            gauges = gauges_of(reads, tenant)
+            if waiting is None or gauges is None:
                 continue
-            seen.append(f"{tenant} {waiting}/{int(gauge)}")
-            if waiting >= 2 and gauge == 0:
+            seen.append(f"{tenant} {waiting}/{_said(gauges)}")
+            if waiting >= 2 and max(gauges) == 0:
                 wrong.append(f"{tenant}: {waiting} tasks wait, and the gauge says 0")
-            elif waiting == 0 and gauge >= 2:
-                wrong.append(f"{tenant}: no task waits, and the gauge says {int(gauge)}")
-            elif waiting > 0 and gauge > 0:
+            elif waiting == 0 and min(gauges) >= 2:
+                wrong.append(f"{tenant}: no task waits, and the gauge says {_said(gauges)}")
+            elif waiting > 0 and max(gauges) > 0:
                 moved.append(tenant)
         if wrong:
             return broken("; ".join(wrong), wrong)
@@ -359,22 +372,23 @@ def register(registry):
                    about="the schedule lag gauge of each tenant shows how late its most overdue "
                          "schedule is, and goes back to 0 when none is due")
     def lag_gauge(snapshot):
-        sums = gauge_by_tenant(snapshot.metrics(LAG_GAUGE))
+        reads = snapshot.metrics_reads(LAG_GAUGE)
         wrong = []
         moved = []
         seen = []
         for tenant in _shared.workload_tenants(snapshot):
             rows = snapshot.db(tenant, "operations_lag")
             lag = max(0.0, float(rows[0].get("lag_seconds") or 0)) if rows else 0.0
-            gauge = sums.get(tenant)
-            if gauge is None:
+            gauges = gauges_of(reads, tenant)
+            if gauges is None:
                 continue
-            seen.append(f"{tenant} {int(lag)}/{int(gauge)} s")
-            if lag >= 180 and gauge < lag - 120:
-                wrong.append(f"{tenant}: a schedule is {int(lag)} s late, and the gauge says {int(gauge)}")
-            elif lag < 30 and gauge >= 180:
-                wrong.append(f"{tenant}: no schedule is late, and the gauge says {int(gauge)}")
-            elif lag >= 60 and gauge >= 30:
+            seen.append(f"{tenant} {int(lag)}/{_said(gauges)} s")
+            if lag >= 180 and max(gauges) < lag - 120:
+                wrong.append(f"{tenant}: a schedule is {int(lag)} s late, and the gauge says "
+                             f"{_said(gauges)}")
+            elif lag < 30 and min(gauges) >= 180:
+                wrong.append(f"{tenant}: no schedule is late, and the gauge says {_said(gauges)}")
+            elif lag >= 60 and max(gauges) >= 30:
                 moved.append(tenant)
         if wrong:
             return broken("; ".join(wrong), wrong)
