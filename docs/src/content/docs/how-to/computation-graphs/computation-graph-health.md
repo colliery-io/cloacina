@@ -110,11 +110,13 @@ A row of `GET /v1/health/reactors` for such a reactor also has these fields. The
 }
 ```
 
-`cloacinactl reactor list` shows the reactors with their health. The reason of a failure is under the row:
+`cloacinactl reactor list` shows the reactors with their health, their owner agent, their epoch and the time of the last report. The last known health of a stale reactor and the reason of a failure are under the row:
 
 ```text
-NAME          HEALTH  FIRES  OWNER
-rate_monitor  failed  0      agent-7f3a
+NAME          HEALTH  FIRES  OWNER       EPOCH  REPORTED
+order_totals  stale   41     agent-7f3a  2      2026-12-05T10:12:02+00:00
+  last known health: live
+rate_monitor  failed  0      agent-7f3a  5      2026-12-05T10:15:30+00:00
   reason: reactor 'rate_monitor': package 'rates': Python workflow import failed: No module named 'numpy'
   next try: 2026-12-05T10:15:38+00:00
 ```

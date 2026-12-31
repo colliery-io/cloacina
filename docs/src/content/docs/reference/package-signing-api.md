@@ -89,10 +89,15 @@ Security operations emit structured `tracing` events for a security information 
 - `package.load.success` / `package.load.failure`
 - `package.signed` / `package.sign.failure`
 - `key.signing.created` / `key.signing.revoked`
+- `key.signing.create_failed` / `key.signing.revoke_failed`
 - `key.exported`
 - `key.trusted.added` / `key.trusted.revoked`
+- `key.trusted.add_failed` / `key.trusted.revoke_failed`
 - `key.trust_acl.granted` / `key.trust_acl.revoked`
+- `key.trust_acl.grant_failed` / `key.trust_acl.revoke_failed`
 - `verification.success` / `verification.failure`
+
+A `key.*_failed` event gives the reason in `failure_reason`. The value is one of these words: `not_found`, `already_exists`, `invalid_key`, `encryption_error` and `database_error`. The event holds the ids of the owner and of the key. It holds no key name and no error text.
 
 ## Upload error codes
 

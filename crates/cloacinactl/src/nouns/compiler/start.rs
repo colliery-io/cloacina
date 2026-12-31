@@ -20,7 +20,6 @@
 
 use anyhow::{Result, bail};
 use std::net::SocketAddr;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -367,9 +366,6 @@ pub(crate) async fn run(
     let forwarded =
         forwarded_compiler_settings(&settings, &CloacinaConfig::load(&config_path)?.compiler)?;
 
-    // Write PID file before exec — we're the process about to become compiler.
-    pid::write(&globals.home.join("compiler.pid"))?;
-
     let mut cmd = compiler_command(&globals.home, bind, metrics_bind, &db_url);
     if globals.verbose {
         cmd.arg("--verbose");
@@ -390,8 +386,7 @@ pub(crate) async fn run(
     cmd.envs(forwarded.env.iter().map(|(name, value)| (*name, value)));
 
     // Replaces the current process. Only returns on error.
-    let err = cmd.exec();
-    bail!("failed to exec cloacina-compiler: {err}");
+    Err(pid::exec(&mut cmd, &globals.home.join("compiler.pid")))
 }
 
 /// The base `cloacina-compiler` command line.

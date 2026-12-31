@@ -18,9 +18,8 @@
 //! and `config.toml`, write `server.pid`, and exec `cloacina-server` with
 //! them.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::net::SocketAddr;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -561,9 +560,6 @@ pub(crate) async fn run(
     // alert webhook settings, resolved the same way.
     let forwarded = forwarded_settings(&settings, &server_section);
 
-    // Write PID file before exec — we're the process about to become server.
-    pid::write(&globals.home.join("server.pid"))?;
-
     let mut cmd = server_command(
         &globals.home,
         bind,
@@ -581,8 +577,7 @@ pub(crate) async fn run(
     cmd.envs(forwarded.env.iter().map(|(name, value)| (*name, value)));
 
     // Replaces the current process. Only returns on error.
-    let err = cmd.exec();
-    bail!("failed to exec cloacina-server: {err}");
+    Err(pid::exec(&mut cmd, &globals.home.join("server.pid")))
 }
 
 /// The `cloacina-server` command line for the resolved settings.

@@ -344,6 +344,49 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_with_one_field_declared_is_not_the_default() {
+        // Each field by name: a new field does not compile here, and then it
+        // needs a case below.
+        let TaskPlacement {
+            pool: _,
+            cpu: _,
+            memory: _,
+            inline: _,
+            priority: _,
+            workflow_priority: _,
+        } = TaskPlacement::default();
+        let none = TaskPlacement::default;
+        for one_field in [
+            TaskPlacement {
+                pool: Some("large".into()),
+                ..none()
+            },
+            TaskPlacement {
+                cpu: Some("4".into()),
+                ..none()
+            },
+            TaskPlacement {
+                memory: Some("32Gi".into()),
+                ..none()
+            },
+            TaskPlacement {
+                inline: true,
+                ..none()
+            },
+            TaskPlacement {
+                priority: Some(5),
+                ..none()
+            },
+            TaskPlacement {
+                workflow_priority: Some(5),
+                ..none()
+            },
+        ] {
+            assert!(!one_field.is_default(), "{one_field:?}");
+        }
+    }
+
+    #[test]
     fn a_declared_placement_is_read_back_in_numbers() {
         let placement = TaskPlacement {
             pool: Some("large".into()),

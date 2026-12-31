@@ -84,6 +84,7 @@ pub(crate) fn build_state(
         package_load_mode: core.plan.package_load_mode,
         tasks_run_in_process: config.execution_mode.tasks_run_in_process(),
         build_policy: actuator.build_policy,
+        build_waits: Arc::default(),
     }
 }
 

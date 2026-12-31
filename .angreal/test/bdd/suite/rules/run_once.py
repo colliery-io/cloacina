@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 
 from .. import workload
-from ..engine import BROKEN, ROLL, broken, holds, log_gap, parse_time, unknown
+from ..engine import BROKEN, ROLL, broken, format_time, holds, log_gap, parse_time, unknown
 from . import _shared
 
 CHAPTER = "run_once"
@@ -227,13 +227,17 @@ def excused(snapshot, count):
 def log_gap_of(snapshot, count):
     """Why a task with fewer marks than attempts cannot be judged: its time
     overlaps a gap of the marks of its tenant, so its mark may be in a log
-    that the checker could not read (CLOACINA-T-1588). None when the marks
+    that the checker could not read (CLOACINA-T-1588), or it ended before the
+    first mark the checker could read (CLOACINA-T-1768). None when the marks
     of its time were read."""
     if count.starts >= count.attempts:
         return None
     begin, end = count.span()
     if begin is None:
         return None
+    kept_from = snapshot.log_kept_from(count.tenant, "marks")
+    if kept_from is not None and end < kept_from:
+        return f"the marks kept start at {format_time(kept_from)}"
     return log_gap(snapshot.log_gaps(count.tenant, "marks"), begin, end)
 
 

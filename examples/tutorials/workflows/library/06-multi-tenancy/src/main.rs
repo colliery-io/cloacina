@@ -26,7 +26,7 @@ use cloacina::{Context, TaskError, task, workflow};
 use serde_json::json;
 use std::collections::HashMap;
 use std::env;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 #[workflow(
     name = "customer_processing",
@@ -155,13 +155,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Basic multi-tenant setup without admin API
     basic_multi_tenant_demo(&database_url).await?;
 
-    // Advanced demo with admin API (if PostgreSQL is available)
-    if database_url.starts_with("postgresql://") {
+    // Advanced demo with the admin API. It needs a PostgreSQL user that can
+    // create schemas and roles.
+    if database_url.starts_with("postgresql://") || database_url.starts_with("postgres://") {
         info!("\n{}", "=".repeat(60));
-        advanced_admin_demo(&database_url).await.unwrap_or_else(|e| {
-            warn!("Advanced admin demo skipped: {}", e);
-            info!("This is expected if you don't have admin privileges or PostgreSQL isn't running");
-        });
+        advanced_admin_demo(&database_url).await?;
+    } else {
+        warn!("Advanced admin demo skipped: DATABASE_URL is not a PostgreSQL address");
     }
 
     info!("\nTutorial 06 completed successfully!");
@@ -236,6 +236,13 @@ async fn advanced_admin_demo(admin_database_url: &str) -> Result<(), Box<dyn std
         password: String::new(), // Auto-generate secure password
     };
 
+    // Remove the tenant of an earlier run of this tutorial. This drops its
+    // schema and its user, and it is no error when there is none.
+    admin
+        .remove_tenant(&tenant_config.schema_name, &tenant_config.username)
+        .await
+        .map_err(|e| format!("Failed to remove the tenant of an earlier run: {e}"))?;
+
     info!("Provisioning tenant with admin API...");
 
     match admin.create_tenant(tenant_config).await {
@@ -273,11 +280,12 @@ async fn advanced_admin_demo(admin_database_url: &str) -> Result<(), Box<dyn std
                     "Tenant onboarded successfully with {} setup tasks",
                     task_count
                 );
-            } else {
-                error!("Tenant onboarding failed: {:?}", result.status);
             }
 
             tenant_runner.shutdown().await?;
+            if !matches!(result.status, WorkflowStatus::Completed) {
+                return Err(format!("Tenant onboarding failed: {:?}", result.status).into());
+            }
             info!("Advanced admin demo completed");
         }
         Err(e) => {
