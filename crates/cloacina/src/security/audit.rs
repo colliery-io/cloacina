@@ -26,6 +26,7 @@
 //! Each event has structured fields that common SIEM systems can read. The
 //! functions write the events with the `tracing` crate, at `info` or `warn`.
 
+use super::key_manager::KeyError;
 use crate::database::universal_types::UniversalUuid;
 
 #[cfg(feature = "server-internal")]
@@ -54,6 +55,10 @@ pub mod events {
     pub(crate) const KEY_SIGNING_CREATED: &str = "key.signing.created";
     /// Signing key revoked event type.
     pub(crate) const KEY_SIGNING_REVOKED: &str = "key.signing.revoked";
+    /// Signing key create failure event type.
+    pub(crate) const KEY_SIGNING_CREATE_FAILED: &str = "key.signing.create_failed";
+    /// Signing key revoke failure event type.
+    pub(crate) const KEY_SIGNING_REVOKE_FAILED: &str = "key.signing.revoke_failed";
     /// Signing key exported event type.
     pub(crate) const KEY_EXPORTED: &str = "key.exported";
 
@@ -61,11 +66,19 @@ pub mod events {
     pub(crate) const KEY_TRUSTED_ADDED: &str = "key.trusted.added";
     /// Trusted key revoked event type.
     pub(crate) const KEY_TRUSTED_REVOKED: &str = "key.trusted.revoked";
+    /// Trusted key add failure event type.
+    pub(crate) const KEY_TRUSTED_ADD_FAILED: &str = "key.trusted.add_failed";
+    /// Trusted key revoke failure event type.
+    pub(crate) const KEY_TRUSTED_REVOKE_FAILED: &str = "key.trusted.revoke_failed";
 
     /// Trust ACL granted event type.
     pub(crate) const KEY_TRUST_ACL_GRANTED: &str = "key.trust_acl.granted";
     /// Trust ACL revoked event type.
     pub(crate) const KEY_TRUST_ACL_REVOKED: &str = "key.trust_acl.revoked";
+    /// Trust ACL grant failure event type.
+    pub(crate) const KEY_TRUST_ACL_GRANT_FAILED: &str = "key.trust_acl.grant_failed";
+    /// Trust ACL revoke failure event type.
+    pub(crate) const KEY_TRUST_ACL_REVOKE_FAILED: &str = "key.trust_acl.revoke_failed";
 
     /// Verification success event type.
     pub(crate) const VERIFICATION_SUCCESS: &str = "verification.success";
@@ -216,6 +229,56 @@ pub(crate) fn log_trust_acl_revoked(parent_org: UniversalUuid, child_org: Univer
         parent_org_id = %parent_org,
         child_org_id = %child_org,
         "Trust ACL revoked"
+    );
+}
+
+/// The reason of a failed key operation, as a fixed word. The text of the
+/// error is not in an audit event: it can hold a name or a value that the
+/// caller sent.
+fn failure_reason(error: &KeyError) -> &'static str {
+    match error {
+        KeyError::NotFound(_) | KeyError::TrustNotFound => "not_found",
+        KeyError::Revoked(_) => "revoked",
+        KeyError::DuplicateName(_) | KeyError::TrustAlreadyExists => "already_exists",
+        KeyError::InvalidFormat(_) | KeyError::InvalidPem(_) => "invalid_key",
+        KeyError::Encryption(_) => "encryption_error",
+        KeyError::Decryption(_) => "decryption_error",
+        // A trusted key that the owner has already meets the unique constraint.
+        KeyError::Database(text) if text.to_lowercase().contains("unique") => "already_exists",
+        KeyError::Database(_) => "database_error",
+    }
+}
+
+/// Logs a failed operation on a signing key or a trusted key. `event_type` is
+/// one of the `*_FAILED` constants. A create and an add have no key id yet.
+pub(crate) fn log_key_operation_failed(
+    event_type: &'static str,
+    org_id: UniversalUuid,
+    key_id: Option<UniversalUuid>,
+    error: &KeyError,
+) {
+    tracing::warn!(
+        event_type = event_type,
+        org_id = %org_id,
+        key_id = key_id.map_or_else(|| "<none>".to_string(), |id| id.to_string()),
+        failure_reason = failure_reason(error),
+        "Key operation failed"
+    );
+}
+
+/// Logs a failed grant or revoke of a trust ACL.
+pub(crate) fn log_trust_acl_operation_failed(
+    event_type: &'static str,
+    parent_org: UniversalUuid,
+    child_org: UniversalUuid,
+    error: &KeyError,
+) {
+    tracing::warn!(
+        event_type = event_type,
+        parent_org_id = %parent_org,
+        child_org_id = %child_org,
+        failure_reason = failure_reason(error),
+        "Trust ACL operation failed"
     );
 }
 
@@ -493,22 +556,14 @@ pub fn log_login_lockout(
     );
 }
 
+/// Captures the log lines of a test. The key manager tests use it too.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn package_content_hash_is_sha256_hex() {
-        assert_eq!(
-            package_content_hash(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
+pub(crate) mod capture {
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 
     #[derive(Clone)]
-    struct StringWriter(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct StringWriter(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for StringWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -529,22 +584,43 @@ mod tests {
         }
     }
 
+    impl StringWriter {
+        /// The captured text.
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// Captures the log lines of this thread until the guard drops.
+    pub(crate) fn start() -> (tracing::subscriber::DefaultGuard, StringWriter) {
+        let writer = StringWriter(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(writer.clone())
+            .with_ansi(false)
+            .finish();
+        (tracing::subscriber::set_default(subscriber), writer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_content_hash_is_sha256_hex() {
+        assert_eq!(
+            package_content_hash(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
     // Helper to capture log output
     fn with_captured_logs<F>(f: F) -> String
     where
         F: FnOnce(),
     {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let writer = StringWriter(buffer.clone());
-
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(writer)
-            .with_ansi(false)
-            .finish();
-
-        tracing::subscriber::with_default(subscriber, f);
-
-        String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
+        let (_guard, writer) = capture::start();
+        f();
+        writer.text()
     }
 
     #[test]

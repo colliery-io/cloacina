@@ -33,6 +33,11 @@ Some checks read the head only. They fail, and you cannot mark them:
 
 A migration that is on the base branch does not change either, released or not. Diesel does not run a changed migration again on a database that ran it, so that database keeps the old shape. A CI step (`scripts/check_migrations_frozen.py`) fails when a pull request or a merge group changes or removes such a file. Write a new migration.
 
+A new migration leaves the server of the previous minor working, and it does not block the runs. A CI step (`scripts/check_migration_compat.py`) reads each `up.sql`. It fails for these statements:
+
+- A drop, a rename, `SET NOT NULL`, a `NOT NULL` column with no default, a unique index or a constraint. Add a line `-- compat: <why the previous minor keeps working>` to the file to let it pass.
+- An `UPDATE` or an `INSERT ... SELECT` that fills a table that grows with the runs, for example `workflow_executions` or `task_executions`. All pending migrations run in one transaction. Thus the lock of the fill stays until the commit, and each read and write of the runs waits. Leave the old rows as they are, and let the code read them. If the fill must stay, measure it on a large table. Then write the time in the line: `-- compat: 44 s at 1 million runs, <why the fill is needed>`.
+
 ## Mark an intended break
 
 Write the name of the thing in backticks in a changelog entry. An entry is a new file in `changelog.d/`, for example `changelog.d/drop-log-format.md`:
