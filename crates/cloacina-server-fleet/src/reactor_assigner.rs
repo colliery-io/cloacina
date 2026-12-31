@@ -61,6 +61,7 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use cloacina::computation_graph::scheduler::TenantDals;
 use cloacina::dal::unified::DAL;
+use cloacina::dal::unified::workflow_packages::DispatchPackage;
 use cloacina::fleet::{
     REACTOR_JOB_CAPABILITY, REACTOR_PACKET_KIND, ReactorEventPacket, ReactorPackagePart,
     ReactorStartPacket, reactor_command_kind, reactor_event_kind, reactor_hold_recipient,
@@ -74,7 +75,9 @@ use cloacina_service_dal::fleet_agents::FleetAgent;
 use cloacina_service_dal::reactor_assignments::ReactorAssignment;
 use tracing::{debug, info, warn};
 
-use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
+use crate::agent_registry::{
+    AgentRegistry, FleetLoad, TaskDemand, agents_loading, select_fleet_agent,
+};
 use cloacina_service_dal::ServiceDal;
 
 /// The reactor host that the server registers before it makes a runner. The
@@ -197,6 +200,15 @@ pub trait PackageBuilds: Send + Sync {
         package: &str,
         agent_triple: &str,
     ) -> Result<(ArtifactRef, String), String>;
+
+    /// The plugin interface version of the active build of `package` of
+    /// `tenant` (CLOACINA-T-1775). `None`: the build records none, and each
+    /// agent can load it.
+    async fn interface_of(
+        &self,
+        tenant: Option<&str>,
+        package: &str,
+    ) -> Result<Option<u32>, String>;
 }
 
 /// The builds in the tenants' own schemas.
@@ -206,14 +218,13 @@ pub struct StoredBuilds {
     tenant_dals: Arc<dyn TenantDals>,
 }
 
-#[async_trait]
-impl PackageBuilds for StoredBuilds {
-    async fn build_for(
+impl StoredBuilds {
+    /// The active build of `package`, with the database of its tenant.
+    async fn active(
         &self,
         tenant: Option<&str>,
         package: &str,
-        agent_triple: &str,
-    ) -> Result<(ArtifactRef, String), String> {
+    ) -> Result<(DAL, DispatchPackage), String> {
         let dal = match tenant {
             Some(tenant) => self.tenant_dals.dal_for(tenant).await?,
             None => self.dal.clone(),
@@ -224,6 +235,28 @@ impl PackageBuilds for StoredBuilds {
             .await
             .map_err(|e| format!("the build of package '{package}': {e}"))?
             .ok_or_else(|| format!("package '{package}' has no active build"))?;
+        Ok((dal, active))
+    }
+}
+
+#[async_trait]
+impl PackageBuilds for StoredBuilds {
+    async fn interface_of(
+        &self,
+        tenant: Option<&str>,
+        package: &str,
+    ) -> Result<Option<u32>, String> {
+        let (_, active) = self.active(tenant, package).await?;
+        Ok(active.plugin_interface_version)
+    }
+
+    async fn build_for(
+        &self,
+        tenant: Option<&str>,
+        package: &str,
+        agent_triple: &str,
+    ) -> Result<(ArtifactRef, String), String> {
+        let (dal, active) = self.active(tenant, package).await?;
         let primary_target = active.primary_build_target();
         let language = active.language.to_ascii_lowercase();
         // The agent's own build of a Rust package, when there is one.
@@ -684,12 +717,23 @@ impl ReactorAssigner {
             return false;
         }
 
+        // CLOACINA-T-1775: only an agent that loads each package of the reactor.
+        let loading = match self
+            .agents_loading_all(tenant.as_deref(), &spec, live)
+            .await
+        {
+            Ok(loading) => loading,
+            Err(e) => {
+                warn!(reactor, tenant = %row.tenant_id, "the reactor is not placed: {e}");
+                return false;
+            }
+        };
         // The agent: the live owner (a changed spec starts again in place),
         // else an agent of the tenant that runs reactors and has room.
-        let target = match owner {
+        let target = match owner.filter(|o| loading.iter().any(|a| a.agent_id == o.agent_id)) {
             Some(owner) => Some(owner.clone()),
             None => {
-                let capable: Vec<FleetAgent> = live
+                let capable: Vec<FleetAgent> = loading
                     .iter()
                     .filter(|a| a.capabilities.iter().any(|c| c == REACTOR_JOB_CAPABILITY))
                     .cloned()
@@ -703,9 +747,11 @@ impl ReactorAssigner {
             }
         };
         let Some(target) = target else {
-            // A dead owner is taken off the row, so the reactor shows as
-            // unassigned until an agent of the tenant has room.
+            // A live owner that cannot load the changed spec keeps the reactor
+            // as it is until an agent can take it (CLOACINA-T-1775). A dead
+            // owner is taken off the row, so the reactor shows as unassigned.
             if row.agent_id.is_some()
+                && owner.is_none()
                 && rows
                     .place(&row.tenant_id, reactor, row.epoch, &row.spec, None)
                     .await
@@ -804,6 +850,22 @@ impl ReactorAssigner {
                 false
             }
         }
+    }
+
+    /// The agents of `live` that load the plugin interface of each package of
+    /// `spec` (CLOACINA-T-1775).
+    async fn agents_loading_all(
+        &self,
+        tenant: Option<&str>,
+        spec: &ReactorSpec,
+        live: &[FleetAgent],
+    ) -> Result<Vec<FleetAgent>, String> {
+        let mut loading = live.to_vec();
+        for part in &spec.parts {
+            let interface = self.builds.interface_of(tenant, &part.package_name).await?;
+            loading = agents_loading(&loading, interface);
+        }
+        Ok(loading)
     }
 
     /// The reactor of `row` has no owner now: its open events wait on hold.
@@ -932,7 +994,9 @@ mod tests {
 
     const TENANT: &str = "acme";
 
-    struct OneBuild;
+    /// The build of each package, with this plugin interface version.
+    #[derive(Default)]
+    struct OneBuild(std::sync::Mutex<Option<u32>>);
 
     #[async_trait]
     impl PackageBuilds for OneBuild {
@@ -951,9 +1015,18 @@ mod tests {
                 "rust".to_string(),
             ))
         }
+
+        async fn interface_of(
+            &self,
+            _tenant: Option<&str>,
+            _package: &str,
+        ) -> Result<Option<u32>, String> {
+            Ok(*self.0.lock().unwrap())
+        }
     }
 
     struct Fixture {
+        builds: Arc<OneBuild>,
         dal: DAL,
         registry: Arc<AgentRegistry>,
         assigner: ReactorAssigner,
@@ -965,13 +1038,15 @@ mod tests {
         let db = cloacina::database::test_database().await;
         let dal = DAL::new(db.clone());
         let registry = Arc::new(AgentRegistry::new(db, liveness));
+        let builds = Arc::new(OneBuild::default());
         let assigner = ReactorAssigner::with_builds(
             dal.clone(),
-            Arc::new(OneBuild),
+            builds.clone(),
             registry.clone(),
             cloacina::delivery::WakeHandle::new(),
         );
         Fixture {
+            builds,
             dal,
             registry,
             assigner,
@@ -979,6 +1054,16 @@ mod tests {
     }
 
     async fn register(registry: &AgentRegistry, agent_id: &str, tenant: &str, reactors: bool) {
+        register_with(registry, agent_id, tenant, reactors, None).await;
+    }
+
+    async fn register_with(
+        registry: &AgentRegistry,
+        agent_id: &str,
+        tenant: &str,
+        reactors: bool,
+        plugin_interface_version: Option<u32>,
+    ) {
         registry
             .register(
                 FleetAgentRegistration {
@@ -994,7 +1079,7 @@ mod tests {
                     memory_bytes: None,
                     agent_version: None,
                     protocol_version: None,
-                    plugin_interface_version: None,
+                    plugin_interface_version,
                 },
                 Vec::new(),
                 &cloacina::security::ownership::Principal {
@@ -1131,6 +1216,65 @@ mod tests {
         let placed = row(&f, TENANT, "rx").await;
         assert_eq!(placed.epoch, 1);
         assert_eq!(starts(&open_rows(&f, "agent-a").await).len(), 1);
+    }
+
+    /// CLOACINA-T-1775: a reactor goes only to an agent that loads the plugin
+    /// interface of its package. With none, it waits with no owner.
+    #[tokio::test]
+    async fn a_reactor_goes_only_to_an_agent_that_loads_its_package() {
+        let f = fixture(Duration::from_secs(60)).await;
+        *f.builds.0.lock().unwrap() = Some(9);
+        register_with(&f.registry, "agent-new", TENANT, true, Some(10)).await;
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+            .await
+            .unwrap();
+        assert_eq!(f.assigner.tick().await, 0);
+        assert_eq!(row(&f, TENANT, "rx").await.agent_id, None);
+        assert!(starts(&open_rows(&f, "agent-new").await).is_empty());
+
+        register_with(&f.registry, "agent-old", TENANT, true, Some(9)).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        assert_eq!(
+            row(&f, TENANT, "rx").await.agent_id.as_deref(),
+            Some("agent-old")
+        );
+    }
+
+    /// CLOACINA-T-1775: a new version that the live owner cannot load leaves
+    /// the reactor on its owner until an agent that loads it connects.
+    #[tokio::test]
+    async fn a_reactor_stays_on_its_owner_until_an_agent_loads_the_new_version() {
+        let f = fixture(Duration::from_secs(60)).await;
+        *f.builds.0.lock().unwrap() = Some(9);
+        register_with(&f.registry, "agent-old", TENANT, true, Some(9)).await;
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "1.0.0", true))
+            .await
+            .unwrap();
+
+        *f.builds.0.lock().unwrap() = Some(10);
+        f.assigner
+            .assign(TENANT, part("rx", "pkg", "2.0.0", true))
+            .await
+            .unwrap();
+        assert_eq!(f.assigner.tick().await, 0);
+        let kept = row(&f, TENANT, "rx").await;
+        assert_eq!(
+            (kept.agent_id.as_deref(), kept.epoch),
+            (Some("agent-old"), 1)
+        );
+        assert!(kept.needs_placement, "the server still looks for an agent");
+        assert_eq!(starts(&open_rows(&f, "agent-old").await).len(), 1);
+
+        register_with(&f.registry, "agent-new", TENANT, true, Some(10)).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        let moved = row(&f, TENANT, "rx").await;
+        assert_eq!(
+            (moved.agent_id.as_deref(), moved.epoch),
+            (Some("agent-new"), 2)
+        );
+        assert_eq!(starts(&open_rows(&f, "agent-new").await).len(), 1);
     }
 
     #[tokio::test]

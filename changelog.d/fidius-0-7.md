@@ -41,30 +41,48 @@
 
 ### Upgrade notes
 
-- **Each Rust package and each native provider needs a new build**
-  (CLOACINA-T-1734). Upgrade in the order of the compatibility promise: scale
-  the compilers to zero, then upgrade the servers, the compilers and the
-  agents.
-  - The compiler of this release builds each Rust package again from its kept
-    source, one time. A package whose pins resolve to the crates of this
-    release needs no more work.
-  - A package that pins `0.15`, or has an old `Cargo.lock`, needs a person.
-    Change the pin to `0.16`, update `Cargo.lock` and publish the package.
-  - `cloacinactl package list --needs-new-build --all-tenants` lists the
-    packages that need a new publish, with the reason and the step.
-  - A package on the list runs on the agents of 0.15. When the last agent of
-    0.15 of its tenant and pool stops, its tasks fail at once with the reason.
-    Its schedules continue to start executions, and these fail. So publish the
-    packages before you stop the last agent of 0.15.
-  - An execution that started on a version that is no longer in service needs
-    an agent of 0.15. Let such executions end before you upgrade the last
-    agent.
-- **A package that bundles a native provider needs a release of the provider
-  for 0.16** (CLOACINA-T-1734). The native providers are `athena`, `duckdb`,
-  `glue`, `iceberg`, `kafka`, `mysql`, `postgres` and `s3`. The releases for
-  0.15 do not load on an agent of 0.16, and a build with one of them fails.
-  Publish the package again after the provider has its release. The WASM
+- **Upgrade only when each native provider that you use has a release for
+  0.16** (CLOACINA-T-1734). The native providers are `athena`, `duckdb`,
+  `glue`, `iceberg`, `kafka`, `mysql`, `postgres` and `s3`. An agent of 0.16
+  does not load their releases for 0.15, and a build with one of them fails.
+  The changelog of each provider names its release for 0.16. The WASM
   providers `fs`, `http`, `pagerduty` and `slack` need no new release.
+
+  To find the packages that use a native provider, run this query on the
+  database of the 0.15 service, in the schema of each tenant and in `public`:
+
+  ```sql
+  SELECT DISTINCT package_name, version, p.provider_name
+  FROM package_providers p JOIN workflow_packages w USING (package_name, version)
+  WHERE p.runtime = 'native' AND w.build_status = 'success' AND NOT w.superseded;
+  ```
+
+- **Each Rust package and each native provider needs a new build**
+  (CLOACINA-T-1734). Do these steps, with the upgrade order of the
+  compatibility promise:
+  1. If the server starts your agents, set `fleet.agentImage`
+     (`CLOACINA_AGENT_IMAGE`) to the image of 0.15. Without this step, the
+     server replaces the agents in step 2.
+  2. Scale the compilers to zero, upgrade the servers, then start the
+     compilers of 0.16. The compiler builds each Rust package in service again
+     from its kept source, one time. The tasks of a package with a new build
+     wait for an agent of 0.16.
+  3. Run `cloacinactl package list --needs-new-build --all-tenants`. It lists
+     the packages that need a new publish, with the reason and the step. These
+     are Rust packages that pin `0.15` or have an old `Cargo.lock`, and
+     packages with a native provider of 0.15.
+  4. For each listed Rust package, set the pin to `0.16`. For a package with a
+     native provider, set the version of the provider to its release for 0.16.
+     Update `Cargo.lock`, and publish the package again. A new release of a
+     provider does not start a build: a person must publish the package, also
+     when its version requirement includes the new release.
+  5. Let the executions end that started on an earlier version of a package.
+     They need an agent of 0.15.
+  6. Upgrade the agents to 0.16.
+- **What occurs when the agents of 0.15 stop before the packages are ready**
+  (CLOACINA-T-1734). A task waits while the compiler can still build its
+  package again. A task of a package on the list fails at once with the
+  reason. Its schedules continue to start executions, and these fail.
 - **Authors of a provider set each fidius crate to `=0.7.0`**
   (CLOACINA-T-1734), and `cloacina-macros` and `cloacina-constructor-contract`
   to `0.16`.
