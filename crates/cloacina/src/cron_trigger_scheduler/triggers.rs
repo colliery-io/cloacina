@@ -630,8 +630,13 @@ impl Scheduler {
     ) -> Result<KeptFire, ValidationError> {
         let schedules = self.dal.schedule();
         let row = schedules.get_by_trigger_name(trigger_name).await?;
-        if row.is_none_or(|row| row.id != schedule_id) {
+        let Some(row) = row.filter(|row| row.id == schedule_id) else {
             return Ok(KeptFire::End);
+        };
+        // The runtime first, then the pauses. In the other order, a pause and
+        // then a load between the two reads start a run in the pause.
+        if self.runtime.get_workflow(&row.workflow_name).is_none() {
+            return Ok(KeptFire::Wait);
         }
         // The enabled triggers leave out a trigger with a pause, and one
         // whose workflow has a pause.
