@@ -577,8 +577,8 @@ is the same on Postgres and SQLite, and on each read.
 ### Task wait reasons
 
 `wait_reason` on a task row says why a task waits while the agent fleet holds
-it back: `{"code": "...", "message": "..."}`. It is `null` when the task does
-not wait, when it is on an agent or runs, and after it ends. The message names
+it back, or while no process has its code: `{"code": "...", "message": "..."}`.
+It is `null` when the task does not wait, when it is on an agent or runs, and after it ends. The message names
 the tenant, the pool and the numbers.
 
 | Code | The task waits because |
@@ -594,6 +594,7 @@ the tenant, the pool and the numbers.
 | `secret_keys` | its run binds a secret, and its agent has no one-time key left; the agent adds keys at its next heartbeat |
 | `pool_at_max` | its pool is at its `max_agents`, and the autoscaler adds no agent for the work that waits |
 | `tenant_agent_limit` | its tenant is at its agent limit, and the autoscaler adds no agent to the pool `default` |
+| `task_not_loaded` | the process that schedules its run has not loaded the workflow or the task; the message says which one it has |
 
 The autoscaler writes `pool_at_max` and `tenant_agent_limit` on the waiting
 tasks of the pool at each tick where the max stops a scale-up. It clears them
@@ -601,6 +602,11 @@ at the first tick where the max does not stop it. While a task has one of
 these two codes, a hold of the dispatcher for `no_capacity` or `no_agent`
 keeps it. A hold for another code replaces it, and the autoscaler does not
 write over that code. Placement clears each code.
+
+A task with `task_not_loaded` has the status `NotStarted` or `Pending`. The
+code goes when a process with the task schedules the run, or when you cancel
+the run. See
+[A change of the crate name](../../explanation/engine/workflow-versioning/#a-change-of-the-crate-name).
 
 The task output route gives nothing for an `inline` task or for the in-process
 executor. See [Find a Task's Logs](../../how-to/service/find-a-tasks-logs/).

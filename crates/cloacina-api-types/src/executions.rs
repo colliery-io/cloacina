@@ -337,7 +337,7 @@ pub struct TaskExecutionDetail {
 /// message. The codes of this release: `plugin_interface`, `no_agent`,
 /// `platform`, `too_large`, `no_capacity`, `agent_refused`,
 /// `artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,
-/// `tenant_agent_limit`.
+/// `tenant_agent_limit`, `task_not_loaded`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskWaitReason {
@@ -379,6 +379,10 @@ impl TaskWaitReason {
     /// the agents its pool `default` needs.
     pub const TENANT_AGENT_LIMIT: &'static str = "tenant_agent_limit";
 
+    /// The process that schedules the execution has not loaded the code of the
+    /// task. For example, the crate or the package has a different name now.
+    pub const TASK_NOT_LOADED: &'static str = "task_not_loaded";
+
     /// Every code of this release.
     pub const CODES: &'static [&'static str] = &[
         Self::PLUGIN_INTERFACE,
@@ -392,6 +396,7 @@ impl TaskWaitReason {
         Self::SECRET_KEYS,
         Self::POOL_AT_MAX,
         Self::TENANT_AGENT_LIMIT,
+        Self::TASK_NOT_LOADED,
     ];
 
     /// The codes the autoscaler writes: a scale-up held back by a max.

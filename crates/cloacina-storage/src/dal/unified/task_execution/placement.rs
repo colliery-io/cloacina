@@ -234,6 +234,68 @@ impl<'a> TaskExecutionDAL<'a> {
         Ok(rows)
     }
 
+    /// Write the reason `task_not_loaded` with `message` on the tasks of an
+    /// execution that wait for their dependencies (CLOACINA-T-1787).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
+    #[doc(hidden)] // Not API: the engine uses it.
+    pub async fn wait_not_loaded(
+        &self,
+        workflow_execution_id: UniversalUuid,
+        message: &str,
+    ) -> Result<(), ValidationError> {
+        let now = UniversalTimestamp::now();
+        let message = message.to_string();
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                task_executions::table
+                    .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
+                    .filter(task_executions::status.eq_any(["NotStarted", "Pending"])),
+            )
+            .set((
+                task_executions::wait_reason
+                    .eq(Some(cloacina_api_types::TaskWaitReason::TASK_NOT_LOADED)),
+                task_executions::wait_message.eq(Some(message)),
+                task_executions::updated_at.eq(now),
+            ))
+            .execute(conn)
+        })?;
+        Ok(())
+    }
+
+    /// Clear the reason `task_not_loaded` on the tasks of an execution
+    /// (CLOACINA-T-1787): a process has their code.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the update fails.
+    #[doc(hidden)] // Not API: the engine uses it.
+    pub async fn clear_not_loaded(
+        &self,
+        workflow_execution_id: UniversalUuid,
+    ) -> Result<(), ValidationError> {
+        let now = UniversalTimestamp::now();
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                task_executions::table
+                    .filter(task_executions::workflow_execution_id.eq(workflow_execution_id))
+                    .filter(
+                        task_executions::wait_reason
+                            .eq(cloacina_api_types::TaskWaitReason::TASK_NOT_LOADED),
+                    ),
+            )
+            .set((
+                task_executions::wait_reason.eq(None::<String>),
+                task_executions::wait_message.eq(None::<String>),
+                task_executions::updated_at.eq(now),
+            ))
+            .execute(conn)
+        })?;
+        Ok(())
+    }
+
     /// Clear the held-back codes (`pool_at_max`, `tenant_agent_limit`) on the
     /// tasks of `pool` (CLOACINA-T-1167), because the pool can grow again. The
     /// next put-off of each task writes its own reason. Writes only the rows

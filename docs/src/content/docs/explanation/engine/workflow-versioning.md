@@ -131,6 +131,23 @@ version in the process:
 `cloacinactl daemon` keeps no record of the version of an execution. There, a
 later task runs the version that is loaded.
 
+### A change of the crate name
+
+The full name of an embedded task contains the name of its crate:
+`public::<crate>::<workflow>::<task>`. An open execution keeps the names of its
+start. A program built from the same code in a crate with a different name has
+other task names, so it cannot continue the execution:
+
+- A task that waits stays `NotStarted`. Its `wait_reason` is `task_not_loaded`,
+  and the log has the same message at most one time each minute.
+- A task that ran when the earlier program stopped, or that was `Ready`, fails
+  with `Task not found`.
+
+The execution stays open until you act. Before you change the crate name, let
+the open executions end. For an execution that is open after the change, start
+the program with the earlier crate name on the same database, or cancel the
+execution. The same rule applies when you change the name of the workflow.
+
 ### A pause at a change
 
 A pause of a workflow holds across versions. A new version of a paused

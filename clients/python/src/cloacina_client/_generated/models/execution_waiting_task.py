@@ -26,7 +26,7 @@ class ExecutionWaitingTask:
             message. The codes of this release: `plugin_interface`, `no_agent`,
             `platform`, `too_large`, `no_capacity`, `agent_refused`,
             `artifact_fetch`, `dispatch_retry`, `secret_keys`, `pool_at_max`,
-            `tenant_agent_limit`.
+            `tenant_agent_limit`, `task_not_loaded`.
         waiting_tasks (int): How many tasks of the execution wait, this one included.
     """
 

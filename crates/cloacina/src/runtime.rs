@@ -889,6 +889,25 @@ impl Runtime {
         Some(((entry.value)(), entry.version))
     }
 
+    /// Why this runtime does not have the task `namespace` (CLOACINA-T-1787).
+    /// A program from a crate with a different name has the
+    /// workflow, but not the task.
+    pub(crate) fn why_not_loaded(&self, namespace: &TaskNamespace) -> String {
+        let (workflow, package) = (&namespace.workflow_id, &namespace.package_name);
+        match self.get_workflow(workflow) {
+            None => format!("no workflow `{workflow}` is loaded"),
+            Some(loaded) if loaded.package() != package => format!(
+                "the loaded workflow `{workflow}` is of the package or crate `{}`, \
+                 not of `{package}`",
+                loaded.package()
+            ),
+            Some(_) => format!(
+                "the loaded workflow `{workflow}` of the package or crate `{package}` \
+                 has no such task"
+            ),
+        }
+    }
+
     /// Get every workflow name visible to this handle's scope.
     pub fn workflow_names(&self) -> Vec<String> {
         self.names(|registries| &registries.workflows)

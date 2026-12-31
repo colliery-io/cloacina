@@ -19,6 +19,7 @@ pub mod context_merging;
 pub mod defer_until;
 pub mod missing_tenant_schema;
 pub mod multi_tenant;
+pub mod open_run_of_another_crate;
 pub mod parallel_branch_changes;
 pub mod pause_resume;
 pub mod retry_condition;
