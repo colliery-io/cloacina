@@ -60,8 +60,10 @@ Each step depends only on steps before it:
   load fails when no package has the trigger. The trigger can be in a package
   that loads later in the same pass: see
   [Packages that need each other](#packages-that-need-each-other).
-- A graph names its reactor. `load_graph()` fails with "reactor 'X' not
-  loaded" unless the reactor runs.
+- A graph names its reactor. The reactor can be in a package that loads later
+  in the same pass: see
+  [Packages that need each other](#packages-that-need-each-other). When no
+  package has the reactor, the load fails with "no such reactor is loaded".
 - A task that invokes a graph needs the graph registered.
 
 ## Packages that need each other
@@ -73,6 +75,10 @@ At the end of the pass, the reconciler looks at each package that waits:
 1. A package whose triggers are now there goes into service.
 2. A package that needs a trigger that no package has fails.
 3. Packages that need only the triggers of each other go into service together.
+
+A Rust graph can use a reactor of another package. A load that does not find
+the reactor stops and leaves nothing. The reconciler loads that package again
+at the end of the pass, when the reactor is there.
 
 So the order of two uploads that one pass gets has no effect.
 
@@ -287,9 +293,11 @@ that reactor's contract, the accumulators it declares:
 - In a Python package, the graph's accumulator list must equal the
   reactor's, in order: the reactor contract check of the scheduler refuses
   the version on any difference, with a reason that names both lists.
-- In a Rust package, a publisher that is not loaded yet fails the load, and
-  the version is not refused: the reconciler tries it again on the pass after
-  the publishing package loaded.
+- In a Rust package, a reactor that no package of the pass has fails the load,
+  and the version is not refused: the reconciler tries it again on the pass
+  after the publishing package loaded. When an earlier version was in service,
+  the package goes back to it, and the reconciler does not try the new version
+  again.
 
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload
