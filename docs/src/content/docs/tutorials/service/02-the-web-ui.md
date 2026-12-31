@@ -120,9 +120,9 @@ Each of the two has a link that opens **Executions** with a status filter.
 
 <img src="../../../images/web-ui/01-overview.png" alt="Overview with Needs attention (failed executions and a degraded component), Running now, Recently finished and the Platform rows." />
 
-**Workflows** shows the package catalog, with a strip of recent executions for each package. A row and the page of a workflow name the package and the workflow as `package / workflow`. **Upload package** registers a new `.cloacina` archive.
+**Workflows** shows the package catalog in the order of the package names, with a strip of recent executions for each package. A row and the page of a workflow name the package and the workflow as `package / workflow`. **Upload package** registers a new `.cloacina` archive.
 
-A package with no build shows its build state, and it has no **Pause** and no **Run**.
+The packages with no build are at the end of the list. Each one shows its build state, and has no **Pause** and no **Run**.
 The mark `kind not known yet` shows that only the build can tell if the package is a workflow or a graph.
 
 An empty list says how to get its first item. It names the upload page, a `cloacinactl` command or a page of the docs.
