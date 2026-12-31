@@ -474,7 +474,9 @@ jobs:
               - 'rust-toolchain.toml'
             crate-cloacina-testing:
               - 'crates/cloacina-testing/**'
+              - 'crates/cloacina-constructor-contract/**'
               - 'crates/cloacina-workflow/**'
+              - 'crates/cloacina-workflow-plugin/**'
               - 'crates/cloacina-macros/**'
               - 'crates/cloacina-api-types/**'
               - 'Cargo.*'
