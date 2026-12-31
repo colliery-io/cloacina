@@ -76,9 +76,12 @@ impl TaskMemberRunner {
     /// # Panics
     ///
     /// Panics when the host refuses the config too. The message names the
-    /// field. The causes are an unknown field, a field with no value and no
-    /// default, a value of a different type, and a field type that is not a
-    /// config type.
+    /// field:
+    ///
+    /// - A key of `config` is not a field of the member.
+    /// - A field with no default has no value.
+    /// - A value has a different type.
+    /// - The type of a field is not a string, a boolean, an integer or a float.
     #[track_caller]
     pub fn new<M: TaskMember>(config: Value) -> Self {
         let manifest = M::manifest();
