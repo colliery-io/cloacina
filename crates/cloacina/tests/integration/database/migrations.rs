@@ -23,7 +23,9 @@
 
 use cloacina::dal::DAL;
 use cloacina::database::Database;
-use cloacina::database::migration_lock::run_pending_postgres_migrations_locked;
+use cloacina::database::migration_lock::{
+    run_pending_postgres_migrations_locked, run_pending_postgres_migrations_locked_as,
+};
 use cloacina::database::universal_types::UniversalTimestamp;
 use cloacina::models::schedule::NewSchedule;
 use diesel::connection::SimpleConnection;
@@ -112,6 +114,76 @@ fn two_concurrent_migration_runs_both_succeed() {
         "the other run applied each migration"
     );
     assert_eq!(index, 1, "migration 060 made its index");
+}
+
+/// CLOACINA-T-1778: a server of 0.15 names its connections `<tenant>$server`.
+/// While one is open, 0.16 does not take over a schema of 0.15 and changes
+/// nothing. A connection of a server of 0.16 does not count. After the step,
+/// 0.15 cannot read the row, and a restart, a patch and the next minor go on.
+#[test]
+#[serial]
+fn a_connected_0_15_server_stops_the_step_to_0_16() {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        written_by: String,
+    }
+    fn row(conn: &mut PgConnection) -> String {
+        diesel::sql_query("SELECT written_by FROM cloacina_schema_release")
+            .get_result::<Row>(conn)
+            .expect("release row")
+            .written_by
+    }
+    let schema = new_schema_name("full_stop");
+    let mut conn = connect_to(&schema);
+    run_pending_postgres_migrations_locked_as(&mut conn, "0.15.0").expect("migrations");
+    let row_of_0_15 = row(&mut conn);
+
+    let server = |name: &str| {
+        let mut server = PgConnection::establish(&postgres_test_url()).expect("connect");
+        server
+            .batch_execute(&format!("SET application_name TO '{name}'"))
+            .expect("name");
+        server
+    };
+    let new_server = server("acme$server$cloacina");
+    let old_servers = [server("acme$server"), server("failed:acme$server")];
+    let refused = run_pending_postgres_migrations_locked_as(&mut conn, "0.16.0");
+    let row_after_refusal = row(&mut conn);
+    drop(old_servers);
+    // PostgreSQL ends the session a moment after the client is gone.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while count(
+        &mut conn,
+        "SELECT COUNT(*) AS count FROM pg_stat_activity WHERE application_name LIKE '%acme$server'",
+    ) > 0
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let taken = run_pending_postgres_migrations_locked_as(&mut conn, "0.16.0");
+    let row_of_0_16 = row(&mut conn);
+
+    // From here on, a connection of that name stops nothing.
+    let late = server("acme$server");
+    let later = ["0.16.0", "0.16.1", "0.17.0", "0.16.1"]
+        .map(|own| run_pending_postgres_migrations_locked_as(&mut conn, own));
+    let row_of_0_17 = row(&mut conn);
+    drop((late, new_server, conn));
+    drop_schema(&schema);
+
+    assert_eq!(row_of_0_15, "0.15.0");
+    let error = refused.expect_err("two connections of 0.15 are open");
+    assert!(error.starts_with("2 connection(s)"), "{error}");
+    assert!(error.contains("of acme$server from"), "{error}");
+    assert_eq!(row_after_refusal, "0.15.0");
+    assert_eq!(taken, Ok(0), "the step over the full stop");
+    assert!(
+        row_of_0_16.starts_with("0.16.0 (full stop"),
+        "{row_of_0_16}"
+    );
+    assert_eq!(later, [Ok(0), Ok(0), Ok(0), Ok(0)]);
+    assert_eq!(row_of_0_17, "0.17.0");
 }
 
 /// Migration 060 on a schema that has doubles: the row that ran last stays,

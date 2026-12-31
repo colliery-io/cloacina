@@ -405,6 +405,9 @@ jobs:
   # new schema: servers of the previous release run on the migrated database
   # during the roll, with no SQL error (CLOACINA-T-1500). That release is a
   # minor behind only after the version bump, so the release run is the check.
+  # The step over 0.16.0 is a full stop (CLOACINA-T-1778): there the job
+  # starts the server and the compiler of the last release on the new schema,
+  # and each must refuse it. The DAL tests do not run.
   # -----------------------------------------------------------------------
 
   previous-minor-schema:
@@ -449,6 +452,13 @@ jobs:
             echo "::notice::last release $tag is before 0.13.0, where the previous-minor rule starts; nothing to check"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+          head=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n1)
+          before() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
+          if before "${tag#v}" 0.16.0 && ! before "$head" 0.16.0; then
+            echo "full_stop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full_stop=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check out the last release
@@ -507,9 +517,31 @@ jobs:
           psql postgres://cloacina:cloacina@localhost:15432/cloacina \
             -c "SELECT written_by FROM cloacina_schema_release"
 
+      - name: The last release refuses the new schema (full stop)
+        if: steps.tag.outputs.run == 'true' && steps.tag.outputs.full_stop == 'true'
+        working-directory: previous
+        env:
+          DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina
+        run: |
+          set -euo pipefail
+          cargo build --bin cloacina-server --bin cloacina-compiler
+          for part in cloacina-server cloacina-compiler; do
+            log=$(mktemp)
+            code=0
+            timeout 60 "./target/debug/$part" --home "$(mktemp -d)" \
+              --bind 127.0.0.1:18081 > "$log" 2>&1 || code=$?
+            cat "$log"
+            # 124: it still ran after 60 s.
+            if [ "$code" -eq 0 ] || [ "$code" -eq 124 ]; then
+              echo "::error::$part of the last release started on the new schema (exit $code)"
+              exit 1
+            fi
+            grep -q "release row cannot be read ('.* (full stop: use release" "$log"
+          done
+
       # As the coverage job: the reconciler tests read these fixture builds.
       - name: Pre-build the last release's test fixtures
-        if: steps.tag.outputs.run == 'true'
+        if: steps.tag.outputs.run == 'true' && steps.tag.outputs.full_stop != 'true'
         working-directory: previous
         env:
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/previous/target/fixture-build
@@ -519,7 +551,7 @@ jobs:
           done
 
       - name: The last release's DAL tests on the new schema
-        if: steps.tag.outputs.run == 'true'
+        if: steps.tag.outputs.run == 'true' && steps.tag.outputs.full_stop != 'true'
         working-directory: previous
         env:
           DATABASE_URL: postgres://cloacina:cloacina@localhost:15432/cloacina

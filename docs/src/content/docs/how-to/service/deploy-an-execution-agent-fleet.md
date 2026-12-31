@@ -172,7 +172,10 @@ Upgrade the server first, then the agents.
 
 - **Releases.** The server refuses an agent outside its range with `400
   agent_version_unsupported`, and the message names both releases. An agent
-  that sends no release counts as 0.12. A refused agent logs the message at
+  that sends no release counts as 0.12, and a server of 0.16 refuses each
+  agent of 0.15
+  ([The full stop at 0.16.0](../production-deployment/#the-full-stop-at-0160)).
+  A refused agent logs the message at
   error level, and registers again every 60 seconds. It does not exit. The
   tasks of the tenant wait; they do not fail for that reason.
 - **Plugin interface.** The server sends such a package only to an agent that

@@ -226,6 +226,7 @@ It only makes the release higher. Before it migrates, a binary reads it:
 | no release (a schema from before the table), an older release, or its own minor | runs the pending migrations and records its release |
 | the next minor (one minor ahead) | runs no migration, logs a warning with both releases, and starts. This is the server of the previous minor during a rolling upgrade |
 | a release more than one minor ahead, or another major | refuses: the server and the daemon exit, the server does not open a tenant schema, and the error names both releases |
+| 0.16, and the binary is of 0.15 or older | refuses: see [The full stop at 0.16.0](#the-full-stop-at-0160) |
 
 Only the server, an embedded runner and `cloacinactl daemon` migrate. The
 compiler waits for the server: see
@@ -233,8 +234,52 @@ compiler waits for the server: see
 For the rules that each migration keeps, see
 [The database schema](../../../reference/compatibility-promise/#the-database-schema).
 
+### The full stop at 0.16.0
+
+No server, compiler or agent of 0.15 works beside 0.16. Stop each of them
+before you start 0.16.0. The later upgrades, for example from 0.16.0 to 0.16.1
+or to 0.17, are rolling upgrades again.
+
+0.16 refuses the parts of an earlier release that still run:
+
+| Part of 0.15 | What happens |
+|---|---|
+| A server, a compiler, an embedded runner or a daemon that starts after 0.16 migrated the schema | It exits. Its error has the text `the schema's release row cannot be read ('0.16.0 (full stop: use release 0.16 here, or restore the backup from before the upgrade)'`. |
+| A server that still runs when a server of 0.16 starts | The server of 0.16 exits and changes nothing. The server of 0.15 continues to run. |
+| An agent | The server of 0.16 refuses its register with `agent_version_unsupported` and its heartbeat with `agent_not_registered`. The agent logs the error and tries again each 60 seconds. Upgrade the agent. |
+
+0.16 does not find a compiler or an embedded runner of 0.15 that still runs.
+Stop these yourself.
+
+If the server of 0.16 finds a server of 0.15, its error starts with the number
+of open connections. It names the process id, the role and the address of the
+first 5:
+
+```text
+2 connection(s) of a server of an earlier release are open on this database: pid 412 of public$server from 192.0.2.10, ...
+```
+
+1. Stop the server at each address of the error.
+2. Start the server of 0.16 again.
+
+PostgreSQL can keep the connection of a server that stopped without a clean
+end, for example after the loss of a host. Such a connection stops the
+upgrade for 1 minute after its last statement. If the error stays after that
+minute, make sure that no server of 0.15 runs, then end the connections:
+
+```sql
+SELECT pg_terminate_backend(pid)
+FROM pg_stat_activity
+WHERE datname = current_database()
+  AND application_name LIKE '%$server';
+```
+
+SQLite has no list of connections. Stop each process that uses the database
+file before you start 0.16 on it.
+
 **Rollback:** if the new version fails readiness, start the previous pinned
-tag again on the same database. The previous minor runs on the new schema. To
+tag again on the same database. The previous minor runs on the new schema.
+From 0.16 to 0.15, restore the backup: 0.15 refuses the schema of 0.16. To
 go back further, or if the previous version does not work on the new schema,
 restore the backup from step 1. There is no downgrade of a schema. From 0.13.0
 to 0.12, restore the backup: 0.12 does not run once 0.13.0 has moved the
