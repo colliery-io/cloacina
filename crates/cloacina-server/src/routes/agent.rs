@@ -1196,7 +1196,7 @@ fn log_reported_result(req: &AgentResultRequest) {
         _ => None,
     };
     let (kind, payload_bytes) = match &req.outcome {
-        AgentOutcome::Success { context } => (
+        AgentOutcome::Success { context, .. } => (
             "success".to_string(),
             serde_json::to_string(context).map(|s| s.len()).unwrap_or(0),
         ),
@@ -1343,6 +1343,7 @@ mod tests {
     fn success() -> AgentResultRequest {
         report(AgentOutcome::Success {
             context: serde_json::json!({ "customer_note": "value-from-the-task-context" }),
+            removed_keys: Vec::new(),
         })
     }
 

@@ -25,7 +25,8 @@
 //! - **Push-based execution**: the scheduler dispatches tasks directly to executors.
 //! - **Atomic task claims**: a database lock lets only one executor claim a task.
 //! - **Context load on demand**: the executor loads dependency contexts when the task runs.
-//! - **Simple conflict resolution**: for a key conflict, the last task wins.
+//! - **Merge of dependency contexts**: for a key conflict, the value of the task that has
+//!   seen the other value wins. With no such task, the dependency listed last wins.
 //! - **Concurrency control**: a semaphore enforces a configurable limit.
 //! - **Time limits**: each task has a time limit, and a task that passes it stops.
 //!
@@ -45,6 +46,7 @@
 //! All components are safe across threads, and you can use them concurrently.
 
 pub mod context_builder;
+mod context_merge;
 /// Size limits on a task context (CLOACINA-T-1047).
 pub mod context_size;
 /// Slot access for packaged tasks that defer (CLOACINA-T-0897).
@@ -60,6 +62,7 @@ pub mod types;
 pub mod workflow_executor;
 
 pub use context_builder::TaskContextBuilder;
+pub use context_merge::TaskInput;
 pub use context_size::{ContextKind, ContextSizeLimits};
 pub use result_handler::TaskResultHandler;
 
