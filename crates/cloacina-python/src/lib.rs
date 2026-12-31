@@ -233,6 +233,7 @@ fn cloaca(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // synthetic server module deliberately omits them.
     m.add_class::<bindings::runner::PyDefaultRunner>()?;
     m.add_class::<bindings::runner::PyWorkflowResult>()?;
+    m.add_class::<bindings::runner::PyTaskResult>()?;
     m.add_class::<bindings::context::PyDefaultRunnerConfig>()?;
 
     // COLLIERY-I-0139 (segfault class): join ALL runtime threads via atexit,
