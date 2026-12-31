@@ -181,6 +181,8 @@ mod package_signing;
 /// The source of a package in the routes, and the refusal of a dirty
 /// source (CLOACINA-T-1372).
 mod package_source;
+/// Why a package waits on a server that starts the builds (CLOACINA-T-1623).
+mod pending_build_reason;
 mod task_output;
 /// The declarations of the tenants file and its state (CLOACINA-T-1513).
 mod tenant_declarations;
@@ -426,6 +428,7 @@ async fn test_state() -> AppState {
         package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
         tasks_run_in_process: true,
         build_policy: None,
+        build_waits: Arc::default(),
     }
 }
 

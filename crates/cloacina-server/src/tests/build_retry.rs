@@ -37,9 +37,9 @@ use crate::actuator::{ActuatorError, FleetActuator, ReconcileOutcome};
 
 /// The rows of the database, with only the queue of one tenant. Other tests
 /// leave tenants in the database; the pass does not touch their rows.
-struct OneTenant {
-    rows: DalBuildRows,
-    tenant: String,
+pub(super) struct OneTenant {
+    pub(super) rows: DalBuildRows,
+    pub(super) tenant: String,
 }
 
 #[async_trait]
