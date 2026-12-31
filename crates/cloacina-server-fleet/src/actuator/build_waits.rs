@@ -19,8 +19,8 @@
 //!
 //! The rows in the database do not tell why a build waits. The build pass
 //! knows it: a cap holds the build back, or the actuator could not start it.
-//! [`BuildWaits`] keeps this in memory, and the workflow routes read it. Only
-//! the replica that holds the fleet lock writes it. A route on a different
+//! It keeps this in [`BuildWaits`], in memory, and the workflow routes read it.
+//! Only the replica that holds the fleet lock writes it. A route on a different
 //! replica finds nothing.
 
 use std::collections::HashMap;
