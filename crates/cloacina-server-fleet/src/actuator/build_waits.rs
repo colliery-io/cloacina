@@ -18,10 +18,10 @@
 //! (CLOACINA-T-1623).
 //!
 //! The rows in the database do not tell why a build waits. The build pass
-//! knows it. A cap can hold the builds of a tenant back, or the actuator could
-//! not start a build. [`BuildWaits`] keeps this in memory, and the workflow
-//! routes read it. Only the replica that holds the fleet lock writes
-//! it, so a route on a different replica finds nothing.
+//! knows it: a cap holds the build back, or the actuator could not start it.
+//! [`BuildWaits`] keeps this in memory, and the workflow routes read it. Only
+//! the replica that holds the fleet lock writes it. A route on a different
+//! replica finds nothing.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
