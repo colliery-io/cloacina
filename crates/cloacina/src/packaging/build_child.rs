@@ -360,6 +360,87 @@ pub fn inject_dev_patch(source_dir: &std::path::Path, workspace: &std::path::Pat
     }
 }
 
+/// DEV ESCAPE HATCH: put the versions of the checkout `workspace` in the
+/// manifest of the provider crate in `source_dir` (CLOACINA-T-1734). The
+/// function changes the dependencies on cloacina crates and on fidius crates.
+///
+/// A provider in the source tree names the last released core until its next
+/// release. The patch of [`inject_dev_patch`] applies only to a version in that
+/// range. And a host opens only a native library of its own fidius version.
+#[cfg(any(test, feature = "constructor-packaging"))]
+pub(crate) fn use_checkout_versions(source_dir: &std::path::Path, workspace: &std::path::Path) {
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()
+    };
+    let manifest_path = source_dir.join("Cargo.toml");
+    let (Some(checkout), Some(mut doc)) =
+        (read(&workspace.join("Cargo.toml")), read(&manifest_path))
+    else {
+        return;
+    };
+    let Some(root) = checkout.get("workspace") else {
+        return;
+    };
+    let core = root
+        .get("package")
+        .and_then(|p| p.get("version"))
+        .and_then(|v| v.as_str())
+        .map(|v| format!("={v}"));
+    let version_of = |name: &str| {
+        if workspace.join("crates").join(name).is_dir() {
+            return core.clone();
+        }
+        let pin = root.get("dependencies")?.get(fidius_pin(name)?)?;
+        let version = pin.as_str().or_else(|| pin.get("version")?.as_str())?;
+        Some(version.to_string())
+    };
+    set_dependency_versions(&mut doc, &version_of);
+    if let Some(targets) = doc.get_mut("target").and_then(|t| t.as_table_mut()) {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_mut() {
+                set_dependency_versions(target, &version_of);
+            }
+        }
+    }
+    if let Ok(out) = toml::to_string(&doc) {
+        let _ = std::fs::write(&manifest_path, out);
+    }
+}
+
+/// The dependency of the checkout that has the version of the fidius crate
+/// `name`. All fidius crates have one version, and the checkout does not name
+/// `fidius-guest`.
+#[cfg(any(test, feature = "constructor-packaging"))]
+fn fidius_pin(name: &str) -> Option<&'static str> {
+    name.starts_with("fidius").then_some("fidius-core")
+}
+
+/// Set the version of each dependency of `table` that `version_of` knows. A
+/// `path` dependency has none and stays as it is.
+#[cfg(any(test, feature = "constructor-packaging"))]
+fn set_dependency_versions(table: &mut toml::Table, version_of: &dyn Fn(&str) -> Option<String>) {
+    for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        let Some(deps) = table.get_mut(kind).and_then(|d| d.as_table_mut()) else {
+            continue;
+        };
+        for (name, spec) in deps.iter_mut() {
+            let Some(version) = version_of(name) else {
+                continue;
+            };
+            match spec {
+                toml::Value::String(v) => *v = version,
+                toml::Value::Table(t) if t.contains_key("version") => {
+                    t.insert("version".into(), toml::Value::String(version));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Make the command for one build child. This is the only `Command::new` for
 /// package builds: see the module docs.
 ///
@@ -654,6 +735,43 @@ mod tests {
     fn has_var(printed: &str, key: &str) -> bool {
         let prefix = format!("{key}=");
         printed.lines().any(|l| l.starts_with(&prefix))
+    }
+
+    /// CLOACINA-T-1734: a provider that names the last released core and its
+    /// fidius builds with the versions of the checkout.
+    #[test]
+    fn a_provider_takes_the_versions_of_the_checkout() {
+        let checkout = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(checkout.path().join("crates/cloacina-macros")).unwrap();
+        std::fs::write(
+            checkout.path().join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.16.0\"\n\
+             [workspace.dependencies]\nfidius-core = { version = \"=0.7.0\" }\n",
+        )
+        .unwrap();
+        let provider = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            provider.path().join("Cargo.toml"),
+            "[dependencies]\ncloacina-macros = \"0.15\"\nserde = \"1\"\n\
+             fidius-core = { version = \"=0.6.1\", features = [\"async\"] }\n\
+             [target.'cfg(target_arch = \"wasm32\")'.dependencies]\n\
+             fidius-guest = \"=0.6.1\"\n",
+        )
+        .unwrap();
+
+        use_checkout_versions(provider.path(), checkout.path());
+
+        let doc = std::fs::read_to_string(provider.path().join("Cargo.toml"))
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        let deps = &doc["dependencies"];
+        assert_eq!(deps["cloacina-macros"].as_str(), Some("=0.16.0"));
+        assert_eq!(deps["serde"].as_str(), Some("1"));
+        assert_eq!(deps["fidius-core"]["version"].as_str(), Some("=0.7.0"));
+        assert!(deps["fidius-core"]["features"].is_array());
+        let wasm = &doc["target"]["cfg(target_arch = \"wasm32\")"]["dependencies"];
+        assert_eq!(wasm["fidius-guest"].as_str(), Some("=0.7.0"));
     }
 
     /// CLOACINA-T-1054: a confined child sees none of the parent's variables

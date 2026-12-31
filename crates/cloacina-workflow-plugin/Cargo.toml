@@ -40,6 +40,9 @@ log = "0.4"
 fidius = { workspace = true, features = ["async"] }
 
 [dev-dependencies]
+# CLOACINA-T-1734: the test of the unpack limits writes a hostile archive.
+bzip2 = "0.5"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 tracing = "0.1"
 toml = "1"

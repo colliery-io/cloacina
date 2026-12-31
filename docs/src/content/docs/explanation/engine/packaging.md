@@ -258,7 +258,7 @@ error, sizes the buffers and checks the ABI, so there are no hand-written
 `extern "C"` functions and no raw pointers in the types.
 
 The trait is `CloacinaPlugin` in `cloacina-workflow-plugin`, declared with
-`#[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]`. Its
+`#[fidius::plugin_interface(version = 10, buffer = PluginAllocated)]`. Its
 twelve methods are called by index; the
 [FFI vtable reference](../../../reference/ffi-vtable/) lists them, the version
 since which each is optional, and the wire types. A plugin that lacks an
