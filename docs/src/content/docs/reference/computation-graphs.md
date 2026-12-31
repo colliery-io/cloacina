@@ -190,8 +190,13 @@ graph = {
   error.
 - `=>`: a routing edge. The node returns a Rust enum. Each
   `Variant -> target` sends one variant to one downstream node, which gets a
-  reference to the inner data of the variant. Each branch can have its own
-  terminal nodes. A routing edge with no variant is a compile error.
+  reference to the inner data of the variant. A routing edge with no variant
+  is a compile error.
+- **After a route**: a route target can have downstream nodes, and one of them
+  can route again. Such a node runs only when the routing node takes its route. It can also
+  use the output of a node that is not after a route. A node that gets values
+  from two routes is a compile error: a traversal takes one route of each
+  routing node.
 - **Fan-out**: a node can be the source of two or more edges. It runs one
   time, and each downstream node gets a reference to the same output.
 - **Fan-in**: two or more nodes can feed one node. It gets each upstream

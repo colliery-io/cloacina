@@ -133,13 +133,8 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
     validate_graph(ir, &functions, is_triggerless)?;
 
     // Generate the compiled function
-    let compiled_fn = generate_compiled_function(
-        ir,
-        &functions,
-        &blocking_nodes,
-        is_cloacina_crate_early,
-        is_triggerless,
-    )?;
+    let compiled_fn =
+        generate_compiled_function(ir, &blocking_nodes, is_cloacina_crate_early, is_triggerless)?;
 
     // Get the module name and visibility
     let mod_name = &module.ident;
@@ -747,12 +742,10 @@ fn has_blocking_attr(func: &ItemFn) -> bool {
 
 /// Generate the body of the compiled async function.
 ///
-/// The function finds the entry nodes, which have no incoming edges. It
-/// generates the code of each entry node. Then it generates the code of the
-/// downstream nodes, in topological order.
+/// The nodes outside each route come first, in topological order. Then comes
+/// one `match` for each routing node, with the nodes of each route in its arm.
 fn generate_compiled_function(
     ir: &GraphIR,
-    functions: &HashMap<String, ItemFn>,
     blocking_nodes: &HashSet<String>,
     is_cloacina_crate: bool,
     is_triggerless: bool,
@@ -775,28 +768,14 @@ fn generate_compiled_function(
         generate_cache_reads(ir, is_cloacina_crate)
     };
 
-    // Generate the execution code starting from entry nodes
-    // Terminal nodes push into __terminal_results instead of being collected at the end.
-    // This handles the scoping issue where terminals live inside match arms.
-    let mut exec_stmts = Vec::new();
-    let mut generated_nodes: HashSet<String> = HashSet::new();
-
-    for node_name in &ir.sorted_nodes {
-        if generated_nodes.contains(node_name) {
-            continue;
-        }
-        let node = ir.get_node(node_name).unwrap();
-        let stmt = generate_node_execution(
-            ir,
-            node,
-            functions,
-            blocking_nodes,
-            &mut generated_nodes,
-            is_cloacina_crate,
-            is_triggerless,
-        )?;
-        exec_stmts.push(stmt);
+    let exec_stmts = Execution {
+        ir,
+        places: place_nodes(ir)?,
+        blocking_nodes,
+        is_cloacina_crate,
+        is_triggerless,
     }
+    .nodes_at(&[]);
 
     // CLOACINA-T-1263: each output carries the name of the terminal that
     // gave it, so a routing graph's output is not matched to a name by its
@@ -812,7 +791,7 @@ fn generate_compiled_function(
         let mut __terminal_results_json: Vec<#sj::Value> = Vec::new();
         let mut __terminal_result_names: Vec<String> = Vec::new();
         #cache_reads
-        #(#exec_stmts)*
+        #exec_stmts
         #graph_result_completed
     })
 }
@@ -857,53 +836,169 @@ fn generate_cache_reads(ir: &GraphIR, is_cloacina_crate: bool) -> TokenStream {
     quote! { #(#reads)* }
 }
 
-/// Generate the code that runs one node.
-fn generate_node_execution(
-    ir: &GraphIR,
-    node: &IrNode,
-    functions: &HashMap<String, ItemFn>,
-    blocking_nodes: &HashSet<String>,
-    generated: &mut HashSet<String>,
+/// One arm of the `match` on a routing node.
+#[derive(Clone, PartialEq)]
+struct Route {
+    /// The routing node.
+    node: String,
+    variant: String,
+}
+
+/// The place of each node in the generated code: the routes that must run
+/// before it, the outer route first. No route is the top level.
+///
+/// A node goes in the deepest route of its upstream nodes, where each other
+/// upstream value is in scope. A node that needs values of two routes has no
+/// such place, because the traversal runs one of them only: this is an error
+/// (CLOACINA-T-1592).
+fn place_nodes(ir: &GraphIR) -> syn::Result<HashMap<String, Vec<Route>>> {
+    let mut places: HashMap<String, Vec<Route>> = HashMap::new();
+    for name in &ir.sorted_nodes {
+        let mut place: Vec<Route> = Vec::new();
+        let mut giver = "";
+        for incoming in &ir.nodes[name].edges_in {
+            let mut from = places[&incoming.from].clone();
+            if let Some(variant) = &incoming.variant {
+                from.push(Route {
+                    node: incoming.from.clone(),
+                    variant: variant.clone(),
+                });
+            }
+            if let Some((a, b)) = place.iter().zip(&from).find(|(a, b)| a != b) {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    format!(
+                        "node '{name}' joins two routes: '{giver}' on the route '{}' of '{}', \
+                         and '{}' on the route '{}' of '{}'. A traversal does not run the two \
+                         routes together, so '{name}' has no value for one of them. Put a \
+                         different node after each route.",
+                        a.variant, a.node, incoming.from, b.variant, b.node
+                    ),
+                ));
+            }
+            if from.len() > place.len() {
+                place = from;
+                giver = &incoming.from;
+            }
+        }
+        places.insert(name.clone(), place);
+    }
+    Ok(places)
+}
+
+/// What the code generation of the nodes needs.
+struct Execution<'a> {
+    ir: &'a GraphIR,
+    places: HashMap<String, Vec<Route>>,
+    blocking_nodes: &'a HashSet<String>,
     is_cloacina_crate: bool,
     is_triggerless: bool,
-) -> syn::Result<TokenStream> {
-    if generated.contains(&node.name) {
-        return Ok(quote! {});
+}
+
+impl Execution<'_> {
+    /// Generate the code of the nodes at one place, and of the routes in it.
+    ///
+    /// The nodes come before each `match`: a node of a route can need the
+    /// value of each of them.
+    fn nodes_at(&self, place: &[Route]) -> TokenStream {
+        let nodes: Vec<&IrNode> = self
+            .ir
+            .sorted_nodes
+            .iter()
+            .filter(|name| self.places[*name] == place)
+            .map(|name| &self.ir.nodes[name])
+            .collect();
+        let calls = nodes.iter().map(|node| self.node(node));
+        let matches = nodes.iter().flat_map(|node| {
+            node.edges_out.iter().filter_map(|edge| match edge {
+                IrEdge::Routing { variants } => Some(self.routes(node, variants, place)),
+                IrEdge::Linear { .. } => None,
+            })
+        });
+        quote! {
+            #(#calls)*
+            #(#matches)*
+        }
     }
-    generated.insert(node.name.clone());
 
-    let sj = sj_path(is_cloacina_crate);
-    let fn_ident = format_ident!("{}", node.name);
-    let result_var = format_ident!("__result_{}", node.name);
-    let is_blocking = blocking_nodes.contains(&node.name);
+    /// Generate the `match` on the value of a routing node.
+    fn routes(
+        &self,
+        node: &IrNode,
+        variants: &[super::graph_ir::GraphRoutingVariant],
+        place: &[Route],
+    ) -> TokenStream {
+        let result_var = format_ident!("__result_{}", node.name);
+        let arms = variants.iter().map(|variant| {
+            let variant_ident = format_ident!("{}", variant.variant_name);
+            let variant_var = format_ident!(
+                "__variant_{}_{}_{}",
+                node.name,
+                variant.variant_name,
+                variant.target
+            );
+            let mut inside = place.to_vec();
+            inside.push(Route {
+                node: node.name.clone(),
+                variant: variant.variant_name.clone(),
+            });
+            let downstream = self.nodes_at(&inside);
+            quote! {
+                #variant_ident(#variant_var) => {
+                    #downstream
+                }
+            }
+        });
+        quote! {
+            match #result_var {
+                #(#arms)*
+            }
+        }
+    }
 
-    // Build the argument list for the function call
-    let args = generate_call_args(ir, node, is_triggerless);
+    /// Generate the call of one node. A terminal node also gives its result
+    /// to the graph.
+    fn node(&self, node: &IrNode) -> TokenStream {
+        let Execution {
+            blocking_nodes,
+            is_cloacina_crate,
+            is_triggerless,
+            ..
+        } = *self;
+        let sj = sj_path(is_cloacina_crate);
+        let fn_ident = format_ident!("{}", node.name);
+        let result_var = format_ident!("__result_{}", node.name);
+        let is_blocking = blocking_nodes.contains(&node.name);
 
-    // Generate the function call (with optional spawn_blocking)
-    let call = if is_blocking {
-        let graph_error_path = if is_cloacina_crate {
-            quote! { crate::computation_graph::GraphError::NodeExecution }
+        // Build the argument list for the function call
+        let args = generate_call_args(node, is_triggerless);
+
+        // Generate the function call (with optional spawn_blocking)
+        let call = if is_blocking {
+            let graph_error_path = if is_cloacina_crate {
+                quote! { crate::computation_graph::GraphError::NodeExecution }
+            } else {
+                quote! { cloacina_computation_graph::GraphError::NodeExecution }
+            };
+            quote! {
+                let #result_var = tokio::task::spawn_blocking(move || {
+                    tokio::runtime::Handle::current().block_on(async {
+                        #fn_ident(#args).await
+                    })
+                }).await.map_err(|e| #graph_error_path(
+                    format!("blocking node '{}' panicked: {}", stringify!(#fn_ident), e)
+                ))?;
+            }
         } else {
-            quote! { cloacina_computation_graph::GraphError::NodeExecution }
+            quote! {
+                let #result_var = #fn_ident(#args).await;
+            }
         };
-        quote! {
-            let #result_var = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(async {
-                    #fn_ident(#args).await
-                })
-            }).await.map_err(|e| #graph_error_path(
-                format!("blocking node '{}' panicked: {}", stringify!(#fn_ident), e)
-            ))?;
-        }
-    } else {
-        quote! {
-            let #result_var = #fn_ident(#args).await;
-        }
-    };
 
-    // Generate downstream handling based on edge type
-    if node.edges_out.is_empty() {
+        if !node.edges_out.is_empty() {
+            return call;
+        }
+
         // Terminal node — call and push result into __terminal_results.
         // For trigger-less graphs we serialize to `serde_json::Value` at the
         // terminal site so workflow tasks can route outputs back into the
@@ -941,43 +1036,15 @@ fn generate_node_execution(
                     .push(Box::new(#result_var) as Box<dyn std::any::Any + Send>);
             }
         };
-        Ok(quote! {
+        quote! {
             #call
             #terminal_push
-        })
-    } else if node.edges_out.len() == 1 {
-        match &node.edges_out[0] {
-            IrEdge::Linear { .. } => {
-                // Linear: call node, result available for downstream
-                Ok(call)
-            }
-            IrEdge::Routing { variants } => {
-                // Routing: generate match arms
-                let match_arms = generate_routing_match(
-                    ir,
-                    &node.name,
-                    variants,
-                    functions,
-                    blocking_nodes,
-                    generated,
-                    is_cloacina_crate,
-                    is_triggerless,
-                )?;
-                Ok(quote! {
-                    #call
-                    #match_arms
-                })
-            }
         }
-    } else {
-        // Multiple outgoing edges (fan-out, all linear)
-        // Call once, result available for all downstream
-        Ok(call)
     }
 }
 
 /// Generate the argument list for a node function call.
-fn generate_call_args(_ir: &GraphIR, node: &IrNode, is_triggerless: bool) -> TokenStream {
+fn generate_call_args(node: &IrNode, is_triggerless: bool) -> TokenStream {
     let mut args = Vec::new();
 
     // Trigger-less entry nodes receive the workflow context directly.
@@ -1007,60 +1074,6 @@ fn generate_call_args(_ir: &GraphIR, node: &IrNode, is_triggerless: bool) -> Tok
     }
 
     quote! { #(#args),* }
-}
-
-/// Generate match arms for a routing node.
-#[allow(clippy::too_many_arguments)]
-fn generate_routing_match(
-    ir: &GraphIR,
-    from_name: &str,
-    variants: &[super::graph_ir::GraphRoutingVariant],
-    functions: &HashMap<String, ItemFn>,
-    blocking_nodes: &HashSet<String>,
-    generated: &mut HashSet<String>,
-    is_cloacina_crate: bool,
-    is_triggerless: bool,
-) -> syn::Result<TokenStream> {
-    let result_var = format_ident!("__result_{}", from_name);
-
-    let mut arms = Vec::new();
-    for variant in variants {
-        let variant_ident = format_ident!("{}", variant.variant_name);
-        let variant_var = format_ident!(
-            "__variant_{}_{}_{}",
-            from_name,
-            variant.variant_name,
-            variant.target
-        );
-        let target_node = ir.get_node(&variant.target).ok_or_else(|| {
-            syn::Error::new(
-                proc_macro2::Span::call_site(),
-                format!("routing target '{}' not found in graph", variant.target),
-            )
-        })?;
-
-        let downstream = generate_node_execution(
-            ir,
-            target_node,
-            functions,
-            blocking_nodes,
-            generated,
-            is_cloacina_crate,
-            is_triggerless,
-        )?;
-
-        arms.push(quote! {
-            #variant_ident(#variant_var) => {
-                #downstream
-            }
-        });
-    }
-
-    Ok(quote! {
-        match #result_var {
-            #(#arms)*
-        }
-    })
 }
 
 /// Generate `use ModName::ReturnType::*;` for the routing nodes. Thus the
@@ -1338,5 +1351,71 @@ mod check_tests {
         let out = generate(&ir, &module(BOTH)).unwrap().to_string();
         assert!(out.contains("graph_compiled"), "{out}");
         assert!(out.contains("__CGHandle_graph"), "{out}");
+    }
+
+    fn ir(graph: &str) -> GraphIR {
+        let topology =
+            syn::parse_str(&format!("trigger = reactor(\"rx\"), graph = {{ {graph} }}")).unwrap();
+        GraphIR::from_parsed(topology).unwrap()
+    }
+
+    /// A module with a function for each name.
+    fn functions(names: &[&str]) -> ItemMod {
+        let functions: String = names
+            .iter()
+            .map(|name| format!("pub async fn {name}(v: &f64) -> Out {{ todo!() }}\n"))
+            .collect();
+        module(&format!("mod graph {{ {functions} }}"))
+    }
+
+    /// CLOACINA-T-1592: a chain after a route is inside the arm of the route.
+    #[test]
+    fn a_chain_after_a_route_target_runs_in_its_arm() {
+        let ir = ir("decide(alpha) => { A -> x, B -> z }, x -> y");
+        let out = generate(&ir, &functions(&["decide", "x", "y", "z"]))
+            .unwrap()
+            .to_string();
+        let arm_a = out.find("A (__variant_decide_A_x)").expect("arm A");
+        let arm_b = out.find("B (__variant_decide_B_z)").expect("arm B");
+        let y = out.find("let __result_y = y (& __result_x)").expect("y");
+        assert!(arm_a < y && y < arm_b, "{out}");
+    }
+
+    #[test]
+    fn a_join_of_two_routes_is_refused_with_the_names_of_the_nodes() {
+        let two_targets = ir("decide(alpha) => { A -> x, B -> z }, x -> y, z -> y");
+        assert_eq!(
+            error(&two_targets, &functions(&["decide", "x", "y", "z"])),
+            "node 'y' joins two routes: 'x' on the route 'A' of 'decide', and 'z' on the route \
+             'B' of 'decide'. A traversal does not run the two routes together, so 'y' has no \
+             value for one of them. Put a different node after each route."
+        );
+        let one_target = ir("decide(alpha) => { A -> x, B -> x }");
+        assert!(error(&one_target, &functions(&["decide", "x"])).contains(
+            "'decide' on the route 'A' of 'decide', and 'decide' on the route 'B' of 'decide'"
+        ));
+        let two_routers = ir(
+            "one(alpha) => { A -> x, B -> z }, two(alpha) => { C -> v, D -> w }, x -> y, v -> y",
+        );
+        assert!(
+            error(
+                &two_routers,
+                &functions(&["one", "two", "x", "z", "v", "w", "y"])
+            )
+            .contains("node 'y' joins two routes")
+        );
+    }
+
+    /// A node of a route can also use a node outside the routes, whatever the
+    /// order of the names.
+    #[test]
+    fn a_node_outside_the_routes_runs_before_them() {
+        let ir = ir("decide(alpha) => { A -> x, B -> z }, zeta(alpha) -> x");
+        let out = generate(&ir, &functions(&["decide", "x", "z", "zeta"]))
+            .unwrap()
+            .to_string();
+        let zeta = out.find("let __result_zeta").expect("zeta");
+        let routes = out.find("match __result_decide").expect("match");
+        assert!(zeta < routes, "{out}");
     }
 }
