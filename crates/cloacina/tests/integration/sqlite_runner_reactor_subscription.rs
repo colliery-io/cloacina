@@ -279,7 +279,7 @@ async fn a_subscribed_workflow_reads_each_packaged_source_as_json() {
         ("quote", quote.clone()),
     ] {
         registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 source,
                 EndpointScope::of(None),
                 serde_json::to_vec(&event).unwrap(),

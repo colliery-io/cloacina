@@ -7601,6 +7601,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description The accumulator had no room for the event within 5 seconds, because its reactor is behind. The event is not taken: send it again later. Codes: `accumulator_full`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     get_accumulator_interface: {
