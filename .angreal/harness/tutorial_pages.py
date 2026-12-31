@@ -15,6 +15,11 @@ title. The module writes the files of each project and runs the commands of
 the page in it (CLOACINA-T-1606). The Rust lane takes the projects with a
 `Cargo.toml`, the Python lane takes the others.
 
+`check_python_page` does the same for the Python code of the embed tutorial
+pages (CLOACINA-T-1620): one program from the Python blocks of a page, run with
+the cloaca wheel of this checkout. `angreal demos tutorials python pages` runs
+it, and `angreal demos tutorials python all` includes it.
+
 Stdlib only.
 """
 
@@ -50,7 +55,44 @@ RUN_PAGES = {
         "flaky succeeded on attempt 3",
         "status: Completed",
     ],
+    "10-computation-graph": ["Mid: 100.53, Spread: 5.0 bps"],
 }
+
+# Pages whose Python blocks are excerpts, with the file that the Python lane
+# runs for them. A page that is not here is run.
+PYTHON_EXCERPT_PAGES = {
+    "06-multi-tenancy": "examples/tutorials/python/workflows/06_multi_tenancy.py",
+    "11-accumulators": "examples/tutorials/python/computation-graphs/11_accumulators.py",
+}
+
+# The lines for a page that defines workflows and says "run it as in tutorial
+# 01": the program of tutorial 01, with the workflows of the page.
+_RUN_AS_IN_01 = """
+runner = cloaca.DefaultRunner("sqlite://app.db")
+for name in {workflows}:
+    result = runner.execute(name, cloaca.Context())
+    print(name, result.status, result.final_context)
+runner.shutdown()
+"""
+PYTHON_ENDINGS = {
+    "02-context": _RUN_AS_IN_01.format(workflows=["pass_data", "diamond"]),
+    "08-task-deferral": _RUN_AS_IN_01.format(workflows=["deferred_pipeline"]),
+}
+
+# What the output of the Python program of a page must have.
+PYTHON_OUTPUT = {
+    "01-first-workflow": ["status: Completed", "Hello World!"],
+    "02-context": ["pass_data Completed", "diamond Completed"],
+    "04-error-handling": RUN_PAGES["04-error-handling"],
+    "05-cron-scheduling": ["Daily report generated at"],
+    "07-event-triggers": ["Validated: data_5.csv"],
+    "08-task-deferral": ["deferred_pipeline Completed"],
+    "10-computation-graph": RUN_PAGES["10-computation-graph"],
+    "14-packaged-triggers": ["Validating: orders_20260328.parquet", "Completed"],
+}
+
+# The programs of pages 05 and 07 wait 65 and 30 seconds for a schedule.
+PYTHON_TIMEOUT_S = 180
 
 # Pages that show the `build.rs` of a crate, with the path of each page. The
 # harness builds a crate that has the `build.rs` block of the page as its
@@ -85,6 +127,9 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 """
 
+_PYTHON_BLOCK = re.compile(r"^```python[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+# The result that a page gives in a comment after `result = ...`.
+_PROMISED_RESULT = re.compile(r"^# → (.+)$", re.MULTILINE)
 _RUST_BLOCK = re.compile(r"^```rust[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 _CODE_BLOCK = re.compile(r"^```(\w*)([^\n]*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 # The one form of a title that `files_of` reads.
@@ -224,15 +269,103 @@ def check_page(project_root, name, path):
     return 0
 
 
-def projects_of(text):
+def python_pages(project_root):
+    """`(name, path)` of each embed tutorial page that has Python code to run."""
+    return [
+        (path.stem, path)
+        for path in sorted((Path(project_root) / PAGES_DIR).iterdir())
+        if path.suffix in (".md", ".mdx")
+        and path.stem not in PYTHON_EXCERPT_PAGES
+        and _PYTHON_BLOCK.search(path.read_text(encoding="utf-8"))
+    ]
+
+
+def python_project_of(name, text):
+    """`(files, commands)` of the Python code of a page.
+
+    The Python blocks make one program, in page order, as a reader copies
+    them. A result that the page gives in a comment becomes an assertion. A
+    page whose Python blocks have titles shows a project: its files and its
+    commands are the titled blocks (see `PROJECT_PAGES`).
+    """
+    titles = [t for language, t, _ in _CODE_BLOCK.findall(text) if language == "python"]
+    if any(titles):
+        if not all(titles):
+            raise ValueError("a Python block has no title, and other Python blocks have one")
+        projects = projects_of(text, untitled=("", "toml", "bash"))
+        if len(projects) != 1:
+            raise ValueError(f"not one project: {sorted(projects)}")
+        return next(iter(projects.values()))
+    program = "\n".join(_PYTHON_BLOCK.findall(text)) + PYTHON_ENDINGS.get(name, "")
+    program = _PROMISED_RESULT.sub(r"assert result == \1, result", program)
+    return {"program.py": program}, ["python program.py"]
+
+
+def check_python_page(project_root, name, path, python_exe):
+    """Run the Python code of one tutorial page with `python_exe`, the Python
+    that has the cloaca wheel, and look for the text of `PYTHON_OUTPUT`.
+
+    Returns 0 when the page passes.
+    """
+    root = Path(project_root).resolve()
+    page = path.relative_to(root)
+    try:
+        files, commands = python_project_of(name, path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        print(f"FAILED: {page}: {e}", flush=True)
+        return 1
+    folder = root / OUT_DIR / "python" / name
+    shutil.rmtree(folder, ignore_errors=True)
+    write_files(folder, files)
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env["PATH"] = os.pathsep.join([str(Path(python_exe).parent), env["PATH"]])
+    try:
+        ran = subprocess.run(
+            ["bash", "-e", "-c", "\n".join(commands)],
+            cwd=folder,
+            env=env,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=PYTHON_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as e:
+        output = e.stdout or b""
+        print(output.decode("utf-8", "replace") if isinstance(output, bytes) else output, flush=True)
+        print(f"FAILED: the Python code of {page} did not end in {PYTHON_TIMEOUT_S} s", flush=True)
+        return 1
+    print(ran.stdout, flush=True)
+    if ran.returncode != 0:
+        print(f"FAILED: the Python code of {page} exited {ran.returncode}", flush=True)
+        return 1
+    missing = [text for text in PYTHON_OUTPUT.get(name, []) if text not in ran.stdout]
+    if missing:
+        print(f"FAILED: the Python output of {page} does not have: {missing}", flush=True)
+        return 1
+    return 0
+
+
+def write_files(folder, files):
+    """Write `{path: text}` under `folder`."""
+    for file, text in files.items():
+        target = folder / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
+def projects_of(text, untitled=()):
     """`{project: (files, commands)}` from the code blocks of a page.
 
     Raises `ValueError` for a block with no title, and for a project with no
-    files or no commands: the check would not run that code.
+    files or no commands: the check would not run that code. A block with no
+    title in a language of `untitled` is left out.
     """
     commands = {}
     for language, attributes, code in _CODE_BLOCK.findall(text):
         title = _TITLE.fullmatch(attributes)
+        if title is None and language in untitled:
+            continue
         if title is None:
             raise ValueError(f"a {language or 'code'} block has no title: {code.splitlines()[:1]}")
         if language == "bash":
@@ -271,10 +404,10 @@ def check_projects(project_root, name, path, python_exe=None):
             continue
         folder = root / OUT_DIR / name / project_name
         shutil.rmtree(folder, ignore_errors=True)
-        for file, code in files.items():
-            target = folder / file
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(with_local_crates(code, root) if file == "Cargo.toml" else code, encoding="utf-8")
+        write_files(folder, {
+            file: with_local_crates(code, root) if file == "Cargo.toml" else code
+            for file, code in files.items()
+        })
         for command in commands:
             print(f"[{project_name}] $ {command}", flush=True)
             ran = subprocess.run(["bash", "-c", command], cwd=folder, env=env, check=False)

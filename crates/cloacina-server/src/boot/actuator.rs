@@ -129,6 +129,7 @@ pub(crate) async fn start_actuator(
         agent_log_format,
         Some(key_notice),
     )
+    .await
     .map_err(|e| {
         anyhow::anyhow!(
             "FATAL: fleet actuator (CLOACINA_FLEET_ACTUATOR={actuator_kind}) refused to start \

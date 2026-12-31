@@ -18,7 +18,8 @@
 //!
 //! It makes the running agent count of a tenant agree with the desired count.
 //! It starts and stops `cloacina-agent` containers with the labels
-//! `cloacina.tenant=<t>` and `cloacina.managed=true`. A started agent
+//! `cloacina.tenant=<t>`, `cloacina.managed=true` and
+//! `cloacina.deployment=<identity>`. A started agent
 //! registers itself through the usual `cloacina-agent` path. It uses a key of
 //! the tenant that the actuator gives it (`CLOACINA_API_KEY`).
 //!
@@ -45,6 +46,12 @@
 //! ## Tenant isolation (NFR-004)
 //! The `cloacina.tenant` label limits each list, start and stop. Thus the
 //! actuator never sees or changes the containers of another tenant.
+//!
+//! ## Two servers on one daemon (CLOACINA-T-1761)
+//! The `cloacina.deployment` label names the deployment that started a
+//! container ([`super::deployment`]). The actuator does not list a container
+//! of a different deployment. A container with no such label is from an earlier
+//! version: the actuator owns it when the database has its key.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -62,6 +69,7 @@ use uuid::Uuid;
 use cloacina::database::Database;
 use cloacina_api_types::{AgentPoolSettings, DEFAULT_AGENT_POOL};
 
+use super::deployment::LABEL_DEPLOYMENT;
 use super::docker_host::DockerEndpoint;
 use super::settings::{
     AgentPoolSource, DalPoolSource, DefaultPoolOnly, Quantity, fixed_agent_count,
@@ -229,6 +237,9 @@ pub struct ContainerRef {
     /// The id of the API key of the container start (`cloacina.agent-key-id`).
     /// `None` for a container from before CLOACINA-T-1055.
     pub key_id: Option<String>,
+    /// `true` when the container has the `cloacina.deployment` label of this
+    /// deployment. `false` when it has no such label.
+    pub labelled: bool,
 }
 
 /// All that the actuator needs to start one agent container of a tenant.
@@ -263,7 +274,8 @@ pub struct SpawnSpec {
 #[async_trait]
 pub trait ContainerOps: Send + Sync {
     /// Lists the containers that the actuator manages for `tenant_id`
-    /// (`cloacina.tenant=<t>` AND `cloacina.managed=true`).
+    /// (`cloacina.tenant=<t>` AND `cloacina.managed=true`), without those of a
+    /// different deployment.
     async fn list_managed(&self, tenant_id: &str) -> Result<Vec<ContainerRef>, ActuatorError>;
     /// Creates and starts one agent container for `spec`.
     async fn spawn(&self, spec: SpawnSpec) -> Result<(), ActuatorError>;
@@ -299,6 +311,9 @@ pub trait KeyMinter: Send + Sync {
     ) -> Result<bool, ActuatorError> {
         Ok(self.agent_key_state(tenant_id, key_id).await? == AgentKeyState::Live)
     }
+    /// Whether the database has the key `key_id` of the tenant, also after a
+    /// revoke of the key.
+    async fn has_key(&self, tenant_id: &str, key_id: &str) -> Result<bool, ActuatorError>;
     /// Revokes one key. A key that no longer exists is not an error.
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError>;
     /// Revokes each key that the actuator minted for the tenant, except `keep`.
@@ -472,6 +487,18 @@ impl KeyMinter for DalKeyMinter {
         }))
     }
 
+    async fn has_key(&self, tenant_id: &str, key_id: &str) -> Result<bool, ActuatorError> {
+        let Ok(id) = Uuid::parse_str(key_id) else {
+            return Ok(false);
+        };
+        let info = cloacina::dal::DAL::new(self.database.clone())
+            .api_keys()
+            .get_key(id)
+            .await
+            .map_err(|e| ActuatorError::KeyMint(e.to_string()))?;
+        Ok(info.is_some_and(|k| k.tenant_id.as_deref() == Some(tenant_id)))
+    }
+
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
         let Ok(id) = Uuid::parse_str(key_id) else {
             return Ok(());
@@ -567,6 +594,10 @@ impl KeyMinter for NotifyingMinter {
         self.inner.agent_key_state(tenant_id, key_id).await
     }
 
+    async fn has_key(&self, tenant_id: &str, key_id: &str) -> Result<bool, ActuatorError> {
+        self.inner.has_key(tenant_id, key_id).await
+    }
+
     async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
         self.inner.revoke(key_id).await?;
         self.notice.announce().await;
@@ -620,6 +651,9 @@ pub struct DockerActuator {
     /// The tenants whose workflow secrets this actuator has warned about
     /// (CLOACINA-T-1518): one warning while a tenant has them.
     warned_workflow_secrets: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The ids of the containers with no known owner that this actuator has
+    /// warned about (CLOACINA-T-1761).
+    warned_unowned: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl DockerActuator {
@@ -639,6 +673,7 @@ impl DockerActuator {
             compilers: None,
             warned_pool_secrets: Default::default(),
             warned_workflow_secrets: Default::default(),
+            warned_unowned: Default::default(),
         }
     }
 
@@ -648,17 +683,20 @@ impl DockerActuator {
         self
     }
 
-    /// Runs the tenant builds as containers (CLOACINA-T-1410) through `ops`.
+    /// Runs the tenant builds as containers (CLOACINA-T-1410) through `ops`, for
+    /// the deployment `deployment`.
     pub fn with_compilers(
         mut self,
         ops: Arc<dyn super::compiler::CompilerContainerOps>,
         settings: super::compiler::CompilerSettings,
         credentials: Arc<dyn super::compiler::BuildCredentials>,
+        deployment: &str,
     ) -> Self {
         self.compilers = Some(super::compiler::DockerBuilds::new(
             ops,
             settings,
             credentials,
+            deployment.to_string(),
         ));
         self
     }
@@ -667,12 +705,15 @@ impl DockerActuator {
     /// mint on the DAL. The rest of the configuration is from the environment.
     /// The client connects only on first use, so this makes no call to the
     /// daemon. The substrate guard gives the `endpoint` that it checked.
+    /// `deployment` is the identity for the labels
+    /// ([`super::deployment::deployment_identity`]).
     ///
     /// # Errors
     ///
     /// Returns `ActuatorError::Substrate` when `bollard` gives no client for `endpoint`.
     pub fn from_env(
         endpoint: &DockerEndpoint,
+        deployment: &str,
         database: Database,
         compilers: Option<super::compiler::CompilerSettings>,
         agent_log_format: cloacina::task_logs::LogFormat,
@@ -681,12 +722,12 @@ impl DockerActuator {
         let docker = endpoint.connect().map_err(|e| {
             ActuatorError::Substrate(format!("docker connect to {endpoint} failed: {e}"))
         })?;
-        info!(%endpoint, "docker actuator: the Docker daemon of the agents and the builds");
+        info!(%endpoint, %deployment, "docker actuator: the Docker daemon of the agents and the builds");
         let config = DockerConfig {
             agent_log_format,
             ..DockerConfig::from_env()
         };
-        let ops = Arc::new(BollardOps::new(docker));
+        let ops = Arc::new(BollardOps::new(docker, deployment.to_string()));
         let credentials = Arc::new(super::compiler::AdminBuildCredentials::new(
             database.clone(),
         ));
@@ -700,9 +741,10 @@ impl DockerActuator {
             compilers: None,
             warned_pool_secrets: Default::default(),
             warned_workflow_secrets: Default::default(),
+            warned_unowned: Default::default(),
         };
         Ok(match compilers {
-            Some(settings) => actuator.with_compilers(ops, settings, credentials),
+            Some(settings) => actuator.with_compilers(ops, settings, credentials, deployment),
             None => actuator,
         })
     }
@@ -811,6 +853,32 @@ impl DockerActuator {
         true
     }
 
+    /// The agent containers of the tenant that this deployment owns
+    /// (CLOACINA-T-1761). They have its label, or they are of an earlier version
+    /// and their key is in the database. Each other container with no label stays as
+    /// it is, with one warning.
+    async fn owned(&self, tenant_id: &str) -> Result<Vec<ContainerRef>, ActuatorError> {
+        let mut owned = Vec::new();
+        for c in self.ops.list_managed(tenant_id).await? {
+            let ours = c.labelled
+                || match &c.key_id {
+                    Some(id) => self.minter.has_key(tenant_id, id).await?,
+                    None => false,
+                };
+            if ours {
+                owned.push(c);
+            } else if first_warning(&self.warned_unowned, &c.id) {
+                warn!(
+                    tenant = %tenant_id,
+                    container = %c.id,
+                    "an agent container has no cloacina.deployment label, and its key is not in \
+                     this database; left as it is. Remove it by hand if no other server uses it"
+                );
+            }
+        }
+        Ok(owned)
+    }
+
     /// Stops a container and revokes the key of its start.
     async fn stop_and_revoke(&self, c: &ContainerRef) -> Result<(), ActuatorError> {
         self.ops.stop(&c.id).await?;
@@ -840,7 +908,7 @@ impl FleetActuator for DockerActuator {
             }
             Err(e) => warn!(tenant = %tenant_id, error = %e, "workflow secrets not read"),
         }
-        let managed = self.ops.list_managed(tenant_id).await?;
+        let managed = self.owned(tenant_id).await?;
 
         let mut total = ReconcileOutcome::default();
         // The keys of the containers that stay or start: every other key the
@@ -989,8 +1057,7 @@ impl FleetActuator for DockerActuator {
             ));
         }
         for c in self
-            .ops
-            .list_managed(tenant_id)
+            .owned(tenant_id)
             .await?
             .iter()
             .filter(|c| c.pool == pool)
@@ -1004,7 +1071,7 @@ impl FleetActuator for DockerActuator {
     /// tenant, in each pool, and revokes its key. The list uses the labels, so a
     /// second call finds no container and succeeds.
     async fn remove_agents(&self, tenant_id: &str) -> Result<(), ActuatorError> {
-        let managed = self.ops.list_managed(tenant_id).await?;
+        let managed = self.owned(tenant_id).await?;
         for c in &managed {
             self.stop_and_revoke(c).await?;
         }
@@ -1060,14 +1127,26 @@ impl FleetActuator for DockerActuator {
     }
 }
 
+/// Whether `id` is new in `warned`: one warning for each container.
+pub(super) fn first_warning(
+    warned: &std::sync::Mutex<std::collections::HashSet<String>>,
+    id: &str,
+) -> bool {
+    warned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.to_string())
+}
+
 /// The create body of a started agent container: the image, its labels, its
 /// environment and its host config. It has no command and no entrypoint. The
 /// entrypoint of the image runs with no argument. The key is only in the
 /// environment, never in the command line of the agent (CLOACINA-T-1256).
-fn spawn_body(spec: &SpawnSpec) -> ContainerCreateBody {
+fn spawn_body(spec: &SpawnSpec, deployment: &str) -> ContainerCreateBody {
     let mut labels: HashMap<String, String> = HashMap::new();
     labels.insert(LABEL_TENANT.to_string(), spec.tenant_id.clone());
     labels.insert(LABEL_MANAGED.to_string(), "true".to_string());
+    labels.insert(LABEL_DEPLOYMENT.to_string(), deployment.to_string());
     labels.insert(LABEL_KEY_ID.to_string(), spec.key_id.clone());
     // Labels and env of a pool are added only when set, so a container of
     // the pool `default` with no settings is as it was before pools.
@@ -1144,12 +1223,25 @@ fn spawn_host_config(spec: &SpawnSpec) -> Option<HostConfig> {
 /// The real [`ContainerOps`] on the Docker Engine API (`bollard`).
 pub struct BollardOps {
     pub(super) docker: Docker,
+    /// The identity of the deployment, for the label of each container.
+    pub(super) deployment: String,
 }
 
 impl BollardOps {
-    /// Makes the operations on the client `docker`.
-    pub fn new(docker: Docker) -> Self {
-        Self { docker }
+    /// Makes the operations on the client `docker`, for the deployment
+    /// `deployment`.
+    pub fn new(docker: Docker, deployment: String) -> Self {
+        Self { docker, deployment }
+    }
+
+    /// Whether a container with these labels has the label of this deployment.
+    /// `None`: the container is of a different deployment.
+    pub(super) fn labelled(&self, labels: &HashMap<String, String>) -> Option<bool> {
+        match labels.get(LABEL_DEPLOYMENT) {
+            Some(deployment) if *deployment == self.deployment => Some(true),
+            Some(_) => None,
+            None => Some(false),
+        }
     }
 }
 
@@ -1181,9 +1273,11 @@ impl ContainerOps for BollardOps {
         Ok(summaries
             .into_iter()
             .filter_map(|s| {
-                let label = |key: &str| s.labels.as_ref().and_then(|l| l.get(key)).cloned();
+                let labels = s.labels.unwrap_or_default();
+                let label = |key: &str| labels.get(key).cloned();
                 Some(ContainerRef {
-                    id: s.id.clone()?,
+                    labelled: self.labelled(&labels)?,
+                    id: s.id?,
                     pool: label(LABEL_POOL).unwrap_or_else(|| DEFAULT_AGENT_POOL.to_string()),
                     settings: label(LABEL_SETTINGS).unwrap_or_default(),
                     key_id: label(LABEL_KEY_ID),
@@ -1193,7 +1287,7 @@ impl ContainerOps for BollardOps {
     }
 
     async fn spawn(&self, spec: SpawnSpec) -> Result<(), ActuatorError> {
-        let body = spawn_body(&spec);
+        let body = spawn_body(&spec, &self.deployment);
 
         // Unique name per container; tenant lives in the label, not the name
         // (tenant ids may contain characters invalid in a container name).
@@ -1280,6 +1374,7 @@ mod tests {
             settings: settings.to_string(),
             // A live `agent` key for the mock minter.
             key_id: Some(format!("k-{id}")),
+            labelled: true,
         }
     }
 
@@ -1332,6 +1427,9 @@ mod tests {
             } else {
                 AgentKeyState::Invalid
             })
+        }
+        async fn has_key(&self, _tenant_id: &str, key_id: &str) -> Result<bool, ActuatorError> {
+            Ok(key_id != "unknown")
         }
         async fn revoke(&self, key_id: &str) -> Result<(), ActuatorError> {
             self.revoked.lock().unwrap().push(key_id.to_string());
@@ -1691,7 +1789,7 @@ mod tests {
         let act = actuator(ops.clone(), minter());
         act.reconcile("acme", 1).await.unwrap();
         let specs = ops.spawn_specs.lock().unwrap();
-        let body = spawn_body(&specs[0]);
+        let body = spawn_body(&specs[0], "d1");
         assert_eq!(body.cmd, None);
         assert_eq!(body.entrypoint, None);
         let env = body.env.unwrap();
@@ -1882,6 +1980,34 @@ mod tests {
         let specs = ops.spawn_specs.lock().unwrap();
         assert_eq!(specs[0].key_id, "minted-0");
         assert_eq!(specs[0].api_key, "clk_test_0");
+    }
+
+    /// CLOACINA-T-1761: a container of an earlier version has no deployment
+    /// label. The actuator owns it when the database has its key, also a revoked
+    /// one. It leaves each other one alone: no stop, no revoke, no count.
+    #[tokio::test]
+    async fn containers_with_no_deployment_label_are_owned_by_their_key() {
+        let unlabelled = |id: &str, key: Option<&str>| ContainerRef {
+            key_id: key.map(str::to_string),
+            labelled: false,
+            ..container(id, "default", "")
+        };
+        let ops = Arc::new(MockOps::with_containers(vec![
+            unlabelled("ours", Some("k-ours")),
+            unlabelled("ours-revoked", Some("revoked")),
+            unlabelled("other", Some("unknown")),
+            unlabelled("no-key", None),
+        ]));
+        let m = minter();
+        let act = actuator(ops.clone(), m.clone());
+        let out = act.reconcile("acme", 1).await.unwrap();
+        assert_eq!((out.running, out.spawned, out.stopped), (1, 0, 1));
+        assert_eq!(*ops.stops.lock().unwrap(), ["ours-revoked"]);
+
+        ops.stops.lock().unwrap().clear();
+        act.remove_agents("acme").await.unwrap();
+        assert_eq!(*ops.stops.lock().unwrap(), ["ours", "ours-revoked"]);
+        assert!(!m.revoked.lock().unwrap().contains(&"unknown".to_string()));
     }
 
     /// Finding 12: the actuator revokes the key of a stopped container.

@@ -465,8 +465,11 @@ code of the build container has the same meaning.
 
 With the Docker actuator, a build is one container with the labels
 `cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
-`cloacina.build-id=<package id>` (or `maintenance`). The container has no
-hardening and no NetworkPolicy, and no resource limits.
+`cloacina.build-id=<package id>` (or `maintenance`). The label
+`cloacina.deployment` names the server that started it (see [Two servers on
+one Docker
+daemon](../deploy-an-execution-agent-fleet/#two-servers-on-one-docker-daemon)).
+The container has no hardening and no NetworkPolicy, and no resource limits.
 
 **The resources.** A build pod has a request of 1 CPU and 4Gi of memory, and
 a limit of 2 CPU and 6Gi (`fleet.compiler.resources`). The address space of
@@ -487,7 +490,7 @@ target folder and the `uv` cache:
 
 | Cache | Kubernetes | Docker |
 |---|---|---|
-| `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<tenant>` |
+| `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<deployment>-<tenant>`. The server does not remove it |
 | `none` | `emptyDir` volumes: each build is cold | The folders of the image: each build is cold |
 | `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home, the target folder and the `uv` cache are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
 
@@ -638,7 +641,7 @@ does not hold the database: see
 - **After an upgrade.** A server of 0.13.0 or later deletes the compiler
   Deployment `cloacina-compiler` of an older server in each tenant namespace.
   It does this at its first tick as leader. On Docker, it removes each
-  compiler container with no `cloacina.build-id` label. A build in progress
+  compiler container of its own database with no `cloacina.build-id` label. A build in progress
   stops. Its row goes back to `pending` and builds again as a Job.
 - **The own role of the tenant.** Tenant create also makes the tenant role.
   The server gives its password back one time, stores it nowhere and does not

@@ -192,6 +192,46 @@ provider = false
                                        + '\n[patch.crates-io]\ncloacina-provider-sql-common = { path = "../cloacina-provider-sql-common" }\n')
         self.assertTrue(any("[patch] table" in f for f in wave.boundary(pg)))
 
+    # The entry of a lock file that was written with the support patch.
+    LOCAL_ENTRY = """version = 4
+
+[[package]]
+name = "cloacina-provider-pg"
+version = "0.2.0"
+dependencies = [
+ "cloacina-provider-sql-common",
+]
+
+[[package]]
+name = "cloacina-provider-sql-common"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+"""
+    PUBLISHED_ENTRY = LOCAL_ENTRY.replace(
+        'sql-common"\nversion = "0.2.0"\n',
+        'sql-common"\nversion = "0.2.0"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+
+    def test_boundary_refuses_a_lock_file_with_a_support_crate_from_its_folder(self):
+        # CLOACINA-T-1595: `cargo publish` refused duckdb, mysql and postgres.
+        pg = self.sql_provider()
+        (pg / "certify").mkdir()
+        for lock in (pg / "Cargo.lock", pg / "certify" / "Cargo.lock"):
+            lock.write_text(self.LOCAL_ENTRY)
+            fails = wave.boundary(pg)
+            self.assertEqual(len(fails), 1, fails)
+            self.assertIn(f"{lock.relative_to(self.repo)}: takes the support crate "
+                          "cloacina-provider-sql-common 0.2.0 from its folder", fails[0])
+            self.assertIn("cargo update --workspace", fails[0])
+            lock.write_text(self.PUBLISHED_ENTRY)
+            self.assertEqual(wave.boundary(pg), [])
+
+    def test_a_lock_file_names_the_provider_itself_by_folder(self):
+        (self.db / "Cargo.lock").write_text(self.LOCK)
+        self.assertEqual(wave.boundary(self.db), [])
+
     def test_support_check_and_wait(self):
         pg = self.sql_provider()
         self.assertEqual(wave.support_check(pg, lambda n, v: True), [])
