@@ -28,7 +28,7 @@
 
 mod config;
 pub(crate) mod cron_api;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod quiet_log_tests;
 mod reactor_subscriptions_api;
 mod service_manager;
