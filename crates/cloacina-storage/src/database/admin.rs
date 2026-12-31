@@ -1627,7 +1627,7 @@ mod postgres_impl {
         conn: &mut diesel::PgConnection,
         own: &str,
     ) -> Result<GlobalSplit, AdminError> {
-        use crate::database::schema_release::{Verdict, check};
+        use crate::database::schema_release::{Verdict, check, release_of_row, release_row};
         take_migration_lock(conn)?;
         if present(conn, &format!("{GLOBAL_SCHEMA}.__diesel_schema_migrations"))? {
             return Err(AdminError::InvalidConfig {
@@ -1657,9 +1657,8 @@ mod postgres_impl {
         .map_err(|e| AdminError::SqlExecution {
             message: format!("Failed to read the global layout mark: {e}"),
         })?
-        .into_iter()
-        .next()
-        .map(|row| row.written_by);
+        .first()
+        .map(|row| release_of_row(&row.written_by).to_string());
         let write = match check(own, written_by.as_deref())
             .map_err(|message| AdminError::InvalidConfig { message })?
         {
@@ -1761,7 +1760,7 @@ mod postgres_impl {
                  ON CONFLICT (id) DO UPDATE SET written_by = EXCLUDED.written_by, \
                  moved_at = EXCLUDED.moved_at"
             ))
-            .bind::<diesel::sql_types::Text, _>(own)
+            .bind::<diesel::sql_types::Text, _>(release_row(own))
             .execute(conn)
             .map_err(|e| AdminError::SqlExecution {
                 message: format!("Failed to write the global layout mark: {e}"),

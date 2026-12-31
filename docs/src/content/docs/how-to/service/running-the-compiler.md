@@ -368,7 +368,9 @@ compiler reads its schema:
   compiler logs `waiting for the server to migrate the schema` every 30
   seconds. After 10 minutes it exits with an error.
 - If a release more than one minor ahead of the compiler last migrated the
-  schema, the compiler exits at once.
+  schema, the compiler exits at once. A compiler of 0.15 also exits at once on
+  a schema of 0.16
+  ([The full stop at 0.16.0](../production-deployment/#the-full-stop-at-0160)).
 
 See [The database schema](../../../reference/compatibility-promise/#the-database-schema).
 

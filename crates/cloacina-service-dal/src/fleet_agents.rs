@@ -138,6 +138,16 @@ macro_rules! delete_keys_of {
     };
 }
 
+/// Whether an agent that reported `agent` is from before the full stop, and
+/// the server is not (CLOACINA-T-1778).
+fn is_before_full_stop(server: &str, agent: Option<&str>) -> bool {
+    use cloacina::fleet::version::{Release, crosses_full_stop};
+    match (Release::parse(server), agent.map(Release::parse)) {
+        (Ok(server), Some(Ok(agent))) => crosses_full_stop(&agent, &server),
+        _ => false,
+    }
+}
+
 fn cutoff_for(timeout: std::time::Duration) -> UniversalTimestamp {
     let now = UniversalTimestamp::now();
     UniversalTimestamp(
@@ -245,15 +255,46 @@ impl<'a> FleetAgentDAL<'a> {
     /// Record a heartbeat: refresh `last_heartbeat_at` and the capacity
     /// fields. Returns `true` iff the agent is in the roster (`false` ⇒ the
     /// caller should tell the agent to re-register).
+    ///
+    /// A row that names a release from before the full stop counts as absent,
+    /// and gets no write (CLOACINA-T-1778). The agent then registers again,
+    /// and the register refuses it.
     pub async fn record_heartbeat(
         &self,
         agent_id: &str,
         in_flight: u32,
         available_capacity: u32,
     ) -> Result<bool, ValidationError> {
+        self.record_heartbeat_as(
+            cloacina::fleet::version::RELEASE,
+            agent_id,
+            in_flight,
+            available_capacity,
+        )
+        .await
+    }
+
+    /// [`Self::record_heartbeat`] on a server of release `server`. The tests
+    /// give the release.
+    async fn record_heartbeat_as(
+        &self,
+        server: &str,
+        agent_id: &str,
+        in_flight: u32,
+        available_capacity: u32,
+    ) -> Result<bool, ValidationError> {
         let agent_id = agent_id.to_string();
+        let server = server.to_string();
         let now = UniversalTimestamp::now();
         let affected = cloacina::interact_on_backend!(self.dal, |conn| {
+            let release: Option<Option<String>> = fleet_agents::table
+                .filter(fleet_agents::agent_id.eq(&agent_id))
+                .select(fleet_agents::agent_version)
+                .first(conn)
+                .optional()?;
+            if is_before_full_stop(&server, release.flatten().as_deref()) {
+                return Ok(0);
+            }
             diesel::update(fleet_agents::table.filter(fleet_agents::agent_id.eq(&agent_id)))
                 .set((
                     fleet_agents::in_flight.eq(in_flight.min(i32::MAX as u32) as i32),
@@ -391,6 +432,35 @@ mod tests {
             agent_version: None,
             protocol_version: None,
             plugin_interface_version: None,
+        }
+    }
+
+    /// CLOACINA-T-1778: a server of 0.16 refuses the heartbeat of an agent that
+    /// registered with 0.15. An agent of 0.16 keeps its session on servers of
+    /// 0.16 and 0.17, in a roll in each direction.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_heartbeat_of_an_agent_from_before_the_full_stop_is_refused() {
+        let (_dir, url) = test_database_file();
+        let dal = dal_for(&url).await;
+        let owner = key(Some("acme"));
+        for release in ["0.15.0", "0.16.0", "0.17.0"] {
+            let mut agent = reg(release, 2);
+            agent.agent_version = Some(release.to_string());
+            let registered = dal.fleet_agents().register(agent, &owner).await;
+            registered.unwrap().unwrap();
+        }
+        for (server, agent, taken) in [
+            ("0.15.0", "0.15.0", true),
+            ("0.16.0", "0.15.0", false),
+            ("0.17.0", "0.15.0", false),
+            ("0.16.0", "0.16.0", true),
+            ("0.17.0", "0.16.0", true),
+            ("0.16.0", "0.17.0", true),
+        ] {
+            let dal = dal.fleet_agents();
+            let known = dal.record_heartbeat_as(server, agent, 1, 1).await;
+            assert_eq!(known.unwrap(), taken, "agent {agent}, server {server}");
         }
     }
 

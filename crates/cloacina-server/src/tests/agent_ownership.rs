@@ -247,22 +247,28 @@ fn release_moved(delta: i64) -> String {
 }
 
 /// CLOACINA-T-1086: the server accepts an agent of its own minor and of the
-/// minor before. It records the versions that the agent reports. It refuses an
+/// minor before. A server of the full stop (0.16) refuses the minor before
+/// (CLOACINA-T-1778). It records the versions that the agent reports. It refuses an
 /// older or a newer agent with 400 `agent_version_unsupported` and both
 /// releases. A refused agent gets no roster row.
 #[tokio::test]
 #[serial]
 async fn test_t1086_the_register_checks_the_agents_release() {
-    use cloacina::fleet::version::RELEASE;
+    use cloacina::fleet::version::{RELEASE, Release, crosses_full_stop};
     let state = test_state().await;
     let key = tenant_key(&unique("skew"));
 
     let current = register_as(&state, &key, Some(RELEASE), Some(8))
         .await
         .expect("own release");
-    let previous = register_as(&state, &key, Some(&release_moved(-1)), None)
-        .await
-        .expect("the minor before");
+    let before = release_moved(-1);
+    let previous = register_as(&state, &key, Some(&before), None).await;
+    let release = |text: &str| Release::parse(text).expect("release");
+    assert_eq!(
+        previous.is_err(),
+        crosses_full_stop(&release(&before), &release(RELEASE)),
+        "the minor before: {previous:?}"
+    );
     let live = state.agent_registry.live_agents().await.expect("roster");
     let row = live
         .iter()
@@ -304,7 +310,9 @@ async fn test_t1086_the_register_checks_the_agents_release() {
     );
 
     let _ = state.agent_registry.deregister(&current).await;
-    let _ = state.agent_registry.deregister(&previous).await;
+    if let Ok(previous) = previous {
+        let _ = state.agent_registry.deregister(&previous).await;
+    }
 }
 
 /// CLOACINA-T-1050: the server refuses heartbeat, result and key top-up for

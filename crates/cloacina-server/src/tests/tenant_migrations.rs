@@ -547,8 +547,10 @@ async fn t1087_the_start_records_its_release_in_each_schema_it_migrates() {
     drop_tenants(&[&tenant]);
 
     result.expect("start migrations");
-    let own = cloacina::database::schema_release::RELEASE;
-    assert_eq!(tenant_release.as_deref(), Some(own));
+    let own = cloacina::database::schema_release::release_row(
+        cloacina::database::schema_release::RELEASE,
+    );
+    assert_eq!(tenant_release, Some(own));
     assert!(public_release.is_some(), "public has its release row");
 }
 

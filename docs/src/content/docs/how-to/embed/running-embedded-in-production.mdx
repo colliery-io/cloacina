@@ -160,6 +160,10 @@ Set `stale_claim_threshold` from your longest expected network partition or paus
 When a pool gives out a PostgreSQL connection, the runner runs `SET search_path`, and `SET ROLE` for a tenant pool. These are session settings. In PgBouncer `transaction` mode, a later query can run with a different schema. Use `pool_mode = session`.
 :::
 
+### The upgrade from 0.15 to 0.16
+
+Stop each process that uses the database before you start the first process of 0.16. This applies to PostgreSQL and to SQLite. A runner of 0.16 does not find a runner of 0.15 that still runs. After the first start of 0.16, a runner of 0.15 does not start: its error says `the schema's release row cannot be read`. To go back to 0.15, restore the backup of the database. The later upgrades have no such stop.
+
 ## Observe the runner
 
 The embedded runner records the same execution state that the server reads. [Monitoring Executions](../monitoring-executions/) shows how to poll it, get status callbacks, and query the cron and trigger history in the process. [Observe Execution State](../../service/observe-execution-state/) shows the metrics, logs and traces. To find the cause of scheduling delays, set `RUST_LOG=cloacina::execution_planner=debug`. For task problems, set `RUST_LOG=cloacina::executor=debug`.
