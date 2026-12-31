@@ -1195,6 +1195,7 @@ dependencies = [
 name = "cloacina-workflow-plugin"
 version = "0.15.0"
 dependencies = [
+ "bzip2",
  "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-workflow",
@@ -1204,6 +1205,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "tracing",
