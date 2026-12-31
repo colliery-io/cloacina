@@ -52,13 +52,17 @@ def wave():
     print("== classify ==")
     if _wave("classify") != 0:
         return 1
-    candidates = [r for r in _classified() if r["candidate"]]
-    print("\n== guards (candidates) ==")
+    rows = _classified()
+    candidates = [r for r in rows if r["candidate"]]
+    print("\n== build boundary ==")
     failed = 0
+    for r in rows:
+        failed = max(failed, _wave("boundary", r["dir"]))
+    print("\n== guards (candidates) ==")
     for r in candidates:
         failed = max(failed, _wave("guard", r["dir"]))
     if failed:
-        print("\nguards FAILED — fix the above before cutting a wave", file=sys.stderr)
+        print("\nchecks FAILED — fix the above before cutting a wave", file=sys.stderr)
         return 1
 
     wave_id = datetime.now(UTC).strftime("%Y.%m")

@@ -262,6 +262,6 @@ print(result["message"])
 - `GraphResult::Completed { outputs, .. }` holds a `Vec<Box<dyn Any + Send>>`. The `..` skips `outputs_json`, a JSON copy of the outputs for observability. Use `downcast_ref::<T>()` to get your type back.
 - `GraphResult::Error(e)` holds a `GraphError` that tells what went wrong.
 
-The program prints `Mid: 100.52, Spread: 4.9 bps`.
+The program prints `Mid: 100.53, Spread: 5.0 bps`.
 
 Next: [Tutorial 11 — Accumulators](../11-accumulators/): connect the compiled graph to a reactor that live events fire.

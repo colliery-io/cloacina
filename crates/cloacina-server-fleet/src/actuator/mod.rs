@@ -32,8 +32,11 @@
 pub mod build_waits;
 pub mod builds;
 pub mod compiler;
+pub mod deployment;
 pub mod docker;
 pub mod docker_host;
+#[cfg(test)]
+mod fake_daemon;
 pub mod guard;
 pub mod kubernetes;
 pub mod settings;

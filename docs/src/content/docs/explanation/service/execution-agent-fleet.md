@@ -843,8 +843,8 @@ that runs keeps a password that works.
 
 At its first tick as leader, a server deletes the compiler Deployment
 `cloacina-compiler` that an older server made in each tenant namespace, one
-time for each start. With Docker, it removes each compiler container with no
-`cloacina.build-id` label. A build that ran in it goes back to `pending`, and
+time for each start. With Docker, it removes each compiler container of its
+own database with no `cloacina.build-id` label. A build that ran in it goes back to `pending`, and
 builds again as a Job.
 
 For the settings, the cache and the way to read a failed build, see
