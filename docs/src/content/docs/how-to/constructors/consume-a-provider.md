@@ -209,7 +209,19 @@ To fix each marked package, do these steps:
 2. Update `Cargo.lock`.
 3. Publish the package again.
 
-`cloacinactl package list --needs-new-build` lists the marked packages of the tenant. Add `--all-tenants` with a platform admin API key (`GET /v1/packages/needs-new-build`). The API gives `plugin_interface_version` and `needs_new_build` for each package. Python packages have no plugin interface.
+`cloacinactl package list --needs-new-build` lists the marked packages of the tenant. Add `--all-tenants` with a platform admin API key (`GET /v1/packages/needs-new-build`). The API gives `plugin_interface_version` and `needs_new_build` for each package.
+
+### Packages with a native provider
+
+A native provider is a library too. A package with a bundled native provider, in Rust or in Python, needs a release of the provider for the new minor. With an older release of the provider, the compiler refuses a new build of the package. The error names the provider.
+
+The compiler does not build a Python package with an old native provider again. It marks the package, and the mark names the provider. To fix the package, do these steps:
+
+1. Find the release of the provider for the new minor in the changelog of the provider.
+2. If the version in `[metadata.providers]` or `Cargo.toml` does not include that release, change it.
+3. Publish the package again.
+
+A WASM provider needs no new release. A Python package with no native provider has no plugin interface.
 
 ## Stream accumulators from a provider
 

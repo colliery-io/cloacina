@@ -218,4 +218,79 @@ mod tests {
         .unwrap();
         assert!(dir.join("data.bin").is_file());
     }
+
+    /// An archive whose tar header says that `data.bin` has no bytes, and
+    /// whose PAX record says that it has `size` bytes (CLOACINA-T-1734). A
+    /// tar reader takes the size of the PAX record.
+    fn archive_with_a_pax_size(path: &Path, size: usize) {
+        fn header(name: &str, size: usize, kind: tar::EntryType) -> tar::Header {
+            let mut header = tar::Header::new_ustar();
+            header.set_path(name).unwrap();
+            header.set_size(size as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(kind);
+            header.set_cksum();
+            header
+        }
+        let mut raw = Vec::new();
+        let mut put = |header: tar::Header, data: &[u8]| {
+            raw.extend_from_slice(header.as_bytes());
+            raw.extend_from_slice(data);
+            raw.resize(raw.len().next_multiple_of(512), 0);
+        };
+        let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\
+                         interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n";
+        put(
+            header("demo/package.toml", manifest.len(), tar::EntryType::Regular),
+            manifest,
+        );
+        // A record is "<length of the record> size=<size>\n".
+        let rest = format!(" size={size}\n");
+        let length = (rest.len() + 1..)
+            .find(|n| n.to_string().len() + rest.len() == *n)
+            .unwrap();
+        let record = format!("{length}{rest}");
+        put(
+            header("demo/pax", record.len(), tar::EntryType::XHeader),
+            record.as_bytes(),
+        );
+        put(
+            header("demo/data.bin", 0, tar::EntryType::Regular),
+            &vec![0; size],
+        );
+        raw.resize(raw.len() + 1024, 0);
+
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &raw).unwrap();
+        encoder.finish().unwrap();
+    }
+
+    /// CLOACINA-T-1734: the limits count the size of a PAX record. With only
+    /// the size of the tar header, a small archive can fill the disk.
+    /// The archive of this test unpacks to 2 MiB at most.
+    #[test]
+    fn unpack_limit_counts_the_size_of_a_pax_record() {
+        const UNPACKED: usize = 2 * 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("demo.cloacina");
+        archive_with_a_pax_size(&archive, UNPACKED);
+        let packed = std::fs::metadata(&archive).unwrap().len();
+        assert!(packed < 1024, "the archive has {packed} bytes");
+
+        // Only the size limit: the ratio limit must not hide it.
+        let dest = dir.path().join("size");
+        let options = UnpackOptions {
+            max_ratio: 0,
+            ..unpack_options_for(64 * 1024)
+        };
+        let result = fidius_core::package::unpack_package_with_options(&archive, &dest, &options);
+        let err = result.expect_err("an archive over the size limit must not unpack");
+        assert!(err.to_string().contains("65536 bytes"), "{err}");
+        assert!(!dest.join("demo/data.bin").exists());
+
+        // The limits of a process, with the default size limit: the ratio.
+        let result = unpack_package(&archive, &dir.path().join("ratio"));
+        assert!(result.is_err(), "the ratio limit must refuse the archive");
+    }
 }

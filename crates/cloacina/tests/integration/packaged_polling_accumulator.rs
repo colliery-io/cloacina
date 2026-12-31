@@ -79,7 +79,7 @@ fn declared_by(
     std::fs::write(&path, bytes).unwrap();
     let loaded = fidius_host::loader::load_library(&path).expect("load fixture");
     let plugin = loaded.plugins.into_iter().next().expect("one plugin");
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
     let reactors = call_get_reactor_metadata(&handle).expect("get_reactor_metadata");
     let graph: cloacina_workflow_plugin::GraphPackageMetadata = handle
         .call_method(cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA, &())

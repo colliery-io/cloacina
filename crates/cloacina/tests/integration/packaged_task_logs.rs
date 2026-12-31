@@ -273,7 +273,7 @@ fn sqlite_a_package_on_a_host_that_binds_no_log_interface_still_runs() {
     std::fs::copy(fixture_library(), &copy).unwrap();
     let loaded = fidius_host::loader::load_library(&copy).expect("the library loads");
     let plugin = loaded.plugins.into_iter().next().expect("one plugin");
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
     let result: TaskExecutionResult = handle
         .call_method(
             METHOD_EXECUTE_TASK,

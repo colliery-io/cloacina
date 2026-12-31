@@ -45,9 +45,10 @@ class WorkflowSummary:
         needs_new_build (NeedsNewBuild | None | Unset):
         paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
             new executions until an operator resumes it.
-        plugin_interface_version (int | None | Unset): The plugin interface version of the Rust build of the package.
-            Absent
-            for a Python package, and for a build with no recorded interface yet.
+        plugin_interface_version (int | None | Unset): The plugin interface version of the build of the package. Absent
+            for a
+            Python package with no native provider, and for a build with no recorded
+            interface yet.
         uploaded_by (None | str | Unset): Who uploaded the package: the login identity, or the name of the API
             key. The server reads it from the audit record. `null` for a package
             that is older than the audit record.
