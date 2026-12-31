@@ -352,7 +352,9 @@ def c1_release(world):
                              or [{}])[0].get("written_by")
     world.note(f"written_by: {found}")
     assert found, "no schema has the table cloacina_schema_release"
-    wrong = {s: v for s, v in found.items() if v != world.current.version}
+    # A release of a full stop writes a mark behind its version (CLOACINA-T-1778).
+    wrong = {s: v for s, v in found.items()
+             if (v or "").split(" (full stop")[0] != world.current.version}
     assert not wrong, f"schemas that record another release than {world.current.version}: {wrong}"
 
 

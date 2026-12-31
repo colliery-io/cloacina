@@ -245,7 +245,9 @@ async fn the_start_moves_the_global_tables_and_keeps_public_notices() {
     assert_eq!(global_rows, 2, "the other rows are global");
     assert_eq!(
         mark.expect("mark"),
-        cloacina::database::schema_release::RELEASE
+        cloacina::database::schema_release::release_row(
+            cloacina::database::schema_release::RELEASE
+        )
     );
     admin_insert.expect("insert through the admin pool");
     assert_eq!(after, 1, "the admin pool writes the global outbox");

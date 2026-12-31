@@ -18,7 +18,8 @@
 //!
 //! - An agent registers with its release. The server accepts an agent of its
 //!   own minor (not a newer patch) and of the minor before. It refuses an
-//!   older or a newer one ([`check_agent_release`]). An agent that sends no
+//!   older or a newer one ([`check_agent_release`]). It also refuses an agent
+//!   from before the last full stop ([`FULL_STOP`]). An agent that sends no
 //!   release is from before the field: it counts as
 //!   [`RELEASE_OF_AN_AGENT_WITH_NO_VERSION`].
 //! - The server tells its release in `/health` and in the header
@@ -33,6 +34,14 @@ pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// The header with the server's release, on every answer of the server.
 pub const VERSION_HEADER: &str = "x-cloacina-version";
+
+/// The release whose upgrade is a full stop (CLOACINA-T-1778): no part of an
+/// earlier release works beside this release or a later one.
+pub const FULL_STOP: Release = Release {
+    major: 0,
+    minor: 16,
+    patch: 0,
+};
 
 /// The release an agent counts as when its register has no `agent_version`:
 /// the field came after 0.12.
@@ -86,13 +95,17 @@ impl Release {
         format!("{}.{}", self.major, self.minor)
     }
 
-    /// The minor before this one, if there is one in the same major.
+    /// The minor before this one that works beside it, if there is one in the
+    /// same major.
     fn previous_minor(&self) -> Option<Self> {
-        self.minor.checked_sub(1).map(|minor| Self {
-            major: self.major,
-            minor,
-            patch: 0,
-        })
+        self.minor
+            .checked_sub(1)
+            .map(|minor| Self {
+                major: self.major,
+                minor,
+                patch: 0,
+            })
+            .filter(|previous| !crosses_full_stop(previous, self))
     }
 }
 
@@ -100,6 +113,12 @@ impl fmt::Display for Release {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
     }
+}
+
+/// Whether the upgrade from `older` to `newer` is a full stop
+/// ([`FULL_STOP`]).
+pub fn crosses_full_stop(older: &Release, newer: &Release) -> bool {
+    *older < FULL_STOP && *newer >= FULL_STOP
 }
 
 /// Whether a server of release `server` accepts an agent of release `agent`
@@ -113,6 +132,7 @@ impl fmt::Display for Release {
 /// - `server` or the agent release is not a release.
 /// - The agent is newer than the server.
 /// - The agent is older than the minor before the server.
+/// - The agent is from before a full stop ([`FULL_STOP`]), and the server is not.
 pub fn check_agent_release(server: &str, agent: Option<&str>) -> Result<(), String> {
     let server = Release::parse(server)?;
     let sent_none = agent.is_none();
@@ -189,6 +209,22 @@ mod tests {
         assert!(e.contains("0.12.3") && e.contains("0.14.1"), "{e}");
         assert!(e.contains("0.13 or 0.14"), "{e}");
         assert!(e.contains("upgrade the agent"), "{e}");
+    }
+
+    /// CLOACINA-T-1778: 0.16 accepts no agent of the minor before it. The
+    /// next minor accepts one again.
+    #[test]
+    fn a_server_after_the_full_stop_refuses_the_minor_before_it() {
+        for server in ["0.16.0", "0.16.3"] {
+            let e = check_agent_release(server, Some("0.15.0")).unwrap_err();
+            assert!(e.contains("0.15.0") && e.contains(server), "{e}");
+            assert!(e.contains("accepts (0.16;"), "{e}");
+            assert!(e.contains("upgrade the agent"), "{e}");
+            assert_eq!(check_agent_release(server, Some("0.16.0")), Ok(()));
+        }
+        assert_eq!(check_agent_release("0.17.0", Some("0.16.2")), Ok(()));
+        assert!(check_agent_release("0.17.0", Some("0.15.9")).is_err());
+        assert_eq!(check_agent_release("0.15.1", Some("0.14.0")), Ok(()));
     }
 
     #[test]

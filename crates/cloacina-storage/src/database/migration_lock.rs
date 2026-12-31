@@ -77,6 +77,10 @@ pub(crate) trait LockedMigrationTarget {
 
     /// Writes the schema's release row.
     fn write_release(&mut self, release: &str) -> Result<(), String>;
+
+    /// The open connections of servers from before the full stop
+    /// (CLOACINA-T-1778), one text for each.
+    fn old_server_connections(&mut self) -> Result<Vec<String>, String>;
 }
 
 /// The order that makes two concurrent runs safe: open the transaction, take
@@ -87,6 +91,9 @@ pub(crate) trait LockedMigrationTarget {
 /// exactly one minor ahead runs no migration. Otherwise the pending
 /// migrations run. When the release check says so, the run then writes this
 /// binary's release to the row, in the same transaction.
+///
+/// When the run takes the schema over a full stop, it first refuses if a
+/// server of an earlier release has an open connection (CLOACINA-T-1778).
 #[cfg(any(feature = "postgres", test))]
 pub(crate) fn run_pending_locked<T: LockedMigrationTarget>(
     target: &mut T,
@@ -102,7 +109,9 @@ pub(crate) fn run_pending_locked_as<T: LockedMigrationTarget>(
     key: i64,
     own: &str,
 ) -> Result<usize, String> {
-    use crate::database::schema_release::{Verdict, check, previous_minor_message};
+    use crate::database::schema_release::{
+        Verdict, check, crosses_full_stop, old_servers_message, previous_minor_message,
+    };
     target.in_one_transaction(|target| {
         target.take_transaction_lock(key)?;
         let written_by = target.read_release()?;
@@ -117,6 +126,12 @@ pub(crate) fn run_pending_locked_as<T: LockedMigrationTarget>(
                 Ok(0)
             }
             Verdict::Migrate { write } => {
+                if crosses_full_stop(own, written_by.as_deref()) {
+                    let open = target.old_server_connections()?;
+                    if !open.is_empty() {
+                        return Err(old_servers_message(own, &open));
+                    }
+                }
                 let ran = target.run_pending()?;
                 if write {
                     target.write_release(own)?;
@@ -175,6 +190,10 @@ mod postgres {
         fn write_release(&mut self, release: &str) -> Result<(), String> {
             crate::database::schema_release::postgres::write(self, release)
         }
+
+        fn old_server_connections(&mut self) -> Result<Vec<String>, String> {
+            crate::database::schema_release::postgres::old_server_connections(self)
+        }
     }
 
     /// Runs the pending PostgreSQL migrations of the schema that the
@@ -192,11 +211,27 @@ mod postgres {
     ) -> Result<usize, String> {
         super::run_pending_locked(conn, super::MIGRATION_LOCK_KEY)
     }
+
+    /// [`run_pending_postgres_migrations_locked`] as release `own`, for the
+    /// tests of a step between two releases (CLOACINA-T-1778).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error text as [`run_pending_postgres_migrations_locked`] does.
+    #[cfg(feature = "test-support")]
+    pub fn run_pending_postgres_migrations_locked_as(
+        conn: &mut PgConnection,
+        own: &str,
+    ) -> Result<usize, String> {
+        super::run_pending_locked_as(conn, super::MIGRATION_LOCK_KEY, own)
+    }
 }
 
 #[cfg(feature = "postgres")]
 #[cfg_attr(feature = "test-support", visibility::make(pub))]
 pub(crate) use postgres::run_pending_postgres_migrations_locked;
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+pub use postgres::run_pending_postgres_migrations_locked_as;
 
 #[cfg(test)]
 mod tests {
@@ -219,6 +254,8 @@ mod tests {
         events: Vec<String>,
         /// The schema's release row (CLOACINA-T-1087).
         release: Option<String>,
+        /// The connections of servers from before the full stop.
+        old_servers: Vec<String>,
     }
 
     const MIGRATIONS: [&str; 3] = ["058", "059", "060"];
@@ -337,6 +374,10 @@ mod tests {
                 .push(format!("{} writes release {release}", self.name));
             Ok(())
         }
+
+        fn old_server_connections(&mut self) -> Result<Vec<String>, String> {
+            Ok(self.database.state.lock().unwrap().old_servers.clone())
+        }
     }
 
     fn database_written_by(release: Option<&str>) -> Arc<FakeDatabase> {
@@ -407,6 +448,48 @@ mod tests {
             database.state.lock().unwrap().release.as_deref(),
             Some("0.13.2")
         );
+    }
+
+    /// CLOACINA-T-1778: 0.16 does not take a schema of 0.15 while a server of
+    /// 0.15 is connected. The error has the count, and nothing changes. When
+    /// the server is gone, the run goes on.
+    #[test]
+    fn a_connected_old_server_stops_the_full_stop() {
+        let database = database_written_by(Some("0.15.0"));
+        let open = vec!["pid 7".to_string(), "pid 9".to_string()];
+        database.state.lock().unwrap().old_servers = open;
+        let mut session = FakeSession::new("a", &database);
+        let error = run_pending_locked_as(&mut session, MIGRATION_LOCK_KEY, "0.16.0").unwrap_err();
+        assert!(error.starts_with("2 connection(s)"), "{error}");
+        assert!(error.contains("pid 7, pid 9"), "{error}");
+        {
+            let state = database.state.lock().unwrap();
+            assert!(state.applied.is_empty());
+            assert_eq!(state.release.as_deref(), Some("0.15.0"));
+            assert_eq!(state.lock_holder, None);
+        }
+        database.state.lock().unwrap().old_servers.clear();
+        let ran = run_pending_locked_as(&mut session, MIGRATION_LOCK_KEY, "0.16.0");
+        assert_eq!(ran, Ok(3));
+    }
+
+    /// CLOACINA-T-1778: only the step over the full stop looks for old
+    /// servers. A restart, a patch, the next minor and a new schema do not.
+    #[test]
+    fn no_other_run_looks_for_old_servers() {
+        for (row, own) in [
+            (Some("0.16.0"), "0.16.0"),
+            (Some("0.16.0"), "0.16.1"),
+            (Some("0.16.1"), "0.17.0"),
+            (Some("0.14.0"), "0.15.0"),
+            (None, "0.16.0"),
+        ] {
+            let database = database_written_by(row);
+            database.state.lock().unwrap().old_servers = vec!["pid 7".to_string()];
+            let mut session = FakeSession::new("a", &database);
+            let ran = run_pending_locked_as(&mut session, MIGRATION_LOCK_KEY, own);
+            assert_eq!(ran, Ok(3), "{row:?} to {own}");
+        }
     }
 
     /// A failed migration rolls the row back with the migrations.

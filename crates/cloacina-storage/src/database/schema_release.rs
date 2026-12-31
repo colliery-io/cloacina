@@ -36,6 +36,11 @@
 //! - More than one minor ahead, another major, or a row it cannot read: it
 //!   refuses, and the error names both releases.
 //!
+//! The upgrade to 0.16 is a full stop (CLOACINA-T-1778). A server of 0.15 is
+//! one minor behind, so by the rule above it starts. Thus 0.16 writes its row
+//! with a mark that 0.15 cannot read ([`release_row`]), and 0.15 refuses. The
+//! functions of this module read the row without the mark.
+//!
 //! The compiler never migrates (see [`compiler_check`]). While the schema is
 //! behind its binary, it waits for the server. It refuses a schema that is
 //! too new.
@@ -45,8 +50,71 @@ use std::fmt;
 /// The release of this binary, as written into `written_by`.
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
+/// The start of the mark in a row of the full stop.
+const FULL_STOP_MARK: &str = " (full stop";
+
+/// The text that a binary of release `own` writes into its release row and
+/// into the mark of the global layout.
+///
+/// It is `own`, but for the minor of the full stop (0.16) it has a mark
+/// behind it. A server and a compiler of 0.15 put the text into their error,
+/// so the mark says what the operator does.
+pub fn release_row(own: &str) -> String {
+    match Release::parse(own) {
+        Ok(release) if release.same_minor(&FULL_STOP) => format!(
+            "{own}{FULL_STOP_MARK}: use release {} here, or restore the backup from before the \
+             upgrade)",
+            release.minor_label()
+        ),
+        _ => own.to_string(),
+    }
+}
+
+/// The release in the text of a row: the text without the mark of
+/// [`release_row`].
+pub(crate) fn release_of_row(row: &str) -> &str {
+    row.split_once(FULL_STOP_MARK)
+        .map_or(row, |(release, _)| release)
+}
+
+/// Whether a binary of release `own` takes a schema of `written_by` over the
+/// full stop. False for a schema with no row: it is new.
+#[cfg(any(feature = "postgres", test))]
+pub(crate) fn crosses_full_stop(own: &str, written_by: Option<&str>) -> bool {
+    let (Ok(own), Some(Ok(written))) = (Release::parse(own), written_by.map(Release::parse)) else {
+        return false;
+    };
+    written < FULL_STOP && own >= FULL_STOP
+}
+
+/// The refusal of a full stop while servers of an earlier release have open
+/// connections. `open` has one text for each connection.
+#[cfg(any(feature = "postgres", test))]
+pub(crate) fn old_servers_message(own: &str, open: &[String]) -> String {
+    format!(
+        "{} connection(s) of a server of an earlier release are open on this database: {}. The \
+         upgrade to {own} is a full stop. This binary changed nothing in the schema. Stop each \
+         server, compiler and agent of the earlier release, then start this binary again. After \
+         the stop of a server without a clean end, PostgreSQL can keep its connection: it no \
+         longer counts 1 minute after its last statement, or end it with \
+         pg_terminate_backend(pid)",
+        open.len(),
+        open.join(", ")
+    )
+}
+
 /// The table of the release row.
 pub(crate) const TABLE: &str = "cloacina_schema_release";
+
+/// The release whose upgrade is a full stop.
+const FULL_STOP: Release = {
+    use cloacina_api_types::version::FULL_STOP;
+    Release {
+        major: FULL_STOP.major,
+        minor: FULL_STOP.minor,
+        patch: FULL_STOP.patch,
+    }
+};
 
 /// A release `major.minor.patch`. The parse ignores a pre-release or build suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -252,18 +320,53 @@ pub(crate) mod postgres {
         .map_err(|e| format!("Failed to look up {table}: {e}"))
     }
 
-    /// The release row, or `None` with no table or no row.
+    /// The release in the row, or `None` with no table or no row.
     pub(crate) fn read(conn: &mut PgConnection) -> Result<Option<String>, String> {
         if !present(conn, TABLE)? {
             return Ok(None);
         }
         diesel::sql_query("SELECT written_by FROM cloacina_schema_release WHERE id = 1")
             .get_results::<WrittenBy>(conn)
-            .map(|rows| rows.into_iter().next().map(|row| row.written_by))
+            .map(|rows| {
+                rows.first()
+                    .map(|row| release_of_row(&row.written_by).to_string())
+            })
             .map_err(|e| format!("Failed to read the schema's release row: {e}"))
     }
 
-    /// Writes `release` into the row. With no table, nothing.
+    /// The connections of servers from before 0.16 to this database, one text
+    /// for each (CLOACINA-T-1778).
+    ///
+    /// Such a server sets the `application_name` of each pooled connection to
+    /// its server role, `<tenant>$server`. From 0.16 on, the name of the role
+    /// has the database behind it, so a server of 0.16 does not match.
+    ///
+    /// A server that runs uses its pool all the time. A connection with no
+    /// statement in the last minute is from a server that is gone, and does
+    /// not count. PostgreSQL hides the time from a user without the rights on
+    /// the session. Such a connection counts.
+    pub(crate) fn old_server_connections(conn: &mut PgConnection) -> Result<Vec<String>, String> {
+        #[derive(diesel::QueryableByName)]
+        struct Open {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            open: String,
+        }
+        diesel::sql_query(
+            "SELECT format('pid %s of %s from %s', pid, application_name, \
+                           COALESCE(host(client_addr), 'an unknown address')) AS open \
+             FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND application_name LIKE '%$server' \
+               AND (state = 'active' \
+                    OR COALESCE(state_change > clock_timestamp() - interval '1 minute', true)) \
+             ORDER BY pid",
+        )
+        .get_results::<Open>(conn)
+        .map(|rows| rows.into_iter().map(|row| row.open).collect())
+        .map_err(|e| format!("Failed to look for servers of an earlier release: {e}"))
+    }
+
+    /// Writes the row of `release` ([`release_row`]). With no table, nothing.
     pub(crate) fn write(conn: &mut PgConnection, release: &str) -> Result<(), String> {
         if !present(conn, TABLE)? {
             return Ok(());
@@ -274,7 +377,7 @@ pub(crate) mod postgres {
              ON CONFLICT (id) DO UPDATE SET written_by = EXCLUDED.written_by, \
              written_at = EXCLUDED.written_at",
         )
-        .bind::<diesel::sql_types::Text, _>(release)
+        .bind::<diesel::sql_types::Text, _>(release_row(release))
         .execute(conn)
         .map(|_| ())
         .map_err(|e| format!("Failed to write the schema's release row: {e}"))
@@ -335,7 +438,10 @@ pub(crate) mod sqlite {
         }
         diesel::sql_query("SELECT written_by FROM cloacina_schema_release WHERE id = 1")
             .get_results::<WrittenBy>(conn)
-            .map(|rows| rows.into_iter().next().map(|row| row.written_by))
+            .map(|rows| {
+                rows.first()
+                    .map(|row| release_of_row(&row.written_by).to_string())
+            })
             .map_err(|e| format!("Failed to read the database's release row: {e}"))
     }
 
@@ -349,7 +455,7 @@ pub(crate) mod sqlite {
              ON CONFLICT (id) DO UPDATE SET written_by = excluded.written_by, \
              written_at = excluded.written_at",
         )
-        .bind::<diesel::sql_types::Text, _>(release)
+        .bind::<diesel::sql_types::Text, _>(release_row(release))
         .execute(conn)
         .map(|_| ())
         .map_err(|e| format!("Failed to write the database's release row: {e}"))
@@ -538,6 +644,39 @@ mod tests {
         assert!(error.contains("garbage"), "{error}");
     }
 
+    /// The parse of 0.15.0, which is in its binaries.
+    fn parse_of_0_15(text: &str) -> bool {
+        let core = text.trim().split(['-', '+']).next().unwrap();
+        let parts: Vec<&str> = core.split('.').collect();
+        parts.len() == 3 && parts.iter().all(|part| part.parse::<u64>().is_ok())
+    }
+
+    /// CLOACINA-T-1778: 0.15 cannot read the row of 0.16 and refuses. Each
+    /// release from 0.16 on reads it.
+    #[test]
+    fn the_row_of_the_full_stop_is_for_later_releases_only() {
+        for own in ["0.16.0", "0.16.4"] {
+            let row = release_row(own);
+            assert!(!parse_of_0_15(&row), "{row}");
+            assert_eq!(release_of_row(&row), own);
+        }
+        for own in ["0.15.1", "0.17.0", "1.16.0"] {
+            assert_eq!(release_row(own), own);
+            assert!(parse_of_0_15(own));
+            assert_eq!(release_of_row(own), own);
+        }
+    }
+
+    #[test]
+    fn only_the_step_over_0_16_is_a_full_stop() {
+        assert!(crosses_full_stop("0.16.0", Some("0.15.0")));
+        assert!(crosses_full_stop("0.17.0", Some("0.15.3")));
+        assert!(!crosses_full_stop("0.16.0", None));
+        assert!(!crosses_full_stop("0.16.1", Some("0.16.0")));
+        assert!(!crosses_full_stop("0.17.0", Some("0.16.0")));
+        assert!(!crosses_full_stop("0.15.1", Some("0.15.0")));
+    }
+
     #[test]
     fn the_compiler_waits_on_a_schema_behind_it() {
         match compiler_check("0.14.0", Some("0.13.2"), 3) {
@@ -620,6 +759,42 @@ mod tests {
             );
             assert_eq!(sqlite::run_pending_guarded_as(conn, "0.14.0"), Ok(0));
             assert_eq!(sqlite::read(conn).unwrap().as_deref(), Some("0.15.0"));
+        })
+        .await
+        .expect("interact");
+    }
+
+    /// CLOACINA-T-1778, SQLite: 0.16 writes a row that 0.15 cannot read. A
+    /// patch of 0.16 and the next minor go on, and 0.17 writes a plain row.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_the_row_of_the_full_stop() {
+        #[derive(diesel::QueryableByName)]
+        struct Raw {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            written_by: String,
+        }
+        fn raw(conn: &mut diesel::sqlite::SqliteConnection) -> String {
+            use diesel::RunQueryDsl;
+            diesel::sql_query("SELECT written_by FROM cloacina_schema_release")
+                .get_result::<Raw>(conn)
+                .unwrap()
+                .written_by
+        }
+        let db = crate::Database::new("sqlite://:memory:", "", 1);
+        db.run_migrations().await.expect("migrations");
+        let conn = db.get_sqlite_connection().await.expect("connection");
+        conn.interact(|conn| {
+            sqlite::write(conn, "0.15.0").unwrap();
+            for own in ["0.16.0", "0.16.1", "0.16.0"] {
+                assert_eq!(sqlite::run_pending_guarded_as(conn, own), Ok(0));
+                assert!(!parse_of_0_15(&raw(conn)), "{}", raw(conn));
+            }
+            assert_eq!(sqlite::read(conn).unwrap().as_deref(), Some("0.16.1"));
+            assert_eq!(sqlite::run_pending_guarded_as(conn, "0.17.0"), Ok(0));
+            assert_eq!(raw(conn), "0.17.0");
+            assert_eq!(sqlite::run_pending_guarded_as(conn, "0.16.1"), Ok(0));
+            assert!(sqlite::run_pending_guarded_as(conn, "0.15.0").is_err());
         })
         .await
         .expect("interact");
