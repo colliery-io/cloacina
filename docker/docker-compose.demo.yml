@@ -37,6 +37,10 @@ x-acme-key: &acme_key "clk_demo_acme_key_0002"
 # and nothing else.
 x-public-agent-key: &public_agent_key "clk_demo_public_agent_key_0004"
 x-acme-agent-key: &acme_agent_key "clk_demo_acme_agent_key_0005"
+# How long a seed waits for its package to be built and loaded. On a cold
+# machine the first packages take minutes. A failed build stops the wait at
+# once (CLOACINA-T-1717).
+x-register-timeout: &register_timeout_ms "1800000"
 
 services:
   postgres:
@@ -154,6 +158,10 @@ services:
       # On success the server hands the minted key to the SPA via the URL
       # fragment at this address (the demo UI origin).
       CLOACINA_OIDC_SUCCESS_REDIRECT: "http://localhost:8080/connect"
+    # Docker Desktop resolves this name in a container by itself; Docker on
+    # Linux does not (CLOACINA-T-1717).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
@@ -352,6 +360,7 @@ services:
       HARNESS_PACKAGE_DIR: "/packages"
       # CLOACI-T-0779: public gets everything EXCEPT the acme tenant's packages.
       HARNESS_PACKAGES_EXCLUDE: "acme-"
+      HARNESS_REGISTER_TIMEOUT_MS: *register_timeout_ms
     depends_on:
       server:
         condition: service_started
@@ -386,6 +395,7 @@ services:
       # (they just complete — the seed doesn't require an actual failure).
       HARNESS_SLOW_WORKFLOW: "acme_billing"
       HARNESS_FAIL_WORKFLOW: "acme_payroll"
+      HARNESS_REGISTER_TIMEOUT_MS: *register_timeout_ms
     depends_on:
       server:
         condition: service_started
@@ -400,8 +410,9 @@ services:
   # Live computation-graph data feed (CLOACI-I-0124 / WS-11). Once the seed has
   # loaded the packages, this pushes a continuous market-data stream into the CG
   # accumulators so the graphs actually fire and the UI shows live activity:
-  # `orderbook`/`pricing` over the server WS producer endpoint (feeding
-  # market_pipeline) and the `demo.kafka.stream` topic over Kafka
+  # `orderbook`/`pricing` (feeding market_pipeline) and
+  # `maker_orderbook`/`maker_pricing` (feeding market_maker) over the server WS
+  # producer endpoint, and the `demo.kafka.stream` topic over Kafka
   # (feeding kafka_alpha → demo_kafka_graph). Runs continuously.
   producer:
     build:
@@ -425,8 +436,10 @@ services:
       #   - demo_py_state's `py_window` (bounded rolling window — CLOACI-T-0688)
       #   - market_pipeline's `orderbook` + `pricing` (demo-pipeline-rust;
       #     when_any → fire on either)
+      #   - market_maker's `maker_orderbook` + `maker_pricing`
+      #     (demo-routing-rust; the events make it take each of its branches)
       # (demo_kafka_graph's `kafka_alpha` is fed via Kafka above, not WS.)
-      HARNESS_WS_ACCUMULATORS: "alpha,py_alpha,py_window,orderbook,pricing"
+      HARNESS_WS_ACCUMULATORS: "alpha,py_alpha,py_window,orderbook,pricing,maker_orderbook,maker_pricing"
     depends_on:
       server:
         condition: service_started

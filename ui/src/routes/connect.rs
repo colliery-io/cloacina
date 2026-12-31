@@ -427,8 +427,6 @@ pub fn Connect() -> impl IntoView {
 
     let do_connect_click = do_connect.clone();
 
-    let footer_line = format!("cloacina v{APP_VERSION} · tenant-scoped control plane");
-
     view! {
         <div class="app-connect">
             // The theme choice is on the gate too (there is no top bar here).
@@ -439,12 +437,18 @@ pub fn Connect() -> impl IntoView {
                     fallback=move || {
                         let do_connect = do_connect_click.clone();
                         let on_submit = do_connect.clone();
-                        let footer_line = footer_line.clone();
                         view! {
                             <AuthCard
                                 title="Connect to a server"
                                 brand=Box::new(|| view! { <Brand size=26 large=true /> }.into_any())
-                                footer=Box::new(move || view! { <span class="app-meta">{footer_line}</span> }.into_any())
+                                footer=Box::new(|| view! {
+                                    <span class="app-meta">
+                                        "cloacina "
+                                        // The visual suite masks this text.
+                                        <span class="app-connect__version">{format!("v{APP_VERSION}")}</span>
+                                        " · tenant-scoped control plane"
+                                    </span>
+                                }.into_any())
                             >
                                 <p class="app-hint app-connect__hint">{mode_hint}</p>
 

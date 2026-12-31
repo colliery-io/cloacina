@@ -100,6 +100,7 @@ pub(crate) fn a_report() -> AgentResultRequest {
         duration_ms: 1,
         outcome: cloacina_fleet_protocol::AgentOutcome::Success {
             context: serde_json::json!({}),
+            removed_keys: Vec::new(),
         },
         output: None,
     }

@@ -69,7 +69,10 @@ pub(crate) async fn run_test_action(
     action: TestAction,
     secrets: Option<Arc<dyn cloacina::SecretResolver>>,
 ) -> AgentOutcome {
-    let ok = |context: serde_json::Value| AgentOutcome::Success { context };
+    let ok = |context: serde_json::Value| AgentOutcome::Success {
+        context,
+        removed_keys: Vec::new(),
+    };
     match action {
         TestAction::Report { secret } => {
             let secret_ok = match (secret, secrets) {
@@ -336,7 +339,7 @@ pub(crate) fn job(name: &str, action: TestAction) -> WorkerJob {
 
 fn success(end: PacketEnd) -> serde_json::Value {
     match end {
-        PacketEnd::Report(AgentOutcome::Success { context }) => context,
+        PacketEnd::Report(AgentOutcome::Success { context, .. }) => context,
         other => panic!("expected a success, got {other:?}"),
     }
 }

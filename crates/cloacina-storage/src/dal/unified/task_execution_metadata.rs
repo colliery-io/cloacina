@@ -21,12 +21,59 @@
 
 use super::DAL;
 use super::models::{NewUnifiedTaskExecutionMetadata, UnifiedTaskExecutionMetadata};
-use crate::database::schema::unified::{contexts, task_execution_metadata};
+use crate::database::schema::unified::{contexts, task_execution_metadata, task_executions};
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
 use crate::error::ValidationError;
 use crate::models::task_execution_metadata::{NewTaskExecutionMetadata, TaskExecutionMetadata};
 use cloacina_workflow::TaskNamespace;
 use diesel::prelude::*;
+
+/// The saved output of a task of a run.
+#[derive(Debug, Clone, Queryable)]
+pub struct SavedOutput {
+    /// The full name of the task.
+    pub task_name: String,
+    /// The saved context. `None`: the task returned an empty context.
+    pub context_id: Option<UniversalUuid>,
+    /// The JSON object of the task row. It holds the record of the changes of
+    /// the task.
+    pub task_configuration: String,
+}
+
+/// The row of `new_metadata`, with a new id.
+pub(super) fn new_row(new_metadata: NewTaskExecutionMetadata) -> NewUnifiedTaskExecutionMetadata {
+    let now = UniversalTimestamp::now();
+    NewUnifiedTaskExecutionMetadata {
+        id: UniversalUuid::new_v4(),
+        task_execution_id: new_metadata.task_execution_id,
+        workflow_execution_id: new_metadata.workflow_execution_id,
+        task_name: new_metadata.task_name,
+        context_id: new_metadata.context_id,
+        context_size_bytes: new_metadata.context_size_bytes,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// Inserts a row, or puts its context into the row that the task has. A macro:
+/// the two backends have different connection types.
+macro_rules! upsert_row {
+    ($conn:expr, $row:expr) => {{
+        use crate::database::schema::unified::task_execution_metadata as metadata;
+        let row: &crate::dal::unified::models::NewUnifiedTaskExecutionMetadata = $row;
+        diesel::insert_into(metadata::table)
+            .values(row)
+            .on_conflict(metadata::task_execution_id)
+            .do_update()
+            .set((
+                metadata::context_id.eq(row.context_id),
+                metadata::context_size_bytes.eq(row.context_size_bytes),
+                metadata::updated_at.eq(row.updated_at),
+            ))
+            .execute($conn)
+    }};
+}
+pub(super) use upsert_row;
 
 /// Data access layer for task execution metadata operations with runtime backend selection.
 #[derive(Clone)]
@@ -50,19 +97,8 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
         &self,
         new_metadata: NewTaskExecutionMetadata,
     ) -> Result<TaskExecutionMetadata, ValidationError> {
-        let id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
-
-        let new_unified = NewUnifiedTaskExecutionMetadata {
-            id,
-            task_execution_id: new_metadata.task_execution_id,
-            workflow_execution_id: new_metadata.workflow_execution_id,
-            task_name: new_metadata.task_name,
-            context_id: new_metadata.context_id,
-            context_size_bytes: new_metadata.context_size_bytes,
-            created_at: now,
-            updated_at: now,
-        };
+        let new_unified = new_row(new_metadata);
+        let id = new_unified.id;
 
         crate::interact_on_backend!(self.dal, |conn| {
             diesel::insert_into(task_execution_metadata::table)
@@ -151,160 +187,17 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
         &self,
         new_metadata: NewTaskExecutionMetadata,
     ) -> Result<TaskExecutionMetadata, ValidationError> {
-        crate::dispatch_backend!(
-            self.dal.backend(),
-            self.upsert_task_execution_metadata_postgres(new_metadata)
-                .await,
-            self.upsert_task_execution_metadata_sqlite(new_metadata)
-                .await
-        )
-    }
-
-    #[cfg(feature = "postgres")]
-    async fn upsert_task_execution_metadata_postgres(
-        &self,
-        new_metadata: NewTaskExecutionMetadata,
-    ) -> Result<TaskExecutionMetadata, ValidationError> {
-        let conn = self
-            .dal
-            .database
-            .get_postgres_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-
-        let id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
-
-        let new_unified = NewUnifiedTaskExecutionMetadata {
-            id,
-            task_execution_id: new_metadata.task_execution_id,
-            workflow_execution_id: new_metadata.workflow_execution_id,
-            task_name: new_metadata.task_name,
-            context_id: new_metadata.context_id,
-            context_size_bytes: new_metadata.context_size_bytes,
-            created_at: now,
-            updated_at: now,
-        };
-
-        let task_exec_id = new_unified.task_execution_id;
-        let context_id = new_unified.context_id;
-        let context_size_bytes = new_unified.context_size_bytes;
-
-        let result: UnifiedTaskExecutionMetadata = conn
-            .interact(move |conn| {
-                diesel::insert_into(task_execution_metadata::table)
-                    .values(&new_unified)
-                    .on_conflict(task_execution_metadata::task_execution_id)
-                    .do_update()
-                    .set((
-                        task_execution_metadata::context_id.eq(context_id),
-                        task_execution_metadata::context_size_bytes.eq(context_size_bytes),
-                        task_execution_metadata::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
-
-                // Fetch the result
+        let task_execution_id = new_metadata.task_execution_id;
+        let row = new_row(new_metadata);
+        let result: UnifiedTaskExecutionMetadata = crate::interact_on_backend!(self.dal, |conn| {
+            upsert_row!(conn, &row).and_then(|_| {
                 task_execution_metadata::table
-                    .filter(task_execution_metadata::task_execution_id.eq(task_exec_id))
+                    .filter(task_execution_metadata::task_execution_id.eq(task_execution_id))
                     .first(conn)
             })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
+        })?;
 
         Ok(result.into())
-    }
-
-    #[cfg(feature = "sqlite")]
-    async fn upsert_task_execution_metadata_sqlite(
-        &self,
-        new_metadata: NewTaskExecutionMetadata,
-    ) -> Result<TaskExecutionMetadata, ValidationError> {
-        let conn = self
-            .dal
-            .database
-            .get_sqlite_connection()
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))?;
-
-        // SQLite doesn't support ON CONFLICT DO UPDATE with RETURNING well
-        // Check if the record exists first
-        let task_exec_id = new_metadata.task_execution_id;
-        let existing: Option<UnifiedTaskExecutionMetadata> = conn
-            .interact(move |conn| {
-                task_execution_metadata::table
-                    .filter(task_execution_metadata::task_execution_id.eq(task_exec_id))
-                    .first::<UnifiedTaskExecutionMetadata>(conn)
-                    .optional()
-            })
-            .await
-            .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-        match existing {
-            Some(_) => {
-                // Update existing record
-                let task_exec_id = new_metadata.task_execution_id;
-                let context_id = new_metadata.context_id;
-                let context_size_bytes = new_metadata.context_size_bytes;
-                let now = UniversalTimestamp::now();
-
-                conn.interact(move |conn| {
-                    diesel::update(task_execution_metadata::table)
-                        .filter(task_execution_metadata::task_execution_id.eq(task_exec_id))
-                        .set((
-                            task_execution_metadata::context_id.eq(context_id),
-                            task_execution_metadata::context_size_bytes.eq(context_size_bytes),
-                            task_execution_metadata::updated_at.eq(now),
-                        ))
-                        .execute(conn)
-                })
-                .await
-                .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-                // Retrieve the updated record
-                let task_exec_id = new_metadata.task_execution_id;
-                let result: UnifiedTaskExecutionMetadata = conn
-                    .interact(move |conn| {
-                        task_execution_metadata::table
-                            .filter(task_execution_metadata::task_execution_id.eq(task_exec_id))
-                            .first(conn)
-                    })
-                    .await
-                    .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-                Ok(result.into())
-            }
-            None => {
-                // Create new record
-                let id = UniversalUuid::new_v4();
-                let now = UniversalTimestamp::now();
-
-                let new_unified = NewUnifiedTaskExecutionMetadata {
-                    id,
-                    task_execution_id: new_metadata.task_execution_id,
-                    workflow_execution_id: new_metadata.workflow_execution_id,
-                    task_name: new_metadata.task_name,
-                    context_id: new_metadata.context_id,
-                    context_size_bytes: new_metadata.context_size_bytes,
-                    created_at: now,
-                    updated_at: now,
-                };
-
-                conn.interact(move |conn| {
-                    diesel::insert_into(task_execution_metadata::table)
-                        .values(&new_unified)
-                        .execute(conn)
-                })
-                .await
-                .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-                let result: UnifiedTaskExecutionMetadata = conn
-                    .interact(move |conn| task_execution_metadata::table.find(id).first(conn))
-                    .await
-                    .map_err(|e| ValidationError::ConnectionPool(e.to_string()))??;
-
-                Ok(result.into())
-            }
-        }
     }
 
     /// The size in bytes of the context that each task of a workflow execution
@@ -428,6 +321,66 @@ impl<'a> TaskExecutionMetadataDAL<'a> {
         });
 
         Ok(results.into_iter().map(|(m, c)| (m.into(), c)).collect())
+    }
+
+    /// Reads the saved outputs of `dependencies` in one query, with the text of
+    /// each context (CLOACINA-T-1723). The rows come in the order of
+    /// `dependencies` (CLOACINA-T-1196). A dependency with no saved output has
+    /// no row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
+    pub async fn saved_outputs(
+        &self,
+        workflow_id: UniversalUuid,
+        dependencies: &[TaskNamespace],
+    ) -> Result<Vec<(SavedOutput, Option<String>)>, ValidationError> {
+        let names: Vec<String> = dependencies.iter().map(TaskNamespace::to_string).collect();
+        let order: std::collections::HashMap<String, usize> =
+            names.iter().cloned().zip(0..).collect();
+        let mut outputs: Vec<(SavedOutput, Option<String>)> =
+            crate::interact_on_backend!(self.dal, |conn| {
+                task_execution_metadata::table
+                    .inner_join(task_executions::table)
+                    .left_join(contexts::table)
+                    .filter(task_execution_metadata::workflow_execution_id.eq(workflow_id))
+                    .filter(task_execution_metadata::task_name.eq_any(names))
+                    .select((
+                        (
+                            task_execution_metadata::task_name,
+                            task_execution_metadata::context_id,
+                            task_executions::task_configuration,
+                        ),
+                        contexts::value.nullable(),
+                    ))
+                    .load(conn)
+            })?;
+        outputs.sort_by_key(|(output, _)| order.get(&output.task_name).copied());
+        Ok(outputs)
+    }
+
+    /// Reads the saved outputs of all tasks of a run, with no context
+    /// (CLOACINA-T-1723).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
+    pub async fn saved_outputs_of_run(
+        &self,
+        workflow_id: UniversalUuid,
+    ) -> Result<Vec<SavedOutput>, ValidationError> {
+        Ok(crate::interact_on_backend!(self.dal, |conn| {
+            task_execution_metadata::table
+                .inner_join(task_executions::table)
+                .filter(task_execution_metadata::workflow_execution_id.eq(workflow_id))
+                .select((
+                    task_execution_metadata::task_name,
+                    task_execution_metadata::context_id,
+                    task_executions::task_configuration,
+                ))
+                .load(conn)
+        })?)
     }
 }
 
