@@ -42,9 +42,9 @@ pub struct PollRequest {
     pub trigger_name: String,
     /// The workflow the trigger fires.
     pub workflow_name: String,
-    /// The time limit of one poll of this trigger, when it sets one: a
-    /// trigger that a provider member runs (CLOACINA-T-1306). `None`: the
-    /// dispatcher's own limit.
+    /// The time limit of one poll of this trigger, when it has one of
+    /// its own (CLOACINA-T-1306, CLOACINA-T-1495). `None`: the dispatcher's
+    /// own limit.
     pub poll_timeout: Option<Duration>,
 }
 

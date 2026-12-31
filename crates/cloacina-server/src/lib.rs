@@ -361,6 +361,9 @@ pub struct AppState {
     /// cap.
     /// `None`: tenant builds are off, and no cap applies.
     pub build_policy: Option<cloacina::cloacina_workflow_plugin::BuildPolicy>,
+    /// CLOACINA-T-1623: why the builds that wait do not run yet. The build
+    /// pass of the fleet loop writes it on the replica that leads the loop.
+    pub build_waits: Arc<crate::actuator::build_waits::BuildWaits>,
 }
 
 /// The environment variable that sets the ageing interval of work that

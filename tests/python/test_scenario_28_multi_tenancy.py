@@ -14,6 +14,8 @@ is only supported with PostgreSQL schema-based isolation.
 """
 
 import os
+import subprocess
+import sys
 
 import cloaca
 import pytest
@@ -210,3 +212,30 @@ class TestMultiTenancyDocumentation:
             cloaca.DefaultRunner.with_schema("postgresql://invalid_host/test", "valid_schema")
         except (RuntimeError, ValueError) as e:
             assert "Failed to set up schema" in str(e)
+
+
+class TestDatabaseAdminAtExit:
+    """CLOACINA-T-1715: a program that used `DatabaseAdmin` ends with no panic."""
+
+    PROGRAM = """
+import sys
+import cloaca
+
+admin = cloaca.DatabaseAdmin(sys.argv[1])
+# The call opens a connection, and the pool keeps it. The tenant does not exist.
+admin.remove_tenant("t1715_no_such_tenant", "t1715_no_such_user")
+if sys.argv[2] == "del":
+    del admin
+print("end")
+"""
+
+    @pytest.mark.parametrize("how", ["del", "exit"])
+    def test_the_program_ends_with_an_empty_stderr(self, run_db_url, how):
+        result = subprocess.run(
+            [sys.executable, "-c", self.PROGRAM, run_db_url, how],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert (result.returncode, result.stdout, result.stderr) == (0, "end\n", "")

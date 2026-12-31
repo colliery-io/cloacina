@@ -497,7 +497,11 @@ jobs:
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:18080/health
+          if ! curl -fsS http://127.0.0.1:18080/health; then
+            echo "::error::the server did not answer in 120 s; its log follows"
+            cat "$home/server.log"
+            exit 1
+          fi
           kill "$pid"
           wait "$pid" || true
           psql postgres://cloacina:cloacina@localhost:15432/cloacina \
@@ -1034,7 +1038,7 @@ jobs:
 
   notify-failure:
     name: Notify on Failure
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -1098,8 +1102,10 @@ jobs:
 
   close-resolved:
     name: Close Resolved Issues
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
-    if: success()
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    # Not `success()`: it is false when a job of `needs` is skipped, and a
+    # scheduled run always skips `macos-library-daemon` (CLOACINA-T-1744).
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -1146,7 +1152,7 @@ jobs:
 
   prune-caches:
     name: Prune Stale Caches
-    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
+    needs: [build-caches, cloacina-tests, examples-docs, constructor-suite, plugin-interface-registry, coverage, macos-library-daemon, sdk-contract, previous-minor-schema, sdk-skew, rolling-upgrade, ui-e2e, signing-e2e, cli-e2e, latest-release, outside-addresses, nightly-docker-manifest]
     if: always()
     runs-on: ubuntu-latest
     permissions:

@@ -188,7 +188,8 @@ the [HTTP API](../http-api/) under the `/v1/` prefix, and the probes
 - `server start` **execs the `cloacina-server` binary from `PATH`**, after it
   writes `<home>/server.pid`. The install script installs only
   `cloacinactl`. If you did not install `cloacina-server` (container image or
-  cargo), `server start` fails with "failed to exec cloacina-server".
+  cargo), `server start` fails, names the missing program, and leaves no
+  `server.pid`. `compiler start` does the same for `cloacina-compiler`.
 - `server start` has every flag of `cloacina-server`. A test of `cloacinactl`
   compares the two flag lists.
 - It reads `database_url` and the keys of `[server]` from `config.toml`, and
@@ -629,8 +630,9 @@ and does not contact the server.
 - The table of `execution events` has the columns `SEQ`, `CREATED_AT`,
   `EVENT_TYPE`, `TASK_NAME`, `ATTEMPT` and `DATA`. `ATTEMPT` is the attempt
   number in the data of the event: a `task_retry_scheduled` row has the
-  number of the next attempt. `DATA` is the other data of the event, as
-  `key=value`. On a terminal, the command cuts only `DATA`.
+  number of the next attempt. The `DATA` of that row has the `error` of the
+  attempt that failed. `DATA` is the other data of the event, as `key=value`. On a terminal, the
+  command cuts only `DATA`.
 - `execution events --follow` shows live events over the WebSocket delivery
   of the server, until you stop it. You cannot use `--since` with `--follow`.
 - `execution output <ID> <TASK_ID>` takes the `id` of the task in the task
@@ -666,8 +668,9 @@ unit of scheduling. A reactor is a trigger node in a graph, and it can also be
 in a package with no graph. For a manual fire or inject, the server converts
 the typed JSON to the boundary encoding.
 
-- `reactor list` shows each reactor with its health, its fires and its owner
-  agent. When an agent cannot run a reactor, the reason and the time of the
+- `reactor list` shows each reactor with its health, its fires, its owner
+  agent, its epoch and the time of the last report. When that report is stale,
+  the last known health is under the row. When an agent cannot run a reactor, the reason and the time of the
   next try are under its row
   ([Reactor health states](../../how-to/computation-graphs/computation-graph-health/#reactor-health-states)).
 - `reactor force-fire` fires the reactor with its **current** cache.

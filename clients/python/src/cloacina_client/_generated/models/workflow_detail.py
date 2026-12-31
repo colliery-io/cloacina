@@ -65,11 +65,12 @@ class WorkflowDetail:
                 refuses has `build_status` `failed` and the reason in `build_error`.
             paused (bool | Unset): True when an operator paused this workflow. A paused workflow refuses
                 new executions until an operator resumes it.
-            pending_reason (None | str | Unset): Why a `pending` package has no build yet: how long it has waited for a
-                compiler, and which compiler builds it. A compiler builds the packages
-                of one tenant. Absent in the first minute after the upload, and for a
-                package that is not `pending`. Also absent for a version that a newer
-                one replaced, and on a server that starts the builds itself.
+            pending_reason (None | str | Unset): Why a package has no build yet. For a `pending` package it tells how
+                long the package has waited, and for what. That is the compiler of its
+                tenant, or a server that starts the builds itself. On such a server a
+                `building` package has a reason too, when its build does not start or
+                does not report. Absent in the first minute after the upload, for a
+                build that reports, and for a version that a newer one replaced.
             plugin_interface_version (int | None | Unset): As in [`WorkflowSummary::plugin_interface_version`].
             priority (None | PriorityGrant | Unset):
             priority_notice (None | str | Unset): Present when `given` is lower than `asked`. It says what the code

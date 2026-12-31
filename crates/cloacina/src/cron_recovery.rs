@@ -34,6 +34,9 @@
 //! - It has a `schedule_executions` record (the scheduler claimed it)
 //! - It has no link to a live workflow execution (the scheduler links
 //!   the audit row to the workflow execution at handoff, CLOACINA-T-0914)
+//! - No workflow execution has the id of the record. The run of a cron fire
+//!   gets that id. So the service finds a run that has no link yet, and
+//!   links it (CLOACINA-T-1765)
 //! - Its claim is older than a configured number of minutes
 //!
 //! A row with a link to a workflow execution in a non-terminal state is a
@@ -70,6 +73,7 @@ use crate::context::Context;
 use crate::dal::DAL;
 use crate::dal::unified::schedule_execution::{RecoveryClaimResult, RecoveryHeartbeatResult};
 use crate::database::UniversalUuid;
+use crate::error::ValidationError;
 use crate::executor::{WorkflowExecutionError, WorkflowExecutor};
 use crate::models::schedule::ScheduleExecution;
 use chrono::Utc;
@@ -209,7 +213,9 @@ impl CronRecoveryService {
     // Cognitive complexity 33 (limit 25), 5 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
-    async fn check_and_recover_lost_executions(&self) -> Result<(), WorkflowExecutionError> {
+    pub(crate) async fn check_and_recover_lost_executions(
+        &self,
+    ) -> Result<(), WorkflowExecutionError> {
         debug!("Checking for lost cron executions");
 
         // Find lost executions
@@ -257,7 +263,20 @@ impl CronRecoveryService {
         // considering a re-fire. Re-firing while the workflow was
         // legitimately running (anything longer than lost_threshold_minutes)
         // was the cron duplicate-fire bug.
-        if let Some(workflow_execution_id) = execution.workflow_execution_id {
+        let workflow_execution_id = match execution.workflow_execution_id {
+            Some(id) => Some(id),
+            None => match self.link_started_run(execution).await {
+                Ok(id) => id,
+                Err(e) => {
+                    warn!(
+                        "Execution {}: the search for its run failed; skipping recovery this pass: {}",
+                        execution.id, e
+                    );
+                    return Ok(());
+                }
+            },
+        };
+        if let Some(workflow_execution_id) = workflow_execution_id {
             match self
                 .dal
                 .workflow_execution()
@@ -428,6 +447,30 @@ impl CronRecoveryService {
         outcome
     }
 
+    /// Finds the run of a fire whose process stopped between the start of the
+    /// run and the link to it, and writes the link (CLOACINA-T-1765). The run
+    /// of a cron fire has the id of its `schedule_executions` row. Gives `None`
+    /// when the fire has no run.
+    async fn link_started_run(
+        &self,
+        execution: &ScheduleExecution,
+    ) -> Result<Option<UniversalUuid>, ValidationError> {
+        match self.dal.workflow_execution().get_by_id(execution.id).await {
+            Ok(_) => {}
+            Err(ValidationError::Database(diesel::result::Error::NotFound)) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        self.dal
+            .schedule_execution()
+            .update_workflow_execution_id(execution.id, execution.id)
+            .await?;
+        info!(
+            "Execution {} already has a run; linked it instead of re-firing",
+            execution.id
+        );
+        Ok(Some(execution.id))
+    }
+
     /// Marks an abandoned handoff complete (CLOACINA-T-1020).
     ///
     /// The service never fires an abandoned row again: the row only gets older,
@@ -550,25 +593,33 @@ impl CronRecoveryService {
         // Create recovery context
         let mut context = Context::new();
 
-        // Add recovery metadata
-        context
-            .insert("is_recovery", serde_json::json!(true))
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
+        // The bound params of the schedule, as the first fire has them
+        // (CLOACINA-T-1764).
+        if let Some(params) = &schedule.params {
+            crate::workflow_instance::merge_instance_params(&mut context, params).map_err(|e| {
+                WorkflowExecutionError::ExecutionFailed {
+                    message: format!("instance params merge: {}", e),
+                }
             })?;
-        context
-            .insert("recovery_attempt", serde_json::json!(attempt_count))
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
-            })?;
-        context
-            .insert(
+        }
+
+        // Add recovery metadata. It replaces a param of the same name.
+        for (key, value) in [
+            ("is_recovery", serde_json::json!(true)),
+            ("recovery_attempt", serde_json::json!(attempt_count)),
+            (
                 "original_execution_id",
                 serde_json::json!(execution.id.to_string()),
-            )
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Context error: {}", e),
-            })?;
+            ),
+        ] {
+            if context.update(key, value.clone()).is_err() {
+                context.insert(key, value).map_err(|e| {
+                    WorkflowExecutionError::ExecutionFailed {
+                        message: format!("Context error: {}", e),
+                    }
+                })?;
+            }
+        }
 
         // Add original scheduling metadata, with the interval of the run
         // (CLOACINA-T-1020): the same keys and values as the first fire.
@@ -592,7 +643,12 @@ impl CronRecoveryService {
 
         match self
             .executor
-            .execute(&schedule.workflow_name, context)
+            .execute_as(
+                execution.id.0,
+                &schedule.workflow_name,
+                context,
+                crate::execution_planner::RunPriority::fired_by(schedule.id.0),
+            )
             .await
         {
             Ok(workflow_result) => {
@@ -651,6 +707,27 @@ impl CronRecoveryService {
                     );
                 }
 
+                Ok(())
+            }
+            // The package is not loaded at this time. The next sweep looks
+            // again, and the attempts count from zero. The age of the fire
+            // ends it (CLOACINA-T-1764).
+            Err(WorkflowExecutionError::WorkflowNotFound { workflow_name }) => {
+                warn!(
+                    "Execution {}: its workflow '{}' is not loaded; the next sweep looks again",
+                    execution.id, workflow_name
+                );
+                if let Err(e) = self
+                    .dal
+                    .schedule_execution()
+                    .reset_recovery_attempts(execution.id)
+                    .await
+                {
+                    warn!(
+                        "Failed to reset recovery attempts for execution {}: {}",
+                        execution.id, e
+                    );
+                }
                 Ok(())
             }
             Err(e) => {

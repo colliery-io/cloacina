@@ -39,6 +39,13 @@ and fails on a statement that the previous minor's server may not survive:
 A file passes with such a statement when it has a line
 `-- compat: <why the previous minor keeps working, or the changelog entry>`.
 
+From migration 120 on it also fails on a fill of a table that grows with the
+runs (CLOACINA-T-1725): an UPDATE of it, or an INSERT ... SELECT into it or
+into a copy of it. All pending migrations run in one transaction, so the fill
+keeps its lock to the commit, and each read and write of the runs waits. Such
+a file passes when the reason in its `-- compat:` line gives the time of the
+fill, measured on a large table: `-- compat: 44 s at 1 million runs, ...`.
+
 Rules 5 and 6 cannot be linted: the nightly previous-minor job (the last
 release's tests on a schema the head migrated) and the upgrade test check
 them.
@@ -56,7 +63,41 @@ MIGRATIONS = ROOT / "crates" / "cloacina-storage" / "src" / "database" / "migrat
 # Migrations before this number are from before the rule.
 FIRST_LINTED = 72
 
+# The migrations before this number were on `main` before the rule for fills.
+FIRST_FILL_LINTED = 120
+
 COMPAT_LINE = re.compile(r"^\s*--\s*compat:\s*\S", re.IGNORECASE | re.MULTILINE)
+# The reason: the text of the compat line and of the comment lines after it.
+COMPAT_REASON = re.compile(
+    r"^\s*--\s*compat:(.*(?:\n\s*--.*)*)", re.IGNORECASE | re.MULTILINE
+)
+MEASURED_TIME = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|min|minutes?)\b", re.IGNORECASE
+)
+
+# The tables that grow with the runs: the ones the retention removes rows of
+# (`RunHistoryDeleted::per_table`), which the self-test compares, and the
+# firings of the reactors, which have a retention of their own.
+RETENTION = ROOT / "crates" / "cloacina-service-dal" / "src" / "retention.rs"
+GROWS_WITH_RUNS = (
+    "workflow_executions",
+    "task_executions",
+    "task_execution_metadata",
+    "contexts",
+    "execution_events",
+    "recovery_events",
+    "schedule_executions",
+    "delivery_outbox",
+    "workflow_execution_package_pins",
+    "task_attempt_errors",
+    "task_attempt_outputs",
+    "reactor_firings",
+)
+
+# The table of a statement, with or without a schema and quotes.
+TABLE = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
+UPDATE = re.compile(rf"\bUPDATE\s+(?:ONLY\s+|OR\s+\w+\s+)?{TABLE}")
+INSERT = re.compile(rf"\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+{TABLE}")
 
 FORBIDDEN = [
     (re.compile(r"\bDROP\s+TABLE\b"), "DROP TABLE"),
@@ -98,10 +139,48 @@ def findings(sql: str) -> list[str]:
     return found
 
 
+def grows_with_runs(table: str) -> bool:
+    """True for a table that grows with the runs, and for a copy of one: a
+    table rebuild writes `task_executions_new` and renames it."""
+    name = table.lower()
+    return any(name == t or name.startswith(f"{t}_") for t in GROWS_WITH_RUNS)
+
+
+def fills(sql: str) -> list[str]:
+    """The statements of `sql` that fill a table that grows with the runs."""
+    found = []
+    for statement in statements(sql):
+        tables = UPDATE.findall(statement)
+        insert = INSERT.search(statement)
+        if insert and re.search(r"\bSELECT\b", statement[insert.end():]):
+            tables.append(insert.group(1))
+        found += [
+            f"fill of {table.lower()}: {statement}"
+            for table in tables
+            if grows_with_runs(table)
+        ]
+    return found
+
+
+def has_measured_time(sql: str) -> bool:
+    return any(MEASURED_TIME.search(m.group(1)) for m in COMPAT_REASON.finditer(sql))
+
+
 def check(sql: str) -> list[str]:
     if COMPAT_LINE.search(sql):
         return []
     return findings(sql)
+
+
+def check_fills(sql: str) -> list[str]:
+    return [] if has_measured_time(sql) else fills(sql)
+
+
+def lints_fills(path: Path) -> bool:
+    """False for a migration from before the rule. A file that is in no
+    numbered folder is checked."""
+    match = re.match(r"^(\d+)_", path.absolute().parent.name)
+    return not match or int(match.group(1)) >= FIRST_FILL_LINTED
 
 
 def linted_files() -> list[Path]:
@@ -138,16 +217,50 @@ def self_test() -> int:
         ("ALTER TABLE t ADD CONSTRAINT k UNIQUE (c);", False),
         ("-- compat: the previous minor never reads t\nDROP TABLE t;", True),
     ]
+    fill = "UPDATE workflow_executions SET a = b;"
+    fill_cases = [
+        (fill, False),
+        ("-- compat: 44 s at 1 million runs, and the notes say so\n" + fill, True),
+        ("-- compat: measured on 1 million runs, on a table with\n-- all indexes: 1.5 s.\n" + fill, True),
+        ("-- compat: the previous minor does not read a\n" + fill, False),
+        ("-- 44 s at 1 million runs\n" + fill, False),
+        ("UPDATE workflow_packages SET a = b;", True),
+        ("INSERT INTO agent_pools (name) SELECT 'default';", True),
+        ('update only "public"."task_executions" set a = b;', False),
+        ("WITH x AS (SELECT 1) UPDATE contexts SET a = b;", False),
+        ("INSERT INTO task_attempt_errors (id) SELECT id FROM task_executions;", False),
+        ("INSERT INTO task_executions_new SELECT * FROM task_executions;", False),
+        ("INSERT INTO execution_events (id) VALUES (1);", True),
+        ("ALTER TABLE workflow_executions ADD COLUMN c TEXT;", True),
+        ("CREATE INDEX i ON workflow_executions (c);", True),
+        (
+            "CREATE TRIGGER t BEFORE UPDATE ON task_executions "
+            "FOR EACH ROW EXECUTE FUNCTION f();",
+            True,
+        ),
+        ("-- UPDATE contexts SET a = b;\nCREATE TABLE t (id INTEGER);", True),
+    ]
     failed = 0
-    for sql, passes in cases:
-        got = not check(sql)
-        if got != passes:
+    for lint, lint_cases in ((check, cases), (check_fills, fill_cases)):
+        for sql, passes in lint_cases:
+            got = not lint(sql)
+            if got != passes:
+                failed += 1
+                print(f"self-test: expected {'pass' if passes else 'fail'}: {sql!r}")
+    for number, linted in (("119", False), ("120", True)):
+        if lints_fills(Path("postgres") / f"{number}_x" / "up.sql") != linted:
             failed += 1
-            print(f"self-test: expected {'pass' if passes else 'fail'}: {sql!r}")
+            print(f"self-test: migration {number}: fills linted is not {linted}")
+    per_table = RETENTION.read_text().split("fn per_table", 1)[1].split("\n    }\n", 1)[0]
+    removed = re.findall(r'"(\w+)"', per_table)
+    missing = sorted(set(removed) - set(GROWS_WITH_RUNS))
+    if missing or not removed:
+        failed += 1
+        print(f"self-test: the retention removes rows of {missing}: add them to GROWS_WITH_RUNS")
     if failed:
         print(f"self-test: {failed} case(s) wrong")
         return 1
-    print(f"self-test: {len(cases)} cases right")
+    print(f"self-test: {len(cases) + len(fill_cases) + 3} cases right")
     return 0
 
 
@@ -156,10 +269,16 @@ def main(argv: list[str]) -> int:
         return self_test()
     files = [Path(a) for a in argv] if argv else linted_files()
     bad = 0
+    bad_fills = 0
     for path in files:
-        for finding in check(path.read_text()):
+        sql = path.read_text()
+        name = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+        for finding in check(sql):
             bad += 1
-            print(f"{path.relative_to(ROOT) if path.is_absolute() else path}: {finding}")
+            print(f"{name}: {finding}")
+        for finding in check_fills(sql) if lints_fills(path) else []:
+            bad_fills += 1
+            print(f"{name}: {finding}")
     if bad:
         print(
             f"\n{bad} statement(s) the previous minor's server may not survive. "
@@ -167,6 +286,16 @@ def main(argv: list[str]) -> int:
             "`-- compat: <why the previous minor keeps working>` to the file "
             "(CLOACINA-T-1087)."
         )
+    if bad_fills:
+        print(
+            f"\n{bad_fills} fill(s) of a table that grows with the runs. All pending "
+            "migrations run in one transaction, so the lock of the fill stays to "
+            "the commit, and each read and write of the runs waits. Leave the old "
+            "rows as they are, and let the code read them. If the fill must stay, "
+            "add a line `-- compat: <the time measured on a large table, and why "
+            "the fill is needed>` to the file (CLOACINA-T-1725)."
+        )
+    if bad or bad_fills:
         return 1
     print(f"migration compat: {len(files)} up.sql file(s) checked")
     return 0

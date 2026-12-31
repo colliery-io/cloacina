@@ -2661,6 +2661,7 @@ impl RegistryReconciler {
                 let trigger_name = t.name.clone();
                 let allow_concurrent = t.allow_concurrent;
                 let cron_expression = t.cron_expression.clone();
+                let poll_timeout = crate::trigger::declared_poll_timeout(t);
                 runtime
                     .try_register_trigger(&owner, t.name.clone(), move || {
                         std::sync::Arc::new(
@@ -2670,7 +2671,8 @@ impl RegistryReconciler {
                                 poll_interval,
                                 allow_concurrent,
                                 cron_expression.clone(),
-                            ),
+                            )
+                            .with_poll_timeout(poll_timeout),
                         ) as std::sync::Arc<dyn cloacina_workflow::Trigger>
                     })
                     .map_err(|e| RegistryError::RegistrationFailed {
@@ -3163,8 +3165,9 @@ impl RegistryReconciler {
                             .await);
                     }
                 } else {
-                    // A publisher not loaded yet can load on a later pass:
-                    // the load fails and is tried again (CLOACINA-T-1262).
+                    // The publisher can load later in the same pass. So the
+                    // pass tries this load again (CLOACINA-T-1767).
+                    *self.missing_reactor.lock() = Some(upstream_reactor_name.to_string());
                     return Err(RegistryError::RegistrationFailed {
                         message: format!(
                             "package '{}' subscribes to reactor '{}' but no such reactor is loaded; \

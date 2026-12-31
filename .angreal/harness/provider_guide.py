@@ -44,8 +44,8 @@ def files_of(text):
 
 def with_local_crates(manifest, root):
     """A manifest of the page, built against the crates of the checkout at `root`."""
-    names = [name for name in LOCAL_CRATES if re.search(rf"^{name} = ", manifest, re.MULTILINE)]
-    patches = "".join(f'{name} = {{ path = "{(root / "crates" / name).as_posix()}" }}\n' for name in names)
+    # All of them: the page's crates can also depend on one through the provider (CLOACINA-T-1608).
+    patches = "".join(f'{name} = {{ path = "{(root / "crates" / name).as_posix()}" }}\n' for name in LOCAL_CRATES)
     # The checkout is a workspace: an empty table keeps the crate out of it.
     return f"{manifest}\n[workspace]\n\n[patch.crates-io]\n{patches}"
 

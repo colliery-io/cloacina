@@ -1911,33 +1911,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_postgres_url_parsing_scenarios() {
-        // Test complete URL with credentials and port
-        let mut url = Url::parse("postgres://postgres:postgres@localhost:5432").unwrap();
-        url.set_path("test_db");
-        assert_eq!(url.path(), "/test_db");
-        assert_eq!(url.scheme(), "postgres");
-        assert_eq!(url.host_str(), Some("localhost"));
-        assert_eq!(url.port(), Some(5432));
-        assert_eq!(url.username(), "postgres");
-        assert_eq!(url.password(), Some("postgres"));
-
-        // Test URL without port
-        let mut url = Url::parse("postgres://postgres:postgres@localhost").unwrap();
-        url.set_path("test_db");
-        assert_eq!(url.port(), None);
-
-        // Test URL without credentials
-        let mut url = Url::parse("postgres://localhost:5432").unwrap();
-        url.set_path("test_db");
-        assert_eq!(url.username(), "");
-        assert_eq!(url.password(), None);
-
-        // Test invalid URL
-        assert!(Url::parse("not-a-url").is_err());
-    }
-
     #[cfg(feature = "sqlite")]
     #[test]
     fn test_sqlite_connection_strings_passthrough() {

@@ -19,7 +19,9 @@
 
 use anyhow::{Context, Result, bail};
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Write the PID of this process into `path`. Make the parent directory when
@@ -32,6 +34,37 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     }
     fs::write(path, std::process::id().to_string())
         .with_context(|| format!("failed to write PID file {}", path.display()))
+}
+
+/// Write the PID of this process into `path`, then replace this process with
+/// `cmd`, a program of a cloacina crate with the same name. The function
+/// returns only when the start fails. The PID file is then as it was before: a
+/// failed start leaves no file, and keeps the file of a process that runs.
+pub(crate) fn exec(cmd: &mut Command, path: &Path) -> anyhow::Error {
+    let before = fs::read(path).ok();
+    if let Err(e) = write(path) {
+        return e;
+    }
+    let err = cmd.exec();
+    let restored = match before {
+        Some(content) => fs::write(path, content)
+            .with_context(|| format!("failed to restore PID file {}", path.display())),
+        None => remove(path),
+    };
+    if let Err(e) = restored {
+        tracing::warn!("{e:#}");
+    }
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    if err.kind() == std::io::ErrorKind::NotFound {
+        anyhow::anyhow!(
+            "the program `{program}` is not on your PATH. The install script installs only \
+             cloacinactl. To get the program, run `cargo install {program}@{}`, or see \
+             https://colliery-io.github.io/cloacina/how-to/install/#the-server-and-compiler-binaries",
+            env!("CARGO_PKG_VERSION")
+        )
+    } else {
+        anyhow::anyhow!("failed to start {program}: {err}")
+    }
 }
 
 /// Read a PID from `path`. Return an error when the file is not there or

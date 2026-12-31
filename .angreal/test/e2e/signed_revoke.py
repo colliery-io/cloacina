@@ -30,6 +30,7 @@ from harness.cloacinactl import (
 )
 from harness.fixtures import stage_fixture
 from harness.fleet_stack import FleetStack
+from harness.markers import marker_records
 from harness.output import print_final_success, print_section_header
 from harness.signing import make_key
 from harness.waits import wait_for
@@ -51,10 +52,8 @@ CANCEL_TAKEN = "the server cancelled a dispatch"
 
 def _lines(marker: Path, event: str) -> list[int]:
     """The process ids of the lines of one event, in order."""
-    if not marker.exists():
-        return []
-    found = [line.split() for line in marker.read_text().splitlines()]
-    return [int(parts[2]) for parts in found if parts and parts[0] == event]
+    records = marker_records(marker, event=str, at=int, pid=int)
+    return [record["pid"] for record in records if record["event"] == event]
 
 
 def _alive(pid: int) -> bool:

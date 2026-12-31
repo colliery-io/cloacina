@@ -29,9 +29,14 @@ rust-version.workspace = true
 [dependencies]
 # Local dependencies
 cloacina-workflow = { workspace = true }
+# The list of the tasks that `#[workflow]` declares (CLOACINA-T-1607).
+cloacina-workflow-plugin = { workspace = true }
+# The members of a provider (CLOACINA-T-1608).
+cloacina-constructor-contract = { workspace = true }
 
 # External dependencies
 async-trait = { workspace = true }
+serde = "1.0"
 serde_json = { workspace = true }
 indexmap = "2.0"
 petgraph = "0.8"
@@ -44,6 +49,7 @@ chrono = { version = "0.4", features = ["serde"] }
 test-support = []
 
 [dev-dependencies]
+cloacina-macros = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [lints]
