@@ -44,6 +44,8 @@ pub mod file_processing {
 </TabItem>
 <TabItem label="Python">
 ```python
+import cloaca
+
 with cloaca.WorkflowBuilder("file_processing") as builder:
     @cloaca.task()
     def validate_file(context):
@@ -100,20 +102,20 @@ async fn file_watcher() -> Result<TriggerResult, TriggerError> {
 </TabItem>
 <TabItem label="Python">
 ```python
-import cloaca
-import random
+polls = {"n": 0}
 
 @cloaca.trigger(
     name="file_watcher",
     on="file_processing",       # the workflow this trigger fires
-    poll_interval="5s",
+    poll_interval="2s",
     allow_concurrent=False
 )
 def file_watcher():
-    if random.randint(1, 10) == 5:
-        ctx = cloaca.Context({"filename": "data_123.csv"})
-        return cloaca.TriggerResult.fire(ctx)
-    return cloaca.TriggerResult.skip()
+    # Simulate a new file on each fifth poll.
+    polls["n"] += 1
+    if polls["n"] % 5 != 0:
+        return cloaca.TriggerResult.skip()
+    return cloaca.TriggerResult.fire(cloaca.Context({"filename": f"data_{polls['n']}.csv"}))
 ```
 </TabItem>
 </Tabs>
@@ -144,6 +146,8 @@ Declare the triggers before you create the runner: the runner does not see a tri
 declared after it. If the schedule exists, the runner keeps its enabled or disabled state.
 For triggers in a package, see [14 — Packaged Triggers](../14-packaged-triggers/).
 
+<Tabs>
+<TabItem label="Rust">
 ```rust
 use cloacina::runner::{DefaultRunner, DefaultRunnerConfig};
 use std::time::Duration;
@@ -180,6 +184,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+</TabItem>
+<TabItem label="Python">
+```python
+import time
+
+runner = cloaca.DefaultRunner("sqlite://triggers.db")
+time.sleep(30)
+runner.shutdown()
+```
+</TabItem>
+</Tabs>
 
 The runner polls `file_watcher` every 2 seconds. On the fifth poll, the trigger fires
 `file_processing` with the new filename in the context. Then `validate_file` and

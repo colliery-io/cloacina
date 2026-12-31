@@ -652,6 +652,9 @@ impl KeyMinter for MockMinter {
             AgentKeyState::Invalid
         })
     }
+    async fn has_key(&self, _tenant_id: &str, _key_id: &str) -> Result<bool, ActuatorError> {
+        unreachable!("only the Docker actuator calls it")
+    }
     async fn revoke(&self, _key_id: &str) -> Result<(), ActuatorError> {
         Ok(())
     }

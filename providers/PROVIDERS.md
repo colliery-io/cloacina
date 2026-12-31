@@ -196,6 +196,27 @@ The wave publishes support crates itself (CLOACINA-T-1593):
 `boundary` is not changed by this: a committed `[patch]` table, also one for
 a support crate, and a path dep on core still fail it.
 
+#### A new version of a support crate
+
+`cargo publish` refuses a provider when a committed lock file takes a support
+crate from its folder: the entry has no `source`. A lock file that you write
+with the support patch has such an entry. `boundary` fails that provider in
+each dry run and each tag run (CLOACINA-T-1595). The verdict names the
+provider, the lock file and the support crate.
+
+A pull request that raises the version of a support crate cannot have the
+correct lock files, because crates.io does not have the version. Do these
+steps:
+
+1. Merge the pull request of the support crate.
+2. Cut a wave. The tag run publishes the support crate. The wave leaves out
+   each provider that has a lock file with the crate from its folder.
+3. Run `cargo update --workspace` in the folder of each such lock file: the
+   provider folder and its `certify/` folder.
+4. Commit the lock files in a provider pull request. Each lock file then has
+   the published version of the support crate.
+5. Do a dry run, and cut the wave of the providers.
+
 ### The build boundary
 
 A release builds the tagged commit as it is committed. It changes no file.
@@ -207,6 +228,7 @@ A release builds the tagged commit as it is committed. It changes no file.
 - To move a provider to a new core minor, change the range and the version
   of the provider in a commit, with a CHANGELOG entry. A person reviews it.
 - A manifest has no path dep on `crates/*` and no `[patch]` table.
+- A lock file has no support crate from its folder.
 
 To build a provider against the core crates in `crates/` (for example
 before a core release), turn on the dev patch:
@@ -226,7 +248,9 @@ warning for each patch that a provider does not use.
 The release workflow never turns on the dev patch.
 `python3 scripts/provider_wave.py boundary <provider-dir>` fails when the
 dev patch is on, or when a manifest has a path dep on core or a `[patch]`
-table. Each wave leg runs it first.
+table. It also fails when a lock file takes a support crate from its folder.
+Each wave leg runs it first, and `angreal providers wave` runs it for each
+provider.
 
 ### The release gate
 
