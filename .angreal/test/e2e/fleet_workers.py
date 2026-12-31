@@ -34,6 +34,7 @@ from pathlib import Path
 import angreal  # type: ignore
 from harness.cloacinactl import run_workflow, wait_execution
 from harness.fleet_stack import FleetStack
+from harness.markers import marker_records
 from harness.output import print_final_success, print_section_header
 from harness.waits import wait_for
 
@@ -56,18 +57,7 @@ PAST_TIME_LIMIT = "past its time limit"
 NOT_USED_AGAIN = "the worker is not used again"
 CANCEL_SENT = "cancel sent for the dispatch"
 CANCEL_TAKEN = "the server cancelled a dispatch"
-
-
-def _marker(marker: Path) -> list[dict]:
-    """The marker file as records: task, event, process id."""
-    if not marker.exists():
-        return []
-    records = []
-    for line in marker.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 3:
-            records.append({"task": parts[0], "event": parts[1], "pid": int(parts[2])})
-    return records
+MARKER_FIELDS = {"task": str, "event": str, "pid": int}
 
 
 def _by_task(tasks: list[dict]) -> dict:
@@ -123,7 +113,7 @@ def fleet_workers():
             f"  execution {status}; tasks: "
             f"{[(name, t['status'], t.get('last_error')) for name, t in tasks.items()]}"
         )
-        records = _marker(marker)
+        records = marker_records(marker, **MARKER_FIELDS)
         print("  marker file:")
         for r in records:
             print(f"    {r['task']} {r['event']} {r['pid']}")
@@ -221,7 +211,7 @@ def fleet_workers():
                 "the cancelled attempt ran to its own time limit: the agent logged "
                 f"{limit_kills} time-limit ends, expected the one of the first run"
             )
-        slow_ends = [r for r in _marker(marker) if r["task"] == "slow" and r["event"] == "end"]
+        slow_ends = [r for r in marker_records(marker, **MARKER_FIELDS) if r["task"] == "slow" and r["event"] == "end"]
         if slow_ends:
             raise AssertionError(f"'slow' reached its end: {slow_ends}")
         print("  ok: the cancel stopped the abandoned attempt; it did not run to its time limit")
