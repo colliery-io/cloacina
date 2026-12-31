@@ -1034,23 +1034,18 @@ async fn register_embedded_cron_trigger(
 ) {
     let workflow = trigger.workflow_name();
     let timezone = trigger.cron_timezone().unwrap_or_else(|| "UTC".to_string());
-    let options = match cloacina::models::schedule::CronScheduleOptions::from_declared(
+    let options = cloacina::models::schedule::CronScheduleOptions::from_declared(
         trigger.cron_catchup_policy().as_deref(),
         trigger.cron_max_active_runs(),
-    ) {
-        Ok(options) => options,
-        Err(e) => {
-            warn!(
-                "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
-                name, workflow, e
-            );
-            return;
-        }
+    );
+    let registered = match options {
+        Ok(options) => runner
+            .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
     };
-    match runner
-        .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
-        .await
-    {
+    match registered {
         Ok(id) => {
             info!(
                 "Registered embedded Python cron trigger '{}' for workflow '{}' \
