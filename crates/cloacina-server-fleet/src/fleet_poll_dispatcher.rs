@@ -576,7 +576,8 @@ pub async fn read_poll_floor(
         .run("poll floor: read the reactors", assignments.list())
         .await
         .ok_or_else(no_answer)?
-        .map_err(|e| format!("the reactor assignments could not be read: {e}"))?;
+        .inspect_err(|e| warn!(error = %e, "poll floor: the reactor assignments could not be read"))
+        .map_err(|e| e.to_string())?;
     floor.polls.extend(tenants_with_reactors(&rows));
     let admin_api = cloacina::database::DatabaseAdmin::new(admin.clone());
     let mut schemas = limit
