@@ -36,6 +36,7 @@ pub mod local_auth;
 pub mod login_methods;
 pub mod oidc_auth;
 pub mod package_sources;
+mod pending_reason;
 pub mod pools;
 pub mod secrets;
 pub mod session;

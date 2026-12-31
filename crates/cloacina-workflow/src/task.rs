@@ -170,6 +170,17 @@ pub trait Task: Send + Sync {
     /// execute after all its dependencies have completed successfully.
     fn dependencies(&self) -> &[TaskNamespace];
 
+    /// Returns the IDs of the dependencies that the source of the task declares
+    /// (CLOACINA-T-1607).
+    ///
+    /// The struct that `#[task]` makes gives the list of its `dependencies`
+    /// attribute here. Its [`Self::dependencies`] stays empty until a workflow
+    /// sets it. A test runner uses this list for a task with no workflow. The
+    /// scheduler does not use it. The default is an empty list.
+    fn declared_dependencies(&self) -> &[&str] {
+        &[]
+    }
+
     /// Saves a checkpoint for this task.
     ///
     /// A task calls this method to save intermediate state during its execution.

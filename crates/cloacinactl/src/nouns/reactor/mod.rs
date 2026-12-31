@@ -102,14 +102,19 @@ impl ReactorCmd {
     }
 }
 
-/// The table of the reactors. The reason of a reactor that cannot run is
-/// under its row, in full.
+/// The table of the reactors. The last known health of a stale reactor and the
+/// reason of a reactor that cannot run are under its row, in full.
 fn list_text(items: &[serde_json::Value]) -> String {
     use serde_json::Value;
     if items.is_empty() {
         return "No reactors.\n".to_string();
     }
-    let headers = ["NAME", "HEALTH", "FIRES", "OWNER"].map(str::to_string);
+    let headers = ["NAME", "HEALTH", "FIRES", "OWNER", "EPOCH", "REPORTED"].map(str::to_string);
+    // A reactor in the server process has no owner, epoch or report.
+    let cell = |value: &Value| match value {
+        Value::Null => "-".to_string(),
+        value => render::cell_text(value),
+    };
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|item| {
@@ -118,7 +123,9 @@ fn list_text(items: &[serde_json::Value]) -> String {
                 render::cell_text(&item["name"]),
                 health["state"].as_str().unwrap_or("-").to_string(),
                 render::cell_text(&item["fires"]),
-                item["owner_agent_id"].as_str().unwrap_or("-").to_string(),
+                cell(&item["owner_agent_id"]),
+                cell(&item["epoch"]),
+                cell(&item["reported_at"]),
             ]
         })
         .collect();
@@ -129,6 +136,9 @@ fn list_text(items: &[serde_json::Value]) -> String {
         out.push_str(&format!("{line}\n"));
         // A stale report has the last health in `last`.
         let health = &item["health"];
+        if let Some(last) = health["last"]["state"].as_str() {
+            out.push_str(&format!("  last known health: {last}\n"));
+        }
         let reason = [&health["error"], &health["last"]["error"]]
             .into_iter()
             .find_map(Value::as_str);
@@ -183,23 +193,58 @@ mod tests {
                 },
                 "fires": 0,
                 "owner_agent_id": "agent-a",
+                "epoch": 3,
+                "reported_at": "2027-01-15T08:00:00+00:00",
             }),
             serde_json::json!({
                 "name": "rx",
                 "health": {"state": "live"},
                 "fires": 12,
                 "owner_agent_id": null,
+                "epoch": null,
+                "reported_at": null,
             }),
         ];
         assert_eq!(
             list_text(&items),
-            "NAME      HEALTH  FIRES  OWNER\n\
-             rates_rx  failed  0      agent-a\n\
+            "NAME      HEALTH  FIRES  OWNER    EPOCH  REPORTED\n\
+             rates_rx  failed  0      agent-a  3      2027-01-15T08:00:00+00:00\n\
              \x20 reason: the import failed\n\
              \x20 next try: 2027-01-15T08:00:04+00:00\n\
-             rx        live    12     -\n"
+             rx        live    12     -        -      -\n"
         );
         assert_eq!(list_text(&[]), "No reactors.\n");
+    }
+
+    /// CLOACINA-T-1384: a stale reactor shows its last known health.
+    #[test]
+    fn the_list_has_the_last_known_health_of_a_stale_reactor() {
+        let stale = |last: serde_json::Value| {
+            serde_json::json!({
+                "name": "rx",
+                "health": {
+                    "state": "stale",
+                    "reported_at": "2027-01-15T08:00:00+00:00",
+                    "last": last,
+                },
+                "fires": 7,
+                "owner_agent_id": "agent-a",
+                "epoch": 2,
+                "reported_at": "2027-01-15T08:00:00+00:00",
+            })
+        };
+        let row = "NAME  HEALTH  FIRES  OWNER    EPOCH  REPORTED\n\
+                   rx    stale   7      agent-a  2      2027-01-15T08:00:00+00:00\n";
+        assert_eq!(
+            list_text(&[stale(serde_json::json!({"state": "live"}))]),
+            format!("{row}  last known health: live\n")
+        );
+        assert_eq!(
+            list_text(&[stale(
+                serde_json::json!({"state": "failed", "error": "the import failed"})
+            )]),
+            format!("{row}  last known health: failed\n  reason: the import failed\n")
+        );
     }
 
     #[test]

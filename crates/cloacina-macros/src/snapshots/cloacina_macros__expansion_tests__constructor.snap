@@ -102,6 +102,21 @@ impl Prefix {
 pub struct __PrefixConfigured {
     cfg: __PrefixConfig,
 }
+#[cfg(not(target_arch = "wasm32"))]
+impl ::cloacina_constructor_contract::TaskMember for Prefix {
+    fn manifest() -> ::cloacina_constructor_contract::ConstructorManifest {
+        Self::__constructor_manifest()
+    }
+    fn from_config(
+        config: ::serde_json::Value,
+    ) -> ::std::result::Result<
+        ::std::boxed::Box<dyn ::cloacina_constructor_contract::TaskObject>,
+        ::serde_json::Error,
+    > {
+        let cfg: __PrefixConfig = ::serde_json::from_value(config)?;
+        ::std::result::Result::Ok(::std::boxed::Box::new(__PrefixConfigured { cfg }))
+    }
+}
 impl ::cloacina_constructor_contract::TaskObject for __PrefixConfigured {
     fn execute(
         &self,

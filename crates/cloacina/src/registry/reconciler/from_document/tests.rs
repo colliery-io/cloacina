@@ -627,7 +627,7 @@ async fn a_poll_trigger_loads_and_polls_through_the_dispatcher() {
     assert_eq!(request.package_name, "pkg");
     assert_eq!(request.package_version, "1.0.0");
     assert_eq!(request.trigger_name, "watch_inbox");
-    // A trigger of package code has no limit of its own (CLOACINA-T-1306).
+    // A trigger that sets no `poll_timeout` has no limit of its own.
     assert_eq!(request.poll_timeout, None);
 
     let state = reconciler
@@ -642,10 +642,11 @@ async fn a_poll_trigger_loads_and_polls_through_the_dispatcher() {
     assert!(runtime.get_trigger("watch_inbox").is_none());
 }
 
-/// CLOACINA-T-1306: a trigger that a provider member runs sends its poll
-/// limit with each poll. The limit is its `poll_timeout`, or 60 s.
+/// A trigger sends its poll limit with each poll. The limit of a provider
+/// member is its `poll_timeout`, or 60 s (CLOACINA-T-1306). A trigger function
+/// sends its `poll_timeout`, if it has one (CLOACINA-T-1495).
 #[tokio::test]
-async fn a_member_trigger_sends_its_poll_limit() {
+async fn a_trigger_sends_its_poll_limit() {
     let registry = Arc::new(DocumentRegistry::default());
     let schedules = Arc::new(Schedules::default());
     let mut reconciler = reconciler("acme", registry.clone(), schedules.clone());
@@ -663,7 +664,9 @@ async fn a_member_trigger_sends_its_poll_limit() {
     slow.member = Some(member);
     slow.poll_timeout = Some("90000ms".to_string());
     let mut doc = document("rust", vec![task("t", &[])]);
-    doc.triggers = vec![plain, slow];
+    let mut function = trigger("slow_function", None);
+    function.poll_timeout = Some("120000ms".to_string());
+    doc.triggers = vec![plain, slow, function];
     *registry.stored.lock().unwrap() = Some(stored(doc));
     load(&reconciler, &metadata("pkg"), "rust")
         .await
@@ -686,12 +689,13 @@ async fn a_member_trigger_sends_its_poll_limit() {
     let seen = Arc::new(Seen(Mutex::new(Vec::new())));
     *slot.write().unwrap() = Some(seen.clone());
     let runtime = reconciler.runtime.clone().unwrap();
-    for name in ["plain_member", "slow_member"] {
+    for name in ["plain_member", "slow_member", "slow_function"] {
         runtime.get_trigger(name).unwrap().poll().await.unwrap();
     }
     let seen = seen.0.lock().unwrap();
     assert_eq!(seen[0].poll_timeout, Some(Duration::from_secs(60)));
     assert_eq!(seen[1].poll_timeout, Some(Duration::from_secs(90)));
+    assert_eq!(seen[2].poll_timeout, Some(Duration::from_secs(120)));
 }
 
 /// A plain Python workflow loads from its document, and the load writes

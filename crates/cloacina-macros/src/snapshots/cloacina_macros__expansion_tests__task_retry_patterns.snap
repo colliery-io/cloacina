@@ -79,6 +79,9 @@ impl ::cloacina_workflow::Task for CallApiTask {
     fn dependencies(&self) -> &[::cloacina_workflow::TaskNamespace] {
         &self.dependencies
     }
+    fn declared_dependencies(&self) -> &[&str] {
+        Self::dependency_task_ids()
+    }
     fn retry_policy(&self) -> ::cloacina_workflow::RetryPolicy {
         self.create_retry_policy()
     }

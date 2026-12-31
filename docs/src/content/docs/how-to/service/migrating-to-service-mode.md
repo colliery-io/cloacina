@@ -28,14 +28,18 @@ compiler compiles the workflow into a shared library, and the server loads it.
 ## Step 1: Change the crate to a library crate
 
 Move your workflow module from `src/main.rs` to `src/lib.rs`, and add a
-`package.toml` next to `Cargo.toml`. Do **not** add a `build.rs`, a
-`[lib] crate-type` or a `[features]` table.
+`package.toml` next to `Cargo.toml`. Do **not** add a `build.rs` or a
+`[lib] crate-type`.
 
 ## Step 2: Update Cargo.toml
 
 Replace the dependencies:
 
 ```toml
+[features]
+default = ["packaged"]
+packaged = []
+
 [dependencies]
 cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
 cloacina-workflow-plugin = "0.15"
@@ -43,7 +47,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ```
 
-Remove `cloacina`, `tokio` and `async-trait`, and all `[lib]`, `[features]`
+Remove `cloacina`, `tokio` and `async-trait`, and all `[lib]`
 and `[build-dependencies]` entries. The host gives the runtime, and the shell
 macro gives its own runtime dependencies. This file is the same as the
 `Cargo.toml` that `cloacinactl package new --lang rust` writes.
@@ -145,7 +149,7 @@ mod tests {
 }
 ```
 
-Run them with `cargo test --lib`. A plain `cargo test` fails for a packaged crate. [Test a packaged Rust crate](../../embed/testing-workflows/#test-a-packaged-rust-crate) gives the cause and a full example.
+Run them with `cargo test --lib --no-default-features`. A `DefaultRunner` does not find a workflow that you build with the `packaged` feature. [Test a packaged Rust crate](../../embed/testing-workflows/#test-a-packaged-rust-crate) gives the cause and a full example.
 
 ## See Also
 

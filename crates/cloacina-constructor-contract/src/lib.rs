@@ -501,6 +501,40 @@ pub trait TriggerObject: Send + Sync {
     fn poll(&self, invocation_json: String) -> MemberFuture<'_>;
 }
 
+/// A task member that a test can build (CLOACINA-T-1608).
+///
+/// `#[constructor(kind = task)]` implements it for the struct of the author:
+/// do not implement it. `TaskMemberRunner` of the crate `cloacina-testing`
+/// uses it, so that a test names no type that the macro makes.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait TaskMember {
+    /// The manifest entry of the member.
+    fn manifest() -> ConstructorManifest;
+
+    /// The member with `config`: a JSON object that has each `#[config]`
+    /// field. It fills in no default.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a field is missing, or when a value does not have the type of its field.
+    fn from_config(config: serde_json::Value) -> Result<Box<dyn TaskObject>, serde_json::Error>;
+}
+
+/// A trigger member that a test can build: [`TaskMember`] for
+/// `#[constructor(kind = trigger)]`.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait TriggerMember {
+    /// The manifest entry of the member.
+    fn manifest() -> ConstructorManifest;
+
+    /// The member with `config`, as [`TaskMember::from_config`] makes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a field is missing, or when a value does not have the type of its field.
+    fn from_config(config: serde_json::Value) -> Result<Box<dyn TriggerObject>, serde_json::Error>;
+}
+
 /// The object-safe form of the accumulator member: `JSON(AccumulatorInvocation)` in →
 /// `JSON(AccumulatorOutcome)` out.
 pub trait AccumulatorObject: Send + Sync {

@@ -36,15 +36,13 @@
 //! Write a test:
 //!
 //! ```rust,ignore
-//! use cloacina_testing::{TestRunner, TestResult};
+//! use cloacina_testing::TestRunner;
 //! use cloacina_workflow::Context;
-//! use std::sync::Arc;
 //!
 //! #[tokio::test]
 //! async fn test_my_pipeline() {
 //!     let result = TestRunner::new()
-//!         .register(Arc::new(NormalizeTask))
-//!         .register(Arc::new(ValidateTask))
+//!         .register_workflow("my_pipeline")
 //!         .run(Context::new())
 //!         .await
 //!         .unwrap();
@@ -58,6 +56,8 @@
 //! - [`TestRunner`]: runs tasks in dependency order.
 //! - [`TestResult`] and [`TaskOutcome`]: the result of a run, with
 //!   assertion helpers.
+//! - [`TaskMemberRunner`] and [`TriggerMemberRunner`]: run one member of a
+//!   constructor provider from its config.
 //! - [`BoundaryEmitter`] and [`boundary::ComputationBoundary`]: simulated
 //!   detector output.
 //! - [`MockDataConnection`] and [`mock::ConnectionDescriptor`]: a mock
@@ -72,6 +72,7 @@
 #![warn(missing_docs)]
 
 pub mod assertions;
+pub mod member;
 pub mod result;
 pub mod runner;
 
@@ -83,6 +84,7 @@ pub mod mock;
 
 // Re-exports
 pub use boundary::BoundaryEmitter;
+pub use member::{MemberPoll, TaskMemberRunner, TriggerMemberRunner};
 pub use mock::MockDataConnection;
 pub use result::{TaskOutcome, TestResult};
 pub use runner::{TestRunner, TestRunnerError};
