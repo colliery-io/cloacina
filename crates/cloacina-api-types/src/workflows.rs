@@ -84,8 +84,9 @@ pub struct WorkflowSummary {
     /// that is older than the audit record.
     #[serde(default)]
     pub uploaded_by: Option<String>,
-    /// The plugin interface version of the Rust build of the package. Absent
-    /// for a Python package, and for a build with no recorded interface yet.
+    /// The plugin interface version of the build of the package. Absent for a
+    /// Python package with no native provider, and for a build with no recorded
+    /// interface yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_interface_version: Option<u32>,
     /// Present when the package needs a new publish. Its build has another

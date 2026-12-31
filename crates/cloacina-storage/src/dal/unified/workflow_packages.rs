@@ -855,6 +855,37 @@ impl<'a> WorkflowPackagesDAL<'a> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
+    /// `true` when the primary build of a package has a native provider
+    /// (CLOACINA-T-1734).
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when it cannot get a database connection, or when the query fails.
+    pub async fn has_native_provider(&self, package_id: Uuid) -> Result<bool, RegistryError> {
+        use crate::database::schema::unified::{package_providers, workflow_packages};
+        let id = crate::database::universal_types::UniversalUuid(package_id);
+        let count: i64 = crate::interact_on_backend!(self.dal, |conn| {
+            let row: Option<(String, String)> = workflow_packages::table
+                .filter(workflow_packages::id.eq(id))
+                .select((workflow_packages::package_name, workflow_packages::version))
+                .first(conn)
+                .optional()?;
+            let Some((pn, ver)) = row else {
+                return Ok(0);
+            };
+            package_providers::table
+                .filter(package_providers::package_name.eq(&pn))
+                .filter(package_providers::version.eq(&ver))
+                .filter(package_providers::tenant_id.is_null())
+                .filter(package_providers::target_triple.is_null())
+                .filter(package_providers::runtime.eq("native"))
+                .count()
+                .get_result(conn)
+        })
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
+        Ok(count > 0)
+    }
+
     /// CLOACINA-T-0908 (producer): the active (success, not superseded) packages
     /// whose primary rows have a native provider with no per-arch row for
     /// `target_triple`. This scan is the provider twin of
@@ -1550,12 +1581,13 @@ pub struct DispatchPackage {
     pub declared_secrets: Option<Vec<String>>,
     /// CLOACINA-T-1086: the plugin interface version of a Rust build, as its
     /// compiler recorded it. Dispatch sends the package only to an agent with
-    /// the same number. `None`: a Python package, or a build from before the
-    /// column. Dispatch sends such a package to any agent, as before.
+    /// the same number. A Python package has a number when its build bundles a
+    /// native provider (CLOACINA-T-1734). `None`: any other Python package, or
+    /// a build from before the column. Dispatch sends such a package to any
+    /// agent.
     pub plugin_interface_version: Option<u32>,
-    /// CLOACINA-T-1085: why the package needs a new publish, and what to do:
-    /// its rebuild from kept source still had another plugin interface.
-    /// `None` for a Python package, or when the package needs nothing.
+    /// CLOACINA-T-1085: why the package needs a new publish, and what to do.
+    /// `None` when the package needs nothing.
     pub needs_new_build: Option<String>,
     /// CLOACINA-T-1201: the target of the primary build of a Rust package,
     /// as its metadata document records it. It is the target of the compiler
@@ -1659,17 +1691,10 @@ impl DispatchPackage {
             language: if has_cdylib { "rust" } else { "python" }.to_string(),
             python_platforms,
             declared_secrets,
-            plugin_interface_version: if has_cdylib {
-                row.plugin_interface_version
-                    .and_then(|v| u32::try_from(v).ok())
-            } else {
-                None
-            },
-            needs_new_build: if has_cdylib {
-                row.needs_new_build
-            } else {
-                None
-            },
+            plugin_interface_version: row
+                .plugin_interface_version
+                .and_then(|v| u32::try_from(v).ok()),
+            needs_new_build: row.needs_new_build,
         }
     }
 }

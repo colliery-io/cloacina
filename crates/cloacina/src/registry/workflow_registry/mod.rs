@@ -140,6 +140,20 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         })
     }
 
+    /// `true` when the build of the package bundles a native provider
+    /// (CLOACINA-T-1734). The library of such a provider loads only on an agent
+    /// with the plugin interface of the build.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RegistryError`] when the query fails.
+    pub async fn has_native_provider(&self, package_id: Uuid) -> Result<bool, RegistryError> {
+        crate::dal::DAL::new(self.database.clone())
+            .workflow_packages()
+            .has_native_provider(package_id)
+            .await
+    }
+
     /// Stores the constructor providers that a build packed for a package
     /// (CLOACINA-T-0836). Each provider gets one `package_providers` row. The
     /// row holds the packed `.cloacina` archive that the reconciler unpacks

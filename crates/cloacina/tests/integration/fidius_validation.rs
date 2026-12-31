@@ -108,7 +108,7 @@ fn test_metadata_fidelity() {
     );
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Method index 0 = get_task_metadata (zero-arg)
     let metadata: PackageTasksMetadata = handle
@@ -194,7 +194,7 @@ fn test_task_execution_fidelity() {
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Execute a task with a known context
     let request = TaskExecutionRequest {
@@ -242,7 +242,7 @@ fn test_unknown_task_returns_error() {
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     let request = TaskExecutionRequest {
         task_name: "nonexistent_task".to_string(),
@@ -339,7 +339,7 @@ fn test_input_interface_populated() {
     let loaded =
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Method index 9 = get_input_interface (optional since interface v3).
     let desc: InputInterfaceDescriptor = handle

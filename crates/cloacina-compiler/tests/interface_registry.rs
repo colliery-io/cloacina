@@ -21,7 +21,7 @@
 //! is in service with a library built for the plugin interface of the old
 //! minor:
 //!
-//! - One pins the old minor (`"0.12"`, with a `Cargo.lock`). So its rebuild
+//! - One pins the old minor (`"0.15"`, with a `Cargo.lock`). So its rebuild
 //!   from kept source resolves the crates of the old minor from crates.io
 //!   again. The pass lists it as needing a new publish, with both interface
 //!   versions.
@@ -37,8 +37,8 @@
 //! cargo test -p cloacina-compiler --features sqlite --test interface_registry -- --ignored
 //! ```
 //!
-//! `CLOACINA_OLD_MINOR` names the old minor (default `0.12`, plugin
-//! interface 7).
+//! `CLOACINA_OLD_MINOR` names the old minor (default `0.15`, plugin
+//! interface 9).
 
 #![cfg(all(unix, feature = "sqlite"))]
 
@@ -61,7 +61,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn old_minor() -> String {
-    std::env::var("CLOACINA_OLD_MINOR").unwrap_or_else(|_| "0.12".to_string())
+    std::env::var("CLOACINA_OLD_MINOR").unwrap_or_else(|_| "0.15".to_string())
 }
 
 /// The cargo target folder of the packages that these tests build.

@@ -162,8 +162,9 @@ of the agent. So set there what the reactors of the tenant need (for example
 
 ## Agent and server versions
 
-An agent registers with its release and with the plugin interface version of
-the Rust packages that it loads.
+An agent registers with its release and with the plugin interface version that
+it loads. Rust packages have such a version, and Python packages that bundle a
+native provider.
 
 The rules are in
 [Version skew](../../../reference/compatibility-promise/#version-skew).
@@ -174,12 +175,15 @@ Upgrade the server first, then the agents.
   that sends no release counts as 0.12. A refused agent logs the message at
   error level, and registers again every 60 seconds. It does not exit. The
   tasks of the tenant wait; they do not fail for that reason.
-- **Plugin interface.** The server sends a Rust package only to an agent that
-  loads its plugin interface version. If no agent of the tenant and pool loads
-  it, the task waits, and the server log says
-  `no agent of tenant <t>, pool <p> loads plugin interface 9 (agents here: 7)`.
-  Upgrade the agents, or build the package again with a compiler of their
-  release.
+- **Plugin interface.** The server sends such a package only to an agent that
+  loads its plugin interface version. If the live agents of the tenant and
+  pool load only another version, there are two cases:
+  - The package has the version of the server. The task waits, and the server
+    log says
+    `no agent of tenant <t>, pool <p> loads plugin interface 10 (agents here: 9)`.
+    Upgrade the agents.
+  - The package has an older version. The task fails at once, with the reason.
+    [Publish the package again](../../constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 
 ## 5. Operate the fleet
 

@@ -152,14 +152,10 @@ pub(crate) async fn run_build_with_heartbeat(
             // another interface fails as any build does.
             if cloacina::registry::plugin_interface::is_stale_artifact_error(&err) {
                 use cloacina::registry::plugin_interface::{
-                    built_for_of_error, needs_new_build_reason,
+                    built_for_of_error, stale_rebuild_reason,
                 };
                 let built_for = built_for_of_error(&err);
-                let reason = needs_new_build_reason(
-                    built_for,
-                    "it resolves the crates of the old release again (a pin to the old minor, \
-                     or its Cargo.lock)",
-                );
+                let reason = stale_rebuild_reason(built_for, &err);
                 match registry
                     .end_interface_rebuild(package_id, built_for, &reason)
                     .await
@@ -337,8 +333,13 @@ fn fetch_retry_delay(failures: u32) -> std::time::Duration {
 /// another one, and that no check for this interface has seen yet. It
 /// returns the number of rows it worked on.
 ///
-/// A Python package has no interface, so the pass records it as checked. For
-/// a Rust package, the describe child opens the stored library. When it
+/// A Python package has no interface, so the pass records it as checked. An
+/// exception is a Python package that bundles a native provider: the library
+/// of the provider has the fidius ABI of its build (CLOACINA-T-1734). The
+/// describe child opens it. When it does not load here, the pass marks the
+/// row as needing a new publish: only a new release of the provider helps.
+///
+/// For a Rust package, the describe child opens the stored library. When it
 /// opens, the row gets this interface.
 ///
 /// A library built for another interface or fidius ABI gets one rebuild from
@@ -399,7 +400,23 @@ async fn check_interface(
     config: &CompilerConfig,
 ) -> Result<(), cloacina::registry::RegistryError> {
     use cloacina::registry::plugin_interface::{
-        built_for_of_error, is_stale_artifact_error, needs_new_build_reason,
+        built_for_of_error, is_stale_artifact_error, needs_new_build_reason, stale_rebuild_reason,
+    };
+
+    let mark = |built_for: Option<u32>, reason: String| async move {
+        warn!(
+            package_id = %package.id,
+            package_name = %package.package_name,
+            version = %package.version,
+            %reason,
+            "a package needs a new publish"
+        );
+        metrics::counter!("cloacina_compiler_interface_checks_total", "status" => "needs_new_build")
+            .increment(1);
+        registry
+            .mark_needs_new_build(package.id, built_for, &reason)
+            .await
+            .map(|_| ())
     };
 
     let library = registry
@@ -407,8 +424,31 @@ async fn check_interface(
         .await?
         .unwrap_or_default();
     if library.is_empty() {
-        // A Python package: no plugin interface.
-        registry.record_interface_checked(package.id).await?;
+        // A Python package: no plugin interface of its own.
+        if !registry.has_native_provider(package.id).await? {
+            registry.record_interface_checked(package.id).await?;
+            return Ok(());
+        }
+        match crate::build::describe_existing(registry, package.id, config).await {
+            Ok(_) => {
+                registry.record_interface_current(package.id).await?;
+            }
+            Err(reason) if is_stale_artifact_error(&reason) => {
+                let built_for = built_for_of_error(&reason);
+                mark(built_for, stale_rebuild_reason(built_for, &reason)).await?;
+            }
+            Err(reason) => {
+                warn!(
+                    package_id = %package.id,
+                    package_name = %package.package_name,
+                    version = %package.version,
+                    %reason,
+                    "a package with a native provider cannot be described; not an interface \
+                     mismatch"
+                );
+                registry.record_interface_checked(package.id).await?;
+            }
+        }
         return Ok(());
     }
     let opened = crate::build::open_stored_library(&library, config).await;
@@ -439,24 +479,6 @@ async fn check_interface(
         built_for = ?old,
         "a package was built for another plugin interface; one rebuild from its kept source"
     );
-    let mark = |built_for: Option<u32>, why: String| {
-        let reason = needs_new_build_reason(built_for, &why);
-        async move {
-            warn!(
-                package_id = %package.id,
-                package_name = %package.package_name,
-                version = %package.version,
-                %reason,
-                "a package needs a new publish"
-            );
-            metrics::counter!("cloacina_compiler_interface_checks_total", "status" => "needs_new_build")
-                .increment(1);
-            registry
-                .mark_needs_new_build(package.id, built_for, &reason)
-                .await
-                .map(|_| ())
-        }
-    };
     // CLOACINA-T-1496, CLOACINA-T-1499: the fetch container of the
     // maintenance build could not fetch for this package. An offline rebuild
     // cannot work, so the package waits for a later maintenance build.
@@ -511,29 +533,21 @@ async fn check_interface(
             Ok(())
         }
         crate::build::BuildOutcome::Success { .. } => {
-            mark(
-                old,
-                "the rebuild gave no library or no metadata document".into(),
-            )
-            .await
+            let why = "the rebuild gave no library or no metadata document";
+            mark(old, needs_new_build_reason(old, why)).await
         }
         crate::build::BuildOutcome::Failed(err) => {
             let built_for = built_for_of_error(&err).or(old);
-            let why = if is_stale_artifact_error(&err) {
-                "it resolves the crates of the old release again (a pin to the old minor, or \
-                 its Cargo.lock)"
-                    .to_string()
+            let reason = if is_stale_artifact_error(&err) {
+                stale_rebuild_reason(built_for, &err)
             } else {
-                format!("the rebuild failed: {}", tail(&err))
+                needs_new_build_reason(built_for, &format!("the rebuild failed: {}", tail(&err)))
             };
-            mark(built_for, why).await
+            mark(built_for, reason).await
         }
         crate::build::BuildOutcome::TimedOut { elapsed } => {
-            mark(
-                old,
-                format!("the rebuild timed out after {}s", elapsed.as_secs()),
-            )
-            .await
+            let why = format!("the rebuild timed out after {}s", elapsed.as_secs());
+            mark(old, needs_new_build_reason(old, &why)).await
         }
     }
 }

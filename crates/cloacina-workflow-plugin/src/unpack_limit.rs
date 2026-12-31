@@ -284,8 +284,7 @@ mod tests {
             max_ratio: 0,
             ..unpack_options_for(64 * 1024)
         };
-        let result =
-            fidius_core::package::unpack_package_with_options(&archive, &dest, &options);
+        let result = fidius_core::package::unpack_package_with_options(&archive, &dest, &options);
         let err = result.expect_err("an archive over the size limit must not unpack");
         assert!(err.to_string().contains("65536 bytes"), "{err}");
         assert!(!dest.join("demo/data.bin").exists());

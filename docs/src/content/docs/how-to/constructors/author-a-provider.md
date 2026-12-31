@@ -66,8 +66,8 @@ serde_json = "1"
 
 # The macros use these crates in the WASM build only.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = "0.6.1"
-fidius-macro = "0.6.1"
+fidius-guest = "0.7.0"
+fidius-macro = "0.7.0"
 wit-bindgen = "0.44"
 
 # The macros check these features. The crate does not have them.
@@ -511,8 +511,8 @@ provider:
 wasm-target = "wasm32-wasip3"   # The compiler and `cloacinactl` build for WASI 0.3.
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-fidius-guest = { version = "=0.6.1", features = ["wasi-p3"] }
-fidius-macro = { version = "=0.6.1", features = ["wasi-p3"] }
+fidius-guest = { version = "=0.7.0", features = ["wasi-p3"] }
+fidius-macro = { version = "=0.7.0", features = ["wasi-p3"] }
 wit-bindgen = "0.62"
 wasip3 = "=0.9.0"               # WASI 0.3 clocks, filesystem and sockets.
 ```
@@ -540,7 +540,7 @@ impl Nap {
 - A member of a `wasm32-wasip3` provider that a time limit stops loses its
   in-memory state.
 - WASI 0.3 support in wasmtime is not semver-stable. Cloacina pins the exact
-  versions of fidius (0.6.1) and wasmtime (51.0.0), and a later release can
+  versions of fidius (0.7.0) and wasmtime (51.0.0), and a later release can
   change the WASI 0.3 interfaces that a provider uses.
 
 ## HTTP members: the shared HTTP base
@@ -649,8 +649,8 @@ native = []
 [dependencies]
 # The fidius HOST SDK (not the guest SDK, which is for wasm32 only).
 # Task and trigger members need the `async` feature.
-fidius-core = { version = "0.6", features = ["async"] }
-fidius-macro = "0.6"
+fidius-core = { version = "0.7", features = ["async"] }
+fidius-macro = "0.7"
 rdkafka = "0.39"          # The C dependency goes in the provider.
 ```
 
