@@ -814,7 +814,8 @@ fn load_trigger_metadata(
         .into_iter()
         .next()
         .ok_or_else(|| "no plugins in library".to_string())?;
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle =
+        fidius_host::PluginHandle::from_loaded(plugin).map_err(|e| format!("load dylib: {e}"))?;
 
     cloacina::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)
 }

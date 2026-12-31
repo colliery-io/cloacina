@@ -34,8 +34,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use cloacina::packaging::build_child::ChildPolicy;
 use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
+    ProviderPackageOptions, package_constructor_provider_with,
 };
 use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
 use cloacina_python::loader::import_and_register_python_workflow_named;
@@ -120,13 +121,16 @@ async fn the_standing_aws_fixture_loads_and_runs_on_the_emulator() {
     // provider is over the size limit of a provider archive on Linux.
     let work = tempfile::TempDir::new().unwrap();
     let providers = work.path().join("providers");
+    // The provider names the last released core. The host opens a native
+    // library of its own fidius version only, so build it with this checkout.
+    let this_checkout = ChildPolicy::inherit().dev_workspace(workspace_root());
     for name in ["s3", "glue", "athena", "iceberg"] {
         let provider = workspace_root().join(format!("providers/cloacina-provider-{name}"));
         let archive = work.path().join(format!("{name}.cloacina"));
         let mut opts = ProviderPackageOptions::new_native(provider);
         opts.output = Some(archive.clone());
         opts.release = true;
-        package_constructor_provider(&opts)
+        package_constructor_provider_with(&opts, &this_checkout)
             .unwrap_or_else(|e| panic!("package the {name} provider: {e}"));
         unpack_provider_archive(&archive, &providers, &[])
             .unwrap_or_else(|e| panic!("unpack the {name} provider: {e}"));

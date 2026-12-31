@@ -88,6 +88,12 @@ FWD_PORT = 18092
         "confirming the chart's fleet ServiceAccount has the create/patch verbs",
     ],
     when_not_to_use=["unit testing", "running without docker"],
+    tool=angreal.ToolDescription(
+        "Starts a k3s cluster in Docker with a compose project of its own. At the end it removes the "
+        "containers and the volumes of that project, and nothing of a different project. "
+        "With `--no-cleanup` they stay.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="no_cleanup", long="no-cleanup", takes_value=False, is_flag=True,
                   help="Leave the k3s cluster + helm release up for inspection")

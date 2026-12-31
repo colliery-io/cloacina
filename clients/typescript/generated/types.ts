@@ -2157,7 +2157,8 @@ export interface components {
              * @description What stops the agents of the pool from starting, one sentence each
              *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
              *     status and the pod events of the pool. It names each Secret of the
-             *     pool that is not in the tenant namespace. Empty when nothing is wrong,
+             *     pool that is not in the tenant namespace, and a tenant namespace that
+             *     belongs to a different deployment. Empty when nothing is wrong,
              *     and with an actuator that does not check. An answer of an older
              *     server has no such field: it decodes as empty.
              */
@@ -3614,7 +3615,8 @@ export interface components {
                  * @description What stops the agents of the pool from starting, one sentence each
                  *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
                  *     status and the pod events of the pool. It names each Secret of the
-                 *     pool that is not in the tenant namespace. Empty when nothing is wrong,
+                 *     pool that is not in the tenant namespace, and a tenant namespace that
+                 *     belongs to a different deployment. Empty when nothing is wrong,
                  *     and with an actuator that does not check. An answer of an older
                  *     server has no such field: it decodes as empty.
                  */
@@ -4968,8 +4970,9 @@ export interface components {
                 paused?: boolean;
                 /**
                  * Format: int32
-                 * @description The plugin interface version of the Rust build of the package. Absent
-                 *     for a Python package, and for a build with no recorded interface yet.
+                 * @description The plugin interface version of the build of the package. Absent for a
+                 *     Python package with no native provider, and for a build with no recorded
+                 *     interface yet.
                  */
                 plugin_interface_version?: number | null;
                 /** @description IDs of the tasks in this package. */
@@ -5634,8 +5637,9 @@ export interface components {
             paused?: boolean;
             /**
              * Format: int32
-             * @description The plugin interface version of the Rust build of the package. Absent
-             *     for a Python package, and for a build with no recorded interface yet.
+             * @description The plugin interface version of the build of the package. Absent for a
+             *     Python package with no native provider, and for a build with no recorded
+             *     interface yet.
              */
             plugin_interface_version?: number | null;
             /** @description IDs of the tasks in this package. */

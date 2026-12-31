@@ -373,6 +373,17 @@ fleet:
   # -- Agent image the actuator runs for each tenant (`CLOACINA_AGENT_IMAGE`).
   agentImage: ghcr.io/colliery-io/cloacina-agent:latest
 
+  # -- Kubernetes actuator: the first part of the name of each tenant
+  # namespace (`CLOACINA_FLEET_NAMESPACE_PREFIX`). The tenant `acme` has the
+  # namespace `cloacina-tenant-acme`. Two deployments in one cluster need two
+  # prefixes when they have a tenant of the same name; each deployment has the
+  # tenant `public`. The prefix has lower-case letters, digits and `-`, ends
+  # with `-`, has 40 characters or fewer, and does not start with `-` or
+  # `kube-`. Another value stops the server at start. Set it at the install:
+  # after a change the server makes new namespaces, and does not stop the
+  # agents in the old ones.
+  namespacePrefix: "cloacina-tenant-"
+
   # -- Server URL injected into spawned agents as `CLOACINA_SERVER`
   # (`CLOACINA_AGENT_SERVER_URL`). Empty: the release's in-cluster Service
   # FQDN (`http://<fullname>.<namespace>.svc.cluster.local:<port>`). The FQDN

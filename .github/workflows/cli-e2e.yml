@@ -81,6 +81,11 @@ jobs:
       - name: CLI e2e (cloacinactl against a live server)
         run: angreal test e2e cli
 
+      # CLOACINA-T-1684: the key and the ticket of a WebSocket. No workflow
+      # ran the lane, so two of its checks were wrong unseen.
+      - name: WebSocket e2e (a key, a ticket, the health routes of graphs)
+        run: angreal test e2e ws
+
       # CLOACINA-T-1604: the commands of service tutorial 01, against the
       # Postgres that the step above started.
       - name: Service tutorial 01 (server, compiler of a tenant, package load)

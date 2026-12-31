@@ -39,6 +39,7 @@ pub mod docker_host;
 mod fake_daemon;
 pub mod guard;
 pub mod kubernetes;
+pub mod namespaces;
 pub mod settings;
 
 use async_trait::async_trait;
@@ -202,6 +203,10 @@ pub enum ActuatorError {
     /// `[metadata.build]` is over a cap of the server now (CLOACINA-T-1485).
     /// The row fails with this reason; nothing tries it again.
     BuildRefused(String),
+    /// The namespace of the tenant belongs to a different deployment
+    /// (CLOACINA-T-1769). The text names the namespace and what the operator can
+    /// do. The actuator changed nothing.
+    NamespaceTaken(String),
 }
 
 impl std::fmt::Display for ActuatorError {
@@ -211,6 +216,7 @@ impl std::fmt::Display for ActuatorError {
             ActuatorError::KeyMint(m) => write!(f, "agent-key mint error: {m}"),
             ActuatorError::Settings(m) => write!(f, "agent pool settings error: {m}"),
             ActuatorError::BuildRefused(m) => write!(f, "build refused: {m}"),
+            ActuatorError::NamespaceTaken(m) => f.write_str(m),
         }
     }
 }
@@ -258,7 +264,8 @@ pub trait FleetActuator: Send + Sync {
     /// What stops the agents of one pool from starting now, one sentence
     /// each (CLOACINA-T-1511): the `problems` of the pool routes. The
     /// Kubernetes actuator names each Secret of the pool that is not in the
-    /// tenant namespace. The default finds none.
+    /// tenant namespace, or the different deployment that owns the namespace. The
+    /// default finds none.
     async fn pool_problems(
         &self,
         _tenant_id: &str,
@@ -272,6 +279,13 @@ pub trait FleetActuator: Send + Sync {
     /// loop reads no build queue.
     fn max_builds(&self) -> Option<u32> {
         None
+    }
+
+    /// Why no build of the tenant can start now. `None`: a build can start. The
+    /// build pass then takes no `pending` row of the tenant. The default finds no
+    /// reason.
+    async fn build_refusal(&self, _tenant_id: &str) -> Result<Option<String>, ActuatorError> {
+        Ok(None)
     }
 
     /// All builds of all tenants in one call: the live builds, and the builds

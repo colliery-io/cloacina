@@ -521,7 +521,9 @@ container its own key and revokes it when the container stops. Kubernetes
 keeps one key per tenant in a Secret, for the pods that start, and rotates it
 before it expires (see [Key expiry](../security-model/#key-expiry)). Keys the
 actuator mints are named `agent:<tenant>:<uuid>`; do not give that prefix to a
-key of your own. Every list, start and scale is scoped to one tenant.
+key of your own. Every list, start and scale is scoped to one tenant of one
+deployment: the label `cloacina.deployment` on a Docker container or a tenant
+namespace names the database of the server that owns it.
 
 A rotation does not stop a running agent or its tasks. The heartbeat answer
 asks the agent to renew its key, and the agent gets one of its own from

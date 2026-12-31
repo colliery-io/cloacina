@@ -234,6 +234,7 @@ through heartbeats.
 | `CLOACINA_SERVER_NAMESPACE` | The namespace of `cloacina-server`, which the egress rule of the NetworkPolicy allows. With the policy on, the server does not start without this and `CLOACINA_SERVER_POD_SELECTOR`. It also does not start when its RBAC lacks `create`, `patch` or `delete` on `networkpolicies`. | None |
 | `CLOACINA_SERVER_POD_SELECTOR` | The label selector of the server pods (`k=v,k=v`) that the egress rule of the NetworkPolicy allows. The chart sets the labels of the server pods, with `app.kubernetes.io/component=server`. | None |
 | `CLOACINA_SERVER_PORT` | The port of the server pods that the egress rule of the NetworkPolicy opens. | `8080` |
+| `CLOACINA_FLEET_NAMESPACE_PREFIX` | The first part of the name of each tenant namespace: lower-case letters, digits and `-`, 40 characters or fewer, with `-` at the end. It does not start with `-` or `kube-`. Another value stops the server at start. Two deployments in one cluster need two prefixes (see [Two deployments in one cluster](../../how-to/service/deploying-to-kubernetes/#two-deployments-in-one-cluster)). | `cloacina-tenant-` |
 | `CLOACINA_FLEET_DNS_NAMESPACE` | The namespace of the cluster DNS service. The NetworkPolicy allows UDP and TCP port 53 egress to it, so that agents can resolve the name of the server. | `kube-system` |
 
 #### A compiler for each tenant

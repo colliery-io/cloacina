@@ -311,7 +311,7 @@ resources of the agent pods. See the
 ### Tenant namespaces
 
 The actuator gives each tenant its **own** namespace, `cloacina-tenant-<t>`.
-It changes the tenant name into a DNS-1123 label. In the namespace, the
+The value `fleet.namespacePrefix` sets the first part of the name. It changes the tenant name into a DNS-1123 label. In the namespace, the
 actuator manages one Deployment for each
 [agent pool](../../../explanation/service/execution-agent-fleet/#agent-pools)
 and one Secret with the agent key. The pool `default` is the Deployment
@@ -325,6 +325,61 @@ The settings of a pool override them: see
 [Size the agents: pools](../deploy-an-execution-agent-fleet/#size-the-agents-pools).
 A changed setting rolls the Deployment of the pool.
 
+### Two deployments in one cluster
+
+A tenant namespace belongs to one deployment. Its label
+`cloacina.deployment` names the database of that deployment: the system
+identifier of the PostgreSQL cluster and the OID of the database. All replicas
+of a server have the same value, and each one logs it at start. A server
+changes nothing in a namespace with a different value. The agents, the builds
+and the agent key of the other deployment stay as they are.
+
+Each deployment has the tenant `public`. So the second deployment in a cluster
+needs its own prefix. Set it at the install, and use a different release name:
+
+```sh
+helm install cloacina-staging \
+  oci://ghcr.io/colliery-io/charts/cloacina-server \
+  --version X.Y.Z \
+  --namespace cloacina-staging --create-namespace \
+  --set fleet.actuator=kubernetes \
+  --set fleet.namespacePrefix=staging-tenant-
+```
+
+The ClusterRole has the name of the release. Helm refuses a second release of
+the same name in a different namespace.
+
+With a different prefix, the server uses only a namespace that a Cloacina
+server made. It does not add its default-deny NetworkPolicy to a namespace of
+a different program.
+
+When a different deployment has the namespace of a tenant:
+
+- the server starts no agent and no build for that tenant. The packages of the
+  tenant stay `pending`;
+- `problems` of each pool of the tenant gives the reason and the command that
+  corrects it (`cloacinactl tenant pool get`). The server also logs it;
+- a delete of the tenant completes, and leaves the namespace as it is.
+
+After a change of the prefix, the server makes new namespaces. It does not
+stop the agents in the old namespaces, and does not copy the Secrets that you
+made there. Remove the old namespaces with `kubectl delete namespace`.
+
+A server of version 0.15.0 or earlier writes no label. At its first pass, a
+later server puts its label on each namespace of its tenants, and does not
+restart the agents. It leaves a namespace alone when the agent key or the
+build Jobs in it belong to a different database. Two deployments that already
+share a namespace both have agent keys in turn, so the first server to
+make its pass can take it. Before such an upgrade, give one of them its own prefix.
+
+A database that you restore from a dump, or upgrade with `pg_upgrade`, gets a
+new value. See
+[Take the tenant namespaces back](../backup-and-restore/#take-the-tenant-namespaces-back).
+
+A copy of the PostgreSQL data folder, or a server from a snapshot of a cloud
+disk, keeps the value. The label cannot tell such a copy from the original:
+give the copy its own prefix.
+
 ### The RBAC that the chart grants
 
 `fleet.actuator=kubernetes` renders a `ServiceAccount`, a `ClusterRole` and a
@@ -335,7 +390,7 @@ each rule:
 
 | API group | Resource | Verbs | Why |
 |---|---|---|---|
-| (core) | `namespaces` | `create`, `patch` | Make sure that the namespace of each tenant exists, with server-side apply (one create-or-update call, authorized as `create` and `patch`). No `get`, `list` or `delete`. |
+| (core) | `namespaces` | `create`, `get`, `patch` | Make the namespace of each tenant, read its label `cloacina.deployment`, and write that label. Without `get`, the server does not start. No `list` or `delete`. |
 | `apps` | `deployments` | `create`, `delete`, `get`, `patch` | Make sure that the agent Deployment of each pool exists (server-side apply), and `patch` its replica count to scale it. `get` reads the count of ready replicas, the ID of the agent key that the pod template names, and the rollout status. The actuator waits for the rollout before it revokes a replaced agent key. `delete` removes, by name, the Deployment of a pool that an admin removes, after the server checked that the pool has no agents. A deprovision of a tenant still scales to zero. No `list`. |
 | (core) | `serviceaccounts` | `create`, `patch` | Make sure that the ServiceAccount that a pool names exists, with the annotations of the pool (server-side apply). No `get`, `list` or `delete`: the ServiceAccount stays when its pool goes. |
 | (core) | `secrets` | `create`, `patch` | Make sure that the agent-key Secret of each tenant exists (server-side apply). The pods get it as `CLOACINA_API_KEY`. The actuator uses its known name, with no `get`, `list`, `update` or `delete`. |
