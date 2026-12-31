@@ -583,6 +583,10 @@ PostgreSQL cluster and the oid of the database. All replicas of a server have
 the same value. The server logs it at start. A server lists, counts and removes
 only the containers with its own value.
 
+The server reads the value with the PostgreSQL function `pg_control_system()`.
+By default, each role can call it. If the call fails, a server with the Docker
+actuator does not start.
+
 Two servers with different databases on one daemon share:
 
 - the CPU, the memory and the disk of the host. The build limit is for each
