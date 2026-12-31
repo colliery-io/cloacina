@@ -3,10 +3,10 @@
  *  SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
 import { API_KEY, SERVER_URL, TENANT, seedConnection } from "./env";
-import { feedOpsSnapshot } from "./ops-snapshot";
+import { OPS_SOCKET, feedOpsSnapshot, opsFrames } from "./ops-snapshot";
 
 /**
  * CLOACINA-T-1540: the Health page at `/platform/health`. It has the tab
@@ -279,6 +279,43 @@ test("a platform admin sees the builds of each tenant, and a tenant with no buil
   // The component rows stay as they are.
   await expect(page.locator('[data-testid^="health-row-"]')).toHaveCount(COMPONENT_ROWS.length);
 
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("the builds by tenant wait for the component rows", async ({ page }) => {
+  // CLOACINA-T-1659: a tenant has a row, and the ops socket gives no snapshot
+  // until the test sends one.
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(OPS_SOCKET, (ws) => {
+    sockets.push(ws);
+  });
+  await page.route(COMPILER_STATUS, (route) =>
+    route.fulfill({
+      json: {
+        status: "backlogged",
+        pending: 2,
+        building: 0,
+        seconds_since_heartbeat: 2,
+        last_success_at: null,
+        last_failure_at: null,
+        tenants: [{ tenant: "acme", pending: 2, building: 0 }],
+      },
+    }),
+  );
+  await seedConnection(page);
+  await page.goto(HEALTH);
+
+  await expect(page.getByText("Subscribing to operational metrics…")).toBeVisible();
+  await expect.poll(() => sockets.length).toBeGreaterThan(0);
+  // Time for an answer of the compiler status to show.
+  await page.waitForTimeout(2_000);
+  await expect(page.getByTestId("health-tenant-builds")).toHaveCount(0);
+
+  for (const frame of opsFrames({ alive: true, ready: true, reason: null })) {
+    sockets[sockets.length - 1].send(frame);
+  }
+  await expect(page.getByTestId("health-row-compiler")).toBeVisible();
+  await expect(page.getByTestId("tenant-builds-acme")).toBeVisible();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

@@ -5,8 +5,8 @@
 # Issuer note (CLOACI-T-0800): the browser (authorize redirect) AND the
 # in-container cloacina-server (discovery / token exchange) must both reach this
 # issuer at the SAME URL. `host.docker.internal` is the one host that resolves
-# from both on Docker Desktop — the server gets it for free; the browser needs a
-# single /etc/hosts line:  127.0.0.1 host.docker.internal
+# from both — the server container gets it from `extra_hosts` in the compose
+# file; the browser needs a single /etc/hosts line:  127.0.0.1 host.docker.internal
 # (For a pure host-run demo — server binary on the host — use
 #  CLOACINA_OIDC_ISSUER=http://localhost:5556/dex instead; no hosts edit needed.)
 ---

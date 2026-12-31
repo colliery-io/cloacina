@@ -66,6 +66,28 @@ jobs:
           grep -Eq 'completed = .*\(completed\)' <<< "$log"
           grep -Eq 'failed +=.*\(failed\)' <<< "$log"
 
+      # The seed waits for its packages, so the first try is enough
+      # (CLOACINA-T-1717).
+      - name: The harness did not restart
+        run: |
+          set -euo pipefail
+          id=$(docker compose -f docker/docker-compose.demo.yml ps --all -q harness)
+          test "$(docker inspect -f '{{.RestartCount}}' "$id")" = 0
+
+      # The server finds the issuer at start. The browser gets the address of
+      # the issuer from the server, as a person who has the line for
+      # `host.docker.internal` in the hosts file (CLOACINA-T-1717).
+      - name: The OIDC login opens the sign-in page of the issuer
+        run: |
+          set -euo pipefail
+          methods=$(curl -fsS http://localhost:8080/v1/auth/methods)
+          echo "$methods"
+          grep -q '"sso"' <<< "$methods"
+          page=$(curl -fsSL --cookie-jar "$RUNNER_TEMP/oidc-cookies" \
+            --resolve host.docker.internal:5556:127.0.0.1 \
+            http://localhost:8080/v1/auth/oidc/login)
+          grep -q 'name="password"' <<< "$page"
+
       # Each demo package builds in the image `workspace`: the Rust ones, the
       # Kafka provider (librdkafka, in C and C++) and the WASM providers.
       - name: Each demo package builds
@@ -87,6 +109,19 @@ jobs:
           done
           query "$packages"
           test "$(query "SELECT count(*) FROM ($packages) p WHERE build_status = 'failed'")" = 0
+
+      # `market_maker` of demo-routing-rust has the routing node. It fires on
+      # the events of the service `producer` (CLOACINA-T-1717).
+      - name: The graph with the routing node is in service and fires
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          graph() {
+            curl -fsS -H 'Authorization: Bearer clk_demo_bootstrap_key_0001' \
+              http://localhost:8080/v1/health/graphs/market_maker
+          }
+          until graph | jq -e '.fires >= 1'; do sleep 5; done
+          graph | jq .
 
       - name: Logs of the stack
         if: ${{ !success() }}
