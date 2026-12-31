@@ -49,7 +49,7 @@
 //! than expecting host-process inventory to span cdylibs — tracked
 //! separately so this e2e suite can ship.
 
-use crate::fixtures::get_or_init_fixture;
+use crate::fixtures::{TestFixture, get_or_init_fixture};
 use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
@@ -449,7 +449,7 @@ async fn reconciler_loads_mixed_rust_with_in_package_trigger_subscription() {
     scheduler.shutdown_all().await;
 }
 
-/// A registry on SQLite, and a reconciler with a graph scheduler.
+/// An empty registry, and a reconciler with a graph scheduler.
 struct GraphServer {
     db: cloacina::Database,
     scheduler: Arc<ComputationGraphScheduler>,
@@ -465,11 +465,10 @@ impl GraphServer {
         WorkflowRegistryImpl::new(storage, db.clone()).expect("registry")
     }
 
-    async fn start() -> Self {
-        let dir = tempfile::TempDir::new().expect("tempdir");
-        let url = format!("sqlite://{}", dir.path().join("order.db").display());
-        let db = cloacina::Database::new(&url, "", 5);
-        db.run_migrations().await.expect("migrations");
+    async fn start(fixture: &mut TestFixture) -> Self {
+        fixture.reset_database().await;
+        fixture.initialize().await;
+        let db = fixture.get_database();
         let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
         let (_, stopped) = watch::channel(false);
         let reconciler = RegistryReconciler::new(
@@ -487,7 +486,7 @@ impl GraphServer {
             db,
             scheduler,
             reconciler,
-            dir,
+            dir: tempfile::TempDir::new().expect("tempdir"),
         }
     }
 
@@ -550,9 +549,12 @@ const SUBSCRIBER: &str = "reactor-subscriber-rust";
 /// the first version and for a new one. Before the fix, the new version of the
 /// graph failed when it came first, and its package went back.
 #[tokio::test]
+#[serial]
 async fn a_graph_and_the_reactor_of_another_package_load_in_each_order() {
+    let db = get_or_init_fixture().await;
+    let mut db = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for order in [[PUBLISHER, SUBSCRIBER], [SUBSCRIBER, PUBLISHER]] {
-        let server = GraphServer::start().await;
+        let server = GraphServer::start(&mut db).await;
         for (version, order) in [("1.0.0", [PUBLISHER, SUBSCRIBER]), ("2.0.0", order)] {
             for fixture in order {
                 server.publish(fixture, version).await;
@@ -573,7 +575,7 @@ async fn a_graph_and_the_reactor_of_another_package_load_in_each_order() {
     }
 
     // The first versions, with the graph first.
-    let server = GraphServer::start().await;
+    let server = GraphServer::start(&mut db).await;
     for fixture in [SUBSCRIBER, PUBLISHER] {
         server.publish(fixture, "1.0.0").await;
     }
@@ -586,8 +588,11 @@ async fn a_graph_and_the_reactor_of_another_package_load_in_each_order() {
 /// CLOACINA-T-1767: a graph whose reactor no package has fails, and the
 /// message names the reactor. It loads after the package of the reactor comes.
 #[tokio::test]
+#[serial]
 async fn a_graph_whose_reactor_no_package_has_fails_and_names_it() {
-    let server = GraphServer::start().await;
+    let db = get_or_init_fixture().await;
+    let mut db = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let server = GraphServer::start(&mut db).await;
     server.publish(SUBSCRIBER, "1.0.0").await;
     let pass = server.reconciler.reconcile().await.expect("reconcile");
     assert_eq!(pass.packages_failed.len(), 1);
