@@ -3390,6 +3390,35 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
     }
 
+    /// When the build of a `building` row last reported (CLOACINA-T-1623): the
+    /// time of its claim, or of the last [`Self::heartbeat_build`]. `None`
+    /// when the row is not `building`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RegistryError::Database` when the database query fails.
+    pub async fn build_reported_at(
+        &self,
+        package_id: Uuid,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, RegistryError> {
+        use crate::database::schema::unified::workflow_packages;
+        use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+
+        let pid = UniversalUuid(package_id);
+        let dal = self.dal();
+        crate::interact_on_backend!(dal, |conn| {
+            use diesel::prelude::*;
+            workflow_packages::table
+                .filter(workflow_packages::id.eq(pid))
+                .filter(workflow_packages::build_status.eq("building"))
+                .select(workflow_packages::build_claimed_at)
+                .first::<Option<UniversalTimestamp>>(conn)
+                .optional()
+        })
+        .map(|at| at.flatten().map(|at| at.0))
+        .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))
+    }
+
     /// Refreshes `build_claimed_at`, so the sweeper of stale builds does not
     /// reset the row. It does nothing when the row is no longer in the
     /// `building` state.

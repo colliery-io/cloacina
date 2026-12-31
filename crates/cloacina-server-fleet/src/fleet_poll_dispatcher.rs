@@ -71,6 +71,11 @@ pub const POLL_ANSWER_GRACE: Duration = Duration::from_secs(10);
 /// run. The same as the in-process poll limit of the scheduler.
 pub const DEFAULT_POLL_TIMEOUT_SECONDS: u64 = 30;
 
+/// The longest time that an agent lets one poll run, for a trigger with a
+/// `poll_timeout` of its own (CLOACINA-T-1495). The value comes from the
+/// package of a tenant, and a poll holds a slot of an agent.
+pub const MAX_TRIGGER_POLL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
 static POLL_TIMEOUT_SECONDS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_POLL_TIMEOUT_SECONDS);
 
@@ -231,11 +236,16 @@ impl FleetPollDispatcher {
     }
 }
 
-/// The time an agent lets one poll of `target` run: the trigger's own limit
-/// (a provider member trigger, CLOACINA-T-1306), else `server_limit`.
+/// The time an agent lets one poll of `target` run: the `poll_timeout` of the
+/// trigger, else `server_limit`. The agent counts whole seconds, so a part of
+/// a second counts as one. The maximum is [`MAX_TRIGGER_POLL_TIMEOUT`].
 pub(crate) fn poll_timeout_for(target: &PollRequest, server_limit: Duration) -> Duration {
     match target.poll_timeout {
-        Some(limit) => limit.max(Duration::from_secs(1)),
+        Some(limit) if limit >= MAX_TRIGGER_POLL_TIMEOUT => MAX_TRIGGER_POLL_TIMEOUT,
+        Some(limit) => {
+            let part = u64::from(limit.subsec_nanos() > 0);
+            Duration::from_secs((limit.as_secs() + part).max(1))
+        }
         None => server_limit,
     }
 }
@@ -755,9 +765,9 @@ mod tests {
         assert!(r.contains("full"), "{r}");
     }
 
-    /// CLOACINA-T-1306: a trigger with its own poll limit (a provider
-    /// member) gets that limit, not the server's, and the scheduler waits
-    /// for it.
+    /// CLOACINA-T-1306, CLOACINA-T-1495: a trigger with its own poll limit
+    /// gets that limit, not the server's, and the scheduler waits for it. The
+    /// limit is in whole seconds, and 24 hours is the maximum.
     #[test]
     fn a_trigger_with_its_own_poll_limit_gets_it() {
         let server = Duration::from_secs(30);
@@ -771,6 +781,15 @@ mod tests {
             limit_of(Some(Duration::from_secs(90))),
             Duration::from_secs(90)
         );
+        assert_eq!(
+            limit_of(Some(Duration::from_millis(1_500))),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            limit_of(Some(Duration::from_millis(1))),
+            Duration::from_secs(1)
+        );
+        assert_eq!(limit_of(Some(Duration::MAX)), MAX_TRIGGER_POLL_TIMEOUT);
     }
 
     #[test]

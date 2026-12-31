@@ -177,6 +177,9 @@ package as it is:
 - A package with no `Cargo.lock` gets one from the fetch, with the newest
   versions that agree with `Cargo.toml`. Then the build runs with that lock.
 
+To give a package the lock of your repository, see
+[Use Crates of Your Repository in a Package](../use-crates-of-your-repository/).
+
 Without `--locked`, the fetch updates a lock that does not agree with
 `Cargo.toml`, and the build can use other versions than the lock names.
 `--frozen` is `--locked` and `--offline` together: it needs a `Cargo.lock`

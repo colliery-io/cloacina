@@ -16,7 +16,7 @@ To see a retry, the task must fail. In this example, `flaky` fails on its first 
 attempts and completes on the third attempt. With `retry_attempts = 3`, the task can have
 three attempts, so the workflow completes.
 
-A task function has no `self`. Thus a static (Rust) or a module global (Python) counts the attempts.
+The context gives the number of the attempt that runs: `1` for the first attempt.
 
 <Tabs>
 <TabItem label="Rust">
@@ -24,9 +24,6 @@ Add `chrono = "0.4"` to your dependencies for the timestamp.
 
 ```rust
 use cloacina::{task, workflow, Context, TaskError};
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 
 #[workflow(name = "retry_demo", description = "A task that retries")]
 pub mod retry_demo {
@@ -37,8 +34,8 @@ pub mod retry_demo {
         retry_backoff = "exponential",
         retry_delay_ms = 500,
     )]
-    pub async fn flaky(_context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
-        let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
+    pub async fn flaky(context: &mut Context<serde_json::Value>) -> Result<(), TaskError> {
+        let attempt = context.attempt().unwrap_or(1);
         if attempt < 3 {
             return Err(TaskError::ExecutionFailed {
                 message: format!("transient failure (attempt {attempt})"),
@@ -56,8 +53,6 @@ pub mod retry_demo {
 ```python
 import cloaca
 
-_attempts = {"flaky": 0}
-
 with cloaca.WorkflowBuilder("retry_demo") as builder:
     @cloaca.task(
         retry_attempts=3,
@@ -65,8 +60,7 @@ with cloaca.WorkflowBuilder("retry_demo") as builder:
         retry_delay_ms=500,
     )
     def flaky(context):
-        _attempts["flaky"] += 1
-        attempt = _attempts["flaky"]
+        attempt = context.attempt
         if attempt < 3:
             raise RuntimeError(f"transient failure (attempt {attempt})")
         print(f"flaky succeeded on attempt {attempt}")
