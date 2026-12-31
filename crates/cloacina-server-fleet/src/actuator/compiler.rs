@@ -381,7 +381,7 @@ pub enum CacheKind {
     /// One volume for each tenant holds the three caches, with a target folder
     /// for each package name. On Kubernetes with hardened pods, it is the claim
     /// `cloacina-compiler-cache`. On Docker, it is the named volume
-    /// `cloacina-compiler-cache-<tenant>`. The default.
+    /// `cloacina-compiler-cache-<deployment>-<tenant>`. The default.
     Volume,
     /// sccache keeps the compiled dependencies in an S3-compatible bucket
     /// ([`SccacheSettings`], CLOACINA-T-1411). The cargo home and the target
