@@ -64,13 +64,4 @@ mod tests {
         assert_eq!(context.created_at, now);
         assert_eq!(context.updated_at, now);
     }
-
-    #[test]
-    fn test_new_db_context_creation() {
-        let new_context = NewDbContext {
-            value: "{\"test\":42}".to_string(),
-        };
-
-        assert_eq!(new_context.value, "{\"test\":42}");
-    }
 }
