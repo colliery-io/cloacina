@@ -629,8 +629,9 @@ and does not contact the server.
 - The table of `execution events` has the columns `SEQ`, `CREATED_AT`,
   `EVENT_TYPE`, `TASK_NAME`, `ATTEMPT` and `DATA`. `ATTEMPT` is the attempt
   number in the data of the event: a `task_retry_scheduled` row has the
-  number of the next attempt. `DATA` is the other data of the event, as
-  `key=value`. On a terminal, the command cuts only `DATA`.
+  number of the next attempt. The `DATA` of that row has the `error` of the
+  attempt that failed. `DATA` is the other data of the event, as `key=value`. On a terminal, the
+  command cuts only `DATA`.
 - `execution events --follow` shows live events over the WebSocket delivery
   of the server, until you stop it. You cannot use `--since` with `--follow`.
 - `execution output <ID> <TASK_ID>` takes the `id` of the task in the task

@@ -239,11 +239,11 @@ SEQ  CREATED_AT                        EVENT_TYPE          TASK_NAME            
 ```
 
 The two tasks of `hello_world` do not fail. A task that fails and has attempts left gets a
-`task_retry_scheduled` row. Its `ATTEMPT` column has the number of the next attempt, and its
-`DATA` column has the time of that attempt:
+`task_retry_scheduled` row. Its `ATTEMPT` column has the number of the next attempt. Its
+`DATA` column has the error of the attempt that failed, and the time of the next attempt:
 
 ```text
-7    2026-01-01T00:00:00.200000+00:00  task_retry_scheduled  acme::etl::etl::load  2  retry_at=2026-01-01T00:00:01.200000+00:00
+7    2026-01-01T00:00:00.200000+00:00  task_retry_scheduled  acme::etl::etl::load  2  error=… retry_at=2026-01-01T00:00:01.200000+00:00
 8    2026-01-01T00:00:01.300000+00:00  task_completed        acme::etl::etl::load  -
 ```
 
