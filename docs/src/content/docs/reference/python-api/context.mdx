@@ -32,7 +32,7 @@ external store.
 | `set(key, value)` | Adds a new key or updates a key that exists. The value must be JSON-serializable |
 | `insert(key, value)` | Adds a new key. Raises `ValueError` if the key exists |
 | `update(key, value)` | Changes the value of a key that exists. Raises `KeyError` if the key does not exist |
-| `remove(key)` | Removes a key and returns its value, or `None` if the key does not exist |
+| `remove(key)` | Removes a key and returns its value, or `None` if the key does not exist. A removed key stays removed when [branches merge](../../../explanation/engine/context-management/#how-contexts-merge) |
 | `context[key]` | The value of the key. A key whose value is `None` (JSON `null`) gives `None`. Raises `KeyError` if the key does not exist |
 | `context[key] = value` | Sets the value, as `set` does |
 | `del context[key]` | Removes the key. Raises `KeyError` if the key does not exist |
