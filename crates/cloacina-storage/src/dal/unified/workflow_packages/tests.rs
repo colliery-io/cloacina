@@ -706,7 +706,11 @@ async fn test_execution_stays_on_the_version_it_started_with() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(later, first);
+    let superseded = DispatchPackage {
+        superseded: true,
+        ..first
+    };
+    assert_eq!(later, superseded);
     // The artifact of the superseded version is still served by digest.
     assert_eq!(
         wp.get_compiled_data_by_content_hash("digest-v1")
