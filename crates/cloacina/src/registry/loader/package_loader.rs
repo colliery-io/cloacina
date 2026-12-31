@@ -697,7 +697,12 @@ impl PackageLoader {
                 })?;
         // CLOACINA-T-1085: no call into a library of another interface.
         check_loaded_interface(&plugin, library_path)?;
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
+        let handle = fidius_host::PluginHandle::from_loaded(plugin).map_err(|e| {
+            LoaderError::LibraryLoad {
+                path: library_path.display().to_string(),
+                error: e.to_string(),
+            }
+        })?;
 
         let tasks: cloacina_workflow_plugin::PackageTasksMetadata = handle
             .call_method(cloacina_workflow_plugin::METHOD_GET_TASK_METADATA, &())

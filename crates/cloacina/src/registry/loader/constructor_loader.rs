@@ -361,6 +361,59 @@ fn resolve_native_provider(
     Ok(None)
 }
 
+/// Open the library of a native provider in the package folder `dir`.
+fn open_native_provider(
+    dir: &Path,
+    provider: &ProviderManifest,
+) -> Result<fidius_host::loader::LoadedLibrary, LoaderError> {
+    use fidius_host::LoadError;
+
+    let path = dir.join(&provider.component);
+    crate::registry::loader::load_native_library(&path).map_err(|e| LoaderError::LibraryLoad {
+        path: path.display().to_string(),
+        error: match &e.error {
+            LoadError::IncompatibleAbiVersion { got, .. } => {
+                crate::registry::plugin_interface::stale_native_provider(
+                    &provider.name,
+                    &provider.version,
+                    *got,
+                    &e.error.to_string(),
+                )
+            }
+            // Name the host triple: a wrong-arch cdylib (a bundle built on a
+            // different arch, CLOACINA-T-0908) dies here and should read as an
+            // arch mismatch, not corruption.
+            _ => format!(
+                "load_library (native provider, host triple '{}'): {e} — if this is a \
+                 wrong-arch cdylib, the per-target compiler has not filled this arch yet",
+                cloacina_fleet_protocol::host_target_triple()
+            ),
+        },
+    })
+}
+
+/// Open the library of each native provider in `search_path`
+/// (CLOACINA-T-1734). The describe step of the compiler calls it, so that a
+/// build whose providers cannot load on an agent of this release fails.
+///
+/// # Errors
+///
+/// Returns the [`LoaderError`] of the first library that does not open, or of
+/// a folder that does not read.
+pub fn check_native_providers(search_path: &Path) -> Result<(), LoaderError> {
+    let entries = std::fs::read_dir(search_path).map_err(|e| LoaderError::FileSystem {
+        path: search_path.display().to_string(),
+        error: e.to_string(),
+    })?;
+    for dir in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let provider = read_provider_manifest(&dir)?;
+        if provider.runtime == ProviderRuntime::Native {
+            open_native_provider(&dir, &provider)?;
+        }
+    }
+    Ok(())
+}
+
 /// Load a configured member from a NATIVE provider cdylib. Returns `Ok(None)`
 /// when `package_name` is not a native provider in `search_path`. The caller
 /// then takes the WASM path. On the native path, the function opens the
@@ -423,19 +476,7 @@ fn load_native_member<C: Serialize>(
     // tagged with the member name the suite shell name-dispatches on).
     let configure = wrap_member_config(constructor_name, config)?;
     let lib_path = dir.join(&provider.component);
-    let loaded = crate::registry::loader::load_native_library(&lib_path).map_err(|e| {
-        LoaderError::LibraryLoad {
-            path: lib_path.display().to_string(),
-            // Name the host triple: a wrong-arch cdylib (a bundle built on a
-            // different arch, CLOACINA-T-0908) dies here and should read as an
-            // arch mismatch, not corruption.
-            error: format!(
-                "load_library (native provider, host triple '{}'): {e} — if this is a \
-                 wrong-arch cdylib, the per-target compiler has not filled this arch yet",
-                cloacina_fleet_protocol::host_target_triple()
-            ),
-        }
-    })?;
+    let loaded = open_native_provider(&dir, &provider)?;
     // CLOACINA-T-1150: the provider's `tracing` and `log` lines go to this
     // process's log. Bound before `configure`, so its lines are kept too. A
     // provider built before declares no `CloacinaLog` import and loads as before.
@@ -476,9 +517,9 @@ fn load_native_member<C: Serialize>(
 /// on the blocking fallback of fidius.
 ///
 /// A native member keeps one configured handle for all runs. A WASM member
-/// gets a new configured instance for each run (COLLIERY-I-0700, D10). The
-/// loader compiles the component once at load. Each run builds its instance
-/// from it and binds the config again.
+/// gets a new configured instance for each run (COLLIERY-I-0700, D10). fidius
+/// compiles a component one time in a process. Each run builds its instance
+/// from the compiled component and binds the config again.
 pub(crate) struct WasmTaskConstructor {
     id: String,
     member: TaskMember,
@@ -494,11 +535,13 @@ enum TaskMember {
 }
 
 /// What a WASM task member needs to build a new configured instance for a
-/// run (CLOACINA-T-1306). That is the component, which the loader compiles
-/// once at load, and the config, grants and interface of the load.
+/// run (CLOACINA-T-1306). That is the component, and the config, grants and
+/// interface of the load. fidius finds the compiled component by the digest
+/// of the bytes (CLOACINA-T-1734). It keeps the 32 components that the process
+/// used last, and compiles another one again at its next run.
 struct WasmTaskInstances {
-    /// The component, which the wasmtime engine of this process compiled at load.
-    compiled: Vec<u8>,
+    /// The bytes of the component.
+    component: Vec<u8>,
     interface: String,
     methods: Vec<fidius_host::executor::wasm::WasmMethod>,
     capabilities: Vec<String>,
@@ -512,8 +555,8 @@ struct WasmTaskInstances {
 }
 
 impl WasmTaskInstances {
-    /// Compile the component of the package in `dir` once, and keep what a
-    /// run needs to build an instance. `info` is the info of the handle that
+    /// Read the component of the package in `dir`, and keep what a run needs
+    /// to build an instance. `info` is the info of the handle that
     /// the load built and checked (interface hash, configure).
     fn prepare(
         dir: &Path,
@@ -537,12 +580,10 @@ impl WasmTaskInstances {
             .clone();
         let bytes = std::fs::read(dir.join(&component))
             .map_err(|e| load_err(format!("read the component '{component}': {e}")))?;
-        let compiled = fidius_host::executor::wasm::precompile_component(&bytes)
-            .map_err(|e| load_err(format!("compile the component '{component}': {e}")))?;
         let config = fidius_core::wire::serialize(configure)
             .map_err(|e| load_err(format!("serialize the member config: {e}")))?;
         Ok(Self {
-            compiled,
+            component: bytes,
             interface: descriptor.interface_export.to_string(),
             methods: descriptor
                 .methods
@@ -564,20 +605,16 @@ impl WasmTaskInstances {
     /// Build a new configured instance. The call blocks: wasmtime builds the
     /// instance, and the `configure` of the guest runs.
     fn instantiate(&self) -> Result<fidius_host::PluginHandle, String> {
-        // SAFETY: `compiled` came from `precompile_component` in this process,
-        // with the engine `from_cwasm_with_egress` uses; wasmtime also checks
-        // the header and refuses a mismatch.
-        let mut executor = unsafe {
-            fidius_host::executor::wasm::WasmComponentExecutor::from_cwasm_with_egress(
-                &self.compiled,
+        let mut executor =
+            fidius_host::executor::wasm::WasmComponentExecutor::from_component_bytes_with_egress(
+                &self.component,
                 self.interface.clone(),
                 self.methods.clone(),
                 self.capabilities.clone(),
                 self.egress.clone(),
                 self.info.clone(),
             )
-        }
-        .map_err(|e| format!("build the instance: {e}"))?;
+            .map_err(|e| format!("build the instance: {e}"))?;
         // Before `configure` and the first call: the configured store takes
         // its TLS config when it is made (CLOACINA-T-1398).
         if let Some(roots) = &self.tls_roots {
@@ -797,8 +834,7 @@ pub(crate) fn load_task_constructor<C: Serialize>(
         })?;
 
     // CLOACINA-T-1306 (D10): each run gets a new instance. The load above
-    // checked the component (interface hash, configure); compile it once
-    // here, and build each run's instance from it.
+    // checked the component (interface hash, configure) and compiled it.
     let instances = WasmTaskInstances::prepare(
         &dir,
         &__fidius_TaskConstructor::TaskConstructor_WASM_DESCRIPTOR,
