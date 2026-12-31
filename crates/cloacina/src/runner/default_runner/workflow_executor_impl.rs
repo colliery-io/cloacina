@@ -45,6 +45,50 @@ fn refusal_or(failed: &str, error: ValidationError) -> WorkflowExecutionError {
     WorkflowExecutionError::ExecutionFailed { message }
 }
 
+impl DefaultRunner {
+    /// Waits until the execution completes, or until the time limit of the
+    /// configuration, and gives its result.
+    async fn wait_for_end(
+        &self,
+        execution_id: Uuid,
+    ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+        let start_time = std::time::Instant::now();
+        let dal = DAL::new(self.database.clone());
+
+        loop {
+            // Check timeout
+            if let Some(timeout) = self.config.workflow_timeout()
+                && start_time.elapsed() > timeout
+            {
+                return Err(WorkflowExecutionError::Timeout {
+                    timeout_seconds: timeout.as_secs(),
+                });
+            }
+
+            // Check status — retried on transient DB contention so a single
+            // sqlite-busy read doesn't abort a wait that would have succeeded.
+            let execution = retry_transient(5, Duration::from_millis(100), || async {
+                dal.workflow_execution()
+                    .get_by_id(UniversalUuid(execution_id))
+                    .await
+            })
+            .await
+            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
+                message: format!("Failed to check execution status: {}", e),
+            })?;
+
+            match execution.status.as_str() {
+                "Completed" | "Failed" => {
+                    return self.build_workflow_result(execution_id).await;
+                }
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+    }
+}
+
 /// Implementation of WorkflowExecutor trait for DefaultRunner
 ///
 /// This implementation gives the core workflow execution functions:
@@ -81,41 +125,7 @@ impl WorkflowExecutor for DefaultRunner {
             message: format!("Failed to schedule workflow: {}", e),
         })?;
 
-        // Wait for completion
-        let start_time = std::time::Instant::now();
-        let dal = DAL::new(self.database.clone());
-
-        loop {
-            // Check timeout
-            if let Some(timeout) = self.config.workflow_timeout()
-                && start_time.elapsed() > timeout
-            {
-                return Err(WorkflowExecutionError::Timeout {
-                    timeout_seconds: timeout.as_secs(),
-                });
-            }
-
-            // Check status — retried on transient DB contention so a single
-            // sqlite-busy read doesn't abort a wait that would have succeeded.
-            let execution = retry_transient(5, Duration::from_millis(100), || async {
-                dal.workflow_execution()
-                    .get_by_id(UniversalUuid(execution_id))
-                    .await
-            })
-            .await
-            .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                message: format!("Failed to check execution status: {}", e),
-            })?;
-
-            match execution.status.as_str() {
-                "Completed" | "Failed" => {
-                    return self.build_workflow_result(execution_id).await;
-                }
-                _ => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            }
-        }
+        self.wait_for_end(execution_id).await
     }
 
     /// Executes a workflow asynchronously
@@ -239,6 +249,21 @@ impl WorkflowExecutor for DefaultRunner {
             workflow_name.to_string(),
             self.clone(),
         ))
+    }
+
+    /// Executes a workflow as the execution `run_id`, and waits for its end. It
+    /// starts nothing when that execution is there already (CLOACINA-T-1765).
+    async fn execute_as(
+        &self,
+        run_id: Uuid,
+        workflow_name: &str,
+        context: Context<serde_json::Value>,
+        priority: crate::execution_planner::RunPriority,
+    ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+        let execution = self
+            .execute_async_as(run_id, workflow_name, context, priority, None)
+            .await?;
+        self.wait_for_end(execution.execution_id).await
     }
 
     /// Executes a workflow with status callbacks

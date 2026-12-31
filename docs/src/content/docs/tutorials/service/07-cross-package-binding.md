@@ -187,8 +187,9 @@ cloacinactl package upload pricing-subscriber-0.1.0.cloacina --tenant acme
 When the reconciler loads the subscriber package, the `load_graph()` function of the scheduler finds `PriceReactor` by name in the registry of the tenant.
 It finds the reactor because the publisher package loaded it. Then it binds the new graph to that reactor.
 
-If the server has not loaded the publisher, the load of the graph fails with an error that contains `reactor 'PriceReactor' is not loaded`.
-Load the publisher first.
+If the server has no package with the reactor, the load of the graph fails. The error contains
+`subscribes to reactor 'PriceReactor' but no such reactor is loaded`. Upload the publisher.
+The server then loads the subscriber too.
 
 To make sure that the reconciler bound the subscriber, read the reactors list. Its `bound_graphs` field now has the graph,
 and the graph is in the graphs list:

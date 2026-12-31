@@ -108,23 +108,20 @@ pub struct ThreadTaskExecutor {
 impl ThreadTaskExecutor {
     /// COLLIERY-I-0139: a terminal state write must never get lost silently. A
     /// lost `mark_failed` leaves the task row Running forever and stops the
-    /// workflow. This function retries on transient DB contention, and logs an error after the last try.
+    /// workflow. This function retries on transient DB contention and while the
+    /// pool gives no connection, and logs an error after the last try.
     async fn mark_failed_reliably(
         &self,
         task_execution_id: UniversalUuid,
         error_msg: &str,
         runner_id: Option<UniversalUuid>,
     ) {
-        let result = super::result_handler::retry_transient(
-            5,
-            std::time::Duration::from_millis(100),
-            || async {
-                self.dal
-                    .task_execution()
-                    .mark_failed(task_execution_id, error_msg, runner_id)
-                    .await
-            },
-        )
+        let result = super::result_handler::retry_state_write(true, || async {
+            self.dal
+                .task_execution()
+                .mark_failed(task_execution_id, error_msg, runner_id)
+                .await
+        })
         .await;
         if let Err(e) = result {
             tracing::error!(
@@ -885,13 +882,12 @@ async fn heartbeat_loop(
     }
 }
 
-/// Step 9: stops the heartbeat, and waits for it at most 100 ms.
+/// Step 10: stops the heartbeat, and waits for it at most 100 ms.
 async fn stop_heartbeat(heartbeat_handle: Option<tokio::task::JoinHandle<()>>) {
     // COR-08: actually wait for the heartbeat task to finish so the
     // synchronous-close contract holds. Without the bounded await,
     // an in-flight `dal.task_execution().heartbeat(...)` could still
-    // be racing the final `mark_completed` write — confusing the
-    // claim-loss path. 100ms is plenty: the heartbeat loop's only
+    // be racing the release of the claim. 100ms is plenty: the heartbeat loop's only
     // await point is the DAL call, and after `abort()` it cooperates
     // immediately at the next `tokio::select!` poll.
     if let Some(handle) = heartbeat_handle {
@@ -924,9 +920,9 @@ impl TaskExecutor for ThreadTaskExecutor {
     ///    return `Failed`.
     /// 8. Run the task in its time limit, in a race against the cancel
     ///    signal (`ThreadTaskExecutor::run_task`).
-    /// 9. Stop the heartbeat.
-    /// 10. Give the outcome to the shared `TaskResultHandler`. It writes the
-    ///     state, the retry, the output context and the counters.
+    /// 9. Give the outcome to the shared `TaskResultHandler`. It writes the
+    ///    state, the retry, the output context and the counters.
+    /// 10. Stop the heartbeat.
     /// 11. When `enable_claiming` is true, release the claim.
     ///
     /// # Invariants
@@ -938,13 +934,14 @@ impl TaskExecutor for ThreadTaskExecutor {
     ///   (CLOACINA-T-0914).
     /// - The slot stays taken from step 1 until the task ends. A task with
     ///   a handle can give its slot back while it defers.
-    /// - The heartbeat stops before step 10, so that a heartbeat write does
-    ///   not race the last state write.
+    /// - The heartbeat stops after step 9, as in the fleet executor. The last
+    ///   state write can wait for a database connection, and the claim must
+    ///   not get stale in that time (CLOACINA-T-1766).
     /// - The database writes occur in the order of the steps. Step 8 writes
     ///   `sub_status` only for a task with a handle.
     /// - A failure of a best-effort write (steps 4, 6 and 11, and the
     ///   `sub_status` writes) logs a warning. It does not stop the task.
-    /// - A failure in step 7 skips steps 8 and 10. It does steps 9 and 11:
+    /// - A failure in step 7 skips steps 8 and 9. It does steps 10 and 11:
     ///   the heartbeat stops before the Failed write, and the claim release
     ///   comes after it.
     ///
@@ -1005,7 +1002,7 @@ impl TaskExecutor for ThreadTaskExecutor {
         let (task, context) = match self.prepare_task(&event, &claimed_task).await {
             Ok(prepared) => prepared,
             Err(failure) => {
-                // CLOACINA-T-1529: steps 9 and 11 also on this exit. Else the
+                // CLOACINA-T-1529: steps 10 and 11 also on this exit. Else the
                 // heartbeat runs on: the Failed write keeps `claimed_by`.
                 stop_heartbeat(heartbeat_handle).await;
                 let result = self
@@ -1032,9 +1029,6 @@ impl TaskExecutor for ThreadTaskExecutor {
         // No `cloacina_active_tasks.decrement()` — SQL-derived in the
         // scheduler tick. See CLOACINA-T-0589.
 
-        // Stop heartbeat and release claim after execution (success or failure).
-        stop_heartbeat(heartbeat_handle).await;
-
         // Delegate post-execution handling (status writes, retry decision,
         // context persistence, counters, logging) to the shared
         // `TaskResultHandler` (CLOACINA-T-0630). The fleet executor (CLOACINA-T-0633) will use
@@ -1052,6 +1046,10 @@ impl TaskExecutor for ThreadTaskExecutor {
             )
             .await);
 
+        // The heartbeat runs on until the state is written: the write can wait
+        // for a database connection for longer than the stale claim threshold,
+        // and a sweep would then start the task a second time (CLOACINA-T-1766).
+        stop_heartbeat(heartbeat_handle).await;
         self.release_claim(&event).await;
 
         result
