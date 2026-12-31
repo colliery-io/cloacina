@@ -298,7 +298,7 @@ where
     }
 
     /// Takes over the removed keys of the context that a task returned in a
-    /// different process or library. A key that is present here is taken out.
+    /// different process or library. This context loses each of those keys.
     #[doc(hidden)] // Not API: the engine uses it.
     pub fn take_out(&mut self, removed_keys: impl IntoIterator<Item = String>) {
         for key in removed_keys {

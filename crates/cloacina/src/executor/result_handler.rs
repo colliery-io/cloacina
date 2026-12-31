@@ -571,7 +571,7 @@ impl TaskResultHandler {
     ///
     /// **Order (COR-10):** the context comes first. If its save fails, the task
     /// is still marked Running with our claim, and a later attempt drives it
-    /// through this path again. So no task is Completed with no context.
+    /// through this path again. So each Completed task has its context.
     ///
     /// CLOACINA-T-1723: a runner that lost the claim links nothing, so it does
     /// not replace the context of the runner that has the claim. It leaves a

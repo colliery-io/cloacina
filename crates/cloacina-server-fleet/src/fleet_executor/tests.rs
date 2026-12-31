@@ -2379,8 +2379,8 @@ mod refusals {
         }
 
         /// CLOACINA-T-1723: the server records what the task changed, from the
-        /// report of the agent. A key that is only missing is not a removal: a
-        /// task that returns a new context, or an agent of 0.15.0, sends no
+        /// report of the agent. A key that is only missing is not a removal.
+        /// A task that returns a new context, or an agent of 0.15.0, sends no
         /// removed keys. The replica that takes over a dispatch records the
         /// same.
         #[tokio::test]

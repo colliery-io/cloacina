@@ -3129,9 +3129,9 @@ impl FleetExecutor {
     }
 
     /// The input that the task got, merged again (CLOACINA-T-1723). The
-    /// executor does not keep it while the agent works: a replica can wait for
+    /// executor does not keep it while the agent works. A replica can wait for
     /// many tasks, and the replica that dispatched the task can stop. With
-    /// `None`, the result is saved with no record of the changes.
+    /// `None`, the server saves the result with no record of the changes.
     async fn input_of(
         &self,
         claimed_task: &ClaimedTask,

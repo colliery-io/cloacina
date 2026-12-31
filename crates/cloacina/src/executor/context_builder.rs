@@ -228,7 +228,7 @@ impl TaskContextBuilder {
     /// both read this one merge (CLOACINA-T-1196, CLOACINA-T-1197).
     ///
     /// The rule of the merge is that of [`super::context_merge`]
-    /// (CLOACINA-T-1723). The records of the run are read only when two
+    /// (CLOACINA-T-1723). The merge reads the records of the run only when two
     /// dependencies differ. With a record that is missing, damaged or of a
     /// different version, the merge does not look at who changed a value. It
     /// logs a warning, and the run goes on.

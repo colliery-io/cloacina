@@ -51,7 +51,7 @@ const RECORD: &str = "context_writes";
 /// The version of the record that this module writes and reads.
 const RECORD_VERSION: u64 = 1;
 
-/// Two floats this number of steps apart are one value: an agent or a package
+/// Two floats this number of steps apart are one value. An agent or a package
 /// of 0.15 or earlier can move a float by one step each time that it reads it.
 const FLOAT_STEPS: u64 = 4;
 
@@ -120,8 +120,8 @@ impl Changes {
     }
 }
 
-/// The task that changed a value last. `None` when the task that was asked
-/// does not have the value.
+/// The task that changed a value last. `None` when a dependency does not
+/// have the value.
 type Writer = Option<usize>;
 
 /// The saved output of one dependency.

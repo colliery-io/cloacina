@@ -36,8 +36,8 @@ impl Run {
         }
     }
 
-    /// The saved outputs of `dependencies`. One with no saved context is left
-    /// out, as in the database.
+    /// The saved outputs of `dependencies`, without a dependency that has no
+    /// saved context, as in the database.
     fn parents(&self, dependencies: &[&str]) -> Vec<Parent> {
         dependencies
             .iter()
@@ -231,8 +231,8 @@ fn a_key_removed_with_the_api_stays_removed_and_a_missing_key_does_not() {
     assert!(!run.input(&["change", "b"]).context.contains_key("draft"));
 }
 
-/// The removal is known also when no dependency holds the key any more, and
-/// after the merge that settled it.
+/// The merge knows the removal also when no dependency holds the key any more,
+/// and after the merge that settled it.
 #[test]
 fn a_removal_goes_through_a_merge() {
     let mut run = Run::new(json!({"draft": 1, "id": 7}));
