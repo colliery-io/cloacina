@@ -55,7 +55,7 @@ any command.
 
 | Format | Behavior |
 |---|---|
-| `table` (default) | Aligned columns, each as wide as its longest value. On a terminal, `cloacinactl` cuts a value longer than 48 characters with `…`. In a pipe or a file, it cuts nothing. The columns come from the keys of the first object, so deeply nested resources do not show well. `execution list` and `execution events` have their own columns. |
+| `table` (default) | Aligned columns, each as wide as its longest value. On a terminal, `cloacinactl` cuts a value longer than 48 characters with `…`. In a pipe or a file, it cuts nothing. The columns come from the keys of the first object, so deeply nested resources do not show well. `execution list` and `execution events` have their own columns. A PRIORITY column has the given priority. When the caller asked for a different one, it also has the asked priority: `3 (asked 1)`. |
 | `json` | Pretty-printed JSON, one document for each response. `--json` is the same as `-o json`. |
 | `yaml` | YAML, one document for each response. |
 | `id` | One ID on each line: the `id` or `name` field of each object. Use it in shell pipelines: `cloacinactl execution list -o id \| xargs -n1 cloacinactl execution status`. |
