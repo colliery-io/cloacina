@@ -301,6 +301,10 @@ impl Task for DynamicLibraryTask {
                 }
             }
 
+            // CLOACINA-T-1723: the result lies over the input, so a key that
+            // the task removed is still here.
+            result_context.take_out(result.removed_keys);
+
             Ok(result_context)
         } else {
             let error_msg = result.error.unwrap_or_else(|| {

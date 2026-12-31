@@ -1,0 +1,14 @@
+# Fixture of `angreal test e2e fleet` (CLOACINA-T-1723): parallel branches
+# change and remove context keys. The last task fails on a wrong input.
+[package]
+name = "parallel-changes-py"
+version = "0.1.0"
+interface = "cloacina-workflow-plugin"
+interface_version = 1
+extension = "cloacina"
+
+[metadata]
+workflow_name = "parallel_changes_py"
+language = "python"
+description = "Parallel branches that change and remove context keys"
+entry_module = "parallel_changes_py.tasks"

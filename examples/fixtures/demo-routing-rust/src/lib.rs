@@ -22,6 +22,11 @@
 //! `NoAction -> audit_logger`. Gives the UI's Graphs view real branching
 //! structure (one node fanning out to two terminal paths). The standalone
 //! tutorial's accumulator-runtime / `main()` wiring is dropped.
+//!
+//! The accumulator names of a tenant are unique, and `demo-pipeline-rust` has
+//! `orderbook` and `pricing`. So this graph has `maker_orderbook` and
+//! `maker_pricing`, and the demo stack loads the two packages
+//! (CLOACINA-T-1717).
 
 use cloacina_macros::reactor;
 use cloacina_workflow_plugin as cloacina_plugin;
@@ -70,15 +75,15 @@ pub struct AuditRecord {
 
 #[reactor(
     name = "market_maker_reactor",
-    accumulators = [orderbook, pricing],
-    criteria = when_any(orderbook, pricing),
+    accumulators = [maker_orderbook, maker_pricing],
+    criteria = when_any(maker_orderbook, maker_pricing),
 )]
 pub struct MarketMakerReactor;
 
 #[cloacina_macros::computation_graph(
     trigger = reactor("market_maker_reactor"),
     graph = {
-        decision(orderbook, pricing) => {
+        decision(maker_orderbook, maker_pricing) => {
             Trade -> signal_handler,
             NoAction -> audit_logger,
         },
@@ -97,10 +102,10 @@ pub mod market_maker {
     /// Decision engine (the routing node): evaluates market data and returns
     /// the enum the macro matches on to choose the downstream branch.
     pub async fn decision(
-        orderbook: Option<&OrderBookData>,
-        pricing: Option<&PricingData>,
+        maker_orderbook: Option<&OrderBookData>,
+        maker_pricing: Option<&PricingData>,
     ) -> DecisionOutcome {
-        let (bid, ask) = match orderbook {
+        let (bid, ask) = match maker_orderbook {
             Some(ob) => (ob.best_bid, ob.best_ask),
             None => {
                 return DecisionOutcome::NoAction(NoActionReason {
@@ -111,7 +116,7 @@ pub mod market_maker {
 
         let mid = (bid + ask) / 2.0;
         let spread = ask - bid;
-        let pricing_mid = pricing.map(|p| p.mid_price).unwrap_or(mid);
+        let pricing_mid = maker_pricing.map(|p| p.mid_price).unwrap_or(mid);
         let price_diff = (mid - pricing_mid).abs();
 
         if spread < 0.20 && price_diff < 0.50 {

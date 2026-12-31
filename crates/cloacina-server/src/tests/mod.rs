@@ -1000,6 +1000,7 @@ async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatc
         duration_ms: 5,
         outcome: AgentOutcome::Success {
             context: serde_json::json!({"k": "v"}),
+            removed_keys: Vec::new(),
         },
         output: None,
     };

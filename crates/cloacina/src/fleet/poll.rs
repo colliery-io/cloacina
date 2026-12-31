@@ -102,6 +102,7 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
     match result {
         Ok(TriggerResult::Skip) => AgentOutcome::Success {
             context: serde_json::json!({ "decision": "skip" }),
+            removed_keys: Vec::new(),
         },
         Ok(TriggerResult::Fire(context)) => {
             let context = context.map(|c| {
@@ -116,7 +117,10 @@ pub fn poll_outcome(result: Result<TriggerResult, TriggerError>) -> AgentOutcome
             if let Some(context) = context {
                 answer["context"] = context;
             }
-            AgentOutcome::Success { context: answer }
+            AgentOutcome::Success {
+                context: answer,
+                removed_keys: Vec::new(),
+            }
         }
         Err(e) => AgentOutcome::Failure {
             message: e.to_string(),
@@ -134,9 +138,12 @@ pub fn poll_outcome_with_cursor(
 ) -> AgentOutcome {
     match result {
         Ok((result, cursor)) => match poll_outcome(Ok(result)) {
-            AgentOutcome::Success { mut context } => {
+            AgentOutcome::Success { mut context, .. } => {
                 context["cursor"] = cursor.unwrap_or(serde_json::Value::Null);
-                AgentOutcome::Success { context }
+                AgentOutcome::Success {
+                    context,
+                    removed_keys: Vec::new(),
+                }
             }
             other => other,
         },
@@ -181,7 +188,7 @@ impl std::fmt::Display for PollFailure {
 /// object.
 pub fn poll_result_from_outcome(outcome: AgentOutcome) -> Result<TriggerResult, PollFailure> {
     match outcome {
-        AgentOutcome::Success { context } => {
+        AgentOutcome::Success { context, .. } => {
             match context.get("decision").and_then(|d| d.as_str()) {
                 Some("skip") => Ok(TriggerResult::Skip),
                 Some("fire") => match context.get("context") {
@@ -222,7 +229,7 @@ pub fn poll_answer_from_outcome(
     sent: Option<serde_json::Value>,
 ) -> Result<(TriggerResult, Option<serde_json::Value>), PollFailure> {
     let cursor = match &outcome {
-        AgentOutcome::Success { context } => match context.get("cursor") {
+        AgentOutcome::Success { context, .. } => match context.get("cursor") {
             None => sent,
             Some(serde_json::Value::Null) => None,
             Some(value) => Some(value.clone()),
@@ -443,6 +450,7 @@ mod tests {
 
         let bad = poll_result_from_outcome(AgentOutcome::Success {
             context: serde_json::json!({ "outputs": [] }),
+            removed_keys: Vec::new(),
         })
         .unwrap_err();
         assert!(matches!(bad, PollFailure::BadAnswer(_)));
