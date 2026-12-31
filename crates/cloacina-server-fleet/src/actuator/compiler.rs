@@ -31,7 +31,7 @@
 //! [`CompilerContainerOps`] holds the Docker side. Thus the tests need no
 //! cluster and no daemon.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -2867,6 +2867,19 @@ pub struct BuildContainer {
     pub build_id: Option<String>,
     /// `true` when the container runs.
     pub running: bool,
+    /// `true` when the container has the `cloacina.deployment` label of this
+    /// deployment. `false` when it has no such label.
+    pub labelled: bool,
+}
+
+/// Where a build container came from: what the server gave it at its start. It
+/// has no `Debug`, because the URL holds a password.
+#[derive(Clone)]
+pub struct ContainerOrigin {
+    /// The `DATABASE_URL` of the container.
+    pub database_url: String,
+    /// The Docker network of the container.
+    pub network: Option<String>,
 }
 
 /// How a container that does not run ended.
@@ -2881,10 +2894,14 @@ pub struct ContainerEnd {
 /// The Docker Engine operations that the build side needs.
 #[async_trait]
 pub trait CompilerContainerOps: Send + Sync {
-    /// Each compiler container of each tenant, running or not.
+    /// Each compiler container of each tenant, running or not, without those of
+    /// a different deployment.
     async fn list_containers(&self) -> Result<Vec<BuildContainer>, ActuatorError>;
     /// How a container that does not run ended.
     async fn container_end(&self, id: &str) -> Result<ContainerEnd, ActuatorError>;
+    /// The origin of a container. `None` when there is no such container or it has no
+    /// `DATABASE_URL`.
+    async fn container_origin(&self, id: &str) -> Result<Option<ContainerOrigin>, ActuatorError>;
     /// Creates and starts one build container. The container stays when it ends,
     /// because the build pass reads its end first.
     async fn start_container(&self, spec: CompilerContainer) -> Result<(), ActuatorError>;
@@ -2893,9 +2910,28 @@ pub trait CompilerContainerOps: Send + Sync {
     async fn remove_container(&self, id: &str) -> Result<(), ActuatorError>;
 }
 
-/// The name of the cache volume of a tenant on Docker.
-pub fn docker_cache_volume(tenant_id: &str) -> String {
-    format!("{COMPILER_CACHE_CLAIM_NAME}-{tenant_id}")
+/// The name of the cache volume of a tenant on Docker. Each deployment has its
+/// own (CLOACINA-T-1761). A build runs code of the tenant and can write to the
+/// cache. Thus a volume of two deployments takes code from one to the other.
+pub fn docker_cache_volume(deployment: &str, tenant_id: &str) -> String {
+    format!("{COMPILER_CACHE_CLAIM_NAME}-{deployment}-{tenant_id}")
+}
+
+/// The place of a database: the host, the port and the name of the database in
+/// `url`. `None` when `url` is not a URL with a host.
+fn database_place(url: &str) -> Option<(String, u16, String)> {
+    let url = url::Url::parse(url).ok()?;
+    Some((
+        url.host_str()?.to_string(),
+        url.port().unwrap_or(5432),
+        url.path().to_string(),
+    ))
+}
+
+/// The network as the daemon shows it: `default` and `bridge` are the network
+/// of a container that got no network setting.
+fn network_name(network: Option<&str>) -> Option<&str> {
+    network.filter(|n| !matches!(*n, "" | "default" | "bridge"))
 }
 
 /// The build side of the Docker actuator (CLOACINA-T-1410): one container for
@@ -2912,21 +2948,68 @@ pub struct DockerBuilds {
     /// The build role URL of each tenant, while its builds use it. Docker has no
     /// Secret. A build that starts while another build runs gets the same URL.
     urls: Mutex<HashMap<String, String>>,
+    /// The identity of the deployment ([`super::deployment`]).
+    deployment: String,
+    /// The ids of the containers with no known owner that this side has warned
+    /// about.
+    warned_unowned: Mutex<HashSet<String>>,
 }
 
 impl DockerBuilds {
-    /// Makes the build side from its operations, settings and credentials.
+    /// Makes the build side of `deployment` from its operations, settings and
+    /// credentials.
     pub fn new(
         ops: Arc<dyn CompilerContainerOps>,
         settings: CompilerSettings,
         credentials: Arc<dyn BuildCredentials>,
+        deployment: String,
     ) -> Self {
         Self {
             ops,
             settings,
             credentials,
             urls: Mutex::new(HashMap::new()),
+            deployment,
+            warned_unowned: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// The compiler containers that this deployment owns (CLOACINA-T-1761):
+    /// those with its label, and those of an earlier version that build for its
+    /// database. Each other container with no label stays as it is, with one
+    /// warning.
+    async fn owned(&self) -> Result<Vec<BuildContainer>, ActuatorError> {
+        let mut owned = Vec::new();
+        for c in self.ops.list_containers().await? {
+            let ours = c.labelled
+                || self
+                    .ops
+                    .container_origin(&c.id)
+                    .await?
+                    .is_some_and(|origin| self.is_origin(&origin));
+            if ours {
+                owned.push(c);
+            } else if super::docker::first_warning(&self.warned_unowned, &c.id) {
+                warn!(
+                    tenant = %c.tenant_id,
+                    container = %c.id,
+                    "a build container has no cloacina.deployment label, and it does not build \
+                     for this database; left as it is. Remove it by hand if no other server uses it"
+                );
+            }
+        }
+        Ok(owned)
+    }
+
+    /// Whether this server gives its builds the same database and the same
+    /// network. The network is a part of the test: the host name of a database is
+    /// the same in the networks of two compose projects.
+    fn is_origin(&self, origin: &ContainerOrigin) -> bool {
+        let place = database_place(&origin.database_url);
+        place.is_some()
+            && place == database_place(&self.settings.database_url)
+            && network_name(origin.network.as_deref())
+                == network_name(self.settings.docker_network.as_deref())
     }
 
     /// Returns `max_builds` of the settings: the cap of live builds in the cluster.
@@ -2983,7 +3066,12 @@ impl DockerBuilds {
             args: plain.build_args(tenant_id, run, on_volume, &plain.default_build_resources()),
             env,
             network: plain.docker_network.clone(),
-            volume: on_volume.then(|| (docker_cache_volume(tenant_id), CACHE_DIR.to_string())),
+            volume: on_volume.then(|| {
+                (
+                    docker_cache_volume(&self.deployment, tenant_id),
+                    CACHE_DIR.to_string(),
+                )
+            }),
             pids_limit: DOCKER_BUILD_PIDS_LIMIT,
         }
     }
@@ -2996,7 +3084,7 @@ impl DockerBuilds {
     /// container does not read.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
-        for c in self.ops.list_containers().await? {
+        for c in self.owned().await? {
             let Some(build) = c.build_id else {
                 // The long-running compiler of an older server: not a build.
                 continue;
@@ -3091,8 +3179,7 @@ impl DockerBuilds {
     /// Returns an error when the list or a remove of the containers fails.
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
         let old: Vec<String> = self
-            .ops
-            .list_containers()
+            .owned()
             .await?
             .into_iter()
             .filter(|c| c.tenant_id == tenant_id && c.build_id.is_none())
@@ -3113,7 +3200,7 @@ impl DockerBuilds {
     ///
     /// Returns an error when the list or a remove of the containers fails.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
-        for c in self.ops.list_containers().await? {
+        for c in self.owned().await? {
             if c.tenant_id == tenant_id {
                 self.ops.remove_container(&c.id).await?;
             }
@@ -3138,9 +3225,10 @@ mod docker_api {
     use uuid::Uuid;
 
     use super::super::ActuatorError;
+    use super::super::deployment::LABEL_DEPLOYMENT;
     use super::super::docker::BollardOps;
     use super::{
-        BuildContainer, CompilerContainer, CompilerContainerOps, ContainerEnd,
+        BuildContainer, CompilerContainer, CompilerContainerOps, ContainerEnd, ContainerOrigin,
         DOCKER_LABEL_BUILD_ID, DOCKER_LABEL_COMPILER, DOCKER_LABEL_TENANT,
     };
 
@@ -3171,6 +3259,7 @@ mod docker_api {
                 .filter_map(|c| {
                     let labels = c.labels.unwrap_or_default();
                     Some(BuildContainer {
+                        labelled: self.labelled(&labels)?,
                         id: c.id?,
                         tenant_id: labels.get(DOCKER_LABEL_TENANT)?.clone(),
                         build_id: labels.get(DOCKER_LABEL_BUILD_ID).cloned(),
@@ -3193,11 +3282,37 @@ mod docker_api {
             })
         }
 
+        async fn container_origin(
+            &self,
+            id: &str,
+        ) -> Result<Option<ContainerOrigin>, ActuatorError> {
+            let inspected = match self
+                .docker
+                .inspect_container(id, None::<InspectContainerOptions>)
+                .await
+            {
+                Ok(inspected) => inspected,
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => return Ok(None),
+                Err(e) => return Err(failed("inspect_container", e)),
+            };
+            let env = inspected.config.and_then(|c| c.env).unwrap_or_default();
+            Ok(env
+                .iter()
+                .find_map(|e| e.strip_prefix("DATABASE_URL="))
+                .map(|url| ContainerOrigin {
+                    database_url: url.to_string(),
+                    network: inspected.host_config.and_then(|h| h.network_mode),
+                }))
+        }
+
         async fn start_container(&self, spec: CompilerContainer) -> Result<(), ActuatorError> {
             let mut labels: HashMap<String, String> = HashMap::new();
             labels.insert(DOCKER_LABEL_COMPILER.to_string(), "true".to_string());
             labels.insert(DOCKER_LABEL_TENANT.to_string(), spec.tenant_id.clone());
             labels.insert(DOCKER_LABEL_BUILD_ID.to_string(), spec.build_id.clone());
+            labels.insert(LABEL_DEPLOYMENT.to_string(), self.deployment.clone());
             let host_config = HostConfig {
                 network_mode: spec.network.clone(),
                 binds: spec

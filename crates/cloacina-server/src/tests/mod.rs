@@ -280,6 +280,10 @@ mod secret_binding_routes;
 /// workflow, and a workflow that the tenant did not install (CLOACINA-T-1561).
 mod execute_gates;
 
+/// The identity that the Docker actuator writes on its containers
+/// (CLOACINA-T-1761).
+mod deployment_identity;
+
 /// The reactor and accumulator routes read the declared slots from the
 /// caller's tenant (CLOACINA-T-1247).
 mod surface_tenant;
