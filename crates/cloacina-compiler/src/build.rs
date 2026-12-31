@@ -237,13 +237,22 @@ type BuildParts = (
 /// and archive.
 type ProviderRow = (String, String, String, Vec<u8>);
 
+/// The parts of a built package that the describe step reads.
+struct BuiltPackage<'a> {
+    /// The built cdylib. Empty for a Python package.
+    library: &'a [u8],
+    /// The uploaded package.
+    archive: &'a [u8],
+    /// The bundled constructor providers: name and archive.
+    providers: &'a [(String, Vec<u8>)],
+}
+
 /// Describe a built package in a child process (CLOACINA-T-1074).
 ///
-/// For a Rust package, the child reads `library`, the built cdylib. For a
-/// Python package, `library` is empty, and the child reads `archive`, the
-/// uploaded package. It also gets the dependencies that the registry holds
-/// for the platform of the compiler. For the two languages, the child gets
-/// `providers`, the bundled providers of the package.
+/// For a Rust package, the child reads the library. For a Python package, it
+/// reads the archive. It also gets the dependencies that the registry holds
+/// for the platform of the compiler. For the two languages, the child gets the
+/// bundled providers.
 ///
 /// The build calls it. The pass over old packages also calls it: packages
 /// built before the document existed, or with an older format. An `Err`
@@ -252,18 +261,21 @@ type ProviderRow = (String, String, String, Vec<u8>);
 /// `new_version`: the build of an upload. The describe step then also refuses
 /// a Python package that uses `cloaca.WorkflowBuilder` (CLOACINA-T-1731). A
 /// version that is in service already keeps its document.
-pub(crate) async fn describe_stored(
+async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     meta: &cloacina::registry::types::WorkflowMetadata,
     new_version: bool,
-    library: &[u8],
-    archive: &[u8],
-    providers: &[(String, Vec<u8>)],
+    built: BuiltPackage<'_>,
     work: &Path,
     config: &CompilerConfig,
 ) -> Result<PackageDescription, String> {
     use cloacina::registry::WorkflowRegistry;
 
+    let BuiltPackage {
+        library,
+        archive,
+        providers,
+    } = built;
     let (package_name, version) = (meta.package_name.as_str(), meta.version.as_str());
     let document = if !library.is_empty() {
         crate::describe::describe(DescribeInput::Rust { library, providers }, work, config).await?
@@ -399,9 +411,11 @@ pub(crate) async fn describe_existing(
         registry,
         &meta,
         false,
-        if language == "python" { &[] } else { &library },
-        &source_bytes,
-        &providers,
+        BuiltPackage {
+            library: if language == "python" { &[] } else { &library },
+            archive: &source_bytes,
+            providers: &providers,
+        },
         work.path(),
         config,
     )
@@ -780,9 +794,11 @@ async fn run_build(
                         registry,
                         &meta,
                         true,
-                        &success.artifact,
-                        &source_bytes,
-                        &providers,
+                        BuiltPackage {
+                            library: &success.artifact,
+                            archive: &source_bytes,
+                            providers: &providers,
+                        },
                         work.path(),
                         config,
                     )
