@@ -624,6 +624,10 @@ least-privilege RBAC, hardened pods with no probes and no ServiceAccount
 token, and a `NetworkPolicy` for each tenant. See
 [Deploying to Kubernetes](../deploying-to-kubernetes/#hardened-agent-pods--networkpolicy).
 
+Two servers with different databases in one cluster need two namespace
+prefixes. See
+[Two deployments in one cluster](../deploying-to-kubernetes/#two-deployments-in-one-cluster).
+
 ### Autoscaler tuning
 
 When an actuator is on, a control loop runs on the leader replica. It sets the

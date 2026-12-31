@@ -40,7 +40,8 @@ use uuid::Uuid;
 
 use super::ActuatorError;
 use super::builds::{BuildRun, BuildStart, BuildState, FailureKind, LiveBuild};
-use super::kubernetes::{AgentResources, tenant_namespace};
+use super::kubernetes::AgentResources;
+use super::namespaces::TenantNamespaces;
 use cloacina::cloacina_workflow_plugin::{BuildLimits, BuildPolicy, BuildValues};
 use cloacina_service_dal::ServiceDal;
 
@@ -1571,8 +1572,6 @@ pub fn database_port(url: &str) -> u16 {
 /// The kinds of object that the build side applies or deletes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KubeKind {
-    /// A `Namespace`.
-    Namespace,
     /// A `Secret`.
     Secret,
     /// A `NetworkPolicy`.
@@ -1710,16 +1709,6 @@ pub fn compiler_cache_claim_manifest(
         manifest["spec"]["storageClassName"] = serde_json::json!(class);
     }
     manifest
-}
-
-/// The tenant namespace manifest: the same object that the agent side
-/// applies.
-fn namespace_manifest(namespace: &str) -> serde_json::Value {
-    serde_json::json!({
-        "apiVersion": "v1",
-        "kind": "Namespace",
-        "metadata": { "name": namespace, "labels": { LABEL_MANAGED: "true" } }
-    })
 }
 
 /// The Secret with the database URL of the compiler.
@@ -2248,6 +2237,8 @@ pub struct KubeBuilds {
     credentials: Arc<dyn BuildCredentials>,
     /// Reads the tenant's package sources (CLOACINA-T-1483).
     sources: Arc<dyn PackageSourceReader>,
+    /// The tenant namespaces, with the check of their owner.
+    namespaces: Arc<TenantNamespaces>,
 }
 
 impl KubeBuilds {
@@ -2259,6 +2250,7 @@ impl KubeBuilds {
         dns_namespace: String,
         credentials: Arc<dyn BuildCredentials>,
         sources: Arc<dyn PackageSourceReader>,
+        namespaces: Arc<TenantNamespaces>,
     ) -> Self {
         Self {
             ops,
@@ -2267,6 +2259,7 @@ impl KubeBuilds {
             dns_namespace,
             credentials,
             sources,
+            namespaces,
         }
     }
 
@@ -2275,14 +2268,14 @@ impl KubeBuilds {
         self.settings.max_builds
     }
 
-    /// Each build Job, with the end of each Job that ended.
+    /// Each build Job of this deployment, with the end of each Job that ended.
     ///
     /// # Errors
     ///
     /// Returns an error when the list of the Jobs fails, or a pod end does not read.
     pub async fn list(&self) -> Result<Vec<LiveBuild>, ActuatorError> {
         let mut out = Vec::new();
-        for job in self.ops.list_jobs().await? {
+        for job in self.own_jobs().await? {
             let package_id = if job.build == MAINTENANCE {
                 None
             } else {
@@ -2312,7 +2305,31 @@ impl KubeBuilds {
         Ok(out)
     }
 
-    /// Starts one build. It applies the namespace, the package sources, the
+    /// The build Jobs in the namespaces of this deployment (CLOACINA-T-1769).
+    async fn own_jobs(&self) -> Result<Vec<BuildJob>, ActuatorError> {
+        let mut own: HashMap<String, bool> = HashMap::new();
+        let mut out = Vec::new();
+        for job in self.ops.list_jobs().await? {
+            // A Job with a different prefix is of a different deployment.
+            if self.namespaces.name(&job.tenant_id) != job.namespace {
+                continue;
+            }
+            let is_own = match own.get(&job.namespace) {
+                Some(known) => *known,
+                None => {
+                    let found = self.namespaces.refusal(&job.tenant_id).await?.is_none();
+                    own.insert(job.namespace.clone(), found);
+                    found
+                }
+            };
+            if is_own {
+                out.push(job);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Starts one build. It takes the namespace, and applies the package sources, the
     /// Secret, the policy and the claim, then the Job. The Secret gets a new
     /// password when the tenant has no live build. The Secret and the policy
     /// come before the Job. The pod needs the Secret to start, and must not
@@ -2325,6 +2342,8 @@ impl KubeBuilds {
     /// # Errors
     ///
     /// Returns `ActuatorError::BuildRefused` when a declared value is over its cap.
+    /// Returns `ActuatorError::NamespaceTaken` when the namespace belongs to a
+    /// different deployment.
     /// Returns a different error when a read, an apply or the create of the Job fails.
     // Cognitive complexity 32 (limit 25), 18 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
@@ -2338,15 +2357,7 @@ impl KubeBuilds {
             BuildRun::Maintenance { limits } => self.settings.maintenance_build_resources(limits),
         };
         let tenant_id = start.tenant_id.as_str();
-        let namespace = tenant_namespace(tenant_id);
-        self.ops
-            .apply(
-                KubeKind::Namespace,
-                "",
-                &namespace,
-                &namespace_manifest(&namespace),
-            )
-            .await?;
+        let namespace = self.namespaces.claim(tenant_id).await?;
         // CLOACINA-T-1398: the server's extra CA bundle, which the pod
         // mounts.
         if let Some(pem) = &self.settings.extra_ca_bundle {
@@ -2447,7 +2458,7 @@ impl KubeBuilds {
     /// Returns an error when the delete of the Job fails.
     pub async fn delete(&self, build: &LiveBuild) -> Result<(), ActuatorError> {
         self.ops
-            .delete_job(&tenant_namespace(&build.tenant_id), &build.name)
+            .delete_job(&self.namespaces.name(&build.tenant_id), &build.name)
             .await
     }
 
@@ -2457,12 +2468,12 @@ impl KubeBuilds {
     ///
     /// Returns an error when the delete of the Deployment fails.
     pub async fn remove_old(&self, tenant_id: &str) -> Result<(), ActuatorError> {
+        let what = "the compiler of an older server";
+        let Some(namespace) = self.namespaces.for_removal(tenant_id, what).await? else {
+            return Ok(());
+        };
         self.ops
-            .delete(
-                KubeKind::Deployment,
-                &tenant_namespace(tenant_id),
-                COMPILER_NAME,
-            )
+            .delete(KubeKind::Deployment, &namespace, COMPILER_NAME)
             .await
     }
 
@@ -2475,7 +2486,9 @@ impl KubeBuilds {
     ///
     /// Returns an error when a list, a delete or a patch fails.
     pub async fn remove(&self, tenant_id: &str) -> Result<(), ActuatorError> {
-        let namespace = tenant_namespace(tenant_id);
+        let Some(namespace) = self.namespaces.for_removal(tenant_id, "the builds").await? else {
+            return Ok(());
+        };
         for job in self.ops.list_jobs().await? {
             if job.namespace == namespace {
                 self.ops.delete_job(&namespace, &job.name).await?;
@@ -2531,9 +2544,7 @@ mod kube_api {
     use async_trait::async_trait;
     use k8s_openapi::api::apps::v1::Deployment;
     use k8s_openapi::api::batch::v1::Job;
-    use k8s_openapi::api::core::v1::{
-        ContainerStatus, Namespace, PersistentVolumeClaim, Pod, Secret,
-    };
+    use k8s_openapi::api::core::v1::{ContainerStatus, PersistentVolumeClaim, Pod, Secret};
     use k8s_openapi::api::networking::v1::NetworkPolicy;
     use kube::Api;
     use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, PropagationPolicy};
@@ -2611,11 +2622,6 @@ mod kube_api {
             let patch = Patch::Apply(manifest);
             let client = self.client.clone();
             match kind {
-                KubeKind::Namespace => Api::<Namespace>::all(client)
-                    .patch(name, &params, &patch)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| failed("namespace apply", e)),
                 KubeKind::Secret => Api::<Secret>::namespaced(client, namespace)
                     .patch(name, &params, &patch)
                     .await
@@ -2656,8 +2662,8 @@ mod kube_api {
                         .await,
                 ),
                 // The server has no right to delete these, and never does.
-                KubeKind::Namespace | KubeKind::Secret => Err(ActuatorError::Substrate(
-                    "the build side deletes no namespace and no secret".to_string(),
+                KubeKind::Secret => Err(ActuatorError::Substrate(
+                    "the build side deletes no secret".to_string(),
                 )),
             }
         }
