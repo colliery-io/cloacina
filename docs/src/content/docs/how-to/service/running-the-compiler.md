@@ -382,6 +382,17 @@ compiler stays `pending`, for a Rust package and for a Python package. After
 one minute, `cloacinactl package inspect <id>` shows a `Pending` line that
 names the tenant.
 
+### Compilers that share a target folder
+
+Compilers that you run yourself can have the same `--cargo-target-dir`, if the
+file system of the folder has file locks. The builds in that folder run one
+after the other, and each package version gets its own library. The time that a
+build waits counts in its `--build-timeout-s`.
+
+Give the compilers of each tenant their own folder. The build code of a tenant
+can write to the target folder. In a shared folder, it can change the output of
+the builds of other tenants.
+
 ### Compilers the server makes
 
 With a fleet actuator (`CLOACINA_FLEET_ACTUATOR=kubernetes` or `docker`) and
@@ -488,8 +499,9 @@ With `volume`:
 - Each package has its own target folder,
   `/var/cloacina/cache/target/<package name>`. Two builds of different
   packages do not wait for each other. A new version of a package finds the
-  output of the last version. Two builds of the same package wait for the
-  lock of cargo.
+  output of the last version. Two builds of the same package run one after
+  the other, and each version gets its own library. The time that a build
+  waits counts in its `--build-timeout-s`.
 - The server makes the claim at the first build of the tenant, keeps it, and
   deletes it with the tenant. Only the first build on a claim is cold.
 - The access mode is `fleet.compiler.cache.accessMode`. With

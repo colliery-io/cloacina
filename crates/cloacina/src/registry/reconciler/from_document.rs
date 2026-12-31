@@ -48,7 +48,7 @@ use chrono::Utc;
 use tracing::{info, warn};
 
 use super::loading::PackageLoadView;
-use super::{PackageState, RegistryReconciler};
+use super::{PackageState, RegistryReconciler, StagedPackage};
 use crate::context::Context;
 use crate::error::TaskError;
 use crate::registry::error::RegistryError;
@@ -293,9 +293,7 @@ impl RegistryReconciler {
     }
 
     /// Registers a package from its metadata document (CLOACINA-T-1075). See
-    /// the module docs. The schedule ids that it makes go into
-    /// `created_schedule_ids`, as for the in-process load. So a later failure
-    /// in the load rolls them back.
+    /// the module docs.
     // Cognitive complexity 33 (limit 25), 19 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -303,8 +301,7 @@ impl RegistryReconciler {
         &self,
         metadata: &WorkflowMetadata,
         manifest: &cloacina_workflow_plugin::CloacinaMetadata,
-        created_schedule_ids: &mut Vec<String>,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<StagedPackage, RegistryError> {
         let document = self.stored_document(metadata).await?;
         for warning in &document.warnings {
             warn!(
@@ -331,8 +328,6 @@ impl RegistryReconciler {
             graph: document.graph.clone(),
         };
 
-        // Cron schedules: data.
-        created_schedule_ids.extend(self.step_load_cron_triggers(metadata, &view).await?);
         // CLOACINA-T-1317, CLOACINA-A-0024: the reactors run on agents of the
         // tenant, in the graph runner. Nothing of them is loaded here. With
         // no graph runner a package with a reactor or a graph is refused.
@@ -359,50 +354,15 @@ impl RegistryReconciler {
         // Tasks and the workflow.
         let (task_namespaces, workflow_name) =
             self.register_described_tasks(metadata, &document, &runtime)?;
-        let unregister = |runtime: &Arc<crate::Runtime>| {
-            for ns in &task_namespaces {
-                runtime.unregister_task(ns);
-            }
-        };
-        if let Err(refused) = self.check_task_placement(metadata, &task_namespaces).await {
-            unregister(&runtime);
-            return Err(refused);
-        }
-        if let Some(workflow_name) = workflow_name.as_deref()
-            && let Err(e) = self.register_workflow_of_package(metadata, workflow_name)
-        {
-            unregister(&runtime);
-            return Err(e);
-        }
-        if let Err(e) = self.validate_subscriptions_from_document(metadata, &document, &runtime) {
-            if let Some(workflow_name) = workflow_name.as_deref() {
-                runtime.unregister_workflow(workflow_name);
-            }
-            unregister(&runtime);
-            return Err(e);
+        self.check_task_placement(metadata, &task_namespaces)
+            .await?;
+        if let Some(workflow_name) = workflow_name.as_deref() {
+            self.register_workflow_of_package(metadata, workflow_name)?;
         }
 
         // Poll triggers (CLOACINA-T-1077): a trigger with no code here, whose
-        // polls run on the tenant's agents, and the schedule row the
-        // scheduler polls at the interval of the document. The rows go into
-        // `created_schedule_ids`, so a failure rolls them back.
-        let registered = match self.step_persist_poll_schedules(metadata, &view).await {
-            Ok(ids) => {
-                created_schedule_ids.extend(ids);
-                self.register_dispatched_triggers(metadata, &document, &runtime)
-            }
-            Err(e) => Err(e),
-        };
-        let trigger_names = match registered {
-            Ok(names) => names,
-            Err(e) => {
-                if let Some(workflow_name) = workflow_name.as_deref() {
-                    runtime.unregister_workflow(workflow_name);
-                }
-                unregister(&runtime);
-                return Err(e);
-            }
-        };
+        // polls run on the tenant's agents.
+        let trigger_names = self.register_dispatched_triggers(metadata, &document, &runtime)?;
 
         // The task list the API and the UI show, and that a dispatch reads a
         // task's dependencies from. A Rust package's list was written with
@@ -439,55 +399,35 @@ impl RegistryReconciler {
 
         info!(
             "Package {} v{} loaded from its metadata document: {} task(s), workflow {:?}, \
-             {} schedule(s), {} poll trigger(s) polled on agents, {} reactor(s), graph {:?}; \
+             {} trigger(s), {} of them polled on agents, {} reactor(s), graph {:?}; \
              no tenant code was opened",
             metadata.package_name,
             metadata.version,
             task_namespaces.len(),
             workflow_name,
-            created_schedule_ids.len(),
+            document.triggers.len(),
             trigger_names.len(),
             document.reactors.len(),
             graph_name,
         );
 
-        // CLOACINA-T-1224: the reactor subscriptions the workflow declares,
-        // last, as for the in-process load.
-        if let Err(e) = self
-            .step_write_reactor_subscriptions(
-                metadata,
-                workflow_name.as_deref(),
-                &document.workflow_reactor_subscriptions,
-            )
-            .await
-        {
-            for name in &trigger_names {
-                runtime.unregister_trigger(name);
-            }
-            if let Some(workflow_name) = workflow_name.as_deref() {
-                runtime.unregister_workflow(workflow_name);
-            }
-            unregister(&runtime);
-            return Err(e);
-        }
-
-        let state = PackageState {
-            metadata: metadata.clone(),
-            task_namespaces,
-            workflow_name,
-            builder_workflows: Vec::new(),
-            trigger_names,
-            graph_name,
-            reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),
-            cron_schedule_ids: created_schedule_ids.clone(),
-            triggerless_graph_names: Vec::new(),
-        };
-        self.record_task_versions(&state);
-        self.loaded_packages
-            .write()
-            .await
-            .insert(metadata.id, state);
-        Ok(())
+        Ok(StagedPackage {
+            state: PackageState {
+                metadata: metadata.clone(),
+                task_namespaces,
+                workflow_name,
+                builder_workflows: Vec::new(),
+                trigger_names,
+                graph_name,
+                reactor_names: document.reactors.iter().map(|r| r.name.clone()).collect(),
+                schedule_ids: Vec::new(),
+                triggerless_graph_names: Vec::new(),
+            },
+            triggers: document.triggers,
+            workflow_triggers: document.workflow_triggers,
+            reactor_subscriptions: document.workflow_reactor_subscriptions,
+            parts: None,
+        })
     }
 
     /// Returns the document of a package, or the reason that the package does
@@ -674,16 +614,13 @@ impl RegistryReconciler {
                 t.allow_concurrent,
                 self.poll_dispatcher.clone(),
             ));
-            if let Err(e) = runtime.try_register_trigger(&owner, t.name.clone(), move || {
-                trigger.clone() as Arc<dyn cloacina_workflow::Trigger>
-            }) {
-                for name in &names {
-                    runtime.unregister_trigger(name);
-                }
-                return Err(RegistryError::RegistrationFailed {
+            runtime
+                .try_register_trigger(&owner, t.name.clone(), move || {
+                    trigger.clone() as Arc<dyn cloacina_workflow::Trigger>
+                })
+                .map_err(|e| RegistryError::RegistrationFailed {
                     message: e.to_string(),
-                });
-            }
+                })?;
             info!(
                 "Package {} v{}: poll trigger '{}' (every {:?}) polls on the tenant's agents",
                 metadata.package_name, metadata.version, t.name, poll_interval
@@ -691,35 +628,6 @@ impl RegistryReconciler {
             names.push(t.name.clone());
         }
         Ok(names)
-    }
-
-    /// Checks that each trigger that the workflow subscribes to is a trigger of
-    /// the document or of the runtime. The in-process load does the same check.
-    fn validate_subscriptions_from_document(
-        &self,
-        metadata: &WorkflowMetadata,
-        document: &PackageDescription,
-        runtime: &Arc<crate::Runtime>,
-    ) -> Result<(), RegistryError> {
-        let missing: Vec<&String> = document
-            .workflow_triggers
-            .iter()
-            .filter(|name| {
-                runtime.get_trigger(name).is_none()
-                    && !document.triggers.iter().any(|t| &t.name == *name)
-            })
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        Err(RegistryError::RegistrationFailed {
-            message: format!(
-                "Package {} v{} declares `#[workflow(triggers = [...])]` referencing \
-                 trigger(s) not registered in this runtime: {:?}. Ensure the package \
-                 declaring those triggers is loaded first, or remove the typo.",
-                metadata.package_name, metadata.version, missing
-            ),
-        })
     }
 }
 

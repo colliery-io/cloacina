@@ -246,6 +246,8 @@ its window (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699):
   does not (for example `"0.13"` when 0.14 is published) fails that leg.
 - One failed leg refuses the publish of the provider. The verdict names
   the core minor, for example "certify against core 0.14 failed".
+- A leg that wrote no verdict is a failed leg, for example a leg that got no
+  runner. The provider is not published until that leg runs and certifies.
 - A provider with no floor (a path dep on core), or with no published
   minor at or above its floor, has one leg, which fails.
 

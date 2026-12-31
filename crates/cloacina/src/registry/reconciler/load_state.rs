@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, error, warn};
 
+use super::earlier_version::ReplacedSchedule;
 use super::{PackageLoadMode, RegistryReconciler};
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 
@@ -156,8 +157,8 @@ impl RegistryReconciler {
     /// did not load it. The process then started between the build of
     /// `metadata` and its first load.
     ///
-    /// The schedules of the triggers of that version then leave it, as in
-    /// [`Self::replace_version`]. The new version takes the ones that it
+    /// The schedules of the triggers of that version then leave it, as in an
+    /// unload. The new version takes the ones that it
     /// declares, and the end of the pass deletes the others.
     pub(super) async fn version_before_restart(
         &self,
@@ -179,7 +180,14 @@ impl RegistryReconciler {
         {
             let triggers: Vec<String> = document.triggers.into_iter().map(|t| t.name).collect();
             match registrar.schedule_ids_of_triggers(&triggers).await {
-                Ok(ids) => self.replaced_schedule_ids.lock().await.extend(ids),
+                Ok(ids) => self
+                    .replaced_schedules
+                    .lock()
+                    .await
+                    .extend(ids.into_iter().map(|id| ReplacedSchedule {
+                        id,
+                        package_name: earlier.package_name.clone(),
+                    })),
                 Err(e) => warn!(
                     "Package {}: could not read the schedules of version {}: {}",
                     earlier.package_name, earlier.version, e

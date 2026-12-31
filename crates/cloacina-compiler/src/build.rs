@@ -27,6 +27,7 @@ use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::packaging::build_child::{
     ChildPolicy, ChildStep, build_child_command, kill_child_group,
 };
+use cloacina::packaging::target_folder::{LOCK_RETRY, TargetFolderLock};
 use cloacina::registry::package_description::{PackageDescription, PackageDocs};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::security::audit;
@@ -476,8 +477,6 @@ pub(crate) async fn unpack_claimed(
     .await
     .map_err(|e| format!("unpack task panicked: {e}"))?
     .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
-    mark_source_as_new(&source_dir)
-        .map_err(|e| format!("failed to set the file times of the unpacked source: {e}"))?;
 
     let manifest = load_manifest(&source_dir)?;
     let language = manifest_language(&manifest);
@@ -505,8 +504,10 @@ pub(crate) async fn unpack_claimed(
 /// can share one cargo target folder. There, cargo knows a package by its
 /// name and its version, not by its folder or its content. Cargo reads a
 /// package as built when no source file is newer than the last build. So a
-/// source with older file times got the library of the earlier source. With
-/// the time of the unpack, each source is newer than each build that ended
+/// source with older file times got the library of the earlier source.
+///
+/// The build calls this function when it holds the lock of the target folder
+/// (CLOACINA-T-1759). So each source is newer than each build that ended
 /// before it.
 fn mark_source_as_new(dir: &Path) -> std::io::Result<()> {
     let now = std::time::SystemTime::now();
@@ -1441,19 +1442,28 @@ async fn cargo_build(
     cmd.current_dir(source_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The time limit covers the wait for the target folder and the build.
+    let started = std::time::Instant::now();
+    let timeout = config.build_timeout;
+
     // Share a cargo target cache across builds so transitive deps
     // (cloacina-workflow, cloacina-macros, tokio, …) compile once and are
     // reused by every subsequent package. Without this, every build is a
     // cold ~120-crate compile.
-    if let Some(target_dir) = &config.cargo_target_dir {
-        std::fs::create_dir_all(target_dir).map_err(|e| {
-            BuildError::internal(format!(
-                "failed to create cargo_target_dir {}: {e}",
-                target_dir.display()
-            ))
-        })?;
-        cmd.env("CARGO_TARGET_DIR", target_dir);
-    }
+    // CLOACINA-T-1759: another compiler can use the same folder. This build
+    // holds the lock until it has read its library.
+    let _target_lock = match &config.cargo_target_dir {
+        Some(target_dir) => {
+            cmd.env("CARGO_TARGET_DIR", target_dir);
+            Some(lock_target_folder(target_dir, started, timeout).await?)
+        }
+        None => None,
+    };
+    mark_source_as_new(source_dir).map_err(|e| {
+        BuildError::internal(format!(
+            "failed to set the file times of the unpacked source: {e}"
+        ))
+    })?;
     // Default the produced cdylibs to line-tables-only debuginfo. These are
     // deployment artifacts the agent/server dlopen — never debugged
     // interactively — so full `debuginfo=2` only buys an LLVM memory blowup
@@ -1469,9 +1479,6 @@ async fn cargo_build(
     let mut child = cmd
         .spawn()
         .map_err(|e| BuildError::internal(format!("failed to spawn cargo: {e}")))?;
-
-    let started = std::time::Instant::now();
-    let timeout = config.build_timeout;
 
     // Drain stdout + stderr concurrently with the wait. We want stderr available
     // both for the failure-tail message *and* for parsing missing-dep errors
@@ -1494,7 +1501,7 @@ async fn cargo_build(
     });
 
     let exit_status: std::process::ExitStatus =
-        match tokio::time::timeout(timeout, child.wait()).await {
+        match tokio::time::timeout(timeout.saturating_sub(started.elapsed()), child.wait()).await {
             Ok(Ok(status)) => status,
             Ok(Err(e)) => {
                 return Err(BuildError::internal(format!("cargo wait failed: {e}")));
@@ -1591,6 +1598,32 @@ async fn cargo_build(
         artifact,
         exit_status: cargo_exit_status_code,
     })
+}
+
+/// Wait for the lock of the shared target folder (CLOACINA-T-1759). The wait
+/// is a part of the build, so it ends at the time limit of the build.
+async fn lock_target_folder(
+    target_dir: &Path,
+    started: std::time::Instant,
+    timeout: Duration,
+) -> Result<TargetFolderLock, BuildError> {
+    loop {
+        match TargetFolderLock::try_take(target_dir) {
+            Ok(Some(lock)) => return Ok(lock),
+            Ok(None) if started.elapsed() >= timeout => {
+                return Err(BuildError::TimedOut {
+                    elapsed: started.elapsed(),
+                });
+            }
+            Ok(None) => tokio::time::sleep(LOCK_RETRY).await,
+            Err(e) => {
+                return Err(BuildError::internal(format!(
+                    "failed to lock the target folder {}: {e}",
+                    target_dir.display()
+                )));
+            }
+        }
+    }
 }
 
 fn profile_for_flags(flags: &[String]) -> &'static str {
@@ -2054,6 +2087,65 @@ mod tests {
         let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
 
         assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1759: builds that share a target folder
+    // -----------------------------------------------------------------------
+
+    /// Make the package `t1759-probe` 0.0.0, in a folder of its own. Its
+    /// library holds the text `t1759 source <mark>`.
+    fn marked_package(work: &Path, mark: &str) -> PathBuf {
+        let pkg = work.join(mark).join("t1759-probe");
+        std::fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+        std::fs::write(
+            pkg.join("Cargo.toml"),
+            "[package]\nname = \"t1759-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write Cargo.toml");
+        let text = format!("t1759 source {mark}");
+        std::fs::write(
+            pkg.join("src/lib.rs"),
+            format!(
+                "#[unsafe(no_mangle)]\npub static T1759_MARK: [u8; {}] = *b\"{text}\";\n",
+                text.len()
+            ),
+        )
+        .expect("write src/lib.rs");
+        pkg
+    }
+
+    /// True when the library holds the text of the source `mark`.
+    fn holds_mark(library: &[u8], mark: &str) -> bool {
+        let text = format!("t1759 source {mark}");
+        library.windows(text.len()).any(|w| w == text.as_bytes())
+    }
+
+    /// CLOACINA-T-1759: two builds share a target folder and run at the same
+    /// time. Their packages have one name, one version and different source.
+    /// Each build gives the library of its own source.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn builds_that_share_a_target_folder_keep_their_own_library() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = test_config(tmp.path(), Duration::from_secs(300));
+        for round in 0..3 {
+            let marks = [format!("left-{round}"), format!("right-{round}")];
+            let [left, right] = marks.each_ref().map(|m| marked_package(tmp.path(), m));
+            let (left, right) = tokio::join!(
+                cargo_build(uuid::Uuid::new_v4(), &left, &config),
+                cargo_build(uuid::Uuid::new_v4(), &right, &config),
+            );
+            for (built, mark) in [left, right].into_iter().zip(&marks) {
+                let library = built.expect("the build ends well").artifact;
+                assert!(
+                    holds_mark(&library, mark),
+                    "the build of {mark} gave the library of the other build"
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
