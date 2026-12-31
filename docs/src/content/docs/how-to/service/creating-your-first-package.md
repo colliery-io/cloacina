@@ -110,7 +110,7 @@ data-pipeline/
 A Python package module uses **bare decorators**. Do not put the tasks in a
 `WorkflowBuilder`. See
 [Packaging Python Workflows](../../embed/packaging-python-workflows/). A Rust
-package needs no `[lib] crate-type`, no `packaged` feature and no `build.rs`:
+package needs no `[lib] crate-type` and no `build.rs`:
 the compiler adds the build wiring. For the crates that need a `build.rs`,
 see [`cloacina-build` and `build.rs`](../../../reference/cloacina-build/).
 

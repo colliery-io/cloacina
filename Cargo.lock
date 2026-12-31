@@ -1165,6 +1165,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "cloacina-workflow",
+ "cloacina-workflow-plugin",
  "indexmap 2.14.2",
  "petgraph 0.8.3",
  "serde_json",

@@ -369,9 +369,14 @@ name = "{name}"
 version = "0.1.0"
 edition = "2024"
 
+# `#[workflow]` makes the code of a package only with this feature. The default
+# lets `cargo build` and `cargo test` compile the package as the server does.
+[features]
+default = ["packaged"]
+packaged = []
+
 # These are all the dependencies that a package needs. The compiler adds the
-# cdylib crate type and the `packaged` feature at build. The package needs no
-# build.rs.
+# cdylib crate type at build. The package needs no build.rs.
 [dependencies]
 {graph_deps}cloacina-workflow = {{ version = "{ver}", features = ["packaged", "macros"] }}
 cloacina-workflow-plugin = "{ver}"
@@ -621,6 +626,12 @@ mod tests {
         )));
         assert!(!cargo.contains("__WORKSPACE__"));
         assert!(!cargo.contains("path ="));
+        // CLOACINA-T-1607: a plain `cargo test` compiles the code of a package.
+        let manifest: toml::Value = toml::from_str(&cargo).unwrap();
+        assert_eq!(
+            manifest["features"]["default"],
+            toml::Value::Array(vec!["packaged".into()])
+        );
 
         let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(lib.contains("cloacina_workflow_plugin::package!()"));

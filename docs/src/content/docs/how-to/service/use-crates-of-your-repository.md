@@ -43,6 +43,10 @@ name = "orders-jobs"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["packaged"]
+packaged = []
+
 [dependencies]
 cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
 cloacina-workflow-plugin = "0.15"
