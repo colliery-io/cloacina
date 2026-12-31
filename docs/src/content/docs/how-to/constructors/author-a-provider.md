@@ -39,9 +39,11 @@ cloacina-provider-files/
 ├── src/
 │   ├── lib.rs                  # The members and the provider.
 │   └── bin/emit_manifest.rs    # Prints the index of the members.
-└── sandbox-test/               # A crate of its own: runs a member in the sandbox.
+└── sandbox-test/               # A crate of its own: runs the members.
     ├── Cargo.toml
-    └── tests/sandbox.rs
+    └── tests/
+        ├── members.rs
+        └── sandbox.rs
 ```
 
 Copy this manifest. Then change the name, the version and the description:
@@ -164,15 +166,13 @@ version.
 
 ## 4. Test the provider
 
-Test the provider at two levels: the plain functions, and a member in the
-sandbox.
+Test the provider at three levels: the plain functions, a member in your test
+process, and a member in the sandbox.
 
 ### Plain functions
 
 Put the logic of a member in plain functions, and test them as in any crate.
-These tests do not cover the config, the context or the grants. A test cannot
-make a member with `ReadFile { path: .. }`: the macro adds private fields to
-the struct.
+These tests do not cover the config, the context or the grants.
 
 ```rust title="src/lib.rs"
 #[cfg(test)]
@@ -188,15 +188,11 @@ mod tests {
 
 Run them with `cargo test` in the folder of the provider.
 
-### A member in the sandbox
+### The crate of the member tests
 
-This test packages the provider, and runs one member in two workflows: with
-its grant and without it. It uses an embedded runner, so it needs no server and
-no agent.
-
-Keep the test in a crate of its own. Do not add `cloacina` to the
-`[dev-dependencies]` of the provider: a compiler that builds offline then
-cannot build the provider.
+The tests of the next two sections are in a crate of their own. Do not add
+`cloacina` or `cloacina-testing` to the `[dev-dependencies]` of the provider: a
+compiler that builds offline then cannot build the provider.
 
 ```toml title="sandbox-test/Cargo.toml"
 [package]
@@ -206,7 +202,9 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
+cloacina-provider-files = { path = ".." }
 cloacina = { version = "0.15", default-features = false, features = ["macros", "sqlite", "constructors-wasm"] }
+cloacina-testing = "0.15"
 cloacina-workflow = "0.15"
 serde_json = "1"
 tempfile = "3"
@@ -216,6 +214,43 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("packaged"))'] }
 ```
+
+### A member in your test process
+
+`TaskMemberRunner` makes a member from its config and runs it with a context.
+Do not write `ReadFile { path: .. }`: the macro adds private fields to the
+struct.
+
+```rust title="sandbox-test/tests/members.rs"
+use cloacina_provider_files::WriteFile;
+use cloacina_testing::TaskMemberRunner;
+use serde_json::json;
+
+#[tokio::test]
+async fn write_file_writes_the_contents_of_the_context() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("out.txt");
+    let member = TaskMemberRunner::new::<WriteFile>(json!({ "path": path }));
+
+    let context = member.run(json!({ "contents": "one" })).await.unwrap();
+    assert_eq!(context["written_bytes"], 3);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
+
+    // With no `contents` in the context, the member fails.
+    let error = member.run(json!({})).await.unwrap_err();
+    assert!(error.message.contains("contents"), "{error}");
+}
+```
+
+No sandbox and no grant limits this member. `TriggerMemberRunner` polls a
+trigger member. See the
+[reference of the crate](../../../reference/testing-crate/#members-of-a-constructor-provider).
+
+### A member in the sandbox
+
+This test packages the provider, and runs one member in two workflows: with
+its grant and without it. It uses an embedded runner, so it needs no server and
+no agent.
 
 ```rust title="sandbox-test/tests/sandbox.rs"
 use cloacina::packaging::constructor_provider::{
@@ -287,8 +322,8 @@ Run it with `cargo test` in the folder `sandbox-test`.
   [Prerequisites](../../install/#prerequisites).
 - The first `cargo test` takes some minutes, because it compiles the WASM
   runtime.
-- To test a trigger member, call its logic as a plain function. For a run in
-  the sandbox, see the harness of the HTTP provider,
+- For a run of a trigger member in the sandbox, see the harness of the HTTP
+  provider,
   `providers/cloacina-provider-http/certify`.
 
 ## 5. Distribute the provider

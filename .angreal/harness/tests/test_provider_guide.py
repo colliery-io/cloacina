@@ -33,10 +33,11 @@ class ProviderGuide(unittest.TestCase):
             {"Cargo.toml": 'cloacina-macros = "0.15"\n', "src/lib.rs": "struct A;\n\nstruct B;\n"},
         )
 
-    def test_a_manifest_gets_the_crates_that_it_names(self):
+    def test_a_manifest_gets_each_crate_of_the_checkout(self):
         manifest = provider_guide.with_local_crates('cloacina-macros = "0.15"\n', Path("/repo"))
-        self.assertIn('[patch.crates-io]\ncloacina-macros = { path = "/repo/crates/cloacina-macros" }\n', manifest)
-        self.assertNotIn("cloacina-workflow", manifest)
+        _, patches = manifest.split("[patch.crates-io]\n")
+        for crate in provider_guide.LOCAL_CRATES:
+            self.assertIn(f'{crate} = {{ path = "/repo/crates/{crate}" }}\n', patches)
 
     def test_a_crate_from_crates_io_is_found(self):
         lock = (
