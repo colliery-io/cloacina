@@ -285,7 +285,8 @@ version (`plugin interface mismatch`); see the
   A package from an earlier commit of version 9 does not have the method.
   A host does not load a reactor of that package that has a polling
   accumulator. Build the package again.
-- **9 → 10**: no change of a method or a type. The ABI of the fidius library
+- **9 → 10**: `TaskExecutionResult` got `removed_keys` at its end. The ABI of
+  the fidius library
   went from 600 to 700, and a host loads only libraries of its own ABI. The
   server finds the packages to build again by the interface version, so it
   goes up with each fidius ABI.

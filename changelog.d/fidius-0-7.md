@@ -2,7 +2,8 @@
 
 - **The `plugin_interface` goes from version 9 to version 10**
   (CLOACINA-T-1734). Cloacina now uses fidius 0.7.0, and the fidius ABI goes
-  from 600 to 700. No method and no type of the interface changed. An agent, a
+  from 600 to 700. No method of the interface changed. The result of
+  `execute_task` got the keys that the task removed (CLOACINA-T-1723). An agent, a
   daemon and an embedded runner of this release load only libraries that a
   build of this release made. See the upgrade notes.
 
