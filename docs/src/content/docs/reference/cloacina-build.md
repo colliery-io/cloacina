@@ -42,7 +42,7 @@ Add the helper as a build dependency:
 
 ```toml title="Cargo.toml"
 [build-dependencies]
-cloacina-build = "0.15"
+cloacina-build = "0.16"
 ```
 
 Then make `build.rs` next to `Cargo.toml`:

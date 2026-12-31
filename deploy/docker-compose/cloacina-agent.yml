@@ -18,7 +18,7 @@ services:
       - "postgres://cloacina:cloacina@postgres:5432/cloacina"
 
   cloacina-agent:
-    image: ghcr.io/colliery-io/cloacina-agent:0.15.0
+    image: ghcr.io/colliery-io/cloacina-agent:0.16.0
     environment:
       CLOACINA_SERVER: "http://cloacina-server:8080"
       CLOACINA_API_KEY: "${CLOACINA_AGENT_KEY:-}"

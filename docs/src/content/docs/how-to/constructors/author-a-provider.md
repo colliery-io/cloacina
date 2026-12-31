@@ -59,8 +59,8 @@ rust-version = "1.100"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-cloacina-constructor-contract = "0.15"
-cloacina-macros = "0.15"
+cloacina-constructor-contract = "0.16"
+cloacina-macros = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -206,8 +206,8 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
-cloacina = { version = "0.15", default-features = false, features = ["macros", "sqlite", "constructors-wasm"] }
-cloacina-workflow = "0.15"
+cloacina = { version = "0.16", default-features = false, features = ["macros", "sqlite", "constructors-wasm"] }
+cloacina-workflow = "0.16"
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -553,7 +553,7 @@ the `http` grant of the member.
 
 ```toml
 [dependencies]
-cloacina-constructor-contract = { version = "0.15", features = ["http"] }
+cloacina-constructor-contract = { version = "0.16", features = ["http"] }
 ```
 
 ```rust

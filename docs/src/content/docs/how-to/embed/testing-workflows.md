@@ -31,12 +31,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cloacina = "0.15"
-cloacina-workflow = "0.15"
+cloacina = "0.16"
+cloacina-workflow = "0.16"
 serde_json = "1"
 
 [dev-dependencies]
-cloacina-testing = "0.15"
+cloacina-testing = "0.16"
 chrono = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
@@ -248,14 +248,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
-cloacina-workflow-plugin = "0.15"
+cloacina-workflow = { version = "0.16", features = ["packaged", "macros"] }
+cloacina-workflow-plugin = "0.16"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [dev-dependencies]
-cloacina = { version = "0.15", features = ["macros", "sqlite"] }
-cloacina-testing = "0.15"
+cloacina = { version = "0.16", features = ["macros", "sqlite"] }
+cloacina-testing = "0.16"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

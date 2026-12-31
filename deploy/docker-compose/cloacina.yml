@@ -30,7 +30,7 @@ services:
       retries: 10
 
   cloacina-server:
-    image: ghcr.io/colliery-io/cloacina-server:0.15.0
+    image: ghcr.io/colliery-io/cloacina-server:0.16.0
     command:
       - "--bind"
       - "0.0.0.0:8080"
@@ -48,7 +48,7 @@ services:
       - server-home:/home/cloacina
 
   cloacina-compiler:
-    image: ghcr.io/colliery-io/cloacina-compiler:0.15.0
+    image: ghcr.io/colliery-io/cloacina-compiler:0.16.0
     command:
       - "--bind"
       - "0.0.0.0:9000"
