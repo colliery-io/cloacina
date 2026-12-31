@@ -1,6 +1,8 @@
 -- CLOACINA-T-1777: the tables of a tenant schema hold its fidius catalog
 -- (CLOACINA-D-0029, section 2). ADD COLUMN and new tables only, and no fill:
 -- each stored row stays as it is.
+-- compat: a server of the previous minor writes no digest, and the unique
+-- index takes any number of NULLs. It does not know the two new tables.
 
 -- A blob of the catalog is a row here. digest: the SHA-256 digest of data, as
 -- `sha256:` and hex. size: the bytes of data. stored_at: the last put, in UTC,
