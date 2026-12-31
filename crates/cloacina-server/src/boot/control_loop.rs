@@ -91,7 +91,8 @@ pub(crate) fn spawn_control_loop(core: &Core, state: &AppState) {
                 state.database.clone(),
                 state.tenant_databases.clone(),
             ),
-        ));
+        ))
+        .with_waits(state.build_waits.clone());
         let mut loop_shutdown = core.substrate.shutdown_rx.clone();
         let scale_cfg = crate::autoscaler::ScaleConfig::from_env();
         let autoscale_enabled = std::env::var("CLOACINA_AUTOSCALE")

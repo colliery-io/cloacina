@@ -29,6 +29,7 @@
 //! the selection at start and fails closed (REQ-008). An actuator with a bad
 //! configuration REFUSES to start. It never scales the wrong thing silently.
 
+pub mod build_waits;
 pub mod builds;
 pub mod compiler;
 pub mod docker;

@@ -30,8 +30,10 @@ subscribe to its name. There are two kinds of firing rule:
   schedule row, so it stays after a restart. A fire saves it with the run, in
   one transaction; a skip saves it; a failed poll keeps the old value. See
   [Keep a Trigger Cursor](../../../../how-to/workflows/keep-a-trigger-cursor/).
-- A poll has a time limit: `trigger_poll_timeout` (30 s) for a trigger
-  function, or `poll_timeout` (60 s by default) for a provider member.
+- A poll has a time limit. `poll_timeout` on the trigger sets it. The default
+  is 60 s for a provider member. For a trigger function, the default is
+  `trigger_poll_timeout` (30 s), or `--fleet-poll-timeout-s` (30 s) on an
+  agent.
 - A trigger is not polled until its workflow is loaded. The load of a package
   registers a trigger before its workflow, and after a restart the schedule
   row is there before the package. A poll then could fire with no workflow
