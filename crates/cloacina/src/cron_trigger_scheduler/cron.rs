@@ -414,9 +414,10 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
-                    // The unload of the package came between the claim and
-                    // the start of the run (CLOACINA-T-1697).
-                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                    // The unload of the package (CLOACINA-T-1697) or a pause
+                    // (CLOACINA-T-1772) came between the claim and the start
+                    // of the run.
+                    if StartFailure::of(&e) == StartFailure::Held
                         && self
                             .return_fires(schedule, &candidates, &claimed, index)
                             .await
@@ -455,7 +456,7 @@ impl Scheduler {
 
     /// Gives the fires of a claim from `from` on back to the schedule
     /// (CLOACINA-T-1697). It is for fires whose workflow this runner does not
-    /// know any more. The first of them is then due again. Returns `false` when
+    /// know any more, or whose runs a pause holds. The first of them is then due again. Returns `false` when
     /// it did not give them back, for example because another claim moved the
     /// schedule.
     pub(super) async fn return_fires(
@@ -487,8 +488,8 @@ impl Scheduler {
         match returned {
             Ok(true) => {
                 warn!(
-                    "Schedule {}: its workflow '{}' was unloaded before the run of {} started; \
-                     the schedule stays due",
+                    "Schedule {}: an unload or a pause of its workflow '{}' came before the run \
+                     of {} started; the schedule stays due",
                     schedule.id, schedule.workflow_name, next_run
                 );
                 true
@@ -506,7 +507,7 @@ impl Scheduler {
 
     /// Tells if the cron recovery gives this fire its run (CLOACINA-T-1764).
     /// Then its row must stay open. It is so for a fire with no loaded workflow
-    /// that [`Self::return_fires`] did not give back, because another replica
+    /// or with a pause that [`Self::return_fires`] did not give back, because another replica
     /// took a later fire. It is also so after a database error. The recovery
     /// starts the run with the id of the row. So a start that the database
     /// recorded in spite of the error gets no second run.

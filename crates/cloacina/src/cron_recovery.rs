@@ -75,6 +75,7 @@
 //!   and the claim does not stay forever.
 
 use crate::context::Context;
+use crate::cron_trigger_scheduler::StartFailure;
 use crate::dal::DAL;
 use crate::dal::unified::schedule_execution::{RecoveryClaimResult, RecoveryHeartbeatResult};
 use crate::database::UniversalUuid;
@@ -744,13 +745,14 @@ impl CronRecoveryService {
 
                 Ok(())
             }
-            // The package is not loaded at this time. The next sweep looks
-            // again, and the attempts count from zero. The age of the fire
-            // ends it (CLOACINA-T-1764).
-            Err(WorkflowExecutionError::WorkflowNotFound { workflow_name }) => {
+            // The package is not loaded at this time, or a pause came just now
+            // (CLOACINA-T-1772). The next sweep looks again, and the attempts
+            // count from zero. The age of the fire ends it (CLOACINA-T-1764).
+            Err(e) if StartFailure::of(&e) == StartFailure::Held => {
                 warn!(
-                    "Execution {}: its workflow '{}' is not loaded; the next sweep looks again",
-                    execution.id, workflow_name
+                    "Execution {}: the run of its workflow '{}' did not start; \
+                     the next sweep looks again: {}",
+                    execution.id, schedule.workflow_name, e
                 );
                 if let Err(e) = self
                     .dal

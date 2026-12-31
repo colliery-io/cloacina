@@ -1073,6 +1073,8 @@ mod cron_backlog {
         },
         /// The database gives no connection.
         Refused,
+        /// A pause of the schedule comes just before the start of the run.
+        Paused(UniversalUuid),
     }
 
     /// The executor of a scheduler that has a [`Fault`]. Each other call goes to the
@@ -1130,6 +1132,13 @@ mod cron_backlog {
                 Fault::Refused => Err(WorkflowExecutionError::Validation(
                     crate::error::ValidationError::ConnectionPool("no slot".to_string()),
                 )),
+                Fault::Paused(schedule) => {
+                    let paused = self.runner.dal().schedule().pause(*schedule).await;
+                    paused.expect("pause");
+                    self.runner
+                        .execute_async_as(run_id, workflow_name, context, priority, cursor)
+                        .await
+                }
             }
         }
 
@@ -1522,6 +1531,107 @@ mod cron_backlog {
             assert_eq!(context.get("is_recovery"), Some(&serde_json::json!(true)));
             runner.shutdown().await.expect("shutdown");
         }
+    }
+
+    /// CLOACINA-T-1772. A pause comes after the scheduler took the fires, just
+    /// before the start of the first run. No run starts in the pause, and the
+    /// fires stay due. After the resume, each fire has one run. Before the fix
+    /// the first run started in the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pause_before_the_start_holds_the_fires_of_a_schedule() {
+        use crate::models::backfill::NewBackfill;
+        for backfill in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let id = if backfill {
+                let start = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).expect("time");
+                let end = start + chrono::Duration::hours(2);
+                let range = NewBackfill::for_range(
+                    "history_workflow",
+                    "0 * * * *",
+                    "UTC",
+                    start,
+                    end,
+                    Some(5),
+                    None,
+                );
+                let row = dal.schedule().create_backfill(range.expect("range")).await;
+                row.expect("backfill").id
+            } else {
+                let backlog =
+                    schedule_with_missed_fires(&dal, "history_workflow", 3, Some(5)).await;
+                backlog.schedule.id
+            };
+            let before = dal.schedule().get_by_id(id).await.expect("row");
+            let (_stop, stopped) = watch::channel(false);
+            let scheduler = |executor: Arc<dyn WorkflowExecutor>| {
+                Scheduler::with_defaults(
+                    Arc::new(dal.clone()),
+                    executor,
+                    stopped.clone(),
+                    runtime.clone(),
+                )
+            };
+            scheduler(FaultyExecutor::new(&runner, Fault::Paused(id)))
+                .check_and_execute_cron_schedules()
+                .await
+                .expect("pass");
+            let given_back = wait_until(Duration::from_secs(15), || async {
+                let row = dal.schedule().get_by_id(id).await.expect("row");
+                row.paused.is_true() && row.next_run_at == before.next_run_at
+            });
+            assert!(
+                given_back.await,
+                "the fires stay due (backfill: {backfill})"
+            );
+            assert_eq!(runner.list_executions().await.expect("runs").len(), 0);
+            let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+            assert_eq!(rows.expect("rows").len(), 0, "no claim stays");
+
+            dal.schedule().resume(id).await.expect("resume");
+            scheduler(Arc::new(runner.clone()))
+                .check_and_execute_cron_schedules()
+                .await
+                .expect("pass");
+            assert!(
+                wait_until(Duration::from_secs(15), || async { seen.lock().len() == 3 }).await,
+                "each fire has its run (backfill: {backfill})"
+            );
+            assert_eq!(runner.list_executions().await.expect("runs").len(), 3);
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// CLOACINA-T-1772. A pause comes just before the start of a run of the cron
+    /// recovery. The recovery starts none in the pause, and the fire uses up no
+    /// attempt. After the resume, the fire has its run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pause_before_the_start_holds_a_recovery() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runtime = Arc::new(Runtime::empty());
+        register_workflow(&runtime, "history_workflow", true);
+        let runner = runner_with_no_scheduler(&runtime, &dir).await;
+        let dal = runner.dal();
+        let stop = Fault::StopBeforeStart;
+        let none = TriggerResult::Fire(None);
+        let id = stopped_trigger_fire(&runner, &runtime, stop, none, None)
+            .await
+            .id;
+        let paused = FaultyExecutor::new(&runner, Fault::Paused(id));
+        recovery_pass(dal.clone(), paused).await;
+        assert_eq!(runner.list_executions().await.expect("runs").len(), 0);
+        let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+        let rows = rows.expect("rows");
+        assert!(rows[0].completed_at.is_none(), "the fire waits");
+        assert_eq!(rows[0].recovery_attempts, 0);
+
+        dal.schedule().resume(id).await.expect("resume");
+        recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+        assert_eq!(runner.list_executions().await.expect("runs").len(), 1);
+        runner.shutdown().await.expect("shutdown");
     }
 
     /// With no cron recovery, nothing frees the slot of an open fire. So the

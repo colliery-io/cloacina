@@ -53,10 +53,11 @@ start and the link, recovery finds the run by that id. So each fire gets one
 run. A fire whose process stopped before the start is a row with no workflow
 execution. That gap is what recovery looks for.
 
-When the package of the workflow is unloaded between the two steps, the
-scheduler gives the fires back: it moves the schedule back to the first of them
-and deletes their `schedule_executions` rows. The schedule is then due, and the
-fires run when the workflow is loaded again. When another replica has already
+Between the two steps, the package of the workflow can be unloaded, or a pause
+of the workflow or of the schedule can come. Then the scheduler gives the fires
+back: it moves the schedule back to the first of them and deletes their
+`schedule_executions` rows. The schedule is then due, and the fires run after
+the load or the resume. When another replica has already
 taken a later fire, the schedule cannot go back. The rows then stay, and
 recovery starts the runs. It does the same for a fire whose start the database
 refused.

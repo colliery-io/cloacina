@@ -452,7 +452,7 @@ impl Scheduler {
             };
             let pause = match failed.failure {
                 _ if fire.cursor.is_some() => None,
-                StartFailure::NotLoaded => Some(KEPT_FIRE_CHECK_INTERVAL),
+                StartFailure::Held => Some(KEPT_FIRE_CHECK_INTERVAL),
                 StartFailure::Database => match refused_since {
                     None => {
                         refused_since = Some(Instant::now());
@@ -582,7 +582,7 @@ impl Scheduler {
     }
 
     /// Holds a fire whose workflow left the runtime before its run started
-    /// (CLOACINA-T-1713), or whose start the database refused. The wait ends
+    /// (CLOACINA-T-1713), or whose start a pause or the database refused. The wait ends
     /// after `pause`, when the runtime has the workflow. The function gives
     /// the schedule as it is then, because a new version can name another
     /// workflow for the trigger. It gives `None` when the trigger does not

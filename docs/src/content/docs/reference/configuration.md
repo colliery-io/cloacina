@@ -40,7 +40,7 @@ the getter of the same name. Make the struct only with
 | `priority_aging_interval` | `Duration` | `120s` | The ageing interval of waiting work. For each interval that a task waits, its priority improves by one. Zero turns ageing off. |
 | `scheduler_poll_interval` | `Duration` | `100ms` | How often the task scheduler looks for tasks whose dependencies are complete. |
 | `task_timeout` | `Duration` | `300s` (5 min) | The longest time that one task can run. After it, the task times out. |
-| `workflow_timeout` | `Option<Duration>` | `Some(3600s)` (1 hr) | The longest time that the blocking `execute()` call waits for an execution to finish. `None` turns the timeout off. It applies only to the wait of `execute()`; it does not limit the handles of `execute_async`. |
+| `workflow_timeout` | `Option<Duration>` | `Some(3600s)` (1 hr) | The longest time that the blocking `execute()` call waits for an execution to complete, fail or be cancelled. `None` turns the timeout off. It applies only to the wait of `execute()`; it does not limit the handles of `execute_async`. |
 | `db_pool_size` | `u32` | `10` | Number of database connections in the connection pool. |
 | `enable_recovery` | `bool` | `true` | Whether the stale-claim sweeper runs. It takes back the task executions whose runner heartbeats expired. The sweeper is the *only* task recovery path. Turn it off only outside the standard runner loop. |
 

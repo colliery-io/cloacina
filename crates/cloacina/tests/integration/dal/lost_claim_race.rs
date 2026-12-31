@@ -307,6 +307,9 @@ async fn the_sweeper_ends_an_old_running_task_with_no_claim() {
         tokio::time::sleep(STALE * 2).await;
         let claimed = task(&dal).await;
         let runner = start(&dal, claimed).await;
+        const HEARTBEAT: &str = "UPDATE task_executions \
+            SET heartbeat_at = '2999-01-01T00:00:00+00:00' WHERE claimed_by IS NOT NULL";
+        run_sql(&dal, HEARTBEAT).await;
         sweeper.sweep().await;
 
         let ended = row(&dal, old).await;

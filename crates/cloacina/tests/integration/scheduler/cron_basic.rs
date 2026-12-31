@@ -30,7 +30,7 @@ use tokio::time::sleep;
 /// in this binary ("Pool has been closed"). A runner made from the URL works
 /// in `public`, where an earlier run or the UI e2e lane leaves schedules and
 /// schedule executions (CLOACINA-T-1577).
-fn fixture_schema_database(fixture: &TestFixture) -> cloacina::database::Database {
+pub(crate) fn fixture_schema_database(fixture: &TestFixture) -> cloacina::database::Database {
     cloacina::database::Database::new_with_schema(
         &fixture.get_database_url(),
         "cloacina",
