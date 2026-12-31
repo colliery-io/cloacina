@@ -768,7 +768,11 @@ Each step of a tick, for example the reconcile of one tenant, has a limit of
 5 minutes, and an answer of the Kubernetes API has 60 s. When a step gets no
 answer, the server logs `a step got no answer in its limit` with the step and
 the tenant, and the tick goes on with the next tenant. The next tick starts
-the step again, after the other tenants. A replica that does not get the lock
+the step again, after the other tenants. When 3 tenants in a row get no
+answer, for example while the Kubernetes API is down, that part of the tick
+ends. Then the lock is free soon, and the next tick starts with the other
+tenants. When the server cannot read if a tenant has poll triggers or
+reactors, the tick changes no agent of that tenant. A replica that does not get the lock
 for 10 minutes logs the database session that holds it.
 
 ### Stopping an agent

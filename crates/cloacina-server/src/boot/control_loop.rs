@@ -18,7 +18,6 @@
 //! the per-tenant builds, behind one leader lock.
 
 use super::LOG_TARGET;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use cloacina::database::Database;
@@ -27,6 +26,7 @@ use tracing::{info, warn};
 
 use super::Core;
 use crate::autoscaler::limit::StepLimit;
+use crate::fleet_poll_dispatcher::PollFloor;
 use crate::{AppState, TenantDatabaseCache};
 use cloacina_service_dal::ServiceDal;
 
@@ -187,20 +187,24 @@ async fn report_lock_miss(db: &Database) {
 }
 
 /// One tick of the fleet control loop, on the leader: autoscale, reconcile,
-/// then builds.
+/// then builds. A phase ends when some tenants in a row get no answer
+/// (CLOACINA-T-1726). So the lock is free again also while the database or the
+/// Kubernetes API is down.
 pub(crate) async fn control_tick(ctx: &ControlLoop, spare_timers: &crate::autoscaler::SpareTimers) {
-    let poll_tenants = poll_floor_tenants(ctx).await;
-    metrics::gauge!("cloacina_fleet_poll_floor_tenants").set(poll_tenants.len() as f64);
+    let Some(poll_floor) = poll_floor(ctx).await else {
+        return;
+    };
+    metrics::gauge!("cloacina_fleet_poll_floor_tenants").set(poll_floor.polls.len() as f64);
 
     // (a) AUTOSCALE (CLOACINA-T-1029) — each pool of each
     // tenant scales on its waiting work that does not fit,
     // and goes back to its min when idle.
     if ctx.autoscale_enabled {
-        autoscale(ctx, &poll_tenants, spare_timers).await;
+        autoscale(ctx, &poll_floor, spare_timers).await;
     }
 
     // (b) RECONCILE — drive actual→desired for each tenant.
-    let Some(desired) = desired_counts(ctx, &poll_tenants).await else {
+    let Some(desired) = desired_counts(ctx, &poll_floor).await else {
         return;
     };
     actuate(ctx, desired).await;
@@ -214,21 +218,22 @@ pub(crate) async fn control_tick(ctx: &ControlLoop, spare_timers: &crate::autosc
 
 /// The tenants that keep one agent for their poll triggers and their
 /// reactors (CLOACINA-T-1077, CLOACINA-A-0024). Empty when the poll floor is
-/// off, or when the read of the tenants fails.
-async fn poll_floor_tenants(ctx: &ControlLoop) -> HashSet<String> {
+/// off. `None` when the read of the tenants fails: each tenant can have polls
+/// then, so the tick changes no agent (CLOACINA-T-1726).
+async fn poll_floor(ctx: &ControlLoop) -> Option<PollFloor> {
     if !ctx.poll_floor {
-        return HashSet::new();
+        return Some(PollFloor::default());
     }
-    let tenants = crate::fleet_poll_dispatcher::tenants_with_polls(
+    let floor = crate::fleet_poll_dispatcher::read_poll_floor(
         &ctx.db,
         &ctx.tenant_databases,
         &ctx.limits.poll_floor,
     );
-    match tenants.await {
-        Ok(t) => t,
+    match floor.await {
+        Ok(floor) => Some(floor),
         Err(e) => {
-            warn!(target: LOG_TARGET, error = %e, "fleet: tenants with poll triggers or reactors could not be read; no poll floor this tick");
-            HashSet::new()
+            warn!(target: LOG_TARGET, error = %e, "fleet: tenants with poll triggers or reactors could not be read; the tick ends and changes no agent");
+            None
         }
     }
 }
@@ -236,7 +241,7 @@ async fn poll_floor_tenants(ctx: &ControlLoop) -> HashSet<String> {
 /// Runs one autoscale step over the whole live roster.
 async fn autoscale(
     ctx: &ControlLoop,
-    poll_tenants: &HashSet<String>,
+    poll_floor: &PollFloor,
     spare_timers: &crate::autoscaler::SpareTimers,
 ) {
     // CLOACINA-T-0916: the DB-backed live roster — the
@@ -252,7 +257,7 @@ async fn autoscale(
                 admin: &ctx.db,
                 tenants: &ctx.tenant_databases,
                 live: &live,
-                poll_tenants,
+                poll_floor,
                 default_max_agents: ctx.default_max_agents,
                 cfg: &ctx.scale_cfg,
                 spare: spare_timers,
@@ -267,13 +272,11 @@ async fn autoscale(
 }
 
 /// The wanted agent count of each tenant: the stored desired counts, each
-/// tenant with stored agent pools, and the poll floor. `None` when the read
+/// tenant with stored agent pools, and the poll floor. A tenant whose polls
+/// the loop could not read is not there: its agents stay. `None` when the read
 /// of the desired counts fails, or a read gets no answer: the tick then skips
 /// the reconcile and the builds.
-async fn desired_counts(
-    ctx: &ControlLoop,
-    poll_tenants: &HashSet<String>,
-) -> Option<Vec<(String, u32)>> {
+async fn desired_counts(ctx: &ControlLoop, poll_floor: &PollFloor) -> Option<Vec<(String, u32)>> {
     let limit = &ctx.limits.reconcile;
     let counts = ctx.dal.agent_desired();
     let mut desired = match limit
@@ -305,25 +308,25 @@ async fn desired_counts(
             warn!(target: LOG_TARGET, error = %e, "fleet reconcile: failed to read agent pool tenants")
         }
     }
+    desired.retain(|(tenant, _)| !poll_floor.unread.contains(tenant));
     // CLOACINA-T-1077: one agent at least for a tenant
     // with a poll trigger, also with no desired count.
     Some(crate::fleet_poll_dispatcher::apply_poll_floor(
         desired,
-        poll_tenants,
+        &poll_floor.polls,
     ))
 }
 
 /// Moves the agents of each tenant toward its wanted count.
 async fn actuate(ctx: &ControlLoop, mut desired: Vec<(String, u32)>) {
     let limit = &ctx.limits.reconcile;
-    limit.stalled_last(&mut desired, |(tenant, _)| tenant);
+    limit.start_pass(&mut desired, |(tenant, _)| tenant);
     for (tenant, want) in desired {
         let reconcile = ctx.actuator.reconcile(&tenant, want);
-        let Some(outcome) = limit.run_tenant("reconcile", &tenant, reconcile).await else {
-            continue;
-        };
+        let outcome = limit.run_tenant_call("reconcile", &tenant, reconcile).await;
         match outcome {
-            Ok(out) if out.spawned > 0 || out.stopped > 0 => {
+            None => {}
+            Some(Ok(out)) if out.spawned > 0 || out.stopped > 0 => {
                 info!(target: LOG_TARGET,
                     tenant = %tenant,
                     desired = want,
@@ -333,13 +336,16 @@ async fn actuate(ctx: &ControlLoop, mut desired: Vec<(String, u32)>) {
                     "fleet reconcile: actuated tenant"
                 );
             }
-            Ok(_) => {}
-            Err(e) => warn!(target: LOG_TARGET,
+            Some(Ok(_)) => {}
+            Some(Err(e)) => warn!(target: LOG_TARGET,
                 tenant = %tenant,
                 desired = want,
                 error = %e,
                 "fleet reconcile: tenant reconcile failed"
             ),
+        }
+        if limit.gave_up() {
+            break;
         }
     }
 }

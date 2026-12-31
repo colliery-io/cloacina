@@ -58,6 +58,8 @@ use cloacina_fleet_protocol::{AGENT_PROTOCOL_VERSION, AGENT_RECIPIENT_PREFIX, Ar
 use cloacina_service_dal::FleetAgent;
 use tracing::{debug, info, warn};
 
+use crate::autoscaler::limit::NO_ANSWER;
+
 use crate::agent_registry::{AgentRegistry, FleetLoad, TaskDemand, select_fleet_agent};
 use crate::fleet_coordinator::FleetCoordinator;
 use cloacina_service_dal::ServiceDal;
@@ -531,9 +533,19 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
         .map_err(|e| e.to_string())
 }
 
-/// The tenants that keep one agent, because their code runs on agents with
-/// no task to ask for one. That code is a poll trigger (CLOACINA-T-1077), or
-/// a reactor that runs in the graph runner (CLOACINA-A-0024).
+/// What the poll floor knows about the tenants in one tick.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PollFloor {
+    /// The tenants that keep one agent, because their code runs on agents with
+    /// no task to ask for one. That code is a poll trigger (CLOACINA-T-1077),
+    /// or a reactor that runs in the graph runner (CLOACINA-A-0024).
+    pub polls: std::collections::HashSet<String>,
+    /// The tenants whose schema the loop could not read (CLOACINA-T-1726). Such a
+    /// tenant can have polls. Thus the tick changes no agent of it.
+    pub unread: std::collections::HashSet<String>,
+}
+
+/// Reads the [`PollFloor`] of the fleet.
 ///
 /// The fleet control loop reads this each tick, on the leader only, when the
 /// server loads packages from their metadata. A tenant whose schema has such
@@ -541,43 +553,31 @@ pub async fn schema_has_polls(dal: &cloacina::dal::DAL) -> Result<bool, String> 
 /// pool. Thus its polls have an agent to run on. A tenant without such code
 /// keeps the configured floor and can scale to zero.
 ///
+/// The read of one tenant can fail or get no answer. The tenant is then in
+/// [`PollFloor::unread`], and the read goes on. When some tenants in a row get
+/// no answer, the read ends, and the remaining tenants are in it too.
+///
 /// # Errors
 ///
-/// Returns the text of the database error when the list of the tenant schemas
-/// fails. Returns an error also when a read for all tenants gets no answer in
-/// `limit`. Other read failures go to the log, and the function skips them. A
-/// tenant whose read gets no answer counts as a tenant with polls, so that it
-/// keeps its agent.
-// Cognitive complexity 39 (limit 25), 11 with no tracing macro calls. Clippy
-// counts the branches in each macro expansion; a split only hides the count.
-#[allow(clippy::cognitive_complexity)]
-pub async fn tenants_with_polls(
+/// Returns the text of the error when the read of the reactors, or of the list
+/// of the tenant schemas, fails. No answer in `limit` is an error too. The
+/// caller then does not know which tenants have polls.
+pub async fn read_poll_floor(
     admin: &cloacina::database::Database,
     tenants: &crate::tenant_databases::TenantDatabaseCache,
     limit: &crate::autoscaler::limit::StepLimit,
-) -> Result<std::collections::HashSet<String>, String> {
-    let mut out = std::collections::HashSet::new();
+) -> Result<PollFloor, String> {
+    let mut floor = PollFloor::default();
+    let no_answer = || NO_ANSWER.to_string();
     // The reactors of every tenant are in one global table.
     let dal = cloacina::dal::DAL::new(admin.clone());
     let assignments = dal.reactor_assignments();
-    let no_answer = || "no answer from the database".to_string();
-    match limit
+    let rows = limit
         .run("poll floor: read the reactors", assignments.list())
         .await
         .ok_or_else(no_answer)?
-    {
-        Ok(rows) => out.extend(tenants_with_reactors(&rows)),
-        Err(e) => warn!(error = %e, "poll floor: the reactor assignments could not be read"),
-    }
-    // `public` lives in the admin schema.
-    let public = limit.run_tenant("poll floor", "public", schema_has_polls(&dal));
-    match public.await {
-        Some(Ok(true)) | None => {
-            out.insert("public".to_string());
-        }
-        Some(Ok(false)) => {}
-        Some(Err(e)) => warn!(error = %e, "poll floor: the public schema could not be read"),
-    }
+        .map_err(|e| format!("the reactor assignments could not be read: {e}"))?;
+    floor.polls.extend(tenants_with_reactors(&rows));
     let admin_api = cloacina::database::DatabaseAdmin::new(admin.clone());
     let mut schemas = limit
         .run(
@@ -587,38 +587,52 @@ pub async fn tenants_with_polls(
         .await
         .ok_or_else(no_answer)?
         .map_err(|e| e.to_string())?;
-    limit.stalled_last(&mut schemas, |t| t);
+    // `public` lives in the admin schema.
+    schemas.insert(0, "public".to_string());
+    limit.start_pass(&mut schemas, |t| t);
     for tenant in schemas {
+        // A reactor is enough for the floor.
+        if floor.polls.contains(&tenant) {
+            continue;
+        }
+        if limit.gave_up() {
+            floor.unread.insert(tenant);
+            continue;
+        }
         let polls = tenant_has_polls(admin, tenants, &tenant);
-        // No answer: the tenant keeps its agent this tick.
-        if limit.run_tenant("poll floor", &tenant, polls).await != Some(false) {
-            out.insert(tenant);
+        match limit.run_tenant("poll floor", &tenant, polls).await {
+            Some(Ok(true)) => {
+                floor.polls.insert(tenant);
+            }
+            Some(Ok(false)) => {}
+            Some(Err(e)) => {
+                warn!(tenant = %tenant, error = %e, "poll floor: the tenant could not be read; its agents stay as they are");
+                floor.unread.insert(tenant);
+            }
+            None => {
+                floor.unread.insert(tenant);
+            }
         }
     }
-    Ok(out)
+    Ok(floor)
 }
 
-/// True when the schema of `tenant` has polls. A read that fails goes to the
-/// log, and the function gives false.
+/// True when the schema of `tenant` has polls.
+///
+/// # Errors
+///
+/// Returns the text of the error when the function cannot read the database of
+/// the tenant or its schedules.
 async fn tenant_has_polls(
     admin: &cloacina::database::Database,
     tenants: &crate::tenant_databases::TenantDatabaseCache,
     tenant: &str,
-) -> bool {
-    let db = match tenants.resolve(tenant, admin).await {
-        Ok(db) => db,
-        Err(e) => {
-            warn!(tenant = %tenant, error = %e, "poll floor: no database for the tenant; skipped");
-            return false;
-        }
-    };
-    match schema_has_polls(&cloacina::dal::DAL::new(db)).await {
-        Ok(polls) => polls,
-        Err(e) => {
-            warn!(tenant = %tenant, error = %e, "poll floor: the tenant's schedules or packages could not be read; skipped");
-            false
-        }
-    }
+) -> Result<bool, String> {
+    let db = tenants
+        .resolve(tenant, admin)
+        .await
+        .map_err(|e| e.to_string())?;
+    schema_has_polls(&cloacina::dal::DAL::new(db)).await
 }
 
 /// The tenants with a reactor that can run: its spec has a package.

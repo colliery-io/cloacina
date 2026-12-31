@@ -43,7 +43,13 @@ fn tenant(cleanup: &Cleanup, label: &str) -> String {
 }
 
 async fn apply(state: &AppState, text: &str) {
-    let outcome = pass(state, text.as_bytes(), &digest(text.as_bytes())).await;
+    let outcome = pass(
+        state,
+        text.as_bytes(),
+        &digest(text.as_bytes()),
+        &crate::autoscaler::limit::StepLimit::default(),
+    )
+    .await;
     let Outcome::Applied(report) = &outcome else {
         panic!("{outcome:?}");
     };

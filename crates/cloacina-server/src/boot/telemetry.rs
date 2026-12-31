@@ -210,7 +210,7 @@ mod tests {
                 let done = crate::autoscaler::leader::with_fleet_leadership(&database, || async {});
                 assert_eq!(done.await, None);
                 let tenants = crate::TenantDatabaseCache::new(url.to_string());
-                crate::fleet_poll_dispatcher::tenants_with_polls(
+                crate::fleet_poll_dispatcher::read_poll_floor(
                     &database,
                     &tenants,
                     &crate::autoscaler::limit::StepLimit::default(),
