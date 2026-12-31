@@ -79,7 +79,9 @@ impl FfiTriggerImpl {
             .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
         crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
             .map_err(|e| format!("open the library {}: {e}", path.display()))?;
-        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let handle = fidius_host::PluginHandle::from_loaded(plugin)
+            .map(Arc::new)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
         let declared =
             crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)?
                 .into_iter()
@@ -167,7 +169,9 @@ impl FfiTriggerImpl {
         // CLOACINA-T-1209: no trigger call into a library of another interface.
         crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
             .map_err(|e| format!("open the library {}: {e}", path.display()))?;
-        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let handle = fidius_host::PluginHandle::from_loaded(plugin)
+            .map(Arc::new)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
         Ok(Self::new(
             handle,
             name.to_string(),

@@ -14959,7 +14959,7 @@
                     "null"
                   ],
                   "format": "int32",
-                  "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
+                  "description": "The plugin interface version of the build of the package. Absent for a\nPython package with no native provider, and for a build with no recorded\ninterface yet.",
                   "minimum": 0
                 },
                 "tasks": {
@@ -16126,7 +16126,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
+            "description": "The plugin interface version of the build of the package. Absent for a\nPython package with no native provider, and for a build with no recorded\ninterface yet.",
             "minimum": 0
           },
           "tasks": {
