@@ -331,6 +331,7 @@ pub(crate) fn package_constructor_provider_with(
             }
             // The lock names the crates of crates.io.
             let _ = std::fs::remove_file(dev_copy.path().join("Cargo.lock"));
+            super::build_child::use_checkout_versions(dev_copy.path(), workspace);
             super::build_child::inject_dev_patch(dev_copy.path(), workspace);
             dev_policy = match policy.env_value("CARGO_TARGET_DIR") {
                 Some(dir) if !dir.is_empty() => policy.clone(),

@@ -1199,6 +1199,7 @@ dependencies = [
 name = "cloacina-workflow-plugin"
 version = "0.15.0"
 dependencies = [
+ "bzip2",
  "cloacina-api-types",
  "cloacina-computation-graph",
  "cloacina-workflow",
@@ -1208,6 +1209,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "tracing",
@@ -2291,9 +2293,9 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fidius"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfd7965f05f558d34e4ea64fc4d961b50ca6a8aa6ab3edcb474a72eba6b87b15"
+checksum = "90fa224fa4db71f781e0cc95b3291b555f2aa5662653084b2257d762d8c2a655"
 dependencies = [
  "fidius-core",
  "fidius-host",
@@ -2302,9 +2304,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-core"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b8d631e4ba9621c69e88ae220cca89e5189dd0552aa47ede686154143df7b50"
+checksum = "72a51a1b2d00eb1de1c2d62b8bb1c812bceb18056b29e387eebf3c236636c709"
 dependencies = [
  "bincode",
  "bzip2",
@@ -2323,9 +2325,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-guest"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8ff3549a3e7e0e2ef312b5c9adbc989d5792d696316b21aa786c49737d3e4f9"
+checksum = "d5614c5d99c36e82466d75fae20b58cd45aec31daa377ad25f71e00e8f6e6778"
 dependencies = [
  "bincode",
  "serde",
@@ -2336,9 +2338,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-host"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22c858031d9cbeef30b9222ca4d8c4217ad5743a8b5993d7e73b5423d88c97d"
+checksum = "14b19c1525727f96c79577ba54d277ac07a797d48eb92c87ad39d0c5a6247bba"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2354,6 +2356,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -2366,9 +2369,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-macro"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae56168fcff91df3edd46a0386a18d72fbb82d7e291abf35331514b9104ed1c"
+checksum = "06107c22a54a42e60ae83e2359d139e3ff83df05f23244b5168763b87080abe5"
 dependencies = [
  "fidius-core",
  "fidius-wit",
@@ -2379,9 +2382,9 @@ dependencies = [
 
 [[package]]
 name = "fidius-wit"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80f045d1ef7c3f7751cffd84dbb6fc395b44d8c52523bedab07767885a7c29ca"
+checksum = "c6df382cc057fe39a88b9c75879b8522ad2ede78ad7dcac7274e1806a79772c4"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -68,6 +68,9 @@ pub(crate) enum DescribeInput<'a> {
     Rust {
         /// The bytes of the cdylib.
         library: &'a [u8],
+        /// The bundled constructor providers of the package: name and
+        /// archive.
+        providers: &'a [(String, Vec<u8>)],
     },
     /// A Python package.
     Python {
@@ -138,8 +141,8 @@ pub(crate) async fn describe(
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
     };
-    match input {
-        DescribeInput::Rust { library } => {
+    let bundled = match input {
+        DescribeInput::Rust { library, providers } => {
             let path = dir.join(format!(
                 "package.{}",
                 cloacina::registry::loader::package_loader::get_library_extension()
@@ -147,6 +150,7 @@ pub(crate) async fn describe(
             write(&path, library)?;
             args.push("--library".into());
             args.push(path.into());
+            providers
         }
         DescribeInput::Python {
             archive,
@@ -164,20 +168,21 @@ pub(crate) async fn describe(
                 args.push("--vendored-set".into());
                 args.push(path.into());
             }
-            if !providers.is_empty() {
-                let providers_dir = dir.join("providers");
-                std::fs::create_dir_all(&providers_dir)
-                    .map_err(|e| format!("create {}: {e}", providers_dir.display()))?;
-                for (index, (_name, bytes)) in providers.iter().enumerate() {
-                    write(&providers_dir.join(format!("{index}.cloacina")), bytes)?;
-                }
-                args.push("--providers-dir".into());
-                args.push(providers_dir.into());
-            }
             if new_version {
                 args.push("--new-version".into());
             }
+            providers
         }
+    };
+    if !bundled.is_empty() {
+        let providers_dir = dir.join("providers");
+        std::fs::create_dir_all(&providers_dir)
+            .map_err(|e| format!("create {}: {e}", providers_dir.display()))?;
+        for (index, (_name, bytes)) in bundled.iter().enumerate() {
+            write(&providers_dir.join(format!("{index}.cloacina")), bytes)?;
+        }
+        args.push("--providers-dir".into());
+        args.push(providers_dir.into());
     }
     args.push("--out".into());
     args.push(out.clone().into());
@@ -254,7 +259,7 @@ struct DescribeArgs {
     vendored_set: Option<PathBuf>,
 
     /// A folder with the archives of the package's bundled providers.
-    #[arg(long, requires = "python_archive")]
+    #[arg(long)]
     providers_dir: Option<PathBuf>,
 
     /// The Python package is a new version, not one in service. Refuse it
@@ -289,7 +294,7 @@ pub fn run_child(args: Vec<std::ffi::OsString>) -> i32 {
         return 1;
     }
     let described = match (&args.library, &args.python_archive) {
-        (Some(library), None) => describe_rust(library),
+        (Some(library), None) => describe_rust(library, args.providers_dir.as_deref()),
         (None, Some(archive)) => {
             let described = describe_python(
                 archive,
@@ -344,7 +349,15 @@ fn refuse_workflow_builders<T>(
     Err(reason)
 }
 
-fn describe_rust(library: &Path) -> Result<PackageDescription, String> {
+fn describe_rust(
+    library: &Path,
+    providers_dir: Option<&Path>,
+) -> Result<PackageDescription, String> {
+    if let Some(dir) = providers_dir {
+        let scratch =
+            tempfile::TempDir::new().map_err(|e| format!("create a scratch folder: {e}"))?;
+        stage_providers(dir, &scratch.path().join("providers"))?;
+    }
     cloacina::registry::PackageLoader::describe_library(library).map_err(|e| e.to_string())
 }
 
@@ -532,7 +545,9 @@ fn add_python_graph_declaration(
 }
 
 /// Unpack each provider archive of `dir` into `root`, the provider search
-/// path of the import.
+/// path of the import. Then open the library of each native provider: a
+/// package with a provider library of another fidius ABI could not run
+/// (CLOACINA-T-1734).
 fn stage_providers(dir: &Path, root: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("create the providers folder: {e}"))?;
     let root = root.to_path_buf();
@@ -545,5 +560,6 @@ fn stage_providers(dir: &Path, root: &Path) -> Result<PathBuf, String> {
         cloacina::registry::loader::unpack_provider_archive(&path, &root, &[])
             .map_err(|e| format!("unpack a bundled provider: {e}"))?;
     }
+    cloacina::registry::loader::check_native_providers(&root).map_err(|e| e.to_string())?;
     Ok(root)
 }

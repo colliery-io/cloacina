@@ -18,8 +18,8 @@
 //!
 //! Every native library opens here: a packaged workflow, a graph, a trigger
 //! or a native provider. fidius refuses a library of another ABI version.
-//! For example, a library of fidius 0.5 (ABI 500) does not open in a host on
-//! fidius 0.6 (ABI 600). The error keeps the fidius text, which the
+//! For example, a library of fidius 0.6 (ABI 600) does not open in a host on
+//! fidius 0.7 (ABI 700). The error keeps the fidius text, which the
 //! reconciler reads ([`crate::registry::plugin_interface::is_stale_artifact_error`]).
 //! The error also adds the step: build the package again.
 //!
@@ -51,12 +51,13 @@ pub(crate) const REBUILD_STEP: &str = "the library was built with another fidius
 const WORKFLOW_INTERFACE_NAME: &str = "CloacinaPlugin";
 
 /// The fidius ABI versions whose registry and descriptor start with the
-/// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500) and
-/// fidius 0.6 (600). This module does not read a library of another ABI.
-const KNOWN_DESCRIPTOR_HEADS: [u32; 2] = [500, 600];
+/// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500),
+/// 0.6 (600) and 0.7 (700). This module does not read a library of another
+/// ABI.
+const KNOWN_DESCRIPTOR_HEADS: [u32; 3] = [500, 600, 700];
 
-/// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5
-/// and 0.6.
+/// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5,
+/// 0.6 and 0.7.
 #[repr(C)]
 struct RegistryHead {
     magic: [u8; 8],
@@ -65,8 +66,8 @@ struct RegistryHead {
     descriptors: *const *const DescriptorHead,
 }
 
-/// The first fields of a fidius `PluginDescriptor`, the same in fidius 0.5
-/// and 0.6.
+/// The first fields of a fidius `PluginDescriptor`, the same in fidius 0.5,
+/// 0.6 and 0.7.
 #[repr(C)]
 struct DescriptorHead {
     descriptor_size: u32,
@@ -184,8 +185,8 @@ fn check_free_keys(count: usize) -> std::io::Result<()> {
 
 /// The plugin interface version of the workflow library at `path`, which
 /// fidius refused for its ABI version `abi`. The function reads it from the
-/// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6
-/// lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
+/// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5, 0.6 and
+/// 0.7 lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
 /// the library has no `CloacinaPlugin` descriptor (a constructor provider),
 /// or its registry does not read.
 pub(crate) fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
@@ -195,7 +196,7 @@ pub(crate) fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
     // SAFETY: fidius opened this library a moment ago and called its
     // `fidius_get_registry`; this opens it again in the same process and
     // calls the same function, which returns a pointer to static data. Only
-    // the head fields that fidius 0.5 and 0.6 share are read, each
+    // the head fields that these fidius versions share are read, each
     // descriptor only when its `descriptor_size` covers them and its
     // `abi_version` is a known one.
     unsafe {
@@ -325,9 +326,19 @@ mod tests {
         assert_eq!(NativeLoadError::new(inner).to_string(), text);
     }
 
+    /// The server finds the packages to build again, and the agents that load
+    /// a package, by the plugin interface version only (CLOACINA-T-1734). So
+    /// the interface version moves with the fidius ABI.
     #[test]
-    fn this_build_loads_fidius_abi_600() {
-        assert_eq!(fidius_core::descriptor::ABI_VERSION, 600);
+    fn a_new_fidius_abi_has_a_new_plugin_interface_version() {
+        assert_eq!(
+            (
+                fidius_core::descriptor::ABI_VERSION,
+                crate::fleet::PLUGIN_INTERFACE_VERSION
+            ),
+            (700, 10),
+            "increase the version of `CloacinaPlugin` when the fidius ABI changes"
+        );
     }
 
     #[test]

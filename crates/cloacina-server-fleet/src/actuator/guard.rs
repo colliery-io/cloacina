@@ -218,7 +218,7 @@ pub fn docker_single_user_warning(kind: &str, tenants: usize) -> Option<String> 
 ///
 /// Returns the `GuardError` of [`evaluate`]. Returns
 /// `GuardError::Unavailable` when the constructor of the actuator fails, or
-/// when the Docker actuator cannot read the identity of the deployment.
+/// when the actuator cannot read the identity of the deployment.
 pub async fn build_actuator(
     kind: &str,
     substrate: &dyn Substrate,
@@ -245,9 +245,16 @@ pub async fn build_actuator(
             )
             .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
         },
-        move || {
-            KubernetesActuator::from_env(database, compilers, agent_log_format, key_notice)
-                .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
+        move || async move {
+            let deployment = deployment_identity(&database).await?;
+            KubernetesActuator::from_env(
+                &deployment,
+                database,
+                compilers,
+                agent_log_format,
+                key_notice,
+            )
+            .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
         },
     )
     .await
@@ -266,7 +273,7 @@ pub async fn build_actuator(
 ///
 /// Returns the `GuardError` of [`evaluate`]. Returns
 /// `GuardError::Unavailable` when the constructor of the substrate fails.
-pub async fn build_actuator_with<D, F, K>(
+pub async fn build_actuator_with<D, F, K, G>(
     kind: &str,
     substrate: &dyn Substrate,
     build_docker: D,
@@ -275,16 +282,17 @@ pub async fn build_actuator_with<D, F, K>(
 where
     D: FnOnce(DockerEndpoint) -> F,
     F: Future<Output = Result<Arc<dyn FleetActuator>, ActuatorError>>,
-    K: FnOnce() -> Result<Arc<dyn FleetActuator>, ActuatorError>,
+    K: FnOnce() -> G,
+    G: Future<Output = Result<Arc<dyn FleetActuator>, ActuatorError>>,
 {
     match evaluate(kind, substrate)? {
         Decision::Noop => Ok(Arc::new(NoopActuator)),
         Decision::Docker(endpoint) => build_docker(endpoint)
             .await
             .map_err(|e| GuardError::Unavailable(e.to_string())),
-        Decision::Kubernetes => {
-            build_kubernetes().map_err(|e| GuardError::Unavailable(e.to_string()))
-        }
+        Decision::Kubernetes => build_kubernetes()
+            .await
+            .map_err(|e| GuardError::Unavailable(e.to_string())),
     }
 }
 
@@ -411,7 +419,7 @@ mod tests {
     async fn never_docker(_: DockerEndpoint) -> Result<Arc<dyn FleetActuator>, ActuatorError> {
         panic!("docker constructor must not be called");
     }
-    fn never_kube() -> Result<Arc<dyn FleetActuator>, ActuatorError> {
+    async fn never_kube() -> Result<Arc<dyn FleetActuator>, ActuatorError> {
         panic!("kubernetes constructor must not be called");
     }
 
@@ -423,7 +431,7 @@ mod tests {
             k8s: true,
             docker: false,
         };
-        let actuator = build_actuator_with("kubernetes", &s, never_docker, || {
+        let actuator = build_actuator_with("kubernetes", &s, never_docker, || async {
             Ok(Arc::new(TaggedActuator("kubernetes")) as Arc<dyn FleetActuator>)
         })
         .await
@@ -475,7 +483,7 @@ mod tests {
             k8s: true,
             docker: false,
         };
-        match build_actuator_with("kubernetes", &s, never_docker, || {
+        match build_actuator_with("kubernetes", &s, never_docker, || async {
             Err(ActuatorError::Substrate("no kubeconfig".into()))
         })
         .await
