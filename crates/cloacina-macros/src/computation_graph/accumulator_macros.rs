@@ -244,6 +244,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
         Ok(quote! {
             #func
 
+            // A packaged crate does not use this type.
             #[allow(dead_code)]
             pub struct #struct_name {
                 pub state: #state_type,
@@ -324,6 +325,7 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
         Ok(quote! {
             #func
 
+            // A packaged crate does not use this type.
             #[allow(dead_code)]
             pub struct #struct_name {
                 pub backend_type: String,
@@ -531,6 +533,7 @@ pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::R
             };
         };
 
+        // A packaged crate does not use this type.
         #[allow(dead_code)]
         pub struct #struct_name;
 
@@ -645,6 +648,7 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     Ok(quote! {
         #func
 
+        // A packaged crate does not use this type.
         #[allow(dead_code)]
         pub struct #struct_name;
 
@@ -800,6 +804,7 @@ pub fn state_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     Ok(quote! {
         #func
 
+        // A packaged crate does not use this type.
         #[allow(dead_code)]
         pub struct #struct_name;
 
