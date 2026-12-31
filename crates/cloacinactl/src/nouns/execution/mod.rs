@@ -514,20 +514,20 @@ mod tests {
             {"id": "e-1", "sequence_num": 9, "created_at": "2026-01-01T00:00:00+00:00",
              "event_type": "task_retry_scheduled",
              "task_name": "acme::hello-world::hello_world::hello",
-             "event_data": "{\"attempt\":2,\"retry_at\":\"2026-01-01T00:00:01+00:00\"}"},
+             "event_data": "{\"attempt\":2,\"error\":\"no route\",\"retry_at\":\"2026-01-01T00:00:01+00:00\"}"},
             {"id": "e-2", "sequence_num": 10, "created_at": "2026-01-01T00:00:02+00:00",
              "event_type": "workflow_completed", "task_name": null, "event_data": "{}"},
         ]);
         assert_eq!(
             events_text(&events, None),
             "SEQ  CREATED_AT                 EVENT_TYPE            TASK_NAME                              ATTEMPT  DATA\n\
-             9    2026-01-01T00:00:00+00:00  task_retry_scheduled  acme::hello-world::hello_world::hello  2        retry_at=2026-01-01T00:00:01+00:00\n\
+             9    2026-01-01T00:00:00+00:00  task_retry_scheduled  acme::hello-world::hello_world::hello  2        error=no route retry_at=2026-01-01T00:00:01+00:00\n\
              10   2026-01-01T00:00:02+00:00  workflow_completed    -                                      -\n"
         );
         // On a terminal only the data is cut.
         let cut = events_text(&events, Some(12));
         assert!(cut.contains("task_retry_scheduled  acme::hello-world::hello_world::hello  2"));
-        assert!(cut.contains("retry_at=20…\n"), "{cut}");
+        assert!(cut.contains("error=no ro…\n"), "{cut}");
         assert_eq!(events_text(&serde_json::json!([]), None), "No items.\n");
     }
 

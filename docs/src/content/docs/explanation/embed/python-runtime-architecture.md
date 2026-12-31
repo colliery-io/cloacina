@@ -121,7 +121,7 @@ Both call the same registration function (`register_authoring` in
 `crates/cloacina-python/src/lib.rs`), so `@cloaca.task`, `@cloaca.trigger`,
 `WorkflowBuilder` and the other authoring symbols are the same in both. The
 wheel adds the host symbols that only a program that runs workflows itself
-needs: `DefaultRunner`, `DefaultRunnerConfig`, `WorkflowResult` and the
+needs: `DefaultRunner`, `DefaultRunnerConfig`, `WorkflowResult`, `TaskResult` and the
 PostgreSQL admin classes.
 
 ## Rust and Python track each other

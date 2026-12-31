@@ -53,6 +53,7 @@ use uuid::Uuid;
 
 use cloacina::cloacina_workflow_plugin::BuildLimits;
 
+use super::build_waits::BuildWaits;
 use super::{ActuatorError, FleetActuator};
 use crate::autoscaler::limit::StepLimit;
 
@@ -623,6 +624,8 @@ pub struct BuildPass {
     /// last time was (CLOACINA-T-1591). Only the leader of the fleet loop
     /// writes it, so a new leader or a restart starts each count again.
     retries: Mutex<HashMap<Uuid, (u32, Instant)>>,
+    /// Why the builds that wait do not run yet (CLOACINA-T-1623).
+    waits: Arc<BuildWaits>,
     /// The time limit of each step of the pass (CLOACINA-T-1701).
     limit: StepLimit,
 }
@@ -634,8 +637,16 @@ impl BuildPass {
             rows,
             old_compilers_removed: AtomicBool::new(false),
             retries: Mutex::new(HashMap::new()),
+            waits: Arc::default(),
             limit: StepLimit::default(),
         }
+    }
+
+    /// Writes what the pass knows of the builds that wait to `waits`
+    /// (CLOACINA-T-1623). The workflow routes read it there.
+    pub fn with_waits(mut self, waits: Arc<BuildWaits>) -> Self {
+        self.waits = waits;
+        self
     }
 
     /// How many times the pass built the row again.
@@ -756,6 +767,9 @@ impl BuildPass {
             Ok(()) => {
                 info!(tenant = %start.tenant_id, run = ?start.run, "builds: build started");
                 metrics::counter!("cloacina_build_jobs_started_total").increment(1);
+                if let BuildRun::Package { id, .. } = &start.run {
+                    self.waits.forget_failed_starts(*id);
+                }
                 running.push(LiveBuild {
                     tenant_id: start.tenant_id.clone(),
                     name: String::new(),
@@ -771,6 +785,7 @@ impl BuildPass {
             // Its row fails with the reason; nothing tries it again.
             Err(ActuatorError::BuildRefused(reason)) => {
                 if let BuildRun::Package { id, .. } = &start.run {
+                    self.waits.forget_failed_starts(*id);
                     self.refuse_build(&start.tenant_id, *id, &reason).await;
                 }
                 false
@@ -779,6 +794,9 @@ impl BuildPass {
             // next tick.
             Err(e) => {
                 warn!(tenant = %start.tenant_id, run = ?start.run, error = %e, "builds: start failed");
+                if let BuildRun::Package { id, .. } = &start.run {
+                    self.waits.record_failed_start(*id);
+                }
                 false
             }
         }
@@ -835,6 +853,7 @@ impl BuildPass {
         };
         let plan = plan_builds(&queues, &running, caps);
         report_waiting(&plan.waiting, &caps);
+        self.waits.record_plan(&plan.waiting, &caps);
 
         let mut started = 0;
         let mut starts = plan.starts;
@@ -1000,6 +1019,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use crate::actuator::build_waits::BuildWait;
     use crate::actuator::{ActuatorError, ReconcileOutcome};
 
     fn at(secs: i64) -> DateTime<Utc> {
@@ -1417,6 +1437,57 @@ mod tests {
         assert!(rows.failed.lock().unwrap().is_empty());
         assert!(!a.starts.lock().unwrap()[4].new_credential);
         assert_eq!(a.running("acme"), 4);
+    }
+
+    /// CLOACINA-T-1623: the pass knows which cap holds the rows of a tenant
+    /// back, and forgets it when the rows no longer wait.
+    #[tokio::test]
+    async fn the_pass_knows_the_cap_that_a_package_waits_on() {
+        let rows = Arc::new(FakeRows::default());
+        let ids = rows.tenant("acme", 5, false);
+        let other = rows.tenant("beta", 1, false);
+        let a = FakeBuilds::default();
+        let waits = Arc::new(BuildWaits::default());
+        let p = pass(&rows).with_waits(waits.clone());
+
+        p.run(&a).await;
+        assert_eq!(
+            waits.of("acme", ids[4]),
+            Some(BuildWait::Cap {
+                cap: Cap::Tenant,
+                max: MAX_BUILDS_PER_TENANT
+            })
+        );
+        assert_eq!(waits.of("beta", other[0]), None, "its build runs");
+
+        rows.queues.lock().unwrap().clear();
+        p.run(&a).await;
+        assert_eq!(waits.of("acme", ids[4]), None);
+    }
+
+    /// CLOACINA-T-1623: the pass counts the starts that fail, and forgets
+    /// them when the build starts.
+    #[tokio::test]
+    async fn the_pass_knows_a_build_that_does_not_start() {
+        let rows = Arc::new(FakeRows::default());
+        let id = rows.tenant("acme", 1, false)[0];
+        let a = FakeBuilds::default();
+        *a.refuse_starts.lock().unwrap() = true;
+        let waits = Arc::new(BuildWaits::default());
+        let p = pass(&rows).with_waits(waits.clone());
+
+        for tries in 1..=3 {
+            p.run(&a).await;
+            // The row says `building`, and no build runs.
+            assert_eq!(rows.building.lock().unwrap()["acme"], [id]);
+            assert_eq!(a.running("acme"), 0);
+            assert_eq!(waits.of("acme", id), Some(BuildWait::StartFailed { tries }));
+        }
+
+        *a.refuse_starts.lock().unwrap() = false;
+        p.run(&a).await;
+        assert_eq!(a.running("acme"), 1);
+        assert_eq!(waits.of("acme", id), None);
     }
 
     /// A failed Job writes its reason on the row, and the pass deletes it. A Job

@@ -144,9 +144,10 @@ impl DbKeyManager {
     }
 }
 
-#[async_trait]
-impl KeyManager for DbKeyManager {
-    async fn create_signing_key(
+/// The operations that write an audit event. Each one writes its event of
+/// success, and [`KeyManager`] writes the event of a failure (CLOACINA-T-1567).
+impl DbKeyManager {
+    async fn create_signing_key_row(
         &self,
         org_id: UniversalUuid,
         name: &str,
@@ -204,6 +205,202 @@ impl KeyManager for DbKeyManager {
             created_at: now,
             revoked_at: None,
         })
+    }
+
+    async fn trust_public_key_row(
+        &self,
+        org_id: UniversalUuid,
+        public_key: &[u8],
+        name: Option<&str>,
+    ) -> Result<TrustedKeyInfo, KeyError> {
+        if public_key.len() != 32 {
+            return Err(KeyError::InvalidFormat(format!(
+                "Expected 32-byte Ed25519 public key, got {} bytes",
+                public_key.len()
+            )));
+        }
+
+        let fingerprint = compute_key_fingerprint(public_key);
+        let id = UniversalUuid::new_v4();
+        let now = UniversalTimestamp::now();
+
+        let new_key = NewUnifiedTrustedKey {
+            id,
+            org_id,
+            key_fingerprint: fingerprint.clone(),
+            public_key: UniversalBinary::new(public_key.to_vec()),
+            key_name: name.map(|s| s.to_string()),
+            trusted_at: now,
+        };
+
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::insert_into(trusted_keys::table)
+                .values(&new_key)
+                .execute(conn)
+        })
+        .map_err(|e| KeyError::Database(e.to_string()))?;
+
+        // Audit log: trusted key added
+        audit::log_trusted_key_added(org_id, id, &fingerprint, name);
+
+        Ok(TrustedKeyInfo {
+            id,
+            org_id,
+            fingerprint,
+            public_key: public_key.to_vec(),
+            key_name: name.map(|s| s.to_string()),
+            trusted_at: now,
+            revoked_at: None,
+        })
+    }
+
+    async fn revoke_signing_key_row(
+        &self,
+        org_id: UniversalUuid,
+        key_id: UniversalUuid,
+    ) -> Result<(), KeyError> {
+        // Get key info before revoking for audit logging
+        let key_info = self.get_signing_key_info(org_id, key_id).await?;
+
+        let now = UniversalTimestamp::now();
+        // The org is part of the filter (CLOACINA-T-1059): a key of another
+        // org matches no row, and the caller gets `NotFound`.
+        let updated = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                signing_keys::table
+                    .filter(signing_keys::id.eq(key_id))
+                    .filter(signing_keys::org_id.eq(org_id)),
+            )
+            .set(signing_keys::revoked_at.eq(Some(now)))
+            .execute(conn)
+        })
+        .map_err(|e| KeyError::Database(e.to_string()))?;
+
+        if updated == 0 {
+            return Err(KeyError::NotFound(key_id));
+        }
+
+        // Audit log: signing key revoked
+        audit::log_signing_key_revoked(
+            key_info.org_id,
+            key_id,
+            &key_info.fingerprint,
+            Some(&key_info.key_name),
+        );
+
+        Ok(())
+    }
+
+    async fn revoke_trusted_key_row(
+        &self,
+        org_id: UniversalUuid,
+        key_id: UniversalUuid,
+    ) -> Result<(), KeyError> {
+        let now = UniversalTimestamp::now();
+        // The org is part of the filter (CLOACINA-T-1037): a key that another
+        // org trusts matches no row, and the caller gets `NotFound`.
+        let updated = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                trusted_keys::table
+                    .filter(trusted_keys::id.eq(key_id))
+                    .filter(trusted_keys::org_id.eq(org_id)),
+            )
+            .set(trusted_keys::revoked_at.eq(Some(now)))
+            .execute(conn)
+        })
+        .map_err(|e| KeyError::Database(e.to_string()))?;
+
+        if updated == 0 {
+            return Err(KeyError::NotFound(key_id));
+        }
+
+        // Audit log: trusted key revoked
+        audit::log_trusted_key_revoked(key_id);
+
+        Ok(())
+    }
+
+    async fn grant_trust_row(
+        &self,
+        parent_org: UniversalUuid,
+        child_org: UniversalUuid,
+    ) -> Result<(), KeyError> {
+        let id = UniversalUuid::new_v4();
+        let now = UniversalTimestamp::now();
+
+        let new_acl = NewUnifiedKeyTrustAcl {
+            id,
+            parent_org_id: parent_org,
+            child_org_id: child_org,
+            granted_at: now,
+        };
+
+        crate::interact_on_backend!(self.dal, |conn| {
+            diesel::insert_into(key_trust_acls::table)
+                .values(&new_acl)
+                .execute(conn)
+        })
+        .map_err(|e| {
+            if e.to_string().contains("duplicate") || e.to_string().contains("UNIQUE") {
+                KeyError::TrustAlreadyExists
+            } else {
+                KeyError::Database(e.to_string())
+            }
+        })?;
+
+        // Audit log: trust ACL granted
+        audit::log_trust_acl_granted(parent_org, child_org);
+
+        Ok(())
+    }
+
+    async fn revoke_trust_row(
+        &self,
+        parent_org: UniversalUuid,
+        child_org: UniversalUuid,
+    ) -> Result<(), KeyError> {
+        let now = UniversalTimestamp::now();
+        let updated = crate::interact_on_backend!(self.dal, |conn| {
+            diesel::update(
+                key_trust_acls::table
+                    .filter(key_trust_acls::parent_org_id.eq(parent_org))
+                    .filter(key_trust_acls::child_org_id.eq(child_org))
+                    .filter(key_trust_acls::revoked_at.is_null()),
+            )
+            .set(key_trust_acls::revoked_at.eq(Some(now)))
+            .execute(conn)
+        })
+        .map_err(|e| KeyError::Database(e.to_string()))?;
+
+        if updated == 0 {
+            return Err(KeyError::TrustNotFound);
+        }
+
+        // Audit log: trust ACL revoked
+        audit::log_trust_acl_revoked(parent_org, child_org);
+
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl KeyManager for DbKeyManager {
+    async fn create_signing_key(
+        &self,
+        org_id: UniversalUuid,
+        name: &str,
+        master_key: &[u8],
+    ) -> Result<SigningKeyInfo, KeyError> {
+        self.create_signing_key_row(org_id, name, master_key)
+            .await
+            .inspect_err(|e| {
+                audit::log_key_operation_failed(
+                    audit::events::KEY_SIGNING_CREATE_FAILED,
+                    org_id,
+                    None,
+                    e,
+                )
+            })
     }
 
     async fn get_signing_key_info(
@@ -286,45 +483,16 @@ impl KeyManager for DbKeyManager {
         public_key: &[u8],
         name: Option<&str>,
     ) -> Result<TrustedKeyInfo, KeyError> {
-        if public_key.len() != 32 {
-            return Err(KeyError::InvalidFormat(format!(
-                "Expected 32-byte Ed25519 public key, got {} bytes",
-                public_key.len()
-            )));
-        }
-
-        let fingerprint = compute_key_fingerprint(public_key);
-        let id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
-
-        let new_key = NewUnifiedTrustedKey {
-            id,
-            org_id,
-            key_fingerprint: fingerprint.clone(),
-            public_key: UniversalBinary::new(public_key.to_vec()),
-            key_name: name.map(|s| s.to_string()),
-            trusted_at: now,
-        };
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            diesel::insert_into(trusted_keys::table)
-                .values(&new_key)
-                .execute(conn)
-        })
-        .map_err(|e| KeyError::Database(e.to_string()))?;
-
-        // Audit log: trusted key added
-        audit::log_trusted_key_added(org_id, id, &fingerprint, name);
-
-        Ok(TrustedKeyInfo {
-            id,
-            org_id,
-            fingerprint,
-            public_key: public_key.to_vec(),
-            key_name: name.map(|s| s.to_string()),
-            trusted_at: now,
-            revoked_at: None,
-        })
+        self.trust_public_key_row(org_id, public_key, name)
+            .await
+            .inspect_err(|e| {
+                audit::log_key_operation_failed(
+                    audit::events::KEY_TRUSTED_ADD_FAILED,
+                    org_id,
+                    None,
+                    e,
+                )
+            })
     }
 
     async fn trust_public_key_pem(
@@ -333,7 +501,9 @@ impl KeyManager for DbKeyManager {
         pem: &str,
         name: Option<&str>,
     ) -> Result<TrustedKeyInfo, KeyError> {
-        let public_key = Self::decode_public_key_pem(pem)?;
+        let public_key = Self::decode_public_key_pem(pem).inspect_err(|e| {
+            audit::log_key_operation_failed(audit::events::KEY_TRUSTED_ADD_FAILED, org_id, None, e)
+        })?;
         self.trust_public_key(org_id, &public_key, name).await
     }
 
@@ -342,36 +512,16 @@ impl KeyManager for DbKeyManager {
         org_id: UniversalUuid,
         key_id: UniversalUuid,
     ) -> Result<(), KeyError> {
-        // Get key info before revoking for audit logging
-        let key_info = self.get_signing_key_info(org_id, key_id).await?;
-
-        let now = UniversalTimestamp::now();
-        // The org is part of the filter (CLOACINA-T-1059): a key of another
-        // org matches no row, and the caller gets `NotFound`.
-        let updated = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                signing_keys::table
-                    .filter(signing_keys::id.eq(key_id))
-                    .filter(signing_keys::org_id.eq(org_id)),
-            )
-            .set(signing_keys::revoked_at.eq(Some(now)))
-            .execute(conn)
-        })
-        .map_err(|e| KeyError::Database(e.to_string()))?;
-
-        if updated == 0 {
-            return Err(KeyError::NotFound(key_id));
-        }
-
-        // Audit log: signing key revoked
-        audit::log_signing_key_revoked(
-            key_info.org_id,
-            key_id,
-            &key_info.fingerprint,
-            Some(&key_info.key_name),
-        );
-
-        Ok(())
+        self.revoke_signing_key_row(org_id, key_id)
+            .await
+            .inspect_err(|e| {
+                audit::log_key_operation_failed(
+                    audit::events::KEY_SIGNING_REVOKE_FAILED,
+                    org_id,
+                    Some(key_id),
+                    e,
+                )
+            })
     }
 
     async fn revoke_trusted_key(
@@ -379,28 +529,16 @@ impl KeyManager for DbKeyManager {
         org_id: UniversalUuid,
         key_id: UniversalUuid,
     ) -> Result<(), KeyError> {
-        let now = UniversalTimestamp::now();
-        // The org is part of the filter (CLOACINA-T-1037): a key that another
-        // org trusts matches no row, and the caller gets `NotFound`.
-        let updated = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                trusted_keys::table
-                    .filter(trusted_keys::id.eq(key_id))
-                    .filter(trusted_keys::org_id.eq(org_id)),
-            )
-            .set(trusted_keys::revoked_at.eq(Some(now)))
-            .execute(conn)
-        })
-        .map_err(|e| KeyError::Database(e.to_string()))?;
-
-        if updated == 0 {
-            return Err(KeyError::NotFound(key_id));
-        }
-
-        // Audit log: trusted key revoked
-        audit::log_trusted_key_revoked(key_id);
-
-        Ok(())
+        self.revoke_trusted_key_row(org_id, key_id)
+            .await
+            .inspect_err(|e| {
+                audit::log_key_operation_failed(
+                    audit::events::KEY_TRUSTED_REVOKE_FAILED,
+                    org_id,
+                    Some(key_id),
+                    e,
+                )
+            })
     }
 
     async fn grant_trust(
@@ -408,33 +546,16 @@ impl KeyManager for DbKeyManager {
         parent_org: UniversalUuid,
         child_org: UniversalUuid,
     ) -> Result<(), KeyError> {
-        let id = UniversalUuid::new_v4();
-        let now = UniversalTimestamp::now();
-
-        let new_acl = NewUnifiedKeyTrustAcl {
-            id,
-            parent_org_id: parent_org,
-            child_org_id: child_org,
-            granted_at: now,
-        };
-
-        crate::interact_on_backend!(self.dal, |conn| {
-            diesel::insert_into(key_trust_acls::table)
-                .values(&new_acl)
-                .execute(conn)
-        })
-        .map_err(|e| {
-            if e.to_string().contains("duplicate") || e.to_string().contains("UNIQUE") {
-                KeyError::TrustAlreadyExists
-            } else {
-                KeyError::Database(e.to_string())
-            }
-        })?;
-
-        // Audit log: trust ACL granted
-        audit::log_trust_acl_granted(parent_org, child_org);
-
-        Ok(())
+        self.grant_trust_row(parent_org, child_org)
+            .await
+            .inspect_err(|e| {
+                audit::log_trust_acl_operation_failed(
+                    audit::events::KEY_TRUST_ACL_GRANT_FAILED,
+                    parent_org,
+                    child_org,
+                    e,
+                )
+            })
     }
 
     async fn revoke_trust(
@@ -442,27 +563,16 @@ impl KeyManager for DbKeyManager {
         parent_org: UniversalUuid,
         child_org: UniversalUuid,
     ) -> Result<(), KeyError> {
-        let now = UniversalTimestamp::now();
-        let updated = crate::interact_on_backend!(self.dal, |conn| {
-            diesel::update(
-                key_trust_acls::table
-                    .filter(key_trust_acls::parent_org_id.eq(parent_org))
-                    .filter(key_trust_acls::child_org_id.eq(child_org))
-                    .filter(key_trust_acls::revoked_at.is_null()),
-            )
-            .set(key_trust_acls::revoked_at.eq(Some(now)))
-            .execute(conn)
-        })
-        .map_err(|e| KeyError::Database(e.to_string()))?;
-
-        if updated == 0 {
-            return Err(KeyError::TrustNotFound);
-        }
-
-        // Audit log: trust ACL revoked
-        audit::log_trust_acl_revoked(parent_org, child_org);
-
-        Ok(())
+        self.revoke_trust_row(parent_org, child_org)
+            .await
+            .inspect_err(|e| {
+                audit::log_trust_acl_operation_failed(
+                    audit::events::KEY_TRUST_ACL_REVOKE_FAILED,
+                    parent_org,
+                    child_org,
+                    e,
+                )
+            })
     }
 
     async fn list_signing_keys(
@@ -895,6 +1005,106 @@ mod tests {
         assert!(info.is_active());
         assert_eq!(info.public_key.len(), 32);
         assert!(!info.fingerprint.is_empty());
+    }
+
+    /// CLOACINA-T-1567: each failed key operation writes one audit event, with
+    /// a fixed word as the reason. The event holds no text of the caller and
+    /// no key material.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_failed_key_operation_writes_one_audit_event() {
+        use super::audit::{capture, events};
+
+        const NAME: &str = "name-with-a-pasted-token";
+        let km = DbKeyManager::new(unique_dal().await);
+        let org = UniversalUuid::new_v4();
+        let child = UniversalUuid::new_v4();
+        let unknown = UniversalUuid::new_v4();
+        let public_key = crate::crypto::generate_signing_keypair().public_key;
+        km.create_signing_key(org, NAME, &master_key())
+            .await
+            .unwrap();
+        km.trust_public_key(org, &public_key, Some(NAME))
+            .await
+            .unwrap();
+        km.grant_trust(org, child).await.unwrap();
+
+        let (guard, log) = capture::start();
+        // One line for each failure, in the order of `expected`.
+        km.create_signing_key(org, NAME, &master_key())
+            .await
+            .unwrap_err();
+        km.create_signing_key(org, "other", b"short-master-key")
+            .await
+            .unwrap_err();
+        km.trust_public_key(org, &public_key, Some(NAME))
+            .await
+            .unwrap_err();
+        km.trust_public_key(org, b"short-public-key", Some(NAME))
+            .await
+            .unwrap_err();
+        km.trust_public_key_pem(org, "text-that-is-not-pem", Some(NAME))
+            .await
+            .unwrap_err();
+        km.revoke_signing_key(org, unknown).await.unwrap_err();
+        km.revoke_trusted_key(org, unknown).await.unwrap_err();
+        km.grant_trust(org, child).await.unwrap_err();
+        km.revoke_trust(org, unknown).await.unwrap_err();
+        drop(guard);
+
+        let expected = [
+            (events::KEY_SIGNING_CREATE_FAILED, "already_exists"),
+            (events::KEY_SIGNING_CREATE_FAILED, "encryption_error"),
+            (events::KEY_TRUSTED_ADD_FAILED, "already_exists"),
+            (events::KEY_TRUSTED_ADD_FAILED, "invalid_key"),
+            (events::KEY_TRUSTED_ADD_FAILED, "invalid_key"),
+            (events::KEY_SIGNING_REVOKE_FAILED, "not_found"),
+            (events::KEY_TRUSTED_REVOKE_FAILED, "not_found"),
+            (events::KEY_TRUST_ACL_GRANT_FAILED, "already_exists"),
+            (events::KEY_TRUST_ACL_REVOKE_FAILED, "not_found"),
+        ];
+        let text = log.text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("event_type")).collect();
+        assert_eq!(lines.len(), expected.len(), "{text}");
+        for (line, (event, reason)) in lines.iter().zip(expected) {
+            assert!(line.contains(&format!("\"{event}\"")), "{event}: {line}");
+            assert!(
+                line.contains(&format!("failure_reason=\"{reason}\"")),
+                "{reason}: {line}"
+            );
+            assert!(line.contains(&org.to_string()), "no owner: {line}");
+        }
+        assert!(lines[5].contains(&unknown.to_string()), "{}", lines[5]);
+        for hidden in [
+            NAME,
+            "short-master-key",
+            "short-public-key",
+            "text-that-is-not-pem",
+            hex::encode(&public_key).as_str(),
+        ] {
+            assert!(!text.contains(hidden), "{hidden} is in the log: {text}");
+        }
+    }
+
+    /// CLOACINA-T-1567: a success writes its own event once, and no failure.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_created_key_writes_one_audit_event() {
+        use super::audit::{capture, events};
+
+        let km = DbKeyManager::new(unique_dal().await);
+        let (guard, log) = capture::start();
+        km.create_signing_key(UniversalUuid::new_v4(), "key", &master_key())
+            .await
+            .unwrap();
+        drop(guard);
+        let text = log.text();
+        assert_eq!(
+            text.matches(events::KEY_SIGNING_CREATED).count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains("_failed"), "{text}");
     }
 
     #[cfg(feature = "sqlite")]

@@ -49,6 +49,7 @@ pub struct FfiTriggerImpl {
     poll_interval: Duration,
     allow_concurrent: bool,
     cron_expression: Option<String>,
+    poll_timeout: Option<Duration>,
 }
 
 impl FfiTriggerImpl {
@@ -131,7 +132,15 @@ impl FfiTriggerImpl {
             poll_interval,
             allow_concurrent,
             cron_expression,
+            poll_timeout: None,
         }
+    }
+
+    /// Set the time limit of one poll, the `poll_timeout` of the trigger
+    /// (CLOACINA-T-1495). With `None`, the scheduler uses its own limit.
+    pub fn with_poll_timeout(mut self, poll_timeout: Option<Duration>) -> Self {
+        self.poll_timeout = poll_timeout;
+        self
     }
 }
 
@@ -205,6 +214,10 @@ impl Trigger for FfiTriggerImpl {
 
     fn cron_expression(&self) -> Option<String> {
         self.cron_expression.clone()
+    }
+
+    fn poll_wait(&self) -> Option<Duration> {
+        self.poll_timeout
     }
 
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {

@@ -1166,9 +1166,13 @@ version = "0.15.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "cloacina-constructor-contract",
+ "cloacina-macros",
  "cloacina-workflow",
+ "cloacina-workflow-plugin",
  "indexmap 2.14.2",
  "petgraph 0.8.3",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

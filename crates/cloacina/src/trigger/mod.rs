@@ -122,12 +122,19 @@ pub const DEFAULT_MEMBER_POLL_TIMEOUT: Duration = Duration::from_secs(60);
 /// (`"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"`). When the trigger sets none, or
 /// the value does not parse, it is [`DEFAULT_MEMBER_POLL_TIMEOUT`].
 pub fn member_poll_timeout(trigger: &cloacina_workflow_plugin::TriggerPackageMetadata) -> Duration {
+    declared_poll_timeout(trigger).unwrap_or(DEFAULT_MEMBER_POLL_TIMEOUT)
+}
+
+/// The `poll_timeout` that a packaged trigger declares (CLOACINA-T-1495).
+/// `None` when it declares none, or the value is 0 or does not parse.
+pub(crate) fn declared_poll_timeout(
+    trigger: &cloacina_workflow_plugin::TriggerPackageMetadata,
+) -> Option<Duration> {
     trigger
         .poll_timeout
         .as_deref()
         .and_then(parse_duration)
         .filter(|d| !d.is_zero())
-        .unwrap_or(DEFAULT_MEMBER_POLL_TIMEOUT)
 }
 
 /// `"<n>ms"`, `"<n>s"`, `"<n>m"` or `"<n>h"` as a [`Duration`].

@@ -2051,14 +2051,20 @@ async fn test_heartbeat_updates_claim_timestamp_only_while_building() {
 
     // Not yet building → heartbeat is no-op (doesn't error).
     registry.heartbeat_build(pkg_id).await.unwrap();
+    assert_eq!(registry.build_reported_at(pkg_id).await.unwrap(), None);
 
     // Claim → building → heartbeat updates.
     registry.claim_next_build().await.unwrap();
+    let claimed = registry.build_reported_at(pkg_id).await.unwrap().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     registry.heartbeat_build(pkg_id).await.unwrap();
+    let reported = registry.build_reported_at(pkg_id).await.unwrap().unwrap();
+    assert!(reported > claimed, "{reported} is after {claimed}");
 
     // Mark success → heartbeat no-ops again.
     registry.mark_build_success(pkg_id, vec![]).await.unwrap();
     registry.heartbeat_build(pkg_id).await.unwrap();
+    assert_eq!(registry.build_reported_at(pkg_id).await.unwrap(), None);
 }
 
 #[cfg(feature = "sqlite")]

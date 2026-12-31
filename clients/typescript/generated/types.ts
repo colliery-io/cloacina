@@ -5439,11 +5439,12 @@ export interface components {
              */
             paused?: boolean;
             /**
-             * @description Why a `pending` package has no build yet: how long it has waited for a
-             *     compiler, and which compiler builds it. A compiler builds the packages
-             *     of one tenant. Absent in the first minute after the upload, and for a
-             *     package that is not `pending`. Also absent for a version that a newer
-             *     one replaced, and on a server that starts the builds itself.
+             * @description Why a package has no build yet. For a `pending` package it tells how
+             *     long the package has waited, and for what. That is the compiler of its
+             *     tenant, or a server that starts the builds itself. On such a server a
+             *     `building` package has a reason too, when its build does not start or
+             *     does not report. Absent in the first minute after the upload, for a
+             *     build that reports, and for a version that a newer one replaced.
              */
             pending_reason?: string | null;
             /**

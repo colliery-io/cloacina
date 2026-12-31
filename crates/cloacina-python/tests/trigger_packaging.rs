@@ -228,3 +228,38 @@ async fn python_trigger_poll_returns_result() {
     let context = result.into_context().unwrap();
     assert_eq!(context.get("key").unwrap(), &serde_json::json!("value"));
 }
+
+/// CLOACINA-T-1495: a trigger function gives its `poll_timeout` to the
+/// scheduler and to the package document. A trigger with none gives none.
+#[tokio::test]
+#[serial]
+async fn a_python_trigger_function_has_its_poll_timeout() {
+    pyo3::Python::initialize();
+    cloacina_python::trigger::drain_python_triggers();
+    pyo3::Python::attach(|py| {
+        cloacina_python::loader::ensure_cloaca_module(py).unwrap();
+        py.run(
+            c"from cloaca import trigger
+
+@trigger(name='slow_store', on='wf', poll_interval='5s', poll_timeout='90s')
+def slow_store():
+    return True
+
+@trigger(name='quick', on='wf', poll_interval='5s')
+def quick():
+    return False
+",
+            None,
+            None,
+        )
+        .unwrap();
+    });
+    let triggers = cloacina_python::trigger::drain_python_triggers();
+    assert_eq!(triggers.len(), 2);
+    let slow = triggers[0].to_trigger();
+    assert_eq!(slow.name(), "slow_store");
+    assert_eq!(slow.workflow_name(), "wf");
+    assert_eq!(slow.poll_wait(), Some(std::time::Duration::from_secs(90)));
+    assert!(slow.poll().await.unwrap().should_fire());
+    assert_eq!(triggers[1].to_trigger().poll_wait(), None);
+}
