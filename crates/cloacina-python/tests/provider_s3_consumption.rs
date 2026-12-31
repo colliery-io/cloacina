@@ -29,8 +29,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use cloacina::packaging::build_child::ChildPolicy;
 use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
+    ProviderPackageOptions, package_constructor_provider_with,
 };
 use cloacina::registry::loader::{set_provider_search_path, unpack_provider_archive};
 use cloacina::trigger::TriggerResult;
@@ -93,7 +94,10 @@ async fn the_python_package_uses_each_s3_member_and_new_objects() {
     let mut opts = ProviderPackageOptions::new_native(provider.clone());
     opts.output = Some(archive.clone());
     opts.release = false;
-    package_constructor_provider(&opts).expect("package the provider");
+    // The provider names the last released core. The host opens a native
+    // library of its own fidius version only, so build it with this checkout.
+    let this_checkout = ChildPolicy::inherit().dev_workspace(workspace_root());
+    package_constructor_provider_with(&opts, &this_checkout).expect("package the provider");
     let providers = work.path().join("providers");
     unpack_provider_archive(&archive, &providers, &[]).expect("unpack the provider");
     set_provider_search_path(&providers);

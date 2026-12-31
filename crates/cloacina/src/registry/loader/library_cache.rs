@@ -168,14 +168,18 @@ impl PackageLibrary {
         // interface.
         check_loaded_interface_against(plugin, &self.path, plugin_interface)?;
         self.used = true;
-        Ok(PluginHandle::from_loaded(LoadedPlugin {
+        PluginHandle::from_loaded(LoadedPlugin {
             info: plugin.info.clone(),
             vtable: plugin.vtable,
             free_buffer: plugin.free_buffer,
             method_count: plugin.method_count,
             descriptor: plugin.descriptor,
             library: plugin.library.clone(),
-        }))
+        })
+        .map_err(|e| LoaderError::LibraryLoad {
+            path: self.path.display().to_string(),
+            error: e.to_string(),
+        })
     }
 
     /// Stop the async runtime of the library when only the cache holds it.
@@ -188,7 +192,7 @@ impl PackageLibrary {
             return;
         }
         self.used = false;
-        // SAFETY: the export has this signature in every fidius 0.6 library
+        // SAFETY: the export has this signature in every fidius 0.7 library
         // (`fidius_plugin_registry!`). A library without it gives an error.
         let Ok(stop) = (unsafe { plugin.library.get::<Stop>(b"fidius_stop_async_runtime") }) else {
             return;
@@ -253,7 +257,7 @@ fn package_async_workers() -> u32 {
 fn set_package_async_workers(loaded: &LoadedLibrary, library_path: &Path) {
     type SetWorkers = unsafe extern "C" fn(u32) -> i32;
     let workers = package_async_workers();
-    // SAFETY: the export has this signature in every fidius 0.6 library
+    // SAFETY: the export has this signature in every fidius 0.7 library
     // (`fidius_plugin_registry!`); a library without it gives an error here.
     let set = match unsafe {
         loaded

@@ -1834,9 +1834,12 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
             serde_json::to_string(document).map_err(RegistryError::Serialization)?;
         // CLOACINA-T-1086: a Rust build passed the describe, which loads the
         // library with this binary's fidius host, so it has this binary's
-        // plugin interface version. Python packages have none.
-        let plugin_interface = (document.language != "python")
-            .then_some(crate::fleet::PLUGIN_INTERFACE_VERSION as i32);
+        // plugin interface version. A Python package has none, but the native
+        // providers that it bundles have (CLOACINA-T-1734).
+        let has_native_code =
+            document.language != "python" || self.has_native_provider(package_id).await?;
+        let plugin_interface =
+            has_native_code.then_some(crate::fleet::PLUGIN_INTERFACE_VERSION as i32);
         self.finish_build(
             package_id,
             compiled,
@@ -2716,8 +2719,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// Writes the rebuild from kept source of a package in service, in place
     /// (CLOACINA-T-1085). The row stays `success` and in service. It gets the
     /// new library, its metadata document, the plugin interface of this build
-    /// and the record of the check. The caller uses it when the rebuild has
-    /// the interface of this build. Returns `true` when the method wrote the
+    /// and the record of the check. The builds of the version for other targets
+    /// go, because they have the old interface. The compiler of each target
+    /// builds them again.
+    ///
+    /// The caller uses it when the rebuild has the interface of this build. Returns `true` when the method wrote the
     /// row, and `false` when the row is no longer in service.
     ///
     /// # Errors
@@ -2737,7 +2743,9 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         declared_params: Vec<cloacina_api_types::InputSlot>,
         declared_surfaces: Vec<cloacina_api_types::DeclaredSurface>,
     ) -> Result<bool, RegistryError> {
-        use crate::database::schema::unified::workflow_packages;
+        use crate::database::schema::unified::{
+            package_artifacts, package_providers, workflow_packages,
+        };
         use crate::database::universal_types::{
             UniversalBinary, UniversalBool, UniversalTimestamp, UniversalUuid,
         };
@@ -2765,27 +2773,49 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let dal = self.dal();
         let updated: usize = crate::interact_on_backend!(dal, |conn| {
             use diesel::prelude::*;
-            diesel::update(
-                workflow_packages::table
-                    .filter(workflow_packages::id.eq(pid))
-                    .filter(workflow_packages::build_status.eq("success"))
-                    .filter(workflow_packages::superseded.eq(UniversalBool(false))),
-            )
-            .set((
-                workflow_packages::compiled_data.eq(Some(bytes)),
-                workflow_packages::compiled_at.eq(Some(now)),
-                workflow_packages::updated_at.eq(now),
-                workflow_packages::metadata.eq(merged),
-                workflow_packages::metadata_document.eq(Some(document_json)),
-                workflow_packages::metadata_document_version.eq(Some(document_version)),
-                workflow_packages::describe_error.eq::<Option<String>>(None),
-                workflow_packages::plugin_interface_version.eq(interface),
-                workflow_packages::interface_checked_for.eq(Some(current)),
-                workflow_packages::needs_new_build.eq::<Option<String>>(None),
-                workflow_packages::fetch_failures.eq(0),
-                workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
-            ))
-            .execute(conn)
+            conn.write_transaction::<_, diesel::result::Error, _>(|tx| {
+                let updated = diesel::update(
+                    workflow_packages::table
+                        .filter(workflow_packages::id.eq(pid))
+                        .filter(workflow_packages::build_status.eq("success"))
+                        .filter(workflow_packages::superseded.eq(UniversalBool(false))),
+                )
+                .set((
+                    workflow_packages::compiled_data.eq(Some(bytes)),
+                    workflow_packages::compiled_at.eq(Some(now)),
+                    workflow_packages::updated_at.eq(now),
+                    workflow_packages::metadata.eq(merged),
+                    workflow_packages::metadata_document.eq(Some(document_json)),
+                    workflow_packages::metadata_document_version.eq(Some(document_version)),
+                    workflow_packages::describe_error.eq::<Option<String>>(None),
+                    workflow_packages::plugin_interface_version.eq(interface),
+                    workflow_packages::interface_checked_for.eq(Some(current)),
+                    workflow_packages::needs_new_build.eq::<Option<String>>(None),
+                    workflow_packages::fetch_failures.eq(0),
+                    workflow_packages::fetch_retry_at.eq(None::<UniversalTimestamp>),
+                ))
+                .execute(tx)?;
+                if updated > 0 {
+                    let (name, version): (String, String) = workflow_packages::table
+                        .filter(workflow_packages::id.eq(pid))
+                        .select((workflow_packages::package_name, workflow_packages::version))
+                        .first(tx)?;
+                    diesel::delete(
+                        package_artifacts::table
+                            .filter(package_artifacts::package_name.eq(&name))
+                            .filter(package_artifacts::version.eq(&version)),
+                    )
+                    .execute(tx)?;
+                    diesel::delete(
+                        package_providers::table
+                            .filter(package_providers::package_name.eq(&name))
+                            .filter(package_providers::version.eq(&version))
+                            .filter(package_providers::target_triple.is_not_null()),
+                    )
+                    .execute(tx)?;
+                }
+                Ok(updated)
+            })
         })
         .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
         Ok(updated > 0)

@@ -24,8 +24,9 @@
 //! `CLOACINA_AWS_EMULATOR_REQUIRED` set, it fails.
 
 use cloacina::Context;
+use cloacina::packaging::build_child::ChildPolicy;
 use cloacina::packaging::constructor_provider::{
-    ProviderPackageOptions, package_constructor_provider,
+    ProviderPackageOptions, package_constructor_provider_with,
 };
 use cloacina::registry::loader::constructor_loader::{TriggerBinding, load_trigger_constructor};
 use cloacina::registry::loader::grants::ResolvedGrants;
@@ -97,7 +98,11 @@ async fn athena_members_run_through_the_loader_with_credentials_from_the_chain()
     let mut opts = ProviderPackageOptions::new_native(provider);
     opts.output = Some(archive.clone());
     opts.release = false;
-    package_constructor_provider(&opts).expect("package the provider");
+    // The provider names the last released core. A host opens only a native
+    // library of its own fidius version, so the test builds this checkout.
+    let policy = ChildPolicy::inherit()
+        .dev_workspace(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    package_constructor_provider_with(&opts, &policy).expect("package the provider");
     let search_path = work.path().join("providers");
     unpack_provider_archive(&archive, &search_path, &[]).expect("unpack the provider");
     let grants = ResolvedGrants::default();

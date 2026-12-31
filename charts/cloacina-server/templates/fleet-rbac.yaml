@@ -6,7 +6,7 @@
 # privilege its Kubernetes actuator needs to scale a per-tenant cloacina-agent
 # Deployment in the tenant's own namespace:
 #
-#   - It creates one namespace per tenant (cloacina-tenant-<t>), which is
+#   - It creates one namespace per tenant (fleet.namespacePrefix + <t>), which is
 #     cluster-scoped — hence a ClusterRole, not a namespaced Role.
 #   - Inside each tenant namespace it manages one Deployment per agent pool
 #     (CLOACINA-T-1021; `cloacina-agent` for the pool `default`,
@@ -44,14 +44,15 @@ metadata:
     {{- include "cloacina-server.labels" . | nindent 4 }}
 rules:
   # Per-tenant namespace provisioning (REQ-007). The actuator ensures each
-  # namespace with server-side apply (a single create-or-update call), which the
-  # API server authorizes as `create` + `patch`. Namespaces are cluster-scoped,
-  # so this rule MUST live in a ClusterRole. No `get`/`list` (apply doesn't read
-  # first) and no `delete` (deprovision scales to zero — it never deletes the
-  # namespace), keeping the blast radius minimal.
+  # namespace with `create`, and writes its own label on it with `patch`.
+  # Namespaces are cluster-scoped, so this rule MUST live in a ClusterRole.
+  # `get` reads the label `cloacina.deployment`, which names the deployment
+  # that a namespace belongs to (CLOACINA-T-1769). No `list` (addressed by
+  # name) and no `delete` (deprovision scales to zero, it never deletes the
+  # namespace).
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["create", "patch"]
+    verbs: ["create", "get", "patch"]
   # The agent Deployment of each pool. `create` + `patch` for the server-side
   # apply that ensures it and the merge-patch that sets the replica count (scale
   # up/down); `get` to read the ready-replica count and the id of the agent key
