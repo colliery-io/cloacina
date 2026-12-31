@@ -42,7 +42,9 @@ commit as committed. `dev-patch on` writes the git-ignored
 `providers/.cargo/config.toml`, a `[patch.crates-io]` to the core crates in
 `crates/`, for development and CI against unreleased core; cargo reads it
 when it runs in a folder under providers/. The release never turns it on, and
-`boundary` fails when it is on or a manifest has a path dep on `crates/`.
+`boundary` fails when it is on or a manifest has a path dep on `crates/`. It
+also fails when a committed lock file takes a support crate from its folder
+(CLOACINA-T-1595).
 
 The release gate (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699): a provider
 certifies against each core minor of its window, the floor of its committed
@@ -431,7 +433,8 @@ DEV_PATCH = PROVIDERS_DIR / ".cargo" / "config.toml"
 
 def boundary(provider_dir: Path) -> list:
     """The build boundary of a release: the provider and its certify harness
-    resolve core from crates.io, as committed. Returns the failures."""
+    resolve core and the support crates from crates.io, as committed. Returns
+    the failures."""
     fails = []
     if DEV_PATCH.exists():
         fails.append(f"{DEV_PATCH.relative_to(REPO)} exists: the dev patch is on "
@@ -445,7 +448,40 @@ def boundary(provider_dir: Path) -> list:
             fails.append(f"{rel}: path dep on core: {m.group('dep')}")
         if re.search(r"^\[patch[.\]]", text, re.MULTILINE):
             fails.append(f"{rel}: has a [patch] table")
+    return fails + lock_support_paths(provider_dir)
+
+
+def lock_support_paths(provider_dir: Path) -> list:
+    """CLOACINA-T-1595: the committed lock files of the provider and its
+    certify harness take each support crate from crates.io. A lock file
+    written with the support patch has the crate with no `source`. `cargo
+    publish` resolves such an entry again and then refuses the changed tree.
+    Returns the failures, each with the way out."""
+    support = {manifest_field(d / "Cargo.toml", "name") for d in support_crates()}
+    fails = []
+    for lock in (provider_dir / "Cargo.lock", provider_dir / "certify" / "Cargo.lock"):
+        if not lock.exists():
+            continue
+        for name, version, source in lock_packages(lock.read_text()):
+            if name in support and source is None:
+                fails.append(
+                    f"{lock.relative_to(REPO)}: takes the support crate {name} {version} from "
+                    "its folder, not from crates.io. When crates.io has that version, run "
+                    "`cargo update --workspace` in the folder of the lock file and commit it")
     return fails
+
+
+def lock_packages(lock_text: str) -> list:
+    """[(name, version, source)] of a Cargo.lock. `source` is None for a crate
+    from a folder."""
+    out = []
+    for block in lock_text.split("[[package]]")[1:]:
+        name, version, source = (
+            re.search(rf'^{field} = "([^"]+)"', block, re.MULTILINE)
+            for field in ("name", "version", "source"))
+        if name and version:
+            out.append((name.group(1), version.group(1), source.group(1) if source else None))
+    return out
 
 
 def core_crates() -> list:
@@ -638,18 +674,9 @@ def matrix_rows(published_lookup=crates_io_version, core_lookup=None) -> list:
 def lock_core_packages(lock_text: str) -> list:
     """[(name, version)] of the core crates (`cloacina*`, not a provider) that a
     Cargo.lock takes from crates.io."""
-    out = []
-    for block in lock_text.split("[[package]]")[1:]:
-        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE)
-        version = re.search(r'^version = "([^"]+)"', block, re.MULTILINE)
-        source = re.search(r'^source = "([^"]+)"', block, re.MULTILINE)
-        if not (name and version and source):
-            continue
-        n = name.group(1)
-        if (n == "cloacina" or n.startswith("cloacina-")) and not n.startswith(PROVIDER_PREFIX) \
-                and source.group(1).startswith("registry+"):
-            out.append((n, version.group(1)))
-    return out
+    return [(n, version) for n, version, source in lock_packages(lock_text)
+            if (n == "cloacina" or n.startswith("cloacina-")) and not n.startswith(PROVIDER_PREFIX)
+            and (source or "").startswith("registry+")]
 
 
 def pin_core(folder: Path, core: str, versions_of=crate_versions, run=subprocess.run) -> list:
@@ -884,7 +911,7 @@ def cmd_boundary(args) -> int:
     for f in fails:
         print(f"✗ {args.provider}: {f}", file=sys.stderr)
     if not fails:
-        print(f"✓ {args.provider}: builds as committed, core from crates.io")
+        print(f"✓ {args.provider}: builds as committed, core and support crates from crates.io")
     return 1 if fails else 0
 
 

@@ -21,7 +21,7 @@ Do *not* put the tasks in a `WorkflowBuilder`. The tasks of a `WorkflowBuilder` 
 of the package. The compiler of a server refuses such a package.
 :::
 
-```python
+```python title="data-ingest/workflow/data_ingest/tasks.py"
 import cloaca
 from datetime import datetime
 
@@ -41,7 +41,7 @@ def load(context):
 
 Add a trigger at module level, next to the tasks:
 
-```python
+```python title="data-ingest/workflow/data_ingest/tasks.py"
 import os
 
 @cloaca.trigger(
@@ -96,9 +96,10 @@ requires_python = ">=3.10"
 
 Before you make the package, test the workflow in your process. Put the **import** in a `WorkflowBuilder`
 with the same name as `workflow_name`. The `WorkflowBuilder` gives the context that the loader gives.
-This test calls the trigger function directly. The runner does not poll the trigger.
+This test calls the trigger function directly. The runner also polls the trigger, because
+a new runner takes each trigger that has `on`. Thus the workflow can run two times in this test.
 
-```python
+```python title="data-ingest/workflow/test_local.py"
 import cloaca
 
 with cloaca.WorkflowBuilder("data_ingest"):
@@ -112,6 +113,16 @@ try:
 finally:
     runner.shutdown()
 ```
+
+Put a file in a folder for the trigger to find. Then run the test in the folder `data-ingest/`:
+
+```bash title="data-ingest"
+mkdir inbox
+touch inbox/orders_20260328.parquet
+INBOX_PATH=inbox python workflow/test_local.py
+```
+
+The program prints `Completed`.
 
 ## Step 5: Deploy to the daemon
 

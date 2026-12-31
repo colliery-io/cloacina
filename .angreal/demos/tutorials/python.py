@@ -173,12 +173,19 @@ _commands = {
 
 # --- `demos tutorials python pages` — the code on the pages -------------------
 #
-# CLOACINA-T-1606: runs the Python projects of the pages in `PROJECT_PAGES`,
-# as `demos tutorials rust pages` runs their Rust projects.
+# CLOACINA-T-1620: runs the Python code of each embed tutorial page. The files
+# in `examples/tutorials/python/` are different programs. CLOACINA-T-1606: also
+# runs the Python projects of the pages in `PROJECT_PAGES`. `demos tutorials
+# rust pages` does the two for Rust.
 
 def _run_pages(python_exe):
     """Run the Python code of the pages. Returns `(label, passed)` of each page."""
     results = []
+    for name, path in tutorial_pages.python_pages(REPO_ROOT):
+        label = f"Python page {name}"
+        print(f"\n=== {label} ===", flush=True)
+        rc = tutorial_pages.check_python_page(REPO_ROOT, name, path, python_exe)
+        results.append((label, rc == 0))
     for name, rel_path in tutorial_pages.PROJECT_PAGES.items():
         label = f"Python page {name}"
         print(f"\n=== {label} ===", flush=True)
@@ -192,19 +199,23 @@ def _run_pages(python_exe):
 @python_group()
 @angreal.command(
     name="pages",
-    about="run the Python tests of the testing how-to",
-    when_to_use=["after a change of the testing how-to", "after a change of the Python bindings"],
+    about="run the Python code of the tutorial pages and the tests of the testing how-to",
+    when_to_use=["after a change of a tutorial page or the testing how-to", "after a change of the Python bindings"],
     when_not_to_use=["running the tutorial files (use `all` or a numbered command)"],
 )
 def run_pages():
-    """Build the cloaca wheel, and run the Python projects of the pages with it."""
+    """Build the cloaca wheel, and run the Python code of the pages with it."""
     venv_name = "tutorial-pages-unified"
     try:
         _venv, python_exe, _pip_exe = install_cloaca(venv_name)
         results = _run_pages(python_exe)
     finally:
         shutil.rmtree(REPO_ROOT / venv_name, ignore_errors=True)
-    return 0 if all(ok for _label, ok in results) else 1
+    failed = [label for label, ok in results if not ok]
+    if failed:
+        print(f"\n{len(failed)} page(s) failed: {', '.join(failed)}", flush=True)
+        return 1
+    return 0
 
 
 # --- `demos tutorials python all` — every tutorial, one wheel -----------------
