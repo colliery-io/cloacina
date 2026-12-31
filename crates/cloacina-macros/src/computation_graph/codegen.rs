@@ -267,7 +267,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
         // CLOACINA-T-0552: TriggerlessGraph trait + types relocated to
         // cloacina-workflow-plugin. Cfg-gated path resolution per the same
         // pattern as the inventory submissions above.
-        quote! {
+        crate::build_mode_scope(quote! {
             #[cfg(not(feature = "packaged"))]
             impl ::cloacina::cloacina_workflow_plugin::TriggerlessGraph for #handle_ident {
                 fn compiled_fn() -> ::cloacina::cloacina_workflow_plugin::TriggerlessGraphFn {
@@ -290,7 +290,7 @@ pub fn generate(ir: &GraphIR, module: &ItemMod) -> syn::Result<TokenStream> {
                     &[#(#terminal_node_names),*]
                 }
             }
-        }
+        })
     } else {
         proc_macro2::TokenStream::new()
     };
@@ -410,8 +410,8 @@ impl Emit<'_> {
         // Trigger-less form: the compiled fn takes a workflow `Context<Value>`
         // and the runtime registration goes into `TriggerlessGraphEntry`.
         //
-        // CLOACINA-T-0897: dual-emitted (like the ctor below) because the
-        // signature's crate paths differ per build mode — packaged cdylibs
+        // CLOACINA-T-0897: the parameter is emitted for each build mode because
+        // its crate path differs per build mode — packaged cdylibs
         // have `cloacina-workflow`/`cloacina-computation-graph` as direct
         // deps but NOT the `cloacina` umbrella; embedded library users have
         // only `cloacina`. The previous single emission hardcoded the
@@ -430,17 +430,11 @@ impl Emit<'_> {
             }
         } else {
             quote! {
-                #[cfg(not(feature = "packaged"))]
+                #[allow(unexpected_cfgs)]
                 #vis async fn #compiled_fn_name(
+                    #[cfg(not(feature = "packaged"))]
                     context: &::cloacina::cloacina_workflow::Context<#sj::Value>,
-                ) -> ::cloacina::__macro_support::GraphResult {
-                    #[allow(unused_imports)]
-                    use #mod_name::*;
-                    #(#routing_use_stmts)*
-                    #compiled_fn
-                }
-                #[cfg(feature = "packaged")]
-                #vis async fn #compiled_fn_name(
+                    #[cfg(feature = "packaged")]
                     context: &::cloacina_workflow::Context<#sj::Value>,
                 ) -> ::cloacina_computation_graph::GraphResult {
                     #[allow(unused_imports)]
@@ -450,7 +444,7 @@ impl Emit<'_> {
                 }
             }
         };
-        let ctor = quote! {
+        let ctor = crate::build_mode_scope(quote! {
             // CLOACINA-T-0552: TriggerlessGraphEntry submission un-gated for both
             // packaged and embedded modes (was previously embedded-only).
             // Cfg-gated paths so the submission resolves through `cloacina`
@@ -486,7 +480,7 @@ impl Emit<'_> {
                     },
                 }
             }
-        };
+        });
         (fn_body, ctor)
     }
 
@@ -576,7 +570,7 @@ impl Emit<'_> {
                 #compiled_fn
             }
         };
-        let ctor = quote! {
+        let ctor = crate::build_mode_scope(quote! {
             // COLLIERY-I-0101 / T-C: ComputationGraphEntry submission emits in both
             // packaged and embedded modes (external crate path). Cfg-gated
             // so library users (only have `cloacina`) and packaged cdylibs
@@ -617,7 +611,7 @@ impl Emit<'_> {
                     input_interface: #input_interface_via_workflow,
                 }
             }
-        };
+        });
         (fn_body, ctor)
     }
 }

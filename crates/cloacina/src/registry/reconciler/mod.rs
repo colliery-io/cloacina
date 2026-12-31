@@ -1049,11 +1049,6 @@ impl RegistryReconciler {
         }
 
         // Load packages that are new in the database
-        info!(
-            "Reconciler: {} package(s) to load: {:?}",
-            packages_to_load.len(),
-            packages_to_load
-        );
         let to_load: Vec<_> = packages_to_load
             .iter()
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))

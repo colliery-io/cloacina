@@ -40,12 +40,17 @@ use super::service_manager::{
 };
 
 impl DefaultRunner {
-    /// Creates a tracing span for this runner instance with proper context
+    /// Creates the tracing span of a background service of this runner.
+    ///
+    /// The span has no parent. A server makes the runner of a tenant during a
+    /// request, and the services run long after that request ended
+    /// (CLOACINA-T-1614).
     pub(super) fn create_runner_span(&self, operation: &str) -> tracing::Span {
         if let (Some(runner_id), Some(runner_name)) =
             (self.config.runner_id(), self.config.runner_name())
         {
             tracing::info_span!(
+                parent: None,
                 "runner_task",
                 runner_id = %runner_id,
                 runner_name = %runner_name,
@@ -54,6 +59,7 @@ impl DefaultRunner {
             )
         } else {
             tracing::info_span!(
+                parent: None,
                 "runner_task",
                 operation = operation,
                 component = "cloacina_runner"

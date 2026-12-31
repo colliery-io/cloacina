@@ -93,7 +93,12 @@ impl RegistryReconciler {
         packages: &[&WorkflowMetadata],
         pass: &mut PassLoads,
     ) -> Result<(), RegistryError> {
-        info!("Reconciler: {} package(s) to load", packages.len());
+        // An idle pass runs each few seconds and writes no line
+        // (CLOACINA-T-1614).
+        if !packages.is_empty() {
+            let ids: Vec<_> = packages.iter().map(|p| p.id).collect();
+            info!("Reconciler: {} package(s) to load: {:?}", ids.len(), ids);
+        }
         for package in packages {
             if !pass.replaced.contains_key(&package.package_name)
                 && let Some(earlier) = self.version_before_restart(package).await

@@ -612,13 +612,11 @@ impl CronRecoveryService {
                 serde_json::json!(execution.id.to_string()),
             ),
         ] {
-            if context.update(key, value.clone()).is_err() {
-                context.insert(key, value).map_err(|e| {
-                    WorkflowExecutionError::ExecutionFailed {
-                        message: format!("Context error: {}", e),
-                    }
-                })?;
-            }
+            crate::workflow_instance::set_context_key(&mut context, key, value).map_err(|e| {
+                WorkflowExecutionError::ExecutionFailed {
+                    message: format!("Context error: {}", e),
+                }
+            })?;
         }
 
         // Add original scheduling metadata, with the interval of the run

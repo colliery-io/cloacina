@@ -28,6 +28,8 @@
 
 mod config;
 pub(crate) mod cron_api;
+#[cfg(test)]
+mod quiet_log_tests;
 mod reactor_subscriptions_api;
 mod service_manager;
 mod services;
@@ -87,6 +89,9 @@ pub struct DefaultRunner {
     /// The registry reconciler, for the in-process executor (CLOACINA-T-1639).
     /// It gives the tasks of the package version that an execution started on.
     pub(super) reconciler_slot: crate::registry::reconciler::ReconcilerSlot,
+    /// True for a clone. The services and each execution hold clones, so only
+    /// the drop of the first runner tells about a missing `shutdown()`.
+    pub(super) is_clone: bool,
 }
 
 impl DefaultRunner {
@@ -248,6 +253,7 @@ impl DefaultRunner {
             cron_change: Arc::new(tokio::sync::Notify::new()),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             reconciler_slot,
+            is_clone: false,
         };
 
         // Start the background services immediately
@@ -456,15 +462,23 @@ impl Clone for DefaultRunner {
             cron_change: self.cron_change.clone(),
             poll_dispatcher: self.poll_dispatcher.clone(),
             reconciler_slot: self.reconciler_slot.clone(),
+            is_clone: true,
         }
     }
 }
 
-// Implement Drop for graceful shutdown
+/// Tells the user of a runner that they did not call `shutdown()`. `Drop` is not
+/// async, so it cannot do the shutdown.
 impl Drop for DefaultRunner {
     fn drop(&mut self) {
-        // Note: Can't use async in Drop, but we can attempt shutdown
-        // Users should call shutdown() explicitly for graceful shutdown
-        tracing::info!("DefaultRunner dropping - consider calling shutdown() explicitly");
+        // A shutdown in progress holds the lock (CLOACINA-T-1614).
+        let not_shut_down = !self.is_clone
+            && self
+                .service_manager
+                .try_read()
+                .is_ok_and(|services| !services.is_shut_down());
+        if not_shut_down {
+            tracing::info!("DefaultRunner dropping - consider calling shutdown() explicitly");
+        }
     }
 }
