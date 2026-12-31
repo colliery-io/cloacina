@@ -362,4 +362,24 @@ mod tests {
         // The last sleep is cut at the deadline: the wait takes 5 s.
         assert_eq!(start.elapsed(), Duration::from_secs(5));
     }
+
+    /// CLOACINA-T-1407: a client keeps connections that live on the runtime
+    /// that opened them, so each runtime gets its own client.
+    #[test]
+    fn each_runtime_gets_its_own_client() {
+        fn on_a_new_runtime() -> (Client, Client) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            // Makes clients only: no call goes to this endpoint.
+            let make = || client("us-east-1", "https://192.0.2.10:1407");
+            rt.block_on(async { (make().await, make().await) })
+        }
+        // The clones of one client share their config.
+        let (a1, a2) = on_a_new_runtime();
+        assert!(std::ptr::eq(a1.config(), a2.config()), "one client for one runtime");
+        let (b1, _) = on_a_new_runtime();
+        assert!(!std::ptr::eq(a1.config(), b1.config()), "a new runtime gets a new client");
+    }
 }
