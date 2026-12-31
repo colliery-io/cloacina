@@ -236,11 +236,16 @@ impl<'a> TaskExecutionDAL<'a> {
                 }
 
                 // Insert execution event with retry details
-                let event_data = serde_json::json!({
+                let mut event_data = serde_json::json!({
                     "attempt": new_attempt,
                     "retry_at": retry_at.to_string()
-                })
-                .to_string();
+                });
+                // CLOACINA-T-1613: the message of the failed attempt, as the
+                // `task_failed` event of the last attempt has it.
+                if let Some(text) = &error {
+                    event_data["error"] = crate::error_details::error_message(text).into();
+                }
+                let event_data = event_data.to_string();
                 let event = NewUnifiedExecutionEvent {
                     id: UniversalUuid::new_v4(),
                     workflow_execution_id: task.workflow_execution_id,
@@ -1508,6 +1513,39 @@ mod defer_dispatch_after_start_tests {
             after.artifact_fetch_wait_since, None,
             "a new attempt gets the full wait"
         );
+    }
+
+    /// CLOACINA-T-1613: the retry event has the message of the failed
+    /// attempt, with no traceback. With no error text, it has no `error`.
+    #[tokio::test]
+    async fn the_retry_event_has_the_error_of_the_failed_attempt() {
+        let dal = unique_dal().await;
+        let task_id = ready_task(&dal).await;
+        let failure = crate::error_details::with_error_details("no route", "Traceback: one");
+        dal.task_execution()
+            .schedule_retry(task_id, in_seconds(5), 2, Some(&failure))
+            .await
+            .unwrap();
+        dal.task_execution()
+            .schedule_retry(task_id, in_seconds(5), 3, None)
+            .await
+            .unwrap();
+
+        let workflow = row(&dal, task_id).await.workflow_execution_id;
+        let events: Vec<serde_json::Value> = dal
+            .execution_event()
+            .list_by_workflow(workflow)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event_type == "task_retry_scheduled")
+            .map(|event| serde_json::from_str(&event.event_data.unwrap()).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["attempt"], 2);
+        assert_eq!(events[0]["error"], "no route");
+        assert_eq!(events[1]["attempt"], 3);
+        assert!(events[1].get("error").is_none(), "{}", events[1]);
     }
 
     #[tokio::test]

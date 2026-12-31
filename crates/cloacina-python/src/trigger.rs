@@ -69,7 +69,8 @@ pub struct PythonTriggerDef {
     pub max_active_runs: Option<u32>,
     /// The loaded provider member, when the decorator names one
     /// (`from_=…`, `constructor=…`; CLOACINA-T-1292). It runs the trigger,
-    /// not the decorated function.
+    /// not the decorated function. For a function with a `poll_timeout`, it
+    /// is the wrapper of the function with that limit (CLOACINA-T-1495).
     pub member: Option<std::sync::Arc<dyn Trigger>>,
 }
 
@@ -120,8 +121,9 @@ pub struct TriggerDecorator {
     catchup_policy: Option<String>,
     max_active_runs: Option<u32>,
     member: Option<MemberDecl>,
-    /// The time limit of one poll of the member (CLOACINA-T-1306).
-    poll_timeout: Duration,
+    /// The `poll_timeout` of the declaration (CLOACINA-T-1306). `None`: 60 s
+    /// for a member, and the limit of the host for a function.
+    poll_timeout: Option<Duration>,
 }
 
 #[pymethods]
@@ -164,7 +166,9 @@ impl TriggerDecorator {
                 allow_concurrent: self.allow_concurrent,
                 workflow_name: self.workflow_name.clone(),
                 cron_expression: None,
-                poll_timeout: self.poll_timeout,
+                poll_timeout: self
+                    .poll_timeout
+                    .unwrap_or(cloacina::trigger::DEFAULT_MEMBER_POLL_TIMEOUT),
             };
             let name = trigger_name.clone();
             let loaded = py
@@ -187,6 +191,12 @@ impl TriggerDecorator {
                     ))
                 })?;
             def.member = Some(loaded);
+        } else if let Some(limit) = self.poll_timeout {
+            // CLOACINA-T-1495: the fields of `PythonTriggerDef` are public, so
+            // the limit goes in the wrapper and not in a new field.
+            let mut wrapper = PythonTriggerWrapper::new(&def);
+            wrapper.poll_timeout = Some(limit);
+            def.member = Some(std::sync::Arc::new(wrapper));
         }
 
         PYTHON_TRIGGER_REGISTRY.lock().push(def);
@@ -223,13 +233,14 @@ impl TriggerDecorator {
 /// `"run_all"` schedule runs one fire at a time, and a `"skip"` schedule has
 /// no limit.
 ///
-/// `poll_timeout` is only for a provider member (`from_` and `constructor`).
-/// The default is 60 s. A wrong value raises `ValueError`.
+/// `poll_timeout` is the time limit of one poll, for example `"90s"`. It is not
+/// for cron triggers. The default is 60 s with a provider member (`from_` and
+/// `constructor`), and the limit of the host with a function. A wrong value
+/// raises `ValueError`.
 ///
 /// # Errors
 ///
-/// Returns a `ValueError` when `poll_timeout` comes without a provider member, or when it is not a
-/// valid time.
+/// Returns a `ValueError` when `poll_timeout` comes with `cron`, or when it is not a valid time.
 /// Returns a `ValueError` when the call gives both `cron` and `poll_interval`, or `cron` with no
 /// `on`.
 /// Returns a `ValueError` when `catchup` or `max_active_runs` comes with no `cron`, or has a value
@@ -255,16 +266,16 @@ pub fn trigger(
     runtime: Option<String>,
     poll_timeout: Option<String>,
 ) -> PyResult<TriggerDecorator> {
-    // CLOACINA-T-1306: the time limit of one poll of a provider member.
-    if poll_timeout.is_some() && (from_.is_none() || constructor.is_none()) {
+    // CLOACINA-T-1306: the time limit of one poll.
+    if poll_timeout.is_some() && cron.is_some() {
         return Err(PyValueError::new_err(
-            "@cloaca.trigger 'poll_timeout' is only valid with 'from_' and 'constructor'",
+            "@cloaca.trigger 'poll_timeout' needs 'poll_interval', not 'cron': a cron schedule has no poll",
         ));
     }
     let poll_timeout = match poll_timeout {
-        None => cloacina::trigger::DEFAULT_MEMBER_POLL_TIMEOUT,
+        None => None,
         Some(s) => match parse_duration_str(&s) {
-            Ok(d) if !d.is_zero() => d,
+            Ok(d) if !d.is_zero() => Some(d),
             Ok(_) => {
                 return Err(PyValueError::new_err(
                     "Invalid poll_timeout: use a time longer than 0, e.g. \"90s\"",
@@ -432,6 +443,7 @@ pub struct PythonTriggerWrapper {
     timezone: Option<String>,
     catchup_policy: Option<String>,
     max_active_runs: Option<u32>,
+    poll_timeout: Option<Duration>,
 }
 
 // SAFETY: PythonTriggerWrapper holds a PyObject which is not Send/Sync.
@@ -457,6 +469,7 @@ impl PythonTriggerWrapper {
             timezone: def.timezone.clone(),
             catchup_policy: def.catchup_policy.clone(),
             max_active_runs: def.max_active_runs,
+            poll_timeout: None,
         }
     }
 }
@@ -502,6 +515,10 @@ impl Trigger for PythonTriggerWrapper {
 
     fn cron_max_active_runs(&self) -> Option<u32> {
         self.max_active_runs
+    }
+
+    fn poll_wait(&self) -> Option<Duration> {
+        self.poll_timeout
     }
 
     async fn poll(&self) -> Result<RustTriggerResult, TriggerError> {
@@ -1076,18 +1093,18 @@ mod tests {
         });
     }
 
-    /// CLOACINA-T-1306: `poll_timeout` is only for a provider member. It must
-    /// be longer than 0, and the default is 60 s.
+    /// `poll_timeout` must be longer than 0, and it does not go with `cron`
+    /// (CLOACINA-T-1306, CLOACINA-T-1495).
     #[test]
     fn poll_timeout_is_checked() {
         Python::initialize();
         Python::attach(|py| {
-            let call = |member: bool, poll_timeout: Option<&str>| {
+            let call = |member: bool, cron: Option<&str>, poll_timeout: Option<&str>| {
                 trigger(
                     Some("t".to_string()),
                     Some("wf".to_string()),
-                    Some("5s".to_string()),
-                    None,
+                    cron.is_none().then(|| "5s".to_string()),
+                    cron.map(str::to_string),
                     None,
                     false,
                     None,
@@ -1100,19 +1117,21 @@ mod tests {
                     poll_timeout.map(str::to_string),
                 )
             };
-            let err = call(false, Some("90s")).err().expect("no member");
+            let err = call(false, Some("0 * * * *"), Some("90s"))
+                .err()
+                .expect("cron");
             assert!(
-                err.value(py)
-                    .to_string()
-                    .contains("only valid with 'from_'"),
+                err.value(py).to_string().contains("needs 'poll_interval'"),
                 "{err}"
             );
-            let err = call(true, Some("0s")).err().expect("zero");
-            assert!(err.value(py).to_string().contains("longer than 0"), "{err}");
-            let default = call(true, None).expect("default");
-            assert_eq!(default.poll_timeout, Duration::from_secs(60));
-            let set = call(true, Some("90s")).expect("90s");
-            assert_eq!(set.poll_timeout, Duration::from_secs(90));
+            for member in [true, false] {
+                let err = call(member, None, Some("0s")).err().expect("zero");
+                assert!(err.value(py).to_string().contains("longer than 0"), "{err}");
+                let default = call(member, None, None).expect("default");
+                assert_eq!(default.poll_timeout, None);
+                let set = call(member, None, Some("90s")).expect("90s");
+                assert_eq!(set.poll_timeout, Some(Duration::from_secs(90)));
+            }
         });
     }
 }

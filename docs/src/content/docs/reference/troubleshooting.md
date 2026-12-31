@@ -497,6 +497,21 @@ counts the packages of all tenants, and its `tenants` list names each tenant
 that has a package that waits or builds. The Health page of the web UI shows
 that list to a platform admin, under "Builds by tenant".
 
+On a server that starts the builds itself (`CLOACINA_TENANT_COMPILERS=true`,
+`fleet.compiler.enabled` in the Helm chart), no compiler runs all the time.
+There the `Pending` line tells what the server knows of the build:
+
+| The line says | What to do |
+|---|---|
+| `the most at one time` | Wait: the build starts after a different one ends. A tenant has 4 builds at one time. `CLOACINA_TENANT_COMPILER_MAX_BUILDS` sets the limit for all tenants |
+| `the build did not start` | Read the log line `builds: start failed` of the server. It has the error of Kubernetes or Docker |
+| `the build has not reported` | The build started, and its compiler does not run yet. Look at the pod `cloacina-build-<package_id>-…` in the namespace of the tenant: it can wait for a node or for its image. The fetch of the dependencies does not report, so a long fetch gives this line too |
+| `the server has not started the build` | Read the log lines `builds:` and `build waits:` of the server |
+
+With more than one server replica, one replica starts the builds. A different
+replica does not know a limit or a failed start. It gives the last line of the
+table, or no line while the row is `building`.
+
 A compiler whose `--tenant-schema` names a tenant that does not exist builds
 nothing: its log says `waiting for the tenant schema`, and
 `cloacinactl compiler status` shows `status: waiting_for_schema`. Create the
@@ -593,13 +608,15 @@ answer. Such a poll fires nothing. The reasons:
 - Its agents are of a release before poll packets (they do not register
   `job:poll`).
 - Each agent is full.
-- No answer came within `--fleet-poll-timeout-s` plus 10 seconds.
+- No answer came within the time limit of the poll plus 10 seconds. The limit
+  is the `poll_timeout` of the trigger, or `--fleet-poll-timeout-s`.
 - The agent refused the poll, or the trigger returned an error.
 
 **Fix:** run an agent of the tenant, of this release. With an actuator, the
 fleet loop keeps one agent for a tenant with a poll trigger; with agents that
 register themselves, keep one running. If a poll runs past its limit, make it
-faster or increase `--fleet-poll-timeout-s`.
+faster or set `poll_timeout` on the trigger. To change the limit of all
+triggers, increase `--fleet-poll-timeout-s`.
 `cloacina_fleet_polls_missed_total{reason}` counts the missed polls.
 
 ### A Python polling accumulator sends nothing

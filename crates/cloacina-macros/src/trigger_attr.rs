@@ -66,8 +66,9 @@ pub struct TriggerAttributes {
     pub grants: Vec<(String, Vec<String>)>,
     /// `runtime = "wasm" | "native"`, the trust-tier pin of `constructor!(..)`.
     pub runtime: Option<String>,
-    /// `poll_timeout = "90s"`: the time limit of one poll of the member
-    /// (CLOACINA-T-1306). The default is 60 s. Member triggers only.
+    /// `poll_timeout = "90s"`: the time limit of one poll (CLOACINA-T-1306).
+    /// The default of a member trigger is 60 s. A trigger function with none
+    /// has the limit of the host (CLOACINA-T-1495). Not with `cron`.
     pub poll_timeout: Option<String>,
 }
 
@@ -176,20 +177,23 @@ impl TriggerAttributes {
             ));
         }
         if self.constructor.is_none()
-            && (!self.config.is_empty()
-                || !self.grants.is_empty()
-                || self.runtime.is_some()
-                || self.poll_timeout.is_some())
+            && (!self.config.is_empty() || !self.grants.is_empty() || self.runtime.is_some())
         {
             return Err(syn::Error::new(
                 Span::call_site(),
-                "#[trigger] 'config', 'grants', 'runtime' and 'poll_timeout' are only valid with 'from' and 'constructor'",
+                "#[trigger] 'config', 'grants' and 'runtime' are only valid with 'from' and 'constructor'",
             ));
         }
         if self.constructor.is_some() && self.cron.is_some() {
             return Err(syn::Error::new(
                 Span::call_site(),
                 "#[trigger] with a provider member needs 'poll_interval', not 'cron': a cron schedule has no poll",
+            ));
+        }
+        if self.poll_timeout.is_some() && self.cron.is_some() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "#[trigger] 'poll_timeout' needs 'poll_interval', not 'cron': a cron schedule has no poll",
             ));
         }
         Ok(())
@@ -492,6 +496,18 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         }
     };
 
+    // CLOACINA-T-1495: the time limit of one poll. With none, the trait gives
+    // `None`, and the host uses its own limit.
+    let poll_wait = match attrs.poll_timeout.as_deref().map(parse_duration_ms) {
+        None => quote! {},
+        Some(Ok(ms)) => quote! {
+            fn poll_wait(&self) -> Option<std::time::Duration> {
+                Some(std::time::Duration::from_millis(#ms))
+            }
+        },
+        Some(Err(e)) => return syn::Error::new(Span::call_site(), e).to_compile_error(),
+    };
+
     // CLOACINA-T-1308: an optional parameter takes the trigger's cursor.
     // With it, the body returns the cursor for the next poll beside the
     // result: `Result<(TriggerResult, Option<Value>), TriggerError>`.
@@ -573,6 +589,8 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
             fn workflow_name(&self) -> &str {
                 #workflow_name
             }
+
+            #poll_wait
 
             #poll_methods
         }
@@ -986,14 +1004,29 @@ mod tests {
         assert!(out.contains("poll_timeout_ms : 90000u64"), "{out}");
     }
 
+    /// CLOACINA-T-1495: a trigger function gives its `poll_timeout` to the
+    /// host. With none, the trigger has no limit of its own.
     #[test]
-    fn poll_timeout_without_a_member_or_of_zero_is_refused() {
+    fn a_trigger_function_gives_its_poll_timeout() {
+        let body = || quote! { pub async fn list_store() { todo!() } };
+        let with = trigger_attr_tokens(
+            quote! { on = "w", poll_interval = "5s", poll_timeout = "90s" },
+            body(),
+        );
+        assert!(with.contains("fn poll_wait"), "{with}");
+        assert!(with.contains("from_millis (90000u64)"), "{with}");
+        let without = trigger_attr_tokens(quote! { on = "w", poll_interval = "5s" }, body());
+        assert!(!without.contains("poll_wait"), "{without}");
+    }
+
+    #[test]
+    fn poll_timeout_with_cron_or_of_zero_is_refused() {
         let err = syn::parse2::<TriggerAttributes>(quote! {
-            on = "w", poll_interval = "5s", poll_timeout = "90s",
+            on = "w", cron = "0 * * * *", poll_timeout = "90s",
         })
         .err()
-        .expect("poll_timeout alone is refused");
-        assert!(err.to_string().contains("only valid with 'from'"), "{err}");
+        .expect("poll_timeout with cron is refused");
+        assert!(err.to_string().contains("needs 'poll_interval'"), "{err}");
 
         let err = syn::parse2::<TriggerAttributes>(quote! {
             on = "w", poll_interval = "5s", from = "p@0.1.0", constructor = "c",

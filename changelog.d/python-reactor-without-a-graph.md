@@ -1,7 +1,9 @@
 ### Added
 
 - **`cloacinactl reactor list`** shows the reactors with their health, their
-  fires and their owner agent (CLOACINA-T-1736).
+  fires, their owner agent, their epoch and the time of the last report. The
+  last known health of a stale reactor is under its row (CLOACINA-T-1736,
+  CLOACINA-T-1384).
 
 ### Fixed
 
