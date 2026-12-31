@@ -23,7 +23,7 @@
 //! hold the test CA. With the test CA installed as the process's bundle, a
 //! member loaded after it reaches the server. A task member gets a new
 //! instance for each run, so this checks the per-run instance path
-//! (`from_cwasm_with_egress` and `set_tls_roots`).
+//! (`from_component_bytes_with_egress` and `set_tls_roots`).
 //!
 //! One test: the bundle is a setting of the process.
 //!

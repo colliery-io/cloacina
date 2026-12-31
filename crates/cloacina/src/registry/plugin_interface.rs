@@ -84,6 +84,28 @@ pub fn is_stale_artifact_error(message: &str) -> bool {
         || message.contains(INTERFACE_MISMATCH)
 }
 
+/// The start of the text of `stale_native_provider`.
+const STALE_PROVIDER: &str = "the bundled native provider '";
+
+/// The error for the library of a bundled native provider that has another
+/// fidius ABI (CLOACINA-T-1734). `abi` is the ABI of the library and `error`
+/// is the fidius text.
+///
+/// A provider library has no `CloacinaPlugin` descriptor, so its ABI gives
+/// the plugin interface. The releases with ABI 600 have interface 9.
+#[cfg(any(test, feature = "constructors-wasm"))]
+pub(crate) fn stale_native_provider(name: &str, version: &str, abi: u32, error: &str) -> String {
+    let built_for = match abi {
+        600 => "plugin interface 9",
+        _ => "another plugin interface",
+    };
+    format!(
+        "{STALE_PROVIDER}{name}' {version} was built for {built_for} ({error}). Use a release \
+         of the provider for Cloacina {}, and publish the package again",
+        release_minor()
+    )
+}
+
 /// The minor of this release (`0.13`), for the step a team takes.
 pub(crate) fn release_minor() -> String {
     let release = cloacina_api_types::version::RELEASE;
@@ -92,15 +114,36 @@ pub(crate) fn release_minor() -> String {
         .unwrap_or_else(|_| release.to_string())
 }
 
+/// The text for a package whose rebuild failed with `error`, an error of
+/// [`is_stale_artifact_error`]. The cause is a bundled native provider, or the
+/// crates that the package pins.
+pub fn stale_rebuild_reason(built_for: Option<u32>, error: &str) -> String {
+    let why = if error.contains(STALE_PROVIDER) {
+        error
+    } else {
+        "it resolves the crates of the old release again (a pin to the old minor, or its \
+         Cargo.lock)"
+    };
+    needs_new_build_reason(built_for, why)
+}
+
 /// The text for a package that needs a new publish. It gives the interface of
 /// the library and the interface that this release loads. It says why the
-/// build from the kept source did not fix it, and it gives the step.
+/// build from the kept source did not fix it, and it gives the step. When
+/// `why` has the text of `stale_native_provider`, the step is that text.
 pub fn needs_new_build_reason(built_for: Option<u32>, why: &str) -> String {
+    let built = format!(
+        "{}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}.",
+        built_for_text(built_for)
+    );
+    if let Some(start) = why.find(STALE_PROVIDER) {
+        let cause = why[start..].lines().next().unwrap_or_default();
+        return format!("{built} The cause: {}.", cause.trim_end_matches('.'));
+    }
     format!(
-        "{built}; this release loads plugin interface {PLUGIN_INTERFACE_VERSION}. The rebuild \
-         from its kept source did not change that: {why}. Change the `cloacina` pin in the \
-         package's Cargo.toml to \"{minor}\", update Cargo.lock, and publish the package again.",
-        built = built_for_text(built_for),
+        "{built} The rebuild from its kept source did not change that: {why}. Change the \
+         `cloacina` pin in the package's Cargo.toml to \"{minor}\", update Cargo.lock, and \
+         publish the package again.",
         minor = release_minor()
     )
 }
@@ -173,6 +216,32 @@ mod tests {
         );
         assert!(reason.contains(&release_minor()), "{reason}");
         assert!(reason.contains("publish the package again"), "{reason}");
+    }
+
+    /// CLOACINA-T-1734: the step for a native provider names the provider, not
+    /// the `cloacina` pin of the package.
+    #[test]
+    fn the_reason_for_a_stale_native_provider_names_the_provider() {
+        let error = stale_native_provider(
+            "cloacina-provider-s3",
+            "0.1.0",
+            600,
+            "incompatible ABI version: got 600, expected 700",
+        );
+        assert!(is_stale_artifact_error(&error), "{error}");
+        assert_eq!(built_for_of_error(&error), Some(9));
+
+        let reason = stale_rebuild_reason(Some(9), &format!("describe failed: {error}\nmore"));
+        assert!(reason.contains("built for plugin interface 9"), "{reason}");
+        assert!(reason.contains("'cloacina-provider-s3' 0.1.0"), "{reason}");
+        assert!(reason.contains("publish the package again."), "{reason}");
+        assert!(!reason.contains("Cargo.toml"), "{reason}");
+        assert!(!reason.contains("more"), "{reason}");
+
+        let unknown = stale_native_provider("p", "0.1.0", 500, "incompatible ABI version");
+        assert_eq!(built_for_of_error(&unknown), None);
+        let pins = stale_rebuild_reason(Some(9), "incompatible ABI version: got 600");
+        assert!(pins.contains("Cargo.toml"), "{pins}");
     }
 
     #[test]

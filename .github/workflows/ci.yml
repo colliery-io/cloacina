@@ -1856,8 +1856,8 @@ jobs:
             echo "${build_error}"
             # The Rust fixture builds against the cloacina crates of
             # crates.io. When this checkout's plugin interface or fidius ABI
-            # is ahead of the last release (CLOACINA-T-1303: ABI 600, 0.12 has
-            # 500), the describe refuses the library: the fetch and the
+            # is ahead of the last release (CLOACINA-T-1734: ABI 700, 0.15 has
+            # 600), the describe refuses the library: the fetch and the
             # compile still ran. Any other error fails.
             if [ "${fixture}" = helm-e2e-fetch-rust ] \
               && grep -qE "plugin interface mismatch|incompatible ABI version" \
@@ -2226,6 +2226,165 @@ jobs:
             -o jsonpath='{.status.containerStatuses[0].restartCount}')
           [ "${restarts}" = 0 ]
 
+      # CLOACINA-T-1769: a second deployment with its own database in this
+      # cluster. It changes nothing in the namespace of the first one, and runs
+      # its own agents after it gets a prefix of its own. Then the two cases in
+      # which a deployment takes its namespace again: a new identity after a
+      # restore (with the command of the reason), and a namespace with no label
+      # (a server of 0.15.0). Expected time: about 5 minutes.
+      - name: A second deployment leaves the namespace of the first alone
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          FIRST=cloacina-tenant-public
+          SECOND=two-tenant-public
+          LABEL=cloacina.deployment
+          API=http://127.0.0.1:18083
+          forward=""
+          trap 'kill ${forward} 2>/dev/null || true' EXIT
+          api() {
+            curl -sS -H "Authorization: Bearer $(cat /tmp/helm-e2e/bootstrap-key)" "$@"
+          }
+          connect() {
+            kill ${forward} 2>/dev/null || true
+            kubectl port-forward svc/cloacina-two-cloacina-server 18083:8080 \
+              -n cloacina-e2e-two > /tmp/helm-e2e/port-forward-two.log 2>&1 &
+            forward=$!
+            for _ in $(seq 1 30); do
+              curl -sf "${API}/ready" > /dev/null && return 0
+              sleep 2
+            done
+            return 1
+          }
+          problems() {
+            api "${API}/v1/tenants/public/pools/default" | jq -r '.problems[]'
+          }
+          owner() {
+            kubectl get namespace "$1" -o json | jq -r --arg l "${LABEL}" '.metadata.labels[$l] // ""'
+          }
+          # The parts of the first deployment that a second one replaced: its
+          # label, the pod templates, the agent key (a hash only) and the pod
+          # of the pool with one fixed agent.
+          first() {
+            owner "${FIRST}"
+            kubectl get deployments -n "${FIRST}" -o json \
+              | jq -cS '.items[] | [.metadata.name, .spec.template]'
+            kubectl get secret cloacina-agent-key -n "${FIRST}" -o json \
+              | jq -cS '.data' | sha256sum
+            kubectl get pods -n "${FIRST}" -l cloacina.pool=oom -o jsonpath='{.items[*].metadata.uid}'
+          }
+          first > /tmp/helm-e2e/first-before.txt
+          one=$(owner "${FIRST}")
+          echo "deployment of ${FIRST}: ${one}"
+          [ -n "${one}" ]
+
+          PASSWORD=$(openssl rand -hex 16)
+          echo "::add-mask::${PASSWORD}"
+          kubectl create namespace cloacina-e2e-two
+          kubectl create secret generic cloacina-bootstrap -n cloacina-e2e-two \
+            --from-file=bootstrap-key=/tmp/helm-e2e/bootstrap-key
+          cat > /tmp/helm-e2e/values-two.yaml <<'EOF'
+          apiKeySecretRef:
+            name: cloacina-bootstrap
+            key: bootstrap-key
+          fleet:
+            actuator: kubernetes
+            agentImage: cloacina-agent:e2e
+            compiler:
+              enabled: false
+          server:
+            extraEnv:
+              - {name: CLOACINA_DEFAULT_EXECUTOR, value: "fleet"}
+              - {name: CLOACINA_AUTOSCALE, value: "false"}
+              - {name: CLOACINA_AUTOSCALE_INTERVAL_S, value: "5"}
+          EOF
+          helm install cloacina-two charts/cloacina-server \
+            --namespace cloacina-e2e-two \
+            -f /tmp/helm-e2e/values-two.yaml \
+            --set image.repository=cloacina-server \
+            --set image.tag=e2e \
+            --set image.pullPolicy=Never \
+            --set postgresql.enabled=true \
+            --set postgresql.auth.password="${PASSWORD}" \
+            --wait --timeout=8m
+          connect
+          code=$(api -X POST -o /tmp/helm-e2e/provision-two.json -w '%{http_code}' \
+            "${API}/v1/tenants/public/fleet/provision")
+          echo "provision: HTTP ${code}: $(cat /tmp/helm-e2e/provision-two.json)"
+          [ "${code}" = 200 ]
+
+          # The same prefix: the second server says why it starts no agent.
+          refused=no
+          for _ in $(seq 1 24); do
+            if kubectl logs -n cloacina-e2e-two deployment/cloacina-two-cloacina-server --tail=-1 \
+                | grep "fleet reconcile: tenant reconcile failed" \
+                | grep "belongs to a different deployment (${LABEL}=${one}"; then
+              refused=yes
+              break
+            fi
+            sleep 5
+          done
+          [ "${refused}" = yes ]
+          problems | tee /tmp/helm-e2e/problems-two.txt
+          grep -q "belongs to a different deployment (${LABEL}=${one}" /tmp/helm-e2e/problems-two.txt
+          first | diff /tmp/helm-e2e/first-before.txt -
+          echo "the first deployment did not change"
+
+          # Its own prefix: the second server starts its agent.
+          helm upgrade cloacina-two charts/cloacina-server \
+            --namespace cloacina-e2e-two --reuse-values \
+            --set fleet.namespacePrefix=two-tenant- \
+            --wait --timeout=5m
+          kubectl rollout status deployment/cloacina-two-cloacina-server \
+            -n cloacina-e2e-two --timeout=5m
+          connect
+          agents=0
+          for _ in $(seq 1 60); do
+            agents=$(api "${API}/v1/agents" | jq '.items | length' || echo 0)
+            [ "${agents}" -ge 1 ] && break
+            sleep 5
+          done
+          echo "agents of the second deployment: ${agents}"
+          [ "${agents}" -ge 1 ]
+          [ -z "$(problems)" ]
+          two=$(owner "${SECOND}")
+          echo "deployment of ${SECOND}: ${two}"
+          [ -n "${two}" ] && [ "${two}" != "${one}" ]
+          agent_uids() {
+            kubectl get pods -n "${SECOND}" -o json \
+              | jq -r '.items[] | "\(.metadata.uid) \(.status.containerStatuses[0].restartCount)"'
+          }
+          agent_uids > /tmp/helm-e2e/agents-two.txt
+          [ -s /tmp/helm-e2e/agents-two.txt ]
+
+          # Waits until the namespace has the identity of the second server.
+          taken() {
+            for _ in $(seq 1 24); do
+              [ "$(owner "${SECOND}")" = "${two}" ] && [ -z "$(problems)" ] && return 0
+              sleep 5
+            done
+            return 1
+          }
+
+          # After a restore into a new database, the namespace has the old
+          # identity. The reason gives the command.
+          kubectl label namespace "${SECOND}" "${LABEL}=1-1" --overwrite
+          sleep 15
+          [ "$(owner "${SECOND}")" = 1-1 ]
+          problems | tee /tmp/helm-e2e/problems-restore.txt
+          command=$(grep -o 'kubectl label namespace -l .* --overwrite' /tmp/helm-e2e/problems-restore.txt)
+          bash -c "${command}"
+          taken
+          agent_uids | diff /tmp/helm-e2e/agents-two.txt -
+          echo "the restored deployment has its namespace, with the same agents"
+
+          # A namespace of a server of 0.15.0 has no label.
+          kubectl label namespace "${SECOND}" "${LABEL}-"
+          taken
+          agent_uids | diff /tmp/helm-e2e/agents-two.txt -
+          echo "the namespace with no label has its label, with the same agents"
+          first | diff /tmp/helm-e2e/first-before.txt -
+
       - name: Diagnostics on failure
         if: failure()
         run: |
@@ -2258,6 +2417,10 @@ jobs:
           done
           echo "=== tenant namespace events ==="
           kubectl get events -n cloacina-tenant-public --sort-by=.lastTimestamp || true
+          echo "=== second deployment ==="
+          kubectl logs deployment/cloacina-two-cloacina-server -n cloacina-e2e-two \
+            --tail=300 || true
+          kubectl get events -n two-tenant-public --sort-by=.lastTimestamp || true
           echo "=== kernel OOM kills ==="
           sudo dmesg -T \
             | grep -E "invoked oom-killer|oom-kill:|Killed process|oom_score_adj" \
