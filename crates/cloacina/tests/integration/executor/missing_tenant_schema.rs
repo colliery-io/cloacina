@@ -220,11 +220,16 @@ async fn a_runner_starts_with_the_user_of_its_tenant() {
 #[serial]
 async fn the_pool_of_a_removed_tenant_whose_server_role_stays_gives_no_connection() {
     let schema = new_name("t1686_role");
-    let role = cloacina::database::server_role_name(&schema);
+    let database = Database::new(&postgres_test_url(), "cloacina", 1)
+        .database_name()
+        .await
+        .expect("the name of the database");
+    let role = cloacina::database::server_role_name(&schema, &database);
     admin_sql(&format!(
         "CREATE ROLE \"{role}\" NOLOGIN; GRANT \"{role}\" TO CURRENT_USER;"
     ));
     let db = cloacina::database::open_tenant_database(&postgres_test_url(), &schema, 2)
+        .await
         .expect("open the pool");
 
     let checkout = db.get_connection_with_schema().await.map(|_| ());

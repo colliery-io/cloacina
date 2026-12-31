@@ -9,7 +9,7 @@ Both read Postgres's own catalogue as the admin: `pg_roles`, `pg_class` and
 `has_table_privilege`. No query reads a row of a tenant.
 
 Which role a server connection uses is not judged here. A tenant pool logs in
-as the admin user and takes `<tenant>$server` with `SET ROLE` at each
+as the admin user and takes its server role with `SET ROLE` at each
 checkout (CLOACINA-T-1080), and `pg_stat_activity` shows only the login user.
 """
 
@@ -32,24 +32,28 @@ _NOT_CATALOGUE = ("n.nspname NOT IN ('pg_catalog', 'information_schema') "
                   "AND n.nspname NOT LIKE 'pg_toast%'")
 _ANY_RIGHT = "'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'"
 
-# Each table that a build role (`<tenant>$build`) has any right on.
+# The roles of a tenant hold the database in their name (CLOACINA-A-0030):
+# `<tenant>$build$<database>`. `split_part` gives the tenant. The queries take
+# the roles of this database only. A name past 63 bytes has a hash in place of
+# the database, so it is not in the rows; the names of the suite are short.
+# The roles of 0.15, with no database, are not in the rows.
+
+# Each table that a build role has any right on.
 BUILD_ROLE_REACH_SQL = (
-    "SELECT r.rolname AS role, left(r.rolname, length(r.rolname) - 6) AS tenant, "
+    "SELECT r.rolname AS role, split_part(r.rolname, '$', 1) AS tenant, "
     "n.nspname AS schema, c.relname AS name "
     "FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE r.rolname LIKE '%$build' "
+    "WHERE r.rolname = split_part(r.rolname, '$', 1) || '$build$' || current_database() "
     f"AND {_TABLE_KINDS} AND {_NOT_CATALOGUE} "
     f"AND has_table_privilege(r.oid, c.oid, {_ANY_RIGHT}) "
     "ORDER BY 1, 3, 4"
 )
 
-# The role of a tenant's server pool is `<tenant>$server` (CLOACINA-T-1080,
-# `server_role_name`). For each such role of a tenant schema: how many tables
-# of each schema it has a right on. A name past 63 bytes is hashed and has no
-# schema of its prefix, so it is not listed; the suite's tenants are short.
+# The server role of each tenant schema (CLOACINA-T-1080, `server_role_name`):
+# how many tables of each schema it has a right on.
 TENANT_ROLE_REACH_SQL = (
     "SELECT r.rolname AS role, own.nspname AS tenant, n.nspname AS schema, count(*) AS tables "
-    "FROM pg_roles r JOIN pg_namespace own ON own.nspname || '$server' = r.rolname "
+    "FROM pg_roles r JOIN pg_namespace own ON own.nspname || '$server$' || current_database() = r.rolname "
     "CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     f"WHERE {_TABLE_KINDS} AND {_NOT_CATALOGUE} "
     f"AND has_table_privilege(r.oid, c.oid, {_ANY_RIGHT}) "
@@ -113,8 +117,8 @@ def register(registry):
                    if not any(row.get("tenant") == tenant and row.get("schema") == tenant
                               for row in reach)]
         for tenant in without:
-            faults.append(f"no role {tenant}$server with rights on the schema {tenant}")
+            faults.append(f"no server role with rights on the schema {tenant}")
         if faults:
             return broken(f"{len(faults)} faults of the tenant roles", faults)
         return holds("each tenant's server role reaches its own schema only: "
-                     + ", ".join(f"{tenant}$server" for tenant in tenants))
+                     + ", ".join(sorted({row.get("role") for row in reach if row.get("tenant") in tenants})))

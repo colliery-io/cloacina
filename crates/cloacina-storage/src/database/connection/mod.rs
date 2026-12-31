@@ -136,7 +136,9 @@ pub enum DatabaseError {
     Migration(String),
 
     /// A session role name that is not a plain role name (CLOACINA-T-1080).
-    #[error("Invalid session role '{0}': 1-63 characters, lower-case letters, digits, '_' and '$'")]
+    #[error(
+        "Invalid session role '{0}': 1-63 characters, lower-case letters, digits, '_', '-' and '$'"
+    )]
     InvalidRole(String),
 
     /// A database URL of no backend of this build (CLOACINA-T-1206).
@@ -151,8 +153,8 @@ pub enum DatabaseError {
 }
 
 /// Checks a session role name (CLOACINA-T-1080): 1 to 63 bytes of lower-case
-/// ASCII letters, digits, `_` and `$`, starting with a letter or `_`. The name
-/// goes into `SET ROLE "<name>"`.
+/// ASCII letters, digits, `_`, `-` and `$`, starting with a letter or `_`. The
+/// name goes into `SET ROLE "<name>"`.
 pub(crate) fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
     let starts_well = role
         .chars()
@@ -160,7 +162,7 @@ pub(crate) fn validate_role_name(role: &str) -> Result<&str, DatabaseError> {
         .is_some_and(|c| c.is_ascii_lowercase() || c == '_');
     let chars_ok = role
         .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '$');
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '$'));
     if role.len() <= 63 && starts_well && chars_ok {
         Ok(role)
     } else {
@@ -1297,22 +1299,10 @@ impl Database {
         deadpool::managed::Object<PgManager>,
         deadpool::managed::PoolError<deadpool_diesel::Error>,
     > {
-        #[cfg(all(feature = "postgres", feature = "sqlite"))]
-        let pool = match &self.pool {
-            AnyPool::Postgres(pool) => pool,
-            AnyPool::Sqlite(_) => {
-                return Err(wrong_backend_pool_error(
-                    "get_connection_with_schema",
-                    "PostgreSQL",
-                    "SQLite",
-                ));
-            }
-        };
-
-        #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
-        let pool = &self.pool;
-
-        let conn = pool.get().await?;
+        let conn = self
+            .postgres_pool("get_connection_with_schema")?
+            .get()
+            .await?;
 
         match (&self.schema, &self.path_head) {
             (Some(schema), _) => {
@@ -1503,6 +1493,64 @@ impl Database {
         .map_err(|e| e.to_string())?
     }
 
+    /// The PostgreSQL pool, for the method `method`.
+    #[cfg(feature = "postgres")]
+    #[cfg_attr(not(feature = "sqlite"), allow(unused_variables))]
+    fn postgres_pool(&self, method: &str) -> Result<&PgPool, PgPoolError> {
+        #[cfg(feature = "sqlite")]
+        return match &self.pool {
+            AnyPool::Postgres(pool) => Ok(pool),
+            AnyPool::Sqlite(_) => Err(wrong_backend_pool_error(method, "PostgreSQL", "SQLite")),
+        };
+
+        #[cfg(not(feature = "sqlite"))]
+        Ok(&self.pool)
+    }
+
+    /// The name of the PostgreSQL database that this pool connects to, as
+    /// `current_database()` gives it. A pooler can use a name that is not the
+    /// one in the URL. The names of the build role and the server role of a
+    /// tenant hold it ([`crate::database::build_role_name`],
+    /// CLOACINA-A-0030).
+    ///
+    /// The method takes a connection of the pool and sets no search path and
+    /// no role on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DatabaseError::PoolCreation` with the cause when the database is SQLite, when the pool gives no connection, or when the query fails.
+    #[cfg(feature = "postgres")]
+    pub async fn database_name(&self) -> Result<String, DatabaseError> {
+        use diesel::prelude::*;
+
+        #[derive(diesel::QueryableByName)]
+        struct NameRow {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            name: String,
+        }
+
+        fn failed(e: impl std::error::Error + Send + Sync + 'static) -> DatabaseError {
+            DatabaseError::PoolCreation {
+                backend: "PostgreSQL",
+                source: Box::new(e),
+            }
+        }
+
+        let conn = self
+            .postgres_pool("database_name")
+            .map_err(failed)?
+            .get()
+            .await
+            .map_err(failed)?;
+        conn.interact(|conn| {
+            diesel::sql_query("SELECT current_database()::text AS name").get_result::<NameRow>(conn)
+        })
+        .await
+        .map_err(|e| failed(std::io::Error::other(e.to_string())))?
+        .map(|row| row.name)
+        .map_err(failed)
+    }
+
     /// Gets a PostgreSQL connection.
     ///
     /// Same as [`Self::get_connection_with_schema`].
@@ -1640,10 +1688,13 @@ mod tests {
     /// session role. A failed role gets the `failed:` mark. Both fit in 63 bytes.
     #[test]
     fn the_application_name_names_the_session_role() {
-        assert_eq!(session_role_application_name("acme$server"), "acme$server");
         assert_eq!(
-            failed_role_application_name("acme$server"),
-            "failed:acme$server"
+            session_role_application_name("acme$server$db"),
+            "acme$server$db"
+        );
+        assert_eq!(
+            failed_role_application_name("acme$server$db"),
+            "failed:acme$server$db"
         );
         let long = format!("{}$server$0123456789ab", "a".repeat(43));
         assert_eq!(long.len(), 63);

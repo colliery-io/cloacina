@@ -130,7 +130,7 @@ pub use connection::{DbConnection, DbPool};
 #[cfg(feature = "postgres")]
 pub use admin::{
     AdminError, BUILD_ROLE_GRANTS, BuildCredential, DatabaseAdmin, GLOBAL_LAYOUT_TABLE,
-    GLOBAL_SCHEMA, GlobalSplit, SERVER_BOOKKEEPING_TABLES, SERVER_GLOBAL_TABLES,
+    GLOBAL_SCHEMA, GlobalSplit, OldRoleMember, SERVER_BOOKKEEPING_TABLES, SERVER_GLOBAL_TABLES,
     SERVER_ROLE_TABLES, SERVER_ROLE_VERBS, TenantConfig, TenantCredentials, build_role_name,
     open_tenant_database, server_role_name, validate_tenant_name,
 };

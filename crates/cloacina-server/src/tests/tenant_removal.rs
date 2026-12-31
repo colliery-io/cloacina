@@ -670,7 +670,7 @@ async fn a_reactor_checkpoint_is_in_the_tenants_schema_and_goes_with_it() {
         .resolve(&tenant, &state.database)
         .await
         .expect("the tenant's pool");
-    let role = cloacina::database::server_role_name(&tenant);
+    let role = server_role(&tenant);
     assert_eq!(
         count_on(
             &tenant_db,

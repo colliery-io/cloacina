@@ -99,12 +99,17 @@ fn schema_tenant(tenant: Option<&str>) -> Option<&str> {
 /// The pool of the schema to clean. It is the pool of the tenant, as the
 /// server opens it (the schema of the tenant and its server role). Else it is
 /// the pool of the default schema.
-fn open_database(database_url: &str, tenant: Option<&str>, max_size: u32) -> Result<Database> {
+async fn open_database(
+    database_url: &str,
+    tenant: Option<&str>,
+    max_size: u32,
+) -> Result<Database> {
     match tenant {
         None => Database::try_new_with_schema(database_url, "", max_size, None)
             .context("Failed to connect to database"),
         #[cfg(feature = "postgres")]
         Some(tenant) => cloacina::database::open_tenant_database(database_url, tenant, max_size)
+            .await
             .with_context(|| format!("Failed to open the schema of tenant '{tenant}'")),
         #[cfg(not(feature = "postgres"))]
         Some(tenant) => Err(anyhow!(
@@ -149,7 +154,7 @@ pub(crate) async fn run(
     );
 
     // Use a default pool size of 4 for CLI operations
-    let database = open_database(database_url, tenant, 4)?;
+    let database = open_database(database_url, tenant, 4).await?;
 
     let dal = DAL::new(database);
 
@@ -268,9 +273,11 @@ mod tests {
     /// CLOACINA-T-1223: the command refuses a tenant name that is not a schema
     /// name, before it connects.
     #[cfg(feature = "postgres")]
-    #[test]
-    fn a_bad_tenant_name_is_refused() {
-        let err = open_database("postgres://u:p@localhost:1/db", Some("no;drop"), 1).unwrap_err();
+    #[tokio::test]
+    async fn a_bad_tenant_name_is_refused() {
+        let err = open_database("postgres://u:p@localhost:1/db", Some("no;drop"), 1)
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("no;drop"), "{err:#}");
     }
 }
