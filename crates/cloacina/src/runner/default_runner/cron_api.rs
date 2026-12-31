@@ -717,14 +717,25 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(())
     }
 
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        let dal = DAL::new(self.database.clone());
-        let schedules = dal
+    async fn unregister_replaced_schedule(
+        &self,
+        schedule_id: &str,
+        package_name: &str,
+        loaded: &[uuid::Uuid],
+    ) -> Result<bool, String> {
+        let deleted = DAL::new(self.database.clone())
             .schedule()
-            .list(None, false, i64::MAX, 0)
+            .delete_of_package(
+                parse_schedule_id(schedule_id)?,
+                package_name,
+                loaded.iter().copied().map(UniversalUuid::from).collect(),
+            )
             .await
-            .map_err(|e| format!("Failed to list schedules: {}", e))?;
-        Ok(schedules.into_iter().map(|s| s.id.to_string()).collect())
+            .map_err(|e| format!("Failed to delete the schedule: {}", e))?;
+        if deleted {
+            self.cron_change.notify_one();
+        }
+        Ok(deleted)
     }
 
     async fn schedule_ids_of_triggers(

@@ -147,6 +147,13 @@ jobs:
               - 'clients/python/**'
               - 'Cargo.*'
               - 'rust-toolchain.toml'
+            # CLOACINA-T-1685: these files change what each crate of the
+            # workspace builds with. The plan runs each heavy job that builds
+            # the crates.
+            root-manifests:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
             workflows:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -759,6 +766,10 @@ jobs:
       # The check itself runs in the workflow `Release Artifacts`.
       - name: Linked libraries tests
         run: python3 -I scripts/tests/test_check_linked_libraries.py
+
+      # CLOACINA-T-1762: the script that builds the Linux files of a release.
+      - name: Linux release build script tests
+        run: python3 -I scripts/tests/test_build_on_old_glibc.py
 
       # CLOACINA-T-1647: no file names an extra of `cloaca` that the
       # manifest of the package does not declare.

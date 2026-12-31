@@ -26,35 +26,34 @@
 //! (CLOACINA-T-1697). The version that loads next takes them, with the fires
 //! that are due.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use tracing::{error, info, warn};
+use tracing::{debug, info, warn};
 
-use super::{ReconcileResult, RegistryReconciler};
+use super::RegistryReconciler;
 use crate::registry::error::RegistryError;
 use crate::registry::types::{WorkflowMetadata, WorkflowPackageId};
 
+/// A schedule of a package version that a pass unloaded.
+pub(super) struct ReplacedSchedule {
+    pub(super) id: String,
+    pub(super) package_name: String,
+}
+
 impl RegistryReconciler {
     /// Goes back to `earlier` after the load of `failed` failed with `error`.
-    /// Returns `true` when the registry went back: `failed` is then no
-    /// longer the active version of its package.
-    ///
-    /// The steps, in order:
-    /// 1. The registry retires `failed` with the reason and makes `earlier`
-    ///    active again, in one transaction. When it changes nothing, this
-    ///    function stops: another replica went back, or the registry cannot.
-    /// 2. The pass loads `earlier` again and adds it to the loaded packages
-    ///    of `result`. When this load fails, the next pass tries it again,
-    ///    as for each active version.
+    /// The registry retires `failed` with the reason and makes `earlier`
+    /// active again, in one transaction. Returns `true` when it did: the pass
+    /// then loads `earlier`. When the registry changes nothing, another
+    /// replica went back, or the registry cannot.
     // Cognitive complexity 40 (limit 25), 3 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     pub(super) async fn return_to_earlier_version(
         &self,
         failed: &WorkflowMetadata,
-        earlier: WorkflowMetadata,
+        earlier: &WorkflowMetadata,
         error: &RegistryError,
-        result: &mut ReconcileResult,
     ) -> bool {
         let package = &failed.package_name;
         let earlier_version = &earlier.version;
@@ -67,103 +66,113 @@ impl RegistryReconciler {
             .return_to_earlier_version(failed.id, earlier.id, &reason)
             .await
         {
-            Ok(true) => warn!("Package {}: {}", package, reason),
+            Ok(true) => {
+                warn!("Package {}: {}", package, reason);
+                true
+            }
             Ok(false) => {
                 info!(
                     "Package {}: version {} did not load, and the registry did not go back to \
                      version {} for this pass; the next pass loads the version that is active",
                     package, failed.version, earlier_version
                 );
-                return false;
+                false
             }
             Err(e) => {
                 warn!(
                     "Package {}: version {} did not load, and the return to version {} failed: {}",
                     package, failed.version, earlier_version, e
                 );
-                return false;
+                false
             }
         }
-
-        match self.load_package(earlier.clone()).await {
-            Ok(()) => {
-                self.record_loaded(&earlier).await;
-                info!(
-                    "Loaded package: {} v{} (in service again)",
-                    package, earlier_version
-                );
-                result.packages_loaded.push(earlier.id);
-            }
-            Err(e) => {
-                error!(
-                    "Package {}: version {} is active again but its load failed",
-                    package, earlier_version
-                );
-                self.record_failed_load(&earlier, &e.to_string()).await;
-            }
-        }
-        true
     }
 
-    /// Takes the schedules out of a loaded version before its unload, when
-    /// `names_to_load` has its package: another version replaces it in this
-    /// pass (CLOACINA-T-1697). Returns the version, or `None` when no version
-    /// replaces it.
-    ///
-    /// The unload then deletes no schedule. A cron fire that comes due
-    /// before the next load stays due, and the new version takes it.
-    ///
-    /// The tasks of the version stay for the runs that started on it
-    /// (CLOACINA-T-1639).
+    /// Keeps the tasks of a loaded version for the runs that started on it
+    /// (CLOACINA-T-1639). It does so before the unload, when `names_to_load`
+    /// has the package: another version replaces this one in the pass. Returns
+    /// the version, or `None` when no version replaces it.
     pub(super) async fn replace_version(
         &self,
         package_id: WorkflowPackageId,
         names_to_load: &HashSet<&str>,
     ) -> Option<WorkflowMetadata> {
-        let mut loaded = self.loaded_packages.write().await;
+        let loaded = self.loaded_packages.read().await;
         let state = loaded
-            .get_mut(&package_id)
+            .get(&package_id)
             .filter(|state| names_to_load.contains(state.metadata.package_name.as_str()))?;
-        let schedule_ids = std::mem::take(&mut state.cron_schedule_ids);
         let metadata = state.metadata.clone();
         let task_namespaces = state.task_namespaces.clone();
         drop(loaded);
         self.keep_tasks_for_runs(&metadata, &task_namespaces).await;
-        self.replaced_schedule_ids.lock().await.extend(schedule_ids);
         Some(metadata)
     }
 
-    /// Deletes the schedules of the versions that this pass replaced
-    /// (CLOACINA-T-1697). It keeps a schedule that a loaded package holds now.
-    /// That package can be the new version, the earlier version after a failed
-    /// load, or another package that took the trigger. After a failure, the
-    /// schedule stays in the list, so the next pass tries again.
+    /// Deletes the schedules of the unloaded versions that no version in
+    /// service uses, at the end of a pass (CLOACINA-T-1697).
+    ///
+    /// A schedule that a loaded package holds stays. That package can be the
+    /// new version, the earlier version after a failed load, or another
+    /// package that took the trigger. For each other schedule, the registry
+    /// decides, not the memory of this process (CLOACINA-T-1755). The
+    /// version in service can be new to this process. The schedule then stays
+    /// in the list for the next pass. It also stays after a failure.
     pub(super) async fn delete_replaced_schedules(&self) {
-        let mut replaced = self.replaced_schedule_ids.lock().await;
+        let mut replaced = self.replaced_schedules.lock().await;
         let Some(registrar) = self.cron_registrar.as_ref() else {
             return;
         };
         if replaced.is_empty() {
             return;
         }
-        let held: HashSet<String> = self
-            .loaded_packages
-            .read()
-            .await
-            .values()
-            .flat_map(|state| state.cron_schedule_ids.iter().cloned())
-            .collect();
-        for schedule_id in std::mem::take(&mut *replaced) {
-            if held.contains(&schedule_id) {
+        let mut held: HashSet<String> = HashSet::new();
+        let mut versions: HashMap<String, Vec<WorkflowPackageId>> = HashMap::new();
+        for (id, state) in self.loaded_packages.read().await.iter() {
+            held.extend(state.schedule_ids.iter().cloned());
+            versions
+                .entry(state.metadata.package_name.clone())
+                .or_default()
+                .push(*id);
+        }
+        for schedule in std::mem::take(&mut *replaced) {
+            if held.contains(&schedule.id) {
                 continue;
             }
-            if let Err(e) = registrar.unregister_cron_workflow(&schedule_id).await {
-                warn!(
-                    "Could not delete schedule '{}' of a replaced package version: {}; \
-                     tried again at the next pass",
-                    schedule_id, e
-                );
-                replaced.push(schedule_id);
+            // With no package rows, this process is the only one.
+            let deleted = if self.registry.keeps_package_rows() {
+                registrar
+                    .unregister_replaced_schedule(
+                        &schedule.id,
+                        &schedule.package_name,
+                        versions
+                            .get(&schedule.package_name)
+                            .map_or(&[], Vec::as_slice),
+                    )
+                    .await
+            } else {
+                registrar
+                    .unregister_cron_workflow(&schedule.id)
+                    .await
+                    .map(|()| true)
+            };
+            match deleted {
+                Ok(true) => {}
+                Ok(false) => {
+                    debug!(
+                        "Schedule '{}' stays: package {} has a version in service that is not \
+                         loaded here",
+                        schedule.id, schedule.package_name
+                    );
+                    replaced.push(schedule);
+                }
+                Err(e) => {
+                    warn!(
+                        "Could not delete schedule '{}' of an unloaded version of package {}: \
+                         {}; tried again at the next pass",
+                        schedule.id, schedule.package_name, e
+                    );
+                    replaced.push(schedule);
+                }
             }
         }
     }

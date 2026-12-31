@@ -145,10 +145,6 @@ impl CronWorkflowRegistrar for Schedules {
         Ok(())
     }
 
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        Ok(self.ids().into_iter().collect())
-    }
-
     async fn register_poll_trigger(
         &self,
         trigger_name: &str,
@@ -547,10 +543,6 @@ impl CronWorkflowRegistrar for SlowRegistrar {
 
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String> {
         self.inner.unregister_cron_workflow(schedule_id).await
-    }
-
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        self.inner.existing_schedule_ids().await
     }
 }
 

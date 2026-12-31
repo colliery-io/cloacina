@@ -48,12 +48,19 @@ pub(crate) async fn load_rust_cdylib(
             message: format!("read cached artifact {:?}: {}", artifact_path, e),
         });
     }
-    let registrar = cloacina::registry::loader::TaskRegistrar::new().map_err(|e| {
+    let loader = cloacina::registry::loader::package_loader::PackageLoader::new().map_err(|e| {
         cloacina_fleet_protocol::AgentOutcome::Refused {
             reason: RefusalReason::RuntimeLoadFailed,
-            message: format!("task registrar init: {}", e),
+            message: format!("package loader init: {}", e),
         }
     })?;
+    // The registrar and the loader open the library one time (CLOACINA-T-1758).
+    let registrar =
+        cloacina::registry::loader::TaskRegistrar::with_handle_cache(loader.handle_cache())
+            .map_err(|e| cloacina_fleet_protocol::AgentOutcome::Refused {
+                reason: RefusalReason::RuntimeLoadFailed,
+                message: format!("task registrar init: {}", e),
+            })?;
     let package_id = format!("agent_pkg_{}", packet.artifact.digest);
     let registered = registrar
         .register_package_tasks_from_file(
@@ -78,12 +85,6 @@ pub(crate) async fn load_rust_cdylib(
     // with no bundled providers refuse the load (hermetic guarantee), and a
     // node that can't resolve refuses rather than surfacing later as a mystery
     // "task not registered".
-    let loader = cloacina::registry::loader::package_loader::PackageLoader::new().map_err(|e| {
-        cloacina_fleet_protocol::AgentOutcome::Refused {
-            reason: RefusalReason::RuntimeLoadFailed,
-            message: format!("package loader init: {}", e),
-        }
-    })?;
     let decls = loader
         .extract_constructor_metadata_from_file(artifact_path)
         .await

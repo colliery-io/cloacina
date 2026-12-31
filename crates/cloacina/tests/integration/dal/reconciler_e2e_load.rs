@@ -319,7 +319,7 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
 /// into one cdylib, including a workflow that subscribes to a trigger
 /// declared in the same cdylib (`triggers = ["mixed_trigger"]`). Before
 /// the FFI Trigger bridge landed, this load failed at
-/// `validate_workflow_trigger_subscriptions` because
+/// the check of the trigger subscriptions because
 /// `Runtime::seed_from_inventory` doesn't see entries from
 /// independently-compiled cdylibs (each fixture is its own
 /// `[workspace]`). With the bridge, `step_load_custom_triggers` now

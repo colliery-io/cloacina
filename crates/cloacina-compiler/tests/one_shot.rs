@@ -68,9 +68,9 @@ fn fixture_archive(fixture: &str) -> Vec<u8> {
     pack_dir(&workspace_root().join("examples/fixtures").join(fixture))
 }
 
-/// The Rust fixture `compiler-happy-rust` with a build script that sleeps.
-/// Its cargo build never ends before a short time limit.
-fn slow_rust_archive() -> Vec<u8> {
+/// The Rust fixture `compiler-happy-rust`. `change` edits its files before the
+/// pack.
+fn happy_rust_archive(change: impl FnOnce(&Path)) -> Vec<u8> {
     let root = workspace_root();
     let source = root.join("examples/fixtures/compiler-happy-rust");
     let stage = tempfile::TempDir::new().expect("tempdir");
@@ -82,12 +82,36 @@ fn slow_rust_archive() -> Vec<u8> {
     std::fs::write(pkg.join("Cargo.toml"), cargo).unwrap();
     std::fs::copy(source.join("package.toml"), pkg.join("package.toml")).unwrap();
     std::fs::copy(source.join("src/lib.rs"), pkg.join("src/lib.rs")).unwrap();
-    std::fs::write(
-        pkg.join("build.rs"),
-        "fn main() { std::thread::sleep(std::time::Duration::from_secs(600)); }\n",
-    )
-    .unwrap();
+    change(&pkg);
     pack_dir(&pkg)
+}
+
+/// The fixture with a build script that sleeps. Its cargo build never ends
+/// before a short time limit.
+fn slow_rust_archive() -> Vec<u8> {
+    happy_rust_archive(|pkg| {
+        std::fs::write(
+            pkg.join("build.rs"),
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(600)); }\n",
+        )
+        .unwrap();
+    })
+}
+
+/// Version `version` of the fixture. Its library holds the text `text`.
+fn marked_rust_archive(version: &str, text: &str) -> Vec<u8> {
+    happy_rust_archive(|pkg| {
+        let manifest = std::fs::read_to_string(pkg.join("package.toml")).unwrap();
+        let changed = manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\""));
+        assert_ne!(changed, manifest, "the version of the fixture");
+        std::fs::write(pkg.join("package.toml"), changed).unwrap();
+        let mut source = std::fs::read_to_string(pkg.join("src/lib.rs")).unwrap();
+        source.push_str(&format!(
+            "\n#[unsafe(no_mangle)]\npub static T1759_MARK: [u8; {}] = *b\"{text}\";\n",
+            text.len()
+        ));
+        std::fs::write(pkg.join("src/lib.rs"), source).unwrap();
+    })
 }
 
 fn test_config(home: &Path) -> CompilerConfig {
@@ -223,6 +247,76 @@ async fn build_id_writes_success_and_exits_0() {
     assert_eq!(output.status.code(), Some(0), "{}", status_of(&output));
     let (status, error) = build_status(&registry, id).await;
     assert_eq!(status, "success", "build_error: {error:?}");
+}
+
+/// CLOACINA-T-1759: a new version of a Rust package arrives while the version
+/// before it builds. The two compilers use one target folder, as two build Jobs
+/// do with `cache.kind=volume`. The new version gets the library of its own
+/// source. The build of the version before it is refused, because that version
+/// is no longer the newest. A later build uses the dependencies that are there.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_version_that_waits_for_another_build_stores_its_own_library() {
+    let (db, mut registry) = file_db().await;
+    let root = workspace_root().display().to_string();
+    let run = |id: uuid::Uuid| {
+        run_compiler(
+            &db,
+            &[
+                "--build-id",
+                &id.to_string(),
+                "--cargo-flags-replace=build",
+                "--cargo-flags-replace=--lib",
+                "--allow-local-path",
+                &root,
+                "--build-timeout-s",
+                "1200",
+            ],
+        )
+    };
+    let mark = |version: &str| format!("t1759 version {version}");
+    let archive = |version: &str| marked_rust_archive(version, &mark(version));
+
+    // The second version arrives when the first build has its source. A
+    // compiler does not start to build a version that has a newer one.
+    let first = register_and_claim(&mut registry, archive("0.1.1")).await;
+    let work = db.home.join("build-tmp");
+    let (output, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(move || run(first));
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::fs::read_dir(&work).map_or(0, |entries| entries.count()) == 0 {
+            assert!(std::time::Instant::now() < deadline, "no build started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let second = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(register_and_claim(&mut registry, archive("0.1.2")))
+        });
+        assert!(!first.is_finished(), "the two builds do not run together");
+        let output = run(second);
+        first.join().unwrap();
+        (output, second)
+    });
+    let third = register_and_claim(&mut registry, archive("0.1.3")).await;
+    let ids = [("0.1.2", second), ("0.1.3", third)];
+    let started = std::time::Instant::now();
+    let third = run(third);
+    println!(
+        "a build with the dependencies there: {:?}",
+        started.elapsed()
+    );
+
+    for output in [&output, &third] {
+        assert_eq!(output.status.code(), Some(0), "{}", status_of(output));
+    }
+    for (version, id) in ids {
+        let library = registry.get_compiled_data_by_id(id).await.unwrap().unwrap();
+        let text = mark(version);
+        assert!(
+            library.windows(text.len()).any(|w| w == text.as_bytes()),
+            "version {version} has the library of another version"
+        );
+    }
 }
 
 /// A build that fails gets `failed` with the reason, and the run ends with

@@ -33,6 +33,7 @@ pub mod build_waits;
 pub mod builds;
 pub mod compiler;
 pub mod docker;
+pub mod docker_host;
 pub mod guard;
 pub mod kubernetes;
 pub mod settings;
