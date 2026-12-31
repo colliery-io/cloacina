@@ -11,13 +11,25 @@
 #
 # The image has no Rust: it uses the toolchain of the runner. perl-core has
 # the Perl modules that the build of OpenSSL needs.
+#
+# CLOACINA-T-1762: rust-toolchain.toml also names clippy, rustfmt and the WASM
+# targets. The runner does not install them, and a release build needs none.
+# RUSTUP_TOOLCHAIN gives rustup the version and not that list. With
+# RUSTUP_AUTO_INSTALL=0, a version that the runner did not install is an error.
 set -euo pipefail
+
+toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+if [ -z "$toolchain" ]; then
+  echo "rust-toolchain.toml has no channel" >&2
+  exit 1
+fi
 
 status=0
 docker run --rm \
   -v "$PWD:$PWD" -w "$PWD" \
   -v "${CARGO_HOME:-$HOME/.cargo}:/cargo" -e CARGO_HOME=/cargo \
   -v "${RUSTUP_HOME:-$HOME/.rustup}:/rustup" -e RUSTUP_HOME=/rustup \
+  -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTUP_AUTO_INSTALL=0 \
   -e CARGO_NET_RETRY -e OPENSSL_CONFIG_DIR \
   "quay.io/pypa/manylinux_2_28_$(uname -m)" \
   bash -c '
