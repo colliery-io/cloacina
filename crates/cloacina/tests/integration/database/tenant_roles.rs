@@ -598,3 +598,152 @@ async fn long_and_unusual_names_work() {
         assert_eq!(left, Vec::<String>::new());
     }
 }
+
+/// Two tenants with the package catalog (CLOACINA-T-1777). Neither sees a
+/// package or a blob of the other one. The build role of a tenant stores a
+/// build in its own catalog, and has only the rights that the design names.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_catalog_and_a_build_role_stay_in_their_tenant() {
+    use cloacina::dal::unified::package_catalog::{PackageBlobStore, PackageIndex};
+    use fidius_catalog::{BlobRef, BlobStore, Build, CatalogError, CatalogIndex, Entry, Name};
+
+    let tenants = [short_name("t1777_a"), short_name("t1777_b")];
+    let database = OwnDatabase::named(&short_name("t1777_db"));
+    let admin = database.admin();
+    for tenant in &tenants {
+        create(&admin, tenant).await.expect("create");
+    }
+    let servers = [
+        open_tenant_database(&database.url(), &tenants[0], 2)
+            .await
+            .expect("the pool of a"),
+        open_tenant_database(&database.url(), &tenants[1], 2)
+            .await
+            .expect("the pool of b"),
+    ];
+    let login = admin
+        .issue_build_password(&tenants[0])
+        .await
+        .expect("build password");
+    let build_url = cloacina::database::connection::inject_credentials(
+        &database.url(),
+        &login.role,
+        &login.password,
+    )
+    .expect("url");
+    let builder = Database::new_with_schema(&build_url, "", 2, Some(&tenants[0]));
+
+    // The server of tenant a publishes a package.
+    let namespace = Name::new("tenant").unwrap();
+    let archive = BlobRef::of(b"archive");
+    let manifest = serde_json::from_value(serde_json::json!({
+        "package": {
+            "name": "tool", "version": "1.0.0", "interface": "test", "interface_version": 1,
+        },
+        "metadata": {},
+    }))
+    .unwrap();
+    let entry = Entry::new(namespace.clone(), manifest, archive.digest, archive).unwrap();
+    let [index_a, index_b] = servers.clone().map(PackageIndex::new);
+    let [blobs_a, blobs_b] = servers.clone().map(PackageBlobStore::new);
+    blobs_a
+        .put(&archive.digest, b"archive".as_slice().into())
+        .await
+        .expect("put");
+    index_a.publish(&entry).await.expect("publish");
+
+    // Its build role reads the archive, stores a library two times, and adds
+    // the build.
+    let (build_index, build_blobs) = (
+        PackageIndex::new(builder.clone()),
+        PackageBlobStore::new(builder.clone()),
+    );
+    build_blobs.get(&archive.digest).await.expect("get");
+    let library = BlobRef::of(b"library");
+    for _ in 0..2 {
+        build_blobs
+            .put(&library.digest, b"library".as_slice().into())
+            .await
+            .expect("the build role stores a blob");
+    }
+    let build = Build {
+        platform: "test".to_string(),
+        abi_version: 700,
+        library,
+        statement: library,
+        signature: None,
+    };
+    build_index
+        .add_build(&entry.id, &build)
+        .await
+        .expect("the build role adds a build");
+    let stored = index_a
+        .resolve(&namespace, &entry.id.name, Some(&entry.id.version))
+        .await
+        .expect("resolve");
+    assert_eq!(stored.builds, [build]);
+
+    // Tenant b sees none of it.
+    assert!(index_b.list(&namespace).await.expect("list").is_empty());
+    let resolved = index_b
+        .resolve(&namespace, &entry.id.name, Some(&entry.id.version))
+        .await;
+    assert!(
+        matches!(resolved, Err(CatalogError::PackageNotFound { .. })),
+        "{resolved:?}"
+    );
+    for blob in [archive, library] {
+        assert!(!blobs_b.contains(&blob.digest).await.expect("contains"));
+    }
+
+    // The rights of the build role of tenant a, on the tables of the catalog.
+    let rights = names(
+        &mut database.connect(),
+        &format!(
+            "SELECT table_schema || '.' || table_name || ' ' || privilege_type AS name \
+             FROM information_schema.role_table_grants \
+             WHERE grantee = '{role}' \
+               AND (table_name LIKE 'catalog_%' OR table_name = 'workflow_registry') \
+             UNION ALL \
+             SELECT table_schema || '.' || table_name || ' UPDATE ' || column_name \
+             FROM information_schema.role_column_grants \
+             WHERE grantee = '{role}' AND privilege_type = 'UPDATE' \
+               AND table_name = 'workflow_registry' \
+             ORDER BY 1",
+            role = login.role
+        ),
+    );
+    let expected = [
+        "catalog_packages INSERT",
+        "catalog_packages SELECT",
+        "catalog_packages UPDATE",
+        "catalog_versions INSERT",
+        "catalog_versions SELECT",
+        "catalog_versions UPDATE",
+        "workflow_registry INSERT",
+        "workflow_registry SELECT",
+        "workflow_registry UPDATE stored_at",
+    ]
+    .map(|right| format!("{}.{right}", tenants[0]));
+    assert_eq!(rights, expected);
+    let mut conn = PgConnection::establish(&build_url).expect("the build role logs in");
+    for table in ["workflow_registry", "catalog_packages", "catalog_versions"] {
+        let refused = conn
+            .batch_execute(&format!("SELECT count(*) FROM {}.{table}", tenants[1]))
+            .expect_err("a build role reads a different tenant");
+        assert!(
+            refused.to_string().contains("permission denied"),
+            "{refused}"
+        );
+    }
+
+    drop(conn);
+    builder.close();
+    for server in servers {
+        server.close();
+    }
+    for tenant in &tenants {
+        admin.remove_tenant(tenant, tenant).await.expect("clean up");
+    }
+}

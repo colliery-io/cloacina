@@ -609,7 +609,8 @@ The server makes the role, and it has these rights and no others:
 | Table, in the own schema of the tenant | Rights |
 |---|---|
 | `workflow_packages` | `SELECT`, `UPDATE` |
-| `workflow_registry` | `SELECT` |
+| `workflow_registry` | `SELECT`, `INSERT`, `UPDATE` of `stored_at` only |
+| `catalog_packages`, `catalog_versions` | `SELECT`, `INSERT`, `UPDATE` |
 | `package_providers` | `SELECT`, `INSERT`, `DELETE` |
 | `package_artifacts` | `SELECT`, `INSERT`, `DELETE` |
 | `__diesel_schema_migrations` | `SELECT` |

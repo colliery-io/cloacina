@@ -766,7 +766,11 @@ mod postgres_impl {
     /// here: the server gives the grants again after each migration.
     pub const BUILD_ROLE_GRANTS: &[(&str, &str)] = &[
         ("workflow_packages", "SELECT, UPDATE"),
-        ("workflow_registry", "SELECT"),
+        // CLOACINA-T-1777: a build is an entry of the package catalog. Its
+        // blobs are rows here. A second put of a blob changes its time only.
+        ("workflow_registry", "SELECT, INSERT, UPDATE (stored_at)"),
+        ("catalog_packages", "SELECT, INSERT, UPDATE"),
+        ("catalog_versions", "SELECT, INSERT, UPDATE"),
         ("package_providers", "SELECT, INSERT, DELETE"),
         ("package_artifacts", "SELECT, INSERT, DELETE"),
         // The compiler's schema check at start reads which migrations are
@@ -1273,6 +1277,9 @@ mod postgres_impl {
     pub const SERVER_ROLE_TABLES: &[&str] = &[
         "accumulator_boundaries",
         "accumulator_checkpoints",
+        // CLOACINA-T-1777: the package catalog of the tenant.
+        "catalog_packages",
+        "catalog_versions",
         "contexts",
         "delivery_outbox",
         "execution_events",

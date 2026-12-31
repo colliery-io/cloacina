@@ -75,7 +75,9 @@ first makes the tenant, the second gets `AdminError::TenantExists`.
    ```sql
    GRANT USAGE ON SCHEMA tenant_xyz TO "tenant_xyz$build$mydb";
    GRANT SELECT, UPDATE ON tenant_xyz.workflow_packages TO "tenant_xyz$build$mydb";
-   GRANT SELECT ON tenant_xyz.workflow_registry TO "tenant_xyz$build$mydb";
+   GRANT SELECT, INSERT, UPDATE (stored_at) ON tenant_xyz.workflow_registry TO "tenant_xyz$build$mydb";
+   GRANT SELECT, INSERT, UPDATE ON tenant_xyz.catalog_packages TO "tenant_xyz$build$mydb";
+   GRANT SELECT, INSERT, UPDATE ON tenant_xyz.catalog_versions TO "tenant_xyz$build$mydb";
    GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_providers TO "tenant_xyz$build$mydb";
    GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_artifacts TO "tenant_xyz$build$mydb";
    ```

@@ -93,6 +93,7 @@ pq-sys = { version = "0.7", features = ["bundled"] }
 # WASM component one time and shares it, and the unpack limits count the size
 # of a PAX record.
 fidius = { version = "=0.7.0" }
+fidius-catalog = { version = "=0.7.0" }
 fidius-core = { version = "=0.7.0" }
 fidius-host = { version = "=0.7.0" }
 fidius-macro = { version = "=0.7.0" }

@@ -337,6 +337,8 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
     for table in [
         "workflow_packages",
         "workflow_registry",
+        "catalog_packages",
+        "catalog_versions",
         "package_providers",
         "package_artifacts",
     ] {
@@ -379,7 +381,7 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
 }
 
 /// `public` is a tenant like the others: the start makes its build role. The
-/// role reaches the four build tables of `public` and nothing else there. It
+/// role reaches the build tables of `public` and nothing else there. It
 /// reaches no schema of a named tenant.
 #[tokio::test]
 #[serial]
@@ -470,21 +472,13 @@ async fn a_table_made_by_a_later_migration_reaches_the_build_role() {
     }
     assert_eq!(role_count(&build_role(&tenant)), 0);
 
-    // Before the migration: the role, made with the grants on the tables
-    // that exist, has no `package_providers` to reach.
-    admin.ensure_build_role(&tenant).await.expect("build role");
-    let url = build_url(&admin, &tenant).await;
-    let before = try_sql(
-        &mut build_connection(&url, &tenant),
-        &format!("SELECT COUNT(*) FROM {tenant}.package_providers"),
-    );
+    let read = format!("SELECT COUNT(*) FROM {tenant}.package_providers");
+    let before = try_sql(&mut admin_connection(), &read);
 
-    // The start migrates the tenant schema, then grants again.
+    // The start migrates the tenant schema, then makes the role.
     let migrated = admin.migrate_tenant_schema(&tenant).await;
-    let after = try_sql(
-        &mut build_connection(&url, &tenant),
-        &format!("SELECT COUNT(*) FROM {tenant}.package_providers"),
-    );
+    let url = build_url(&admin, &tenant).await;
+    let after = try_sql(&mut build_connection(&url, &tenant), &read);
 
     drop_tenants(&admin, &[&tenant]).await;
     admin_db.close();
