@@ -505,3 +505,52 @@ async fn test_resume_non_paused_workflow_fails() {
     // Cleanup
     runner.shutdown().await.unwrap();
 }
+
+/// CLOACINA-T-1772. A caller that waits for a run gets its result when a person
+/// cancels the run. Before the fix it waited until the time limit.
+#[tokio::test]
+async fn a_caller_that_waits_gets_the_result_of_a_cancelled_run() {
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    fixture.reset_database().await;
+
+    const WORKFLOW: &str = "t1772_cancelled";
+    let workflow = Workflow::builder(WORKFLOW)
+        .add_task(Arc::new(slow_first_task_task()))
+        .unwrap()
+        .build()
+        .unwrap();
+    let runtime = cloacina::Runtime::empty();
+    runtime.register_task(
+        TaskNamespace::new("public", "embedded", WORKFLOW, "slow_first_task"),
+        || Arc::new(slow_first_task_task()) as Arc<dyn cloacina::Task>,
+    );
+    runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+    let runner = DefaultRunner::builder()
+        .database_url(&fixture.get_database_url())
+        .schema(&fixture.get_schema())
+        .runtime(runtime)
+        .build()
+        .await
+        .unwrap();
+
+    let waits = tokio::spawn({
+        let runner = runner.clone();
+        async move { runner.execute(WORKFLOW, Context::new()).await }
+    });
+    let run = loop {
+        if let Some(run) = runner.list_executions().await.unwrap().first() {
+            break run.execution_id;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    };
+    runner.cancel_execution(run).await.unwrap();
+    let result = time::timeout(Duration::from_secs(20), waits)
+        .await
+        .expect("the wait ends with the cancel")
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status, WorkflowStatus::Cancelled);
+    runner.shutdown().await.unwrap();
+}

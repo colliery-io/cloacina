@@ -203,6 +203,8 @@ A Rust package is a library that you build against one version of the Cloacina p
 
 A marked package stays in service. During a rolling upgrade, the agents of the old release still run it. When all live agents of its tenant and pool load another interface, its tasks fail at once, with no retry. The failure gives the reason and the step. If the pool has no live agent, a task waits.
 
+Before the compiler looks at a package, the package has no mark. A task of such a package waits for the new build when no live agent loads the old interface. Its wait reason is `plugin_interface`.
+
 To fix each marked package, do these steps:
 
 1. Change the `cloacina` pin in its `Cargo.toml` to the new minor version.
@@ -219,7 +221,10 @@ The compiler does not build a Python package with an old native provider again. 
 
 1. Find the release of the provider for the new minor in the changelog of the provider.
 2. If the version in `[metadata.providers]` or `Cargo.toml` does not include that release, change it.
-3. Publish the package again.
+3. For a Rust package, update `Cargo.lock`.
+4. Publish the package again.
+
+A later release of the provider does not start a build of a marked package. A person must publish it. This is also true for a version requirement that includes the new release, such as `"0.1"`.
 
 A WASM provider needs no new release. A Python package with no native provider has no plugin interface.
 

@@ -54,7 +54,7 @@ def _cloacina_tests(filter):
 
     # Run cloacina-workflow unit tests first (minimal crate, no features needed)
     print("Running cloacina-workflow unit tests...")
-    workflow_cmd = ["cargo", "test", "-p", "cloacina-workflow", "--lib"]
+    workflow_cmd = ["cargo", "test", "-p", "cloacina-workflow", "--tests"]
     if filter:
         workflow_cmd.append(filter)
 

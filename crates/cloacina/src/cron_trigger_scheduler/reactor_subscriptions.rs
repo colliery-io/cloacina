@@ -21,16 +21,19 @@
 //! enabled reactor subscription and hands off one run for each firing. Each
 //! `reactor_firings_prune_interval`, it deletes the old firings.
 
+use super::fan_out::StartFailure;
 use super::{CachedPredicate, Scheduler};
 use crate::context::Context;
 use crate::dal::unified::reactor_subscriptions::{
     ReactorFiring, ReactorSubscription, compile_predicate, truncate_predicate_text,
 };
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+use crate::execution_planner::RunPriority;
 use crate::executor::WorkflowExecutionError;
 use chrono::Utc;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 /// CLOACINA-T-0922: how many consecutive CEL evaluation errors on the SAME
 /// reactor firing the scheduler tolerates. After that, it dead-letters the
@@ -449,7 +452,14 @@ impl Scheduler {
     ) -> Result<(), WorkflowExecutionError> {
         match self
             .executor
-            .execute_async(&sub.workflow_name, context)
+            // The default priority starts the same run as `execute_async`.
+            .execute_async_as(
+                Uuid::new_v4(),
+                &sub.workflow_name,
+                context,
+                RunPriority::default(),
+                None,
+            )
             .await
         {
             Ok(handle) => {
@@ -461,6 +471,15 @@ impl Scheduler {
                     sub.workflow_name, sub.reactor_name,
                 );
                 Ok(())
+            }
+            Err(e) if StartFailure::of(&e) == StartFailure::Held => {
+                info!(
+                    subscription = %sub.id.0,
+                    firing = %firing.id.0,
+                    "the firing waits for workflow '{}': {}",
+                    sub.workflow_name, e
+                );
+                Err(e)
             }
             Err(e) => {
                 error!(

@@ -1783,6 +1783,139 @@ mod trigger_cursor {
         }
     }
 
+    /// Puts `workflow` into the runtime. `pause` runs when the runtime makes the
+    /// workflow for the first time. The start of a run does this after the
+    /// scheduler read the pauses.
+    fn load_with_a_pause<F>(
+        h: &Harness,
+        mut workflow: Workflow,
+        package: &str,
+        pause: impl Fn() -> F + Send + Sync + 'static,
+    ) where
+        F: std::future::Future<Output = ()>,
+    {
+        workflow.set_package(package);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let handle = tokio::runtime::Handle::current();
+        h.runtime
+            .register_workflow(workflow.name().to_string(), move || {
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    tokio::task::block_in_place(|| handle.block_on(pause()));
+                }
+                workflow.clone()
+            });
+    }
+
+    /// CLOACINA-T-1772. A pause of a poll trigger comes just before the start of
+    /// its run. A fire with no cursor waits for the resume, and then starts its
+    /// run. A fire with a cursor ends and keeps the old cursor, so the next poll
+    /// sees the same rows. Before the fix each run started in the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_before_the_start_holds_the_fire_of_a_trigger() {
+        for cursor in [None, Some(serde_json::json!({"n": 2}))] {
+            let h = Harness::new().await;
+            let (dal, id) = (h.runner.dal(), h.schedule.id);
+            load_with_a_pause(&h, h.workflow.clone(), "embedded", move || {
+                let dal = dal.clone();
+                async move { dal.schedule().pause(id).await.expect("pause") }
+            });
+            let (scheduler, schedule) = (h.scheduler.clone(), h.schedule.clone());
+            let answer = TriggerPoll {
+                result: fire(),
+                cursor: cursor.clone(),
+            };
+            let poll =
+                tokio::spawn(async move { scheduler.apply_poll(&schedule, Ok(answer)).await });
+            tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL * 3).await;
+            assert!(h.row().await.paused.is_true(), "the pause came");
+            assert_eq!(h.runs().await, 0, "no run in the pause");
+            assert_eq!(h.cursor().await, Some(serde_json::json!({"n": 1})));
+
+            let schedules = h.runner.dal();
+            schedules.schedule().resume(id).await.expect("resume");
+            if cursor.is_some() {
+                poll.await.expect("the poll task").expect_err("held");
+                h.apply(fire(), cursor.clone()).await.expect("next poll");
+                assert_eq!(h.cursor().await, cursor);
+            } else {
+                poll.await.expect("the poll task").expect("fire");
+            }
+            assert_eq!(h.runs().await, 1);
+            h.stop().await;
+        }
+    }
+
+    /// CLOACINA-T-1772. A pause of a workflow comes just before the start of the
+    /// run that a trigger of another package or a reactor starts. The run starts
+    /// after the resume. Before the fix it started in the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pause_before_the_start_holds_the_run_of_a_subscriber() {
+        for reactor in [false, true] {
+            let h = Harness::new().await;
+            let package = subscriber(&h, "held_wf").await;
+            load_subscriber(&h, "held_wf");
+            let workflow = h.runtime.get_workflow("held_wf").expect("workflow");
+            let database = h.runner.dal().database().clone();
+            load_with_a_pause(&h, workflow, "held_wf", move || {
+                let database = database.clone();
+                async move {
+                    crate::registry::workflow_registry::WorkflowRegistryImpl::new(
+                        crate::dal::UnifiedRegistryStorage::new(database.clone()),
+                        database,
+                    )
+                    .expect("registry")
+                    .set_package_paused(package, true)
+                    .await
+                    .map(|paused| assert!(paused))
+                    .expect("pause")
+                }
+            });
+            if reactor {
+                let dal = h.runner.dal();
+                let subscriptions = dal.reactor_subscriptions();
+                subscriptions
+                    .subscribe("rows_ready", "held_wf", "public", None)
+                    .await
+                    .expect("subscription");
+                subscriptions
+                    .insert_firing(
+                        "rows_ready",
+                        "public",
+                        None,
+                        crate::database::UniversalTimestamp::now(),
+                    )
+                    .await
+                    .expect("firing");
+                let pass = h.scheduler.poll_reactor_subscriptions_once().await;
+                pass.expect("pass");
+            } else {
+                h.apply(fire(), None).await.expect("fire");
+            }
+            tokio::time::sleep(KEPT_FIRE_CHECK_INTERVAL * 3).await;
+            let runs = async || {
+                let dal = h.runner.dal();
+                let runs = dal.workflow_execution().list_recent(100).await.unwrap();
+                runs.iter()
+                    .filter(|run| run.workflow_name == "held_wf")
+                    .count()
+            };
+            assert_eq!(runs().await, 0, "no run in the pause (reactor: {reactor})");
+
+            registry(&h)
+                .set_package_paused(package, false)
+                .await
+                .expect("resume");
+            if reactor {
+                let pass = h.scheduler.poll_reactor_subscriptions_once().await;
+                pass.expect("pass");
+            } else {
+                wait_for_no_kept_fire(&h).await;
+            }
+            assert_eq!(runs().await, 1, "reactor: {reactor}");
+            h.stop().await;
+        }
+    }
+
     /// Runs statements on the database of the harness.
     async fn sql(h: &Harness, statements: String) {
         use diesel::connection::SimpleConnection as _;
@@ -1824,7 +1957,7 @@ mod trigger_cursor {
         }
         sql(
             &h,
-            "ALTER TABLE workflow_packages RENAME TO packages_away".into(),
+            "ALTER TABLE workflow_packages RENAME COLUMN metadata TO away".into(),
         )
         .await;
         let rows = [serde_json::json!([1]), serde_json::json!([2])];
@@ -1841,7 +1974,7 @@ mod trigger_cursor {
 
         sql(
             &h,
-            "ALTER TABLE packages_away RENAME TO workflow_packages".into(),
+            "ALTER TABLE workflow_packages RENAME COLUMN away TO metadata".into(),
         )
         .await;
         for name in ["first_wf", "second_wf"] {

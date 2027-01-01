@@ -132,6 +132,71 @@ impl<'a> ScheduleExecutionDAL<'a> {
         Ok(result.into())
     }
 
+    /// Opens the row `id` of a trigger fire (CLOACINA-T-1771). The run of the
+    /// fire gets the same id, so each try of one fire uses one row: a new try
+    /// opens the row again.
+    ///
+    /// Returns `false`, and writes nothing, when a different fire of the
+    /// schedule with this context hash is active. With `allow_concurrent`, it
+    /// does not look for one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when a statement of the transaction fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn open_trigger_fire(
+        &self,
+        id: UniversalUuid,
+        schedule_id: UniversalUuid,
+        context_hash: &str,
+        allow_concurrent: bool,
+    ) -> Result<bool, ValidationError> {
+        use crate::database::WriteTransaction;
+
+        let now = UniversalTimestamp::now();
+        let row = NewUnifiedScheduleExecution {
+            id,
+            schedule_id,
+            workflow_execution_id: None,
+            scheduled_time: None,
+            claimed_at: None,
+            context_hash: Some(context_hash.to_string()),
+            started_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let opened = crate::interact_on_backend!(self.dal, |conn| {
+            conn.write_transaction::<bool, diesel::result::Error, _>(|conn| {
+                if !allow_concurrent {
+                    let active: i64 = schedule_executions::table
+                        .filter(schedule_executions::schedule_id.eq(schedule_id))
+                        .filter(schedule_executions::context_hash.eq(&row.context_hash))
+                        .filter(schedule_executions::completed_at.is_null())
+                        .filter(schedule_executions::id.ne(id))
+                        .count()
+                        .get_result(conn)?;
+                    if active > 0 {
+                        return Ok(false);
+                    }
+                }
+                let again = diesel::update(schedule_executions::table.find(id))
+                    .set((
+                        schedule_executions::completed_at.eq(None::<UniversalTimestamp>),
+                        schedule_executions::started_at.eq(now),
+                        schedule_executions::updated_at.eq(now),
+                    ))
+                    .execute(conn)?;
+                if again == 0 {
+                    diesel::insert_into(schedule_executions::table)
+                        .values(&row)
+                        .execute(conn)?;
+                }
+                Ok(true)
+            })
+        })?;
+        Ok(opened)
+    }
+
     /// Retrieves a schedule execution by its ID.
     ///
     /// # Errors

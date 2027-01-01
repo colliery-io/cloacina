@@ -110,6 +110,12 @@ def _dry_run(feature, registry):
         "parsing the feature and checking step coverage with --dry-run (no cluster)",
     ],
     when_not_to_use=["unit testing", "a dry run needs no docker; a full run needs docker + k3s"],
+    tool=angreal.ToolDescription(
+        "Starts a k3s cluster in Docker with a compose project of its own. At the end it removes the "
+        "containers and the volumes of that project, and nothing of a different project. "
+        "With `--no-cleanup` or `--reuse-cluster` they stay. `--dry-run` starts and removes nothing.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="dry_run", long="dry-run", takes_value=False, is_flag=True,
                   help="Parse the feature and check step coverage; start no containers")

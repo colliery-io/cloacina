@@ -65,6 +65,7 @@ mod reactor_subscriptions;
 mod triggers;
 
 pub(crate) use cron::stamp_cron_fire_keys;
+pub(crate) use fan_out::StartFailure;
 #[cfg(feature = "test-support")]
 pub use reactor_subscriptions::MAX_CONSECUTIVE_PREDICATE_ERRORS;
 

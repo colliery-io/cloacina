@@ -1,11 +1,15 @@
 """Tests of the per-run database: names, commands, and what a run drops."""
 
+import importlib.util
 import os
+import re
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
 from harness import docker, postgres
+from harness.paths import DEV_COMPOSE_FILE
 
 
 def _done(stdout="", returncode=0, stderr=""):
@@ -124,7 +128,47 @@ class Drop(unittest.TestCase):
         self.assertTrue(statements[-1].startswith("DROP DATABASE"), statements)
 
 
+class ServerOfTheCaller(unittest.TestCase):
+    """CLOACINA-T-1694: `CLOACINA_DEV_POSTGRES` names a server of the caller."""
+
+    def _load(self, value):
+        """A second copy of the module, loaded with the variable."""
+        spec = importlib.util.spec_from_file_location("harness.postgres_of_the_caller", postgres.__file__)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"CLOACINA_DEV_POSTGRES": value}), \
+                mock.patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_the_databases_go_to_the_server(self):
+        self.assertEqual(self._load("192.0.2.7:25432").database_url("x"), "postgres://cloacina:cloacina@192.0.2.7:25432/x")
+        # An empty variable is no variable.
+        self.assertEqual(self._load("").database_url("x"), "postgres://cloacina:cloacina@localhost:15432/x")
+
+    def test_a_run_does_not_start_the_dev_postgres(self):
+        own = self._load("localhost:25432")
+        with mock.patch.object(own, "start_dev_services") as start, mock.patch("builtins.print"):
+            own._start_services(("postgres",))
+            start.assert_not_called()
+            own._start_services(())
+            start.assert_called_once_with("mysql", "kafka", "dex")
+
+    def test_the_dev_container_does_not_answer_for_it(self):
+        own = self._load("localhost:25432")
+        with mock.patch("shutil.which", return_value=None), self.assertRaises(RuntimeError):
+            own.psql_command(own.database_url("x"), [])
+
+    def test_an_address_with_no_port_is_refused(self):
+        for value in ("localhost", ":25432", "localhost:pg"):
+            with self.subTest(value), self.assertRaisesRegex(ValueError, "HOST:PORT"):
+                self._load(value)
+
+
 class DevServices(unittest.TestCase):
+    def test_the_list_has_each_service_of_the_compose_file(self):
+        text = DEV_COMPOSE_FILE.read_text().split("\nservices:\n")[1].split("\nvolumes:\n")[0]
+        self.assertEqual(tuple(re.findall(r"^  (\w+):$", text, re.MULTILINE)), docker.DEV_SERVICES)
+
     def _commands(self, call):
         with mock.patch("subprocess.run", return_value=_done()) as run:
             call()

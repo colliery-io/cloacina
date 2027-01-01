@@ -19,6 +19,11 @@
 //! At an interval, the sweeper looks for tasks with stale heartbeats (crashed runners).
 //! It releases their claims and sets them back to Ready, so they execute again.
 //!
+//! It also ends each task that is `Running` with no claim for
+//! `UNCLAIMED_RUNNING_LIMIT` (CLOACINA-T-1770). An earlier version could
+//! leave such a row when a database write failed. The sweeper does not run
+//! the task again, because no heartbeat tells if the first run has stopped.
+//!
 //! ## Startup Grace Period
 //!
 //! In a distributed system, the scheduler can restart while runners
@@ -34,6 +39,12 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::dal::DAL;
+
+/// How long a task can be `Running` with no claim, with no write to its row,
+/// before the sweeper ends it (CLOACINA-T-1770). It is twice the longest time
+/// limit that the server gives a task on an agent by default (24 hours).
+/// A body that still runs after this time cannot write its result with no claim.
+const UNCLAIMED_RUNNING_LIMIT: Duration = Duration::from_secs(48 * 60 * 60);
 
 /// Configuration for the stale claim sweeper.
 #[derive(Debug, Clone)]
@@ -119,6 +130,40 @@ impl StaleClaimSweeper {
         }
     }
 
+    /// Ends the tasks that are `Running` with no claim (CLOACINA-T-1770).
+    /// Dispatch takes only `Ready` tasks, and the search for stale claims finds
+    /// only claimed ones, so their runs do not end without this step.
+    // Cognitive complexity 34 (limit 25), 6 with no tracing macro calls. Clippy
+    // counts the branches in each macro expansion; a split only hides the count.
+    #[allow(clippy::cognitive_complexity)]
+    async fn end_unclaimed_tasks(&self) {
+        let tasks = self.dal.task_execution();
+        let unclaimed = match tasks.find_unclaimed_running(UNCLAIMED_RUNNING_LIMIT).await {
+            Ok(unclaimed) => unclaimed,
+            Err(e) => {
+                warn!("Search for running tasks with no claim failed: {}", e);
+                return;
+            }
+        };
+        let reason = format!(
+            "running with no claim for more than {} hours; its runner was lost",
+            UNCLAIMED_RUNNING_LIMIT.as_secs() / 3600
+        );
+        for task_id in unclaimed {
+            match tasks
+                .abandon_unclaimed(task_id, &reason, UNCLAIMED_RUNNING_LIMIT)
+                .await
+            {
+                Ok(true) => {
+                    metrics::counter!("cloacina_scheduler_tasks_abandoned_total").increment(1);
+                    warn!("Abandoned task {}: {}", task_id, reason);
+                }
+                Ok(false) => debug!("Task {} changed since the read — not abandoned", task_id),
+                Err(e) => warn!("Failed to abandon task {}: {}", task_id, e),
+            }
+        }
+    }
+
     /// Do one sweep pass.
     // Cognitive complexity 91 (limit 25), 14 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
@@ -138,6 +183,8 @@ impl StaleClaimSweeper {
             );
             return;
         }
+
+        self.end_unclaimed_tasks().await;
 
         // Find tasks with stale heartbeats. CLOACINA-T-1084: with
         // `leave_fleet_dispatches`, not the rows in a fleet dispatch.
