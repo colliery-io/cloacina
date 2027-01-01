@@ -1462,3 +1462,83 @@ async fn test_each_runtime_with_a_full_boundary_channel_ends_at_shutdown() {
         );
     }
 }
+
+/// CLOACINA-T-1792: the snapshot of a batch accumulator keeps a sent batch
+/// until the reactor answers its barrier. A batch that the reactor did not
+/// store leaves the snapshot with the next batch that it stores.
+#[tokio::test]
+async fn test_a_sent_batch_stays_in_the_snapshot_until_the_reactor_stores_it() {
+    struct All;
+    impl BatchAccumulator for All {
+        type Output = Vec<Vec<u8>>;
+        fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Vec<Vec<u8>>> {
+            Some(events)
+        }
+    }
+    async fn snapshot_is(handle: &CheckpointHandle, expected: &[u8]) {
+        let expected: Vec<Vec<u8>> = expected.iter().map(|e| vec![*e]).collect();
+        let mut last = None;
+        for _ in 0..100 {
+            last = handle.load::<Vec<Vec<u8>>>().await.unwrap();
+            if last.as_ref() == Some(&expected) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the snapshot is {last:?}, not {expected:?}");
+    }
+
+    let ((mut ctx, _, shutdown_tx), _store) = make_stored_ctx("acc");
+    let barriers = PersistBarriers::default();
+    let (boundary_tx, mut boundary_rx) = mpsc::channel(10);
+    ctx.output = BoundarySender::with_freshness(
+        boundary_tx,
+        SourceName::new("acc"),
+        FreshnessHandle::of_reactor(barriers.clone()),
+    );
+    let stored = ctx.checkpoint.clone().unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(8);
+    let (_flush_tx, flush_rx) = flush_signal();
+    let runtime = tokio::spawn(batch_accumulator_runtime(
+        All,
+        ctx,
+        socket_rx,
+        flush_rx,
+        BatchAccumulatorConfig {
+            flush_interval: None,
+            max_buffer_size: Some(1),
+        },
+    ));
+    let answer = || barriers.lock().unwrap().pop_front().expect("one waiter");
+
+    for event in [1, 2] {
+        socket_tx.send(vec![event]).await.unwrap();
+        next_boundary(&mut boundary_rx).await;
+        let (source, _) = boundary_rx.recv().await.unwrap();
+        assert_eq!(
+            source.as_str(),
+            crate::reactor::runtime::PERSIST_BARRIER_SOURCE
+        );
+    }
+    snapshot_is(&stored, &[1, 2]).await;
+    // The reactor cannot store the first batch, and stores the second.
+    drop(answer());
+    answer().send(()).unwrap();
+    snapshot_is(&stored, &[1]).await;
+    socket_tx.send(vec![3]).await.unwrap();
+    next_boundary(&mut boundary_rx).await;
+    snapshot_is(&stored, &[1, 3]).await;
+    answer().send(()).unwrap();
+    snapshot_is(&stored, &[]).await;
+
+    // A batch whose answer comes after the shutdown signal leaves it too.
+    socket_tx.send(vec![4]).await.unwrap();
+    next_boundary(&mut boundary_rx).await;
+    next_boundary(&mut boundary_rx).await;
+    snapshot_is(&stored, &[4]).await;
+    shutdown_tx.send(true).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    answer().send(()).unwrap();
+    runtime.await.unwrap();
+    snapshot_is(&stored, &[]).await;
+}

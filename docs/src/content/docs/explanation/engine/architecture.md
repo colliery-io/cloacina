@@ -295,7 +295,7 @@ DAL. The embedded wrapper (`EmbeddedGraph`) does not run this check.
 With a state store, a restarted reactor restores its cache and works at once; it does
 not wait for the accumulators, which load their own checkpoints and freshen the
 cache as boundaries arrive. The firing is the unit of recovery, not the node: a
-crash during a firing means the restarted reactor fires again from the saved
+crash during a firing can mean that the restarted reactor fires again from the saved
 cache, so a node that writes to an outside system must be idempotent.
 
 ## See also
