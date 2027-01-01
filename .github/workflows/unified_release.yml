@@ -548,8 +548,9 @@ jobs:
           set -euo pipefail
           owner_lc=$(echo "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
           for chart in cloacina-server cloacina-agent; do
-            chart_pkg=$(ls dist-charts/${chart}-*.tgz | head -n1)
-            [ -n "${chart_pkg}" ] || { echo "no ${chart} chart package found" >&2; exit 1; }
+            chart_pkgs=(dist-charts/"${chart}"-*.tgz)
+            chart_pkg="${chart_pkgs[0]}"
+            [ -f "${chart_pkg}" ] || { echo "no ${chart} chart package found" >&2; exit 1; }
             helm push "${chart_pkg}" "oci://ghcr.io/${owner_lc}/charts"
           done
 
@@ -587,7 +588,7 @@ jobs:
             echo "no tag-scoped caches for ${TAG_REF}"
             exit 0
           fi
-          echo "${ids}" | while read id; do
+          echo "${ids}" | while read -r id; do
             echo "deleting cache ${id}"
             gh api -X DELETE "repos/${REPO}/actions/caches/${id}" || true
           done

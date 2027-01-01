@@ -1,0 +1,41 @@
+---
+# Checks the workflow files with actionlint and shellcheck (CLOACINA-T-1790).
+#
+# It is not a job of ci.yml: when GitHub refuses ci.yml, or a workflow that
+# ci.yml calls, it starts no job of ci.yml. The pull request then shows no
+# failed check. This workflow still starts, and fails.
+#
+# The versions and the checksums are in .angreal/harness/actionlint.py.
+# `angreal lint workflows` runs the same check.
+name: Workflow Files
+
+on:
+  pull_request:
+    paths:
+      - '.github/**'
+      - '.angreal/harness/actionlint.py'
+      - 'scripts/fetch_retry.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/**'
+      - '.angreal/harness/actionlint.py'
+      - 'scripts/fetch_retry.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-files-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: actionlint and shellcheck
+        run: python3 -I .angreal/harness/actionlint.py

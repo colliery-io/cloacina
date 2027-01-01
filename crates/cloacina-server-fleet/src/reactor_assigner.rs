@@ -575,8 +575,9 @@ impl ReactorAssigner {
     }
 
     /// Moves the open events and commands of a reactor from one recipient to
-    /// another.
-    async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) {
+    /// another. Returns false when a write failed: some rows did not move.
+    async fn move_events(&self, row: &ReactorAssignment, from: &str, to: &str) -> bool {
+        let mut moved_all = true;
         for kind in [
             reactor_event_kind(&row.reactor_name),
             reactor_command_kind(&row.reactor_name),
@@ -593,26 +594,47 @@ impl ReactorAssigner {
                     self.delivery_wake.wake();
                 }
                 Err(e) => {
-                    warn!(reactor = %row.reactor_name, error = %e, "could not move the reactor's open rows")
+                    warn!(reactor = %row.reactor_name, error = %e, "could not move the reactor's open rows");
+                    moved_all = false;
                 }
             }
         }
+        moved_all
+    }
+
+    /// Holds the open events of each reactor of a dead agent, whose rows have
+    /// the recipient `recipient`. Returns false when a read or a write failed.
+    async fn hold_events_of(&self, agent_id: &str, recipient: &str) -> bool {
+        let rows = match self.dal.reactor_assignments().list().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                warn!(agent_id, error = %e, "could not read the reactors of a dead agent");
+                return false;
+            }
+        };
+        let mut held = true;
+        for row in rows
+            .iter()
+            .filter(|r| r.agent_id.as_deref() == Some(agent_id))
+        {
+            let hold = reactor_hold_recipient(&row.reactor_name);
+            held &= self.move_events(row, recipient, &hold).await;
+        }
+        held
     }
 
     /// Closes the open starts of a dead agent, and holds the open events of its
     /// reactors. The dead-agent sweep calls it before it moves the other open rows
     /// of the agent to a live agent.
-    pub async fn close_starts_of(&self, agent_id: &str) {
+    ///
+    /// Returns false when a read or a write failed (CLOACINA-T-1791). Then rows
+    /// of a reactor can still have the dead agent as their recipient. The sweep
+    /// must not give them to a live agent. When [`Self::tick`] gives the reactor
+    /// its next owner, it moves the events and closes the start.
+    #[must_use]
+    pub async fn close_starts_of(&self, agent_id: &str) -> bool {
         let recipient = format!("{AGENT_RECIPIENT_PREFIX}{agent_id}");
-        if let Ok(rows) = self.dal.reactor_assignments().list().await {
-            for row in rows
-                .iter()
-                .filter(|r| r.agent_id.as_deref() == Some(agent_id))
-            {
-                self.move_events(row, &recipient, &reactor_hold_recipient(&row.reactor_name))
-                    .await;
-            }
-        }
+        let mut clean = self.hold_events_of(agent_id, &recipient).await;
         match self
             .dal
             .delivery_outbox()
@@ -625,9 +647,11 @@ impl ReactorAssigner {
                 closed, "the reactor starts of a dead agent are closed; its reactors move"
             ),
             Err(e) => {
-                warn!(agent_id, error = %e, "could not close the reactor starts of a dead agent")
+                warn!(agent_id, error = %e, "could not close the reactor starts of a dead agent");
+                clean = false;
             }
         }
+        clean
     }
 
     /// Gives an owner to each reactor that needs one. That is a reactor with a
@@ -757,6 +781,7 @@ impl ReactorAssigner {
                     .await
                     .unwrap_or(false)
             {
+                self.end_old_start(row, false).await;
                 self.hold_events_of_old_owner(row).await;
                 info!(reactor, tenant = %row.tenant_id, "the reactor has no owner: no live agent of its tenant can take it");
             }
@@ -1296,7 +1321,7 @@ mod tests {
         let dead = f.registry.sweep_dead().await.unwrap();
         assert_eq!(dead.len(), 1);
         for agent in &dead {
-            f.assigner.close_starts_of(&agent.agent_id).await;
+            assert!(f.assigner.close_starts_of(&agent.agent_id).await);
         }
         // The dead agent's start is closed, so the sweep cannot move it.
         assert!(starts(&open_rows(&f, "agent-a").await).is_empty());
@@ -1497,7 +1522,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         register(&f.registry, "agent-b", TENANT, true).await;
         for agent in f.registry.sweep_dead().await.unwrap() {
-            f.assigner.close_starts_of(&agent.agent_id).await;
+            assert!(f.assigner.close_starts_of(&agent.agent_id).await);
         }
         assert!(events(&f, "agent:agent-a").await.is_empty());
         assert_eq!(events(&f, &reactor_hold_recipient("rx")).await.len(), 2);
@@ -1507,6 +1532,80 @@ mod tests {
             at_b.iter().map(decode).collect::<Vec<_>>(),
             vec![b"1".to_vec(), b"2".to_vec()]
         );
+    }
+
+    /// Renames the table of the reactor assignments away (`away = true`) or
+    /// back. While it is away, each read of it fails.
+    async fn assignments_away(f: &Fixture, away: bool) {
+        use diesel::RunQueryDsl;
+        let sql = if away {
+            "ALTER TABLE reactor_assignments RENAME TO reactor_assignments_away"
+        } else {
+            "ALTER TABLE reactor_assignments_away RENAME TO reactor_assignments"
+        };
+        let conn = f.dal.database.get_sqlite_connection().await.unwrap();
+        conn.interact(move |c| diesel::sql_query(sql).execute(c))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// CLOACINA-T-1791: the sweep cannot read the reactors of a dead agent. Its
+    /// work goes to a live agent. The events of its reactor do not: they go to
+    /// the next owner of the reactor, and the old start closes.
+    #[tokio::test]
+    async fn the_sweep_moves_only_work_when_it_cannot_read_the_reactors() {
+        let f = fixture(Duration::from_secs(1)).await;
+        register(&f.registry, "agent-a", TENANT, true).await;
+        f.assigner
+            .assign(TENANT, part_with_accumulator("rx", "pkg", "ticks"))
+            .await
+            .unwrap();
+        f.assigner
+            .route_event(Some(TENANT), "ticks", b"1")
+            .await
+            .unwrap();
+        f.dal
+            .delivery_outbox()
+            .enqueue(NewDeliveryOutbox {
+                recipient: "agent:agent-a".to_string(),
+                kind: cloacina_fleet_protocol::WORK_PACKET_KIND.to_string(),
+                tenant_id: Some(TENANT.to_string()),
+                payload: b"x".to_vec(),
+            })
+            .await
+            .unwrap();
+
+        // agent-a dies. The live agent does not run reactors.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        register(&f.registry, "agent-b", TENANT, false).await;
+        assignments_away(&f, true).await;
+        crate::fleet_sweep::sweep_tick(
+            &f.registry,
+            &f.dal,
+            &cloacina::delivery::WakeHandle::new(),
+            &crate::delivery_sink::WsDeliverySink::new(),
+            Some(&f.assigner),
+        )
+        .await;
+        assignments_away(&f, false).await;
+        let kinds: Vec<String> = open_rows(&f, "agent-b")
+            .await
+            .into_iter()
+            .map(|r| r.kind)
+            .collect();
+        assert_eq!(kinds, [cloacina_fleet_protocol::WORK_PACKET_KIND]);
+
+        // No agent can own the reactor: its event waits on hold.
+        assert_eq!(f.assigner.tick().await, 0);
+        assert!(open_rows(&f, "agent-a").await.is_empty());
+        assert_eq!(events(&f, &reactor_hold_recipient("rx")).await.len(), 1);
+
+        register(&f.registry, "agent-c", TENANT, true).await;
+        assert_eq!(f.assigner.tick().await, 1);
+        assert_eq!(events(&f, "agent:agent-c").await.len(), 1);
+        // Epoch 2 was the row with no owner.
+        assert_eq!(starts(&open_rows(&f, "agent-c").await)[0].epoch, 3);
     }
 
     /// The commands of `reactor` that wait for `recipient`, in their order.
@@ -1605,7 +1704,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         register(&f.registry, "agent-b", TENANT, true).await;
         for agent in f.registry.sweep_dead().await.unwrap() {
-            f.assigner.close_starts_of(&agent.agent_id).await;
+            assert!(f.assigner.close_starts_of(&agent.agent_id).await);
         }
         assert_eq!(f.assigner.tick().await, 1);
         let listed = f.assigner.reactors().await.unwrap();

@@ -636,14 +636,16 @@ async fn tenant_has_polls(
     schema_has_polls(&cloacina::dal::DAL::new(db)).await
 }
 
-/// The tenants with a reactor that can run: its spec has a package.
+/// The tenants with a reactor that can run: its spec has a package. A spec that
+/// does not parse counts as a reactor, so its tenant keeps its agent
+/// (CLOACINA-T-1791).
 pub fn tenants_with_reactors(
     rows: &[cloacina_service_dal::reactor_assignments::ReactorAssignment],
 ) -> std::collections::HashSet<String> {
     rows.iter()
         .filter(|row| {
             cloacina::reactor::host::ReactorSpec::from_json(&row.spec)
-                .is_ok_and(|spec| spec.runnable())
+                .map_or(true, |spec| spec.runnable())
         })
         .map(|row| row.tenant_id.clone())
         .collect()
@@ -905,11 +907,18 @@ mod tests {
             .await
             .unwrap();
 
-        let held = tenants_with_reactors(&assignments.list().await.unwrap());
+        let mut rows = assignments.list().await.unwrap();
+        let held = tenants_with_reactors(&rows);
         assert_eq!(held, ["acme".to_string()].into());
         assert_eq!(
             apply_poll_floor(vec![("globex".to_string(), 0)], &held),
             vec![("globex".to_string(), 0), ("acme".to_string(), 1)]
         );
+
+        // CLOACINA-T-1791: a spec that does not parse is not "no reactor".
+        for row in rows.iter_mut().filter(|r| r.tenant_id == "globex") {
+            row.spec = "not JSON".to_string();
+        }
+        assert!(tenants_with_reactors(&rows).contains("globex"));
     }
 }
