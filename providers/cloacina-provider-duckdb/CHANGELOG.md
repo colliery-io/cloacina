@@ -12,7 +12,12 @@ cloacina core (ADR A-0010); config-schema changes are breaking changes.
   ABI 700, so it loads on cloacina 0.16 and not on 0.15. On cloacina 0.15,
   stay on 0.1.0. That is why this is a new minor version. A package that
   names 0.1.0 must name this version before cloacina 0.16 can build it
-  (CLOACINA-T-1734). No behavior or config-schema change.
+  (CLOACINA-T-1734). No config-schema change.
+
+### Fixed
+
+- The AWS SDK config of S3 is now one for each tokio runtime, not one for the
+  process (CLOACINA-T-1407).
 
 ## [0.1.0] - UNRELEASED
 
