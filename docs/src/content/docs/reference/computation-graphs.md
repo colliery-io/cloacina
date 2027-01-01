@@ -310,10 +310,8 @@ runtime.
 - **Batch**: always set `flush_interval`; `max_buffer_size` is optional. The
   generated `process_batch` reads each event as JSON and drops each event
   that does not parse. The runtime never calls it with an empty batch. A
-  flush starts on the `flush_interval` timer and on a full buffer. At
-  shutdown, the events of the buffer stay in the store for the next start.
-  With no store, the runtime flushes them. After a kill, a batch can run
-  again: see [A restart with events in the buffer](../../how-to/computation-graphs/accumulator-types/#a-restart-with-events-in-the-buffer).
+  flush starts on the `flush_interval` timer and on a full buffer. For a
+  stop and a kill, see [A restart with events in the buffer](../../how-to/computation-graphs/accumulator-types/#a-restart-with-events-in-the-buffer).
 - **Stream**: always set `type` and `topic`. `group` defaults to
   `{fn_name}_group`. `state = T` takes a type with `Serialize` and
   `Deserialize`. The function then takes `(event, &mut T)`, and

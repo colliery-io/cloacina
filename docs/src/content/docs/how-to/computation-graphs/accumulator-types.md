@@ -131,7 +131,7 @@ fn aggregate_audit(events: Vec<AuditEvent>) -> Option<AuditBatch> {
 
 The macro generates the unit struct `AggregateAuditAccumulator`. Its function `config()` returns a `BatchAccumulatorConfig` with the values of the macro arguments. Run it with `batch_accumulator_runtime`. Create the flush channel with `flush_signal()` and give the receiver to the runtime. A send on the channel flushes the buffer at once.
 
-#### A restart with events in the buffer
+### A restart with events in the buffer
 
 With a handle in `checkpoint`, the runtime saves each event of the buffer. A packaged graph on a server always has one. What you can rely on:
 

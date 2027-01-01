@@ -188,6 +188,10 @@ pub const MIGRATIONS: EmbeddedMigrations = SQLITE_MIGRATIONS;
 ///
 /// When a migration fails, or when the release guard refuses the schema.
 ///
+/// # Errors
+///
+/// This function does not return an error. It panics on a failure, as `# Panics` says.
+///
 /// # Examples
 ///
 /// ```rust,ignore

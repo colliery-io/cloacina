@@ -33,9 +33,13 @@ use chrono::{DateTime, Utc};
 use diesel::deserialize::{FromSql, FromSqlRow};
 use diesel::expression::AsExpression;
 use diesel::serialize::{Output, ToSql};
-use diesel::sql_types::{Binary, Bool, Integer, Text, Timestamp};
+#[cfg(feature = "sqlite")]
+use diesel::sql_types::{Binary, Integer, Text};
+#[cfg(feature = "postgres")]
+use diesel::sql_types::{Bool, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+#[cfg(feature = "postgres")]
 use std::io::Write;
 use uuid::Uuid;
 

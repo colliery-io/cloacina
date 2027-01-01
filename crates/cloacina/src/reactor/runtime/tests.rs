@@ -1108,8 +1108,8 @@ async fn a_persist_barrier_with_a_failed_write_gives_no_answer() {
     stop(&rig, handle).await;
 }
 
-/// CLOACINA-T-1792: the boundaries that are in the channel at shutdown are in
-/// the last state write, and the next start runs them with no new boundary.
+/// CLOACINA-T-1792: the last state write at shutdown has the boundaries of the
+/// channel. The next start runs them with no new boundary.
 #[tokio::test]
 async fn the_channel_at_shutdown_is_stored_and_the_next_start_runs_it() {
     let store = Arc::new(RecordingStore::default());

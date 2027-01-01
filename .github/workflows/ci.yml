@@ -832,6 +832,15 @@ jobs:
       - name: Clippy (PostgreSQL)
         run: cargo clippy --features postgres --all-targets -- -D warnings
 
+      # CLOACINA-T-1528: the two steps above build both backends, because the
+      # default features have both. A wheel has one backend, so these steps
+      # lint the library and the wheel with one.
+      - name: Clippy (SQLite only)
+        run: cargo clippy -p cloacina -p cloacina-python --no-default-features --features sqlite,macros -- -D warnings
+
+      - name: Clippy (PostgreSQL only)
+        run: cargo clippy -p cloacina -p cloacina-python --no-default-features --features postgres,macros -- -D warnings
+
   # OpenAPI spec drift gate (CLOACI-T-0643 / NFR-001): the committed
   # docs/public/openapi.json must match a fresh `emit-openapi` from the
   # server. Fails when routes/DTOs change without regenerating the spec.

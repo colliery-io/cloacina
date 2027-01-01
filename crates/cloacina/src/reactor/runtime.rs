@@ -226,7 +226,7 @@ impl DirtyFlags {
         }
     }
 
-    /// Clears the flags for a fire, and keeps which ones were set.
+    /// Clears the flags for a fire, and keeps the names of the set ones.
     fn start_fire(&mut self) {
         self.firing = self
             .flags
@@ -287,9 +287,10 @@ pub enum ManualCommand {
 /// gets it, the receiver stores the state of the reactor. It then answers the
 /// oldest waiter of [`ReactorHandle::barriers`]. The channel is first in,
 /// first out. So each boundary sent before the barrier is in the stored
-/// state. When the write fails, the receiver drops the waiter with no answer.
+/// state.
 ///
-/// The scheduler sends one for a checkpoint of a graph runner. A batch
+/// When the write fails, the receiver drops the waiter with no answer. The
+/// scheduler sends a barrier for a checkpoint of a graph runner. A batch
 /// accumulator sends one behind each batch (CLOACINA-T-1792).
 pub(crate) const PERSIST_BARRIER_SOURCE: &str = "\u{0}cloacina.persist-barrier";
 

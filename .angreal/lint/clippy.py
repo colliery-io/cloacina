@@ -23,8 +23,17 @@ lint = angreal.command_group(name="lint", about="format, clippy, and credential-
     is_flag=True,
 )
 def clippy(deny_warnings=False):
-    """Run `cargo clippy --all-targets --all-features`."""
-    cmd = ["cargo", "clippy", "--all-targets", "--all-features"]
-    if deny_warnings:
-        cmd += ["--", "-D", "warnings"]
-    return subprocess.run(cmd, cwd=REPO_ROOT, check=False).returncode
+    """Run clippy with all features, then with each backend alone as CI does."""
+    one_backend = ["-p", "cloacina", "-p", "cloacina-python", "--no-default-features"]
+    for selection in (
+        ["--all-targets", "--all-features"],
+        [*one_backend, "--features", "sqlite,macros"],
+        [*one_backend, "--features", "postgres,macros"],
+    ):
+        cmd = ["cargo", "clippy", *selection]
+        if deny_warnings:
+            cmd += ["--", "-D", "warnings"]
+        returncode = subprocess.run(cmd, cwd=REPO_ROOT, check=False).returncode
+        if returncode:
+            return returncode
+    return 0
