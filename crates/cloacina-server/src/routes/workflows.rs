@@ -157,10 +157,22 @@ pub async fn upload_workflow(
             id: package_id,
             author,
         }) => {
-            let mut detail =
-                audit_record::upload_detail(&registry, package_id, content_hash, size_bytes).await;
+            let mut detail = audit_record::upload_detail(
+                &registry,
+                package_id,
+                content_hash.clone(),
+                size_bytes,
+            )
+            .await;
             // CLOACINA-T-1062: who signed the package, and whose keys said yes.
             if let Some(author) = author {
+                audit::log_package_load_success(
+                    author.trusted_by,
+                    &audit_path(&tenant_id),
+                    &content_hash,
+                    Some(&author.fingerprint),
+                    /* signature_verified */ true,
+                );
                 detail["signer_fingerprint"] = author.fingerprint.into();
                 detail["signer_trusted_by_org"] = author.trusted_by.to_string().into();
             }
@@ -227,9 +239,18 @@ pub async fn upload_workflow(
                 "Failed to register workflow for tenant '{}': {}",
                 tenant_id, e
             );
+            if let RegistryError::AuthorRefused { code, reason } = &e {
+                let tenant_org = cloacina::security::tenant_org_id(&tenant_id);
+                audit::log_package_load_failure(tenant_org, &audit_path(&tenant_id), reason, code);
+            }
             upload_error(&e).into_response()
         }
     }
+}
+
+/// What the audit log names in place of the path of an uploaded package.
+fn audit_path(tenant_id: &str) -> String {
+    format!("upload:tenant={tenant_id}")
 }
 
 /// Who can sign a package of a tenant: a trusted key of the tenant, or of the

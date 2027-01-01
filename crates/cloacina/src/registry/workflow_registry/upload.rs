@@ -525,8 +525,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     /// - The same files again change nothing, and give the row of the version.
     ///   An upload that is in service ends the candidate that waits.
     /// - The same files with a new signature replace the archive when the stored
-    ///   signature does not count: its key lost the trust, or there is none.
-    ///   The compiler then builds a version that a revoke refused again.
+    ///   signature does not count. Its key lost the trust, or there is none.
+    ///   When a revoke refused the version, the compiler builds it again.
     /// - Different files need a new version number.
     ///
     /// # Errors
