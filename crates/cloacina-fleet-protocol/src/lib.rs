@@ -726,6 +726,12 @@ pub enum AgentOutcome {
         /// The output context of the task, as JSON.
         /// The server turns it into the stored context of the task.
         context: serde_json::Value,
+        /// CLOACINA-T-1723: the keys that the task removed from its context
+        /// with the context API. A key that is only missing in `context` is
+        /// not a removal. An agent of a release before the field sends
+        /// nothing, and a server of a release before the field ignores it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_keys: Vec<String>,
     },
     /// The task closure returned an error.
     Failure {
@@ -1011,13 +1017,17 @@ mod tests {
 
     #[test]
     fn outcome_variants_round_trip_with_snake_case_tags() {
+        // CLOACINA-T-1723: an agent of 0.15.0 sends no `removed_keys`.
         let success = AgentOutcome::Success {
             context: serde_json::json!({}),
+            removed_keys: Vec::new(),
         };
         let json = serde_json::to_string(&success).unwrap();
-        assert!(json.contains("\"kind\":\"success\""));
+        assert_eq!(json, r#"{"kind":"success","context":{}}"#);
         let back: AgentOutcome = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back, AgentOutcome::Success { .. }));
+        assert!(
+            matches!(back, AgentOutcome::Success { removed_keys, .. } if removed_keys.is_empty())
+        );
 
         let failure = AgentOutcome::Failure {
             message: "oops".into(),

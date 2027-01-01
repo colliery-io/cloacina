@@ -227,6 +227,60 @@ async fn a_sync_member_in_a_wasip3_provider_runs() {
     assert_eq!(out.get("result"), Some(&serde_json::json!("ROBIN")));
 }
 
+/// Copy the provider under `from` to `to`, and add a custom section with new
+/// content to its component. The component does the same work, but no process
+/// has compiled its bytes before.
+fn copy_with_a_new_component(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        if path.is_dir() {
+            copy_with_a_new_component(&path, &target);
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        if path.extension().and_then(|x| x.to_str()) == Some("wasm") {
+            // Section id 0, the size, and a name of 16 bytes with its length.
+            bytes.extend([0, 17, 16]);
+            bytes.extend(format!("{:016x}", rand::random::<u64>()).bytes());
+        }
+        std::fs::write(target, bytes).unwrap();
+    }
+}
+
+/// CLOACINA-T-1734: the load compiles the component, and a run only builds an
+/// instance from it. So a run takes a small part of the time of the load.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_does_not_compile_the_component() {
+    let copy = tempfile::tempdir().unwrap();
+    copy_with_a_new_component(&async_root(), copy.path());
+
+    let start = Instant::now();
+    let task = load_task_constructor(
+        copy.path(),
+        ASYNC_PROVIDER,
+        "shout",
+        &NoConfig {},
+        &ResolvedGrants::deny_all(),
+    )
+    .expect("load the shout member");
+    let load = start.elapsed();
+
+    let mut runs = Vec::new();
+    for _ in 0..21 {
+        let mut ctx = Context::new();
+        ctx.insert("name", serde_json::json!("robin")).unwrap();
+        let start = Instant::now();
+        task.execute(ctx).await.expect("shout runs");
+        runs.push(start.elapsed());
+    }
+    let first = runs[0];
+    runs.sort();
+    let run = runs[runs.len() / 2];
+    println!("load {load:?}, first run {first:?}, median run {run:?}");
+    assert!(run * 4 < load, "a run took {run:?}, the load {load:?}");
+}
+
 /// An async trigger member waits, fires, and keeps one instance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_trigger_member_waits_fires_and_keeps_one_instance() {

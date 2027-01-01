@@ -18,8 +18,8 @@
 //!
 //! Every native library opens here: a packaged workflow, a graph, a trigger
 //! or a native provider. fidius refuses a library of another ABI version.
-//! For example, a library of fidius 0.5 (ABI 500) does not open in a host on
-//! fidius 0.6 (ABI 600). The error keeps the fidius text, which the
+//! For example, a library of fidius 0.6 (ABI 600) does not open in a host on
+//! fidius 0.7 (ABI 700). The error keeps the fidius text, which the
 //! reconciler reads ([`crate::registry::plugin_interface::is_stale_artifact_error`]).
 //! The error also adds the step: build the package again.
 //!
@@ -30,6 +30,11 @@
 //! refuses its ABI. Thus the read runs no tenant code that the refused load
 //! did not run. On a server, only the describe child of the compiler opens a
 //! library (CLOACINA-A-0019).
+//!
+//! macOS gives a process 512 thread-local keys, and each library takes one
+//! until the process ends (CLOACINA-T-1758). At the open with no free key, the
+//! system ends the process. So [`load_native_library`] refuses a library
+//! while some keys are still free.
 
 use std::ffi::{CStr, c_char};
 use std::fmt;
@@ -46,12 +51,13 @@ pub(crate) const REBUILD_STEP: &str = "the library was built with another fidius
 const WORKFLOW_INTERFACE_NAME: &str = "CloacinaPlugin";
 
 /// The fidius ABI versions whose registry and descriptor start with the
-/// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500) and
-/// fidius 0.6 (600). This module does not read a library of another ABI.
-const KNOWN_DESCRIPTOR_HEADS: [u32; 2] = [500, 600];
+/// fields of [`RegistryHead`] and [`DescriptorHead`]: fidius 0.5 (500),
+/// 0.6 (600) and 0.7 (700). This module does not read a library of another
+/// ABI.
+const KNOWN_DESCRIPTOR_HEADS: [u32; 3] = [500, 600, 700];
 
-/// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5
-/// and 0.6.
+/// The first fields of a fidius `PluginRegistry`, the same in fidius 0.5,
+/// 0.6 and 0.7.
 #[repr(C)]
 struct RegistryHead {
     magic: [u8; 8],
@@ -60,8 +66,8 @@ struct RegistryHead {
     descriptors: *const *const DescriptorHead,
 }
 
-/// The first fields of a fidius `PluginDescriptor`, the same in fidius 0.5
-/// and 0.6.
+/// The first fields of a fidius `PluginDescriptor`, the same in fidius 0.5,
+/// 0.6 and 0.7.
 #[repr(C)]
 struct DescriptorHead {
     descriptor_size: u32,
@@ -130,9 +136,15 @@ impl std::error::Error for NativeLoadError {
 ///
 /// Returns a [`NativeLoadError`] when fidius does not load the library. For an
 /// ABI version mismatch, the error also holds the interface version that the
-/// loader reads.
+/// loader reads. On macOS, returns a [`NativeLoadError`] when the process has
+/// fewer than 32 free thread-local keys.
 pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, NativeLoadError> {
     let path = path.as_ref();
+    #[cfg(target_os = "macos")]
+    check_free_keys(KEPT_FREE_KEYS).map_err(|error| NativeLoadError {
+        error: LoadError::Io(error),
+        built_for: None,
+    })?;
     fidius_host::loader::load_library(path).map_err(|error| {
         let built_for = match error {
             LoadError::IncompatibleAbiVersion { got, .. } => old_plugin_interface(path, got),
@@ -142,10 +154,39 @@ pub fn load_native_library(path: impl AsRef<Path>) -> Result<LoadedLibrary, Nati
     })
 }
 
+/// The thread-local keys that stay free for the code of the process itself.
+#[cfg(target_os = "macos")]
+const KEPT_FREE_KEYS: usize = 32;
+
+/// An error when the process cannot make `count` more thread-local keys.
+#[cfg(target_os = "macos")]
+fn check_free_keys(count: usize) -> std::io::Result<()> {
+    let mut keys = Vec::with_capacity(count);
+    while keys.len() < count {
+        let mut key: libc::pthread_key_t = 0;
+        // SAFETY: `key` is a valid place for the new key.
+        if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
+            break;
+        }
+        keys.push(key);
+    }
+    for key in &keys {
+        // SAFETY: the loop above made the key, and no other code has it.
+        unsafe { libc::pthread_key_delete(*key) };
+    }
+    if keys.len() == count {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "this process cannot open more package libraries: macOS limits the libraries of a \
+         process. Start the process again. It then opens only the versions in use",
+    ))
+}
+
 /// The plugin interface version of the workflow library at `path`, which
 /// fidius refused for its ABI version `abi`. The function reads it from the
-/// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5 and 0.6
-/// lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
+/// first fields of the `CloacinaPlugin` descriptor, which fidius 0.5, 0.6 and
+/// 0.7 lay out the same way. `None` when the ABI is not one of `KNOWN_DESCRIPTOR_HEADS`,
 /// the library has no `CloacinaPlugin` descriptor (a constructor provider),
 /// or its registry does not read.
 pub(crate) fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
@@ -155,7 +196,7 @@ pub(crate) fn old_plugin_interface(path: &Path, abi: u32) -> Option<u32> {
     // SAFETY: fidius opened this library a moment ago and called its
     // `fidius_get_registry`; this opens it again in the same process and
     // calls the same function, which returns a pointer to static data. Only
-    // the head fields that fidius 0.5 and 0.6 share are read, each
+    // the head fields that these fidius versions share are read, each
     // descriptor only when its `descriptor_size` covers them and its
     // `abi_version` is a known one.
     unsafe {
@@ -285,9 +326,19 @@ mod tests {
         assert_eq!(NativeLoadError::new(inner).to_string(), text);
     }
 
+    /// The server finds the packages to build again, and the agents that load
+    /// a package, by the plugin interface version only (CLOACINA-T-1734). So
+    /// the interface version moves with the fidius ABI.
     #[test]
-    fn this_build_loads_fidius_abi_600() {
-        assert_eq!(fidius_core::descriptor::ABI_VERSION, 600);
+    fn a_new_fidius_abi_has_a_new_plugin_interface_version() {
+        assert_eq!(
+            (
+                fidius_core::descriptor::ABI_VERSION,
+                crate::fleet::PLUGIN_INTERFACE_VERSION
+            ),
+            (700, 10),
+            "increase the version of `CloacinaPlugin` when the fidius ABI changes"
+        );
     }
 
     #[test]
@@ -296,5 +347,17 @@ mod tests {
         let path = dir.path().join("not-a-library.so");
         std::fs::write(&path, b"not a library").unwrap();
         assert!(load_native_library(&path).is_err());
+    }
+
+    /// CLOACINA-T-1758: the check takes no key, and it fails when the process
+    /// has not enough free keys.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_with_no_free_key_opens_no_library() {
+        for _ in 0..600 {
+            check_free_keys(KEPT_FREE_KEYS).expect("the check gives the keys back");
+        }
+        let error = check_free_keys(600).unwrap_err().to_string();
+        assert!(error.contains("Start the process again"), "{error}");
     }
 }

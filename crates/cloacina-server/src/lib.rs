@@ -361,6 +361,9 @@ pub struct AppState {
     /// cap.
     /// `None`: tenant builds are off, and no cap applies.
     pub build_policy: Option<cloacina::cloacina_workflow_plugin::BuildPolicy>,
+    /// CLOACINA-T-1623: why the builds that wait do not run yet. The build
+    /// pass of the fleet loop writes it on the replica that leads the loop.
+    pub build_waits: Arc<crate::actuator::build_waits::BuildWaits>,
 }
 
 /// The environment variable that sets the ageing interval of work that
@@ -670,11 +673,18 @@ async fn request_id_middleware(
     // `tracing::field::Empty` reserves the field; a recording call later
     // attaches the actual value, and the JSON/OTLP subscriber renders it
     // in every event nested under this span (handler logs, audit emits).
+    //
+    // The path is the template of the route: the path of the caller can hold
+    // a key that the caller put in the wrong place (CLOACINA-T-1789).
+    let path = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("(no route)", |p| p.as_str());
     let span = tracing::info_span!(
         "request",
         request_id = %id,
         method = %request.method(),
-        path = %request.uri().path(),
+        path = %path,
         tenant_id = tracing::field::Empty,
         key_id = tracing::field::Empty,
         role = tracing::field::Empty,

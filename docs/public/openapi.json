@@ -2267,6 +2267,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The accumulator had no room for the event within 5 seconds, because its reactor is behind. The event is not taken: send it again later. Codes: `accumulator_full`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -10092,7 +10102,7 @@
             "items": {
               "type": "string"
             },
-            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
+            "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace, and a tenant namespace that\nbelongs to a different deployment. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
           },
           "settings": {
             "$ref": "#/components/schemas/AgentPoolSettingsInfo",
@@ -12584,7 +12594,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
+                  "description": "What stops the agents of the pool from starting, one sentence each\n(CLOACINA-T-1511). The Kubernetes actuator reads it from the pod\nstatus and the pod events of the pool. It names each Secret of the\npool that is not in the tenant namespace, and a tenant namespace that\nbelongs to a different deployment. Empty when nothing is wrong,\nand with an actuator that does not check. An answer of an older\nserver has no such field: it decodes as empty."
                 },
                 "settings": {
                   "$ref": "#/components/schemas/AgentPoolSettingsInfo",
@@ -14959,7 +14969,7 @@
                     "null"
                   ],
                   "format": "int32",
-                  "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
+                  "description": "The plugin interface version of the build of the package. Absent for a\nPython package with no native provider, and for a build with no recorded\ninterface yet.",
                   "minimum": 0
                 },
                 "tasks": {
@@ -15770,7 +15780,7 @@
               "string",
               "null"
             ],
-            "description": "Why a `pending` package has no build yet: how long it has waited for a\ncompiler, and which compiler builds it. A compiler builds the packages\nof one tenant. Absent in the first minute after the upload, and for a\npackage that is not `pending`. Also absent for a version that a newer\none replaced, and on a server that starts the builds itself."
+            "description": "Why a package has no build yet. For a `pending` package it tells how\nlong the package has waited, and for what. That is the compiler of its\ntenant, or a server that starts the builds itself. On such a server a\n`building` package has a reason too, when its build does not start or\ndoes not report. Absent in the first minute after the upload, for a\nbuild that reports, and for a version that a newer one replaced."
           },
           "plugin_interface_version": {
             "type": [
@@ -16126,7 +16136,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The plugin interface version of the Rust build of the package. Absent\nfor a Python package, and for a build with no recorded interface yet.",
+            "description": "The plugin interface version of the build of the package. Absent for a\nPython package with no native provider, and for a build with no recorded\ninterface yet.",
             "minimum": 0
           },
           "tasks": {

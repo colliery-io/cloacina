@@ -103,7 +103,9 @@ version in the process:
   the server loads it again from the registry, and the task waits for the load.
   After a restart, an old version loads in the same way.
 - A process does not close a Rust library that it opened. So the libraries of
-  all versions that it loaded stay in its address space until a restart.
+  all versions that it loaded stay in its address space until a restart. On
+  macOS, a process can load a
+  [limited number of versions](../packaging/#a-library-is-loaded-once-and-never-closed).
 - Each version of a Python package keeps its own modules. An `import` of a
   module of the package gets the module of the version of the task, at the top
   of a module and inside a function, also a relative import. The process keeps
@@ -144,3 +146,7 @@ firing waits until the end of its retention time. A fire by hand
 (`cloacinactl trigger fire`) skips each paused workflow, starts the others and
 names the skipped ones. It is refused when each workflow of the trigger is
 paused.
+
+The transaction that creates an execution reads the pause. So a schedule, a
+trigger or a reactor starts no execution after the pause, also when the pause
+comes at the moment of the fire.

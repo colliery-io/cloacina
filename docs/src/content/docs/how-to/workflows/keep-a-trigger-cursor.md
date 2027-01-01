@@ -98,6 +98,7 @@ the database reads the same value.
 | Fires, but a run with the same context is active (`allow_concurrent = false`) | Saved, as for a skip. The active run has that work. |
 | Fails (an error, a time limit) | The old cursor stays. |
 | Fires, but the run is not created | The old cursor stays. The next poll sees the same data again. |
+| Fires, but the server or the runner stops before the run starts | The old cursor stays. The next poll sees the same data again. |
 
 - The limit is 64 KiB of JSON text. A larger cursor fails the poll. The
   trigger's `last_poll_error` gives the size and the limit.
@@ -119,7 +120,7 @@ comes after the server stopped its wait saves no cursor.
 A poll of a trigger function has the time limit of the scheduler. In an
 embedded runner, this is `trigger_poll_timeout` (30 s). On an agent, it is
 `--fleet-poll-timeout-s` (30 s). A poll of a provider member has
-its own limit, 60 s by default. To change it, set `poll_timeout` on the
-trigger, for example `#[trigger(from = .., constructor = .., poll_timeout =
-"90s")]` or `@cloaca.trigger(from_=..., constructor=..., poll_timeout="90s")`.
+a limit of 60 s. To change the limit of one trigger, set `poll_timeout` on it,
+for example `#[trigger(on = .., poll_interval = .., poll_timeout = "90s")]` or
+`@cloaca.trigger(on=..., poll_interval=..., poll_timeout="90s")`.
 At the limit, the poll fails and the cursor stays.

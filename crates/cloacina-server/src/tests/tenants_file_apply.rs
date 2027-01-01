@@ -47,7 +47,13 @@ fn tenant(cleanup: &Cleanup, label: &str) -> String {
 }
 
 async fn apply(state: &AppState, text: &str) -> Outcome {
-    pass(state, text.as_bytes(), &digest(text.as_bytes())).await
+    pass(
+        state,
+        text.as_bytes(),
+        &digest(text.as_bytes()),
+        &crate::autoscaler::limit::StepLimit::default(),
+    )
+    .await
 }
 
 async fn schema_exists(state: &AppState, tenant: &str) -> bool {
@@ -201,6 +207,7 @@ async fn a_first_apply_makes_tenants_and_pools_and_a_second_changes_nothing() {
         &state,
         &crate::tenants_file::parse_and_validate(&text, &Default::default()).unwrap(),
         &digest(text.as_bytes()),
+        &crate::autoscaler::limit::StepLimit::default(),
     )
     .await;
     assert!(

@@ -182,7 +182,7 @@ the [default executor](../../explanation/service/execution-agent-fleet/) of
 the server is `fleet`.
 
 :::caution
-The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `docker`, the server does not start in Kubernetes (a service-account token mount or `KUBERNETES_SERVICE_HOST`). It also does not start with no Docker host (`DOCKER_HOST` or the Docker socket). `kubernetes` does not start when the server does not run in a cluster. A wrong actuator always stops the start.
+The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `docker`, the server does not start in Kubernetes (a service-account token mount or `KUBERNETES_SERVICE_HOST`). It also does not start when `DOCKER_HOST` has a value that does not work, or when the Docker socket does not exist. `kubernetes` does not start when the server does not run in a cluster. A wrong actuator always stops the start.
 :::
 
 ### Capacity limits and provisioning
@@ -197,6 +197,8 @@ The server checks `CLOACINA_FLEET_ACTUATOR` against the host at start. With `doc
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `CLOACINA_FLEET_ACTUATOR` | The substrate on which the actuator reconciles the agent count of each tenant. `none`: actuation off. `docker`: for one user only (a laptop, one machine, development). It starts labelled `cloacina-agent` containers. The containers of all tenants share one Docker host and one network, with no namespaces, no network policies and no hardened pods, so it is not for several teams on one server. The server logs a warning at start when more than one tenant exists. `kubernetes`: scales a `cloacina-agent` Deployment for each tenant, in the namespace of the tenant. | `none` |
+| `DOCKER_HOST` | **Docker actuator only.** The Docker daemon on which the server runs the agents and the builds. `unix:///<path>`: a Unix socket. `tcp://<host>:<port>`: a daemon that listens on TCP with no TLS. The traffic is plain text and has the agent keys and the database URL of the builds, so use it only on a private network. Each other value (also `ssh://`, `npipe://`, `http://` and an empty value) stops the server at start. | `unix:///var/run/docker.sock` |
+| `DOCKER_TLS_VERIFY` | **Docker actuator only.** The actuator does not support TLS to the Docker daemon. With a `tcp://` address and a value here, the server does not start. | None |
 | `CLOACINA_AGENT_IMAGE` | The agent image that the actuator runs for each tenant. | `cloacina-agent:latest` |
 | `CLOACINA_AGENT_SERVER_URL` | The server URL that each agent gets as `CLOACINA_SERVER` (where the agent registers). | `http://server:8080` |
 | `CLOACINA_AGENT_NETWORK` | **Docker actuator only.** The Docker network of each agent container, so that the agent can reach the server (for example the compose network). Not set: the network of the Docker daemon. | None |
@@ -232,6 +234,7 @@ through heartbeats.
 | `CLOACINA_SERVER_NAMESPACE` | The namespace of `cloacina-server`, which the egress rule of the NetworkPolicy allows. With the policy on, the server does not start without this and `CLOACINA_SERVER_POD_SELECTOR`. It also does not start when its RBAC lacks `create`, `patch` or `delete` on `networkpolicies`. | None |
 | `CLOACINA_SERVER_POD_SELECTOR` | The label selector of the server pods (`k=v,k=v`) that the egress rule of the NetworkPolicy allows. The chart sets the labels of the server pods, with `app.kubernetes.io/component=server`. | None |
 | `CLOACINA_SERVER_PORT` | The port of the server pods that the egress rule of the NetworkPolicy opens. | `8080` |
+| `CLOACINA_FLEET_NAMESPACE_PREFIX` | The first part of the name of each tenant namespace: lower-case letters, digits and `-`, 40 characters or fewer, with `-` at the end. It does not start with `-` or `kube-`. Another value stops the server at start. Two deployments in one cluster need two prefixes (see [Two deployments in one cluster](../../how-to/service/deploying-to-kubernetes/#two-deployments-in-one-cluster)). | `cloacina-tenant-` |
 | `CLOACINA_FLEET_DNS_NAMESPACE` | The namespace of the cluster DNS service. The NetworkPolicy allows UDP and TCP port 53 egress to it, so that agents can resolve the name of the server. | `kube-system` |
 
 #### A compiler for each tenant
@@ -246,7 +249,7 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 |----------|---------|---------|
 | `CLOACINA_TENANT_COMPILERS` | Run the builds of each tenant as Kubernetes Jobs or Docker containers. | `false` (the chart sets `true` with `fleet.actuator=kubernetes`) |
 | `CLOACINA_TENANT_COMPILER_IMAGE` | The compiler image. | `cloacina-compiler:latest` |
-| `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each build connects as the build role of its tenant, `<tenant>$build`, with a password that the server sets when the tenant has no live build. | The URL of the server |
+| `CLOACINA_TENANT_COMPILER_DATABASE_URL` | Where the tenant compilers reach the database: host, port, database and parameters. The compilers do not use its user and password: each build connects as the build role of its tenant, `<tenant>$build$<database>`, with a password that the server sets when the tenant has no live build. | The URL of the server |
 | `CLOACINA_TENANT_COMPILER_CARGO_FLAGS` | The full cargo flag list of a build, separated by spaces (the `--cargo-flags-replace` of the compiler). Empty keeps `build --release --lib --frozen --offline`. | empty (the chart sets `build --release --lib --locked`) |
 | `CLOACINA_TENANT_COMPILER_VENDOR_DIR` | `--vendor-dir`: a cargo home in the compiler image. | None |
 | `CLOACINA_TENANT_COMPILER_ALLOW_LOCAL_PATH` | `--allow-local-path`: the folders of the compiler image from which a package can use a provider or a crate by an absolute path, separated by commas. See [Allow a local folder](../../how-to/service/running-the-compiler/#6-allow-a-local-folder). | None: the build refuses an absolute path |
@@ -269,7 +272,7 @@ Rows marked (K8s) apply to the Kubernetes actuator only.
 | `CLOACINA_TENANT_COMPILER_EGRESS` | (K8s) Crate egress in the NetworkPolicy of the build pods: `internet` (TCP 443 to public IPv4 addresses), `all`, or `none`. | `internet` |
 | `CLOACINA_TENANT_COMPILER_EGRESS_CIDRS` | (K8s) More egress CIDR blocks, separated by commas, on all ports. | None |
 | `CLOACINA_TENANT_COMPILER_DATABASE_CIDRS` | (K8s) CIDR blocks of the database, separated by commas. Empty allows the database port to all destinations. | None |
-| `CLOACINA_TENANT_COMPILER_CACHE` | The build cache: `volume`, `none` or `sccache`. `volume`: on Kubernetes, a PersistentVolumeClaim `cloacina-compiler-cache` for each tenant, in the tenant namespace, for the cargo home, a target folder for each package name and the `uv` cache (hardened pods only); on Docker, the named volume `cloacina-compiler-cache-<tenant>`. The server makes the claim at the first build, keeps it, and deletes it with the tenant. `none`: each build starts with empty caches. `sccache`: sccache keeps the compiled dependencies in an S3-compatible bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_*`), and the cargo home and the target folder start empty. `sccache` needs single trust, or the server stops at start. | `volume` |
+| `CLOACINA_TENANT_COMPILER_CACHE` | The build cache: `volume`, `none` or `sccache`. `volume`: on Kubernetes, a PersistentVolumeClaim `cloacina-compiler-cache` for each tenant, in the tenant namespace, for the cargo home, a target folder for each package name and the `uv` cache (hardened pods only); on Docker, the named volume `cloacina-compiler-cache-<deployment>-<tenant>`. The server makes the claim at the first build, keeps it, and deletes it with the tenant. `none`: each build starts with empty caches. `sccache`: sccache keeps the compiled dependencies in an S3-compatible bucket (`CLOACINA_TENANT_COMPILER_SCCACHE_*`), and the cargo home and the target folder start empty. `sccache` needs single trust, or the server stops at start. | `volume` |
 | `CLOACINA_TENANT_COMPILER_CACHE_ACCESS_MODE` | (K8s) Access mode of the claim: `ReadWriteOnce` or `ReadWriteMany`. With `ReadWriteOnce`, the build pods of a tenant run on one node. | `ReadWriteOnce` |
 | `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_SIZE` | (K8s) Requested size of the claim, a storage quantity above zero. A claim that exists keeps its size. | `20Gi` |
 | `CLOACINA_TENANT_COMPILER_CACHE_CLAIM_STORAGE_CLASS` | (K8s) Storage class of the claim. Not set: no `storageClassName`, so the default class of the cluster. | None |

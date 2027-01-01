@@ -9,6 +9,11 @@ creates tenants leaves roles, and the next `POST /v1/tenants` with that name
 then fails (CLOACINA-T-0937). So the end of a run also drops the roles that
 the run's database used. A run that was killed drops nothing: the next run of
 the same lane drops what it left.
+
+`CLOACINA_DEV_POSTGRES=HOST:PORT` puts the databases on a server of the caller,
+which has the superuser `cloacina` with the password `cloacina`. A run then
+starts no Postgres and leaves the dev Postgres alone. Use it for tests that make
+many connections or roles, beside other sessions (CLOACINA-T-1694).
 """
 
 from __future__ import annotations
@@ -24,20 +29,34 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .docker import start_dev_services
+from .docker import DEV_SERVICES, start_dev_services
 
-HOST = "localhost"
 # Not 5432: that port is for the user's own databases.
-PORT = 15432
+DEV_SERVER = "localhost:15432"
+SERVER_VARIABLE = "CLOACINA_DEV_POSTGRES"
+
+
+def server_address(value: str) -> tuple[str, int]:
+    """The host and the port in `HOST:PORT`."""
+    host, _, port = value.rpartition(":")
+    if not host or not port.isdigit():
+        raise ValueError(f"{SERVER_VARIABLE} is HOST:PORT, not `{value}`")
+    return host, int(port)
+
+
+HOST, PORT = server_address(os.environ.get(SERVER_VARIABLE) or DEV_SERVER)
 USER = "cloacina"
 PASSWORD = "cloacina"
 CONTAINER = "cloacina-postgres"
-# The roles that every database on the server shares.
+# The roles that every database on the server shares: the user, and the roles
+# of `public` that a server of 0.15 makes. The roles of this release hold the
+# database in their name, so they go with the database of a run
+# (CLOACINA-T-1714).
 SHARED_ROLES = (USER, "public$build", "public$server")
 
 
 def database_url(database: str) -> str:
-    """The URL of a database on the dev Postgres. No other code builds it."""
+    """The URL of a database on the Postgres of the runs. No other code builds it."""
     return f"postgres://{USER}:{PASSWORD}@{HOST}:{PORT}/{database}"
 
 
@@ -47,7 +66,7 @@ def psql_command(url: str, args: Sequence[str]) -> list[str]:
     if shutil.which("psql"):
         return ["psql", "-X", url, *args]
     parts = urlsplit(url)
-    if (parts.hostname, parts.port) != (HOST, PORT):
+    if (parts.hostname, parts.port) != server_address(DEV_SERVER):
         raise RuntimeError(f"psql is not on PATH, and {parts.hostname}:{parts.port} is not the dev Postgres")
     return ["docker", "exec", CONTAINER, "psql", "-X", "-U", USER, "-d", parts.path.lstrip("/"), *args]
 
@@ -120,7 +139,7 @@ def named_database(url: str) -> RunDatabase:
 
 
 def wait_until_stable(consecutive: int = 3, attempts: int = 60, interval: float = 1.0) -> None:
-    """Wait until the dev Postgres answers `consecutive` times in a row.
+    """Wait until the Postgres of the runs answers `consecutive` times in a row.
 
     A new container starts Postgres, runs its init and starts it again, so one
     answer can come before that restart, and the next connection then fails
@@ -181,7 +200,7 @@ def run_database(
     `start`: False when the caller runs Postgres itself.
     """
     if start:
-        start_dev_services(*services)
+        _start_services(services)
     wait_until_stable()
     existing = [name for (name,) in sql_rows(database_url("postgres"), "SELECT datname FROM pg_database")]
     for name in abandoned_databases(label, existing):
@@ -197,6 +216,18 @@ def run_database(
             _drop(database.name)
         except RuntimeError as error:
             print(f"The database {database.name} is still there: {error}", flush=True)
+
+
+def _start_services(services: Sequence[str]) -> None:
+    """Start the dev services of a run, `()` for all, but no Postgres when the
+    caller gave a server."""
+    if (HOST, PORT) == server_address(DEV_SERVER):
+        start_dev_services(*services)
+        return
+    print(f"Postgres of this run: {HOST}:{PORT} ({SERVER_VARIABLE})", flush=True)
+    others = [service for service in services or DEV_SERVICES if service != "postgres"]
+    if others:
+        start_dev_services(*others)
 
 
 def _admin_sql(*statements: str) -> None:

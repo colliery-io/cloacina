@@ -25,7 +25,7 @@
 //!
 //! CLOACINA-D-0005 is the full specification.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, mpsc, watch};
 
 use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
+use crate::reactor::firing_payload::SourceFactories;
 
 /// The queue of the `sequential` strategy: a shared buffer of boundaries that
 /// the executor drains in the order they came in. Each entry is
@@ -606,7 +607,7 @@ pub struct ReactorRuntime {
     criteria_sources: Vec<SourceName>,
     /// The sources whose boundaries are JSON (CLOACINA-T-1727). A firing row
     /// holds their value as plain JSON.
-    json_sources: HashSet<SourceName>,
+    source_factories: SourceFactories,
     /// The graph name: the key of the state in the store.
     graph_name: String,
     /// The store of the state of the reactor, and of its firings. `None`
@@ -665,7 +666,7 @@ impl ReactorRuntime {
             paused: Arc::new(AtomicBool::new(false)),
             expected_sources: Vec::new(),
             criteria_sources: Vec::new(),
-            json_sources: HashSet::new(),
+            source_factories: SourceFactories::new(),
             graph_name: String::new(),
             store: None,
             tenant_id: None,
@@ -762,9 +763,10 @@ impl ReactorRuntime {
         self
     }
 
-    /// Sets the sources whose boundaries are JSON (CLOACINA-T-1727).
-    pub(crate) fn with_json_sources(mut self, sources: HashSet<SourceName>) -> Self {
-        self.json_sources = sources;
+    /// Sets the factories that give the JSON of the boundaries of the sources
+    /// (CLOACINA-T-1727, CLOACINA-T-1737).
+    pub(crate) fn with_source_factories(mut self, factories: SourceFactories) -> Self {
+        self.source_factories = factories;
         self
     }
 
@@ -927,7 +929,7 @@ impl ReactorRuntime {
             seq_queue,
             room,
             firing_tenant: self.tenant_id.clone().or(self.firing_tenant.clone()),
-            json_sources: self.json_sources.clone(),
+            source_factories: self.source_factories.clone(),
             stats: self.stats.clone(),
             strategy_label,
             writer,
@@ -1361,7 +1363,7 @@ struct FireExecutor {
     /// The tenant of the firing rows.
     firing_tenant: Option<String>,
     /// The sources that a firing row holds as plain JSON.
-    json_sources: HashSet<SourceName>,
+    source_factories: SourceFactories,
     /// Shared with the `ReactorHandle`.
     stats: Arc<ReactorStats>,
     strategy_label: &'static str,
@@ -1541,7 +1543,7 @@ impl FireExecutor {
             &self.firing_tenant,
             graph_name,
             &snapshot,
-            &self.json_sources,
+            &self.source_factories,
         )
         .await;
         // CLOACINA-T-0775: capture the inputs before the graph takes the
@@ -1613,7 +1615,7 @@ async fn write_reactor_firing(
     tenant_id: &Option<String>,
     reactor_name: &str,
     snapshot: &cloacina_computation_graph::InputCache,
-    json_sources: &HashSet<SourceName>,
+    source_factories: &SourceFactories,
 ) {
     let Some(dal) = dal else { return };
     let Some(tenant) = tenant_id else { return };
@@ -1621,7 +1623,7 @@ async fn write_reactor_firing(
         return;
     }
 
-    let payload = match crate::reactor::firing_payload::encode(snapshot, json_sources) {
+    let payload = match crate::reactor::firing_payload::encode(snapshot, source_factories) {
         Ok(b) => Some(b),
         Err(e) => {
             tracing::warn!(

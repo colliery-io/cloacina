@@ -145,6 +145,11 @@ cron trigger (`cron`) fires the workflow on the schedule, and the macro
 ignores the function body. `max_active_runs` is from 1 to 2147483647. The
 generated reference gives the attributes and the validation rules.
 
+A poll trigger function returns
+`Result<TriggerResult, cloacina_workflow::TriggerError>`. The crate `cloacina`
+has a second type with the same name, `cloacina::TriggerError`, for the errors
+of the scheduler. `?` converts it to the type of `cloacina_workflow`.
+
 A poll trigger function can take one parameter, the cursor
 (`cursor: Option<serde_json::Value>`): the cursor that the last poll returned,
 or `None`. With the parameter, the function returns
@@ -164,11 +169,19 @@ name, or `name`. A member trigger needs `poll_interval`; `cron` with a member
 is a compile error. See
 [A trigger or a reactor from a provider](../../how-to/constructors/consume-a-provider/#a-trigger-or-a-reactor-from-a-provider).
 
-`poll_timeout` (for example `"90s"`) is the time limit of one poll of the
-member. The default is 60 s. At the limit, the host stops the call and the
-poll fails. `poll_timeout` without a member is a compile error. A trigger
-function has the poll limit of the scheduler: `trigger_poll_timeout` (30 s)
-in an embedded runner, or `--fleet-poll-timeout-s` (30 s) on an agent.
+`poll_timeout` (for example `"90s"`) is the time limit of one poll. At the
+limit, the poll fails and fires nothing. `poll_timeout` with `cron` is a
+compile error. The default is:
+
+| The trigger | Where the poll runs | Default |
+|---|---|---|
+| A function | In an embedded runner | `trigger_poll_timeout` (30 s) |
+| A function | On an agent | `--fleet-poll-timeout-s` (30 s) |
+| A provider member | In a runner or on an agent | 60 s |
+
+On an agent, the limit is in whole seconds, and a part of a second counts as
+one. The maximum is 24 hours. The agent stops the worker process of the poll
+at the limit. A poll holds one slot of the agent while it runs.
 
 On a server, a poll runs on an agent of the tenant of the package. See
 [Poll triggers on agents](../../explanation/service/execution-agent-fleet/#poll-triggers-on-agents)

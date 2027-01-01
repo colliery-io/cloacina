@@ -28,7 +28,7 @@ use crate::context::Context;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::ValidationError;
 use crate::executor::WorkflowExecutionError;
-use crate::models::schedule::{NewSchedule, NewScheduleExecution, Schedule};
+use crate::models::schedule::{NewSchedule, Schedule};
 use crate::trigger::{CursorSave, Trigger, TriggerError, TriggerResult};
 use chrono::{DateTime, Utc};
 use std::time::{Duration, Instant};
@@ -80,12 +80,12 @@ enum KeptFire {
 }
 
 /// The answer of one trigger poll (CLOACINA-T-1307).
-struct TriggerPoll {
+pub(super) struct TriggerPoll {
     /// Fire or skip.
-    result: TriggerResult,
+    pub(super) result: TriggerResult,
     /// The cursor the trigger returned. `None`: it returned none, and the
     /// stored cursor stays. JSON `null` clears it.
-    cursor: Option<serde_json::Value>,
+    pub(super) cursor: Option<serde_json::Value>,
 }
 
 /// A fire on its way to its run.
@@ -96,13 +96,10 @@ struct Fire {
     context_hash: String,
     /// The new cursor, if the poll returned one.
     cursor: Option<CursorSave>,
-    /// The id of the run. Each try has the same id, so a fire starts one run
+    /// The id of the run, and of the `schedule_executions` row of the fire
+    /// (CLOACINA-T-1771). Each try has the same id, so a fire starts one run
     /// (CLOACINA-T-1747).
-    run_id: uuid::Uuid,
-    /// The open `schedule_executions` row of an earlier try, when the
-    /// database refused its end. The next try uses it again: as a different
-    /// open row, it would stop the fire.
-    open_row: Option<UniversalUuid>,
+    id: UniversalUuid,
 }
 
 /// A try to start the run of a fire that failed.
@@ -382,7 +379,7 @@ impl Scheduler {
     // Over the limit of cognitive complexity from the tracing macro calls:
     // Clippy counts the branches in each macro expansion.
     #[allow(clippy::cognitive_complexity)]
-    async fn apply_poll(
+    pub(super) async fn apply_poll(
         &self,
         schedule: &Schedule,
         polled: Result<TriggerPoll, TriggerError>,
@@ -439,24 +436,23 @@ impl Scheduler {
             .unwrap_or_else(Context::new)
             .to_json()
             .map_err(|e| not_scheduled(schedule, e.to_string()))?;
-        let mut fire = Fire {
+        let fire = Fire {
             context,
             context_hash,
             cursor,
-            run_id: uuid::Uuid::new_v4(),
-            open_row: None,
+            id: UniversalUuid::new_v4(),
         };
 
         let mut schedule = schedule.clone();
         let mut refused_since: Option<Instant> = None;
         loop {
-            let failed = match self.start_fire(&schedule, trigger_name, &mut fire).await {
+            let failed = match self.start_fire(&schedule, trigger_name, &fire).await {
                 Ok(()) => return Ok(()),
                 Err(failed) => failed,
             };
             let pause = match failed.failure {
                 _ if fire.cursor.is_some() => None,
-                StartFailure::NotLoaded => Some(KEPT_FIRE_CHECK_INTERVAL),
+                StartFailure::Held => Some(KEPT_FIRE_CHECK_INTERVAL),
                 StartFailure::Database => match refused_since {
                     None => {
                         refused_since = Some(Instant::now());
@@ -484,41 +480,41 @@ impl Scheduler {
         }
     }
 
-    /// Opens the `schedule_executions` row of a fire, and gives its id. It
-    /// gives `None` when the context has an active execution. The fire then
-    /// starts no run, and the server saves its cursor as for a skip.
+    /// Opens the `schedule_executions` row of a fire. It gives `false` when the
+    /// context has an active execution. The fire then starts no run, and the
+    /// server saves its cursor as for a skip.
     async fn open_fire_row(
         &self,
         schedule: &Schedule,
         trigger_name: &str,
         fire: &Fire,
-    ) -> Result<Option<UniversalUuid>, TriggerError> {
-        // Check for duplicate active execution (unless allow_concurrent)
-        if !schedule.allows_concurrent()
-            && self
-                .dal
-                .schedule_execution()
-                .has_active_execution(schedule.id, &fire.context_hash)
-                .await
-                .map_err(|e| TriggerError::ConnectionPool(e.to_string()))?
-        {
-            debug!(
-                "Trigger '{}' has active execution with same context hash, skipping",
-                trigger_name
-            );
-            // The run in flight has this context: the poll's work is
-            // taken, so its cursor is saved as for a skip.
-            self.save_skip_cursor(fire.cursor.clone()).await?;
-            return Ok(None);
-        }
-        info!(
-            "Trigger '{}' fired, scheduling workflow '{}'",
-            trigger_name, schedule.workflow_name
-        );
-        // Create execution audit record before handoff
-        self.create_trigger_execution_audit(schedule.id, &fire.context_hash)
+    ) -> Result<bool, TriggerError> {
+        let opened = self
+            .dal
+            .schedule_execution()
+            .open_trigger_fire(
+                fire.id,
+                schedule.id,
+                &fire.context_hash,
+                schedule.allows_concurrent(),
+            )
             .await
-            .map(|row| Some(row.id))
+            .map_err(|e| TriggerError::ConnectionPool(e.to_string()))?;
+        if opened {
+            info!(
+                "Trigger '{}' fired, scheduling workflow '{}'",
+                trigger_name, schedule.workflow_name
+            );
+            return Ok(true);
+        }
+        debug!(
+            "Trigger '{}' has active execution with same context hash, skipping",
+            trigger_name
+        );
+        // The run in flight has this context: the poll's work is
+        // taken, so its cursor is saved as for a skip.
+        self.save_skip_cursor(fire.cursor.clone()).await?;
+        Ok(false)
     }
 
     /// Makes one try to start the run of a fire.
@@ -526,21 +522,18 @@ impl Scheduler {
         &self,
         schedule: &Schedule,
         trigger_name: &str,
-        fire: &mut Fire,
+        fire: &Fire,
     ) -> Result<(), FailedStart> {
-        let row = match fire.open_row {
-            Some(row) => row,
-            None => match self.open_fire_row(schedule, trigger_name, fire).await {
-                Ok(Some(row)) => row,
-                Ok(None) => return Ok(()),
-                Err(e) => {
-                    return Err(FailedStart {
-                        message: e.to_string(),
-                        failure: StartFailure::Database,
-                    });
-                }
-            },
-        };
+        match self.open_fire_row(schedule, trigger_name, fire).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(e) => {
+                return Err(FailedStart {
+                    message: e.to_string(),
+                    failure: StartFailure::Database,
+                });
+            }
+        }
 
         // Hand off to the workflow executor. The handoff does not wait for
         // the run: a wait here would hold the one scheduler loop, and with
@@ -548,7 +541,7 @@ impl Scheduler {
         // run (CLOACINA-T-1019).
         let handoff = match Context::from_json(fire.context.clone()) {
             Ok(context) => {
-                self.execute_trigger_workflow(schedule, context, fire.run_id, fire.cursor.clone())
+                self.execute_trigger_workflow(schedule, context, fire.id.0, fire.cursor.clone())
                     .await
             }
             Err(e) => Err(WorkflowExecutionError::ExecutionFailed {
@@ -561,23 +554,22 @@ impl Scheduler {
                     "Successfully scheduled workflow '{}' for trigger '{}' (execution: {})",
                     schedule.workflow_name, trigger_name, workflow_execution_id
                 );
-                self.record_fired(schedule, trigger_name, row, workflow_execution_id)
+                self.record_fired(schedule, trigger_name, fire.id, workflow_execution_id)
                     .await;
                 return Ok(());
             }
             Err(e) => e,
         };
 
-        // Mark execution as completed (failed). A kept fire makes a new
-        // row at its next start: an open row would hold back each later
+        // Mark execution as completed (failed). A kept fire opens the row
+        // again at its next start: an open row would hold back each later
         // fire with this context after a stop of the server.
-        let ended = self
+        if let Err(e) = self
             .dal
             .schedule_execution()
-            .complete(row, Utc::now())
-            .await;
-        fire.open_row = ended.is_err().then_some(row);
-        if let Err(e) = ended {
+            .complete(fire.id, Utc::now())
+            .await
+        {
             warn!(
                 "Failed to mark schedule execution as completed after failure: {}",
                 e
@@ -590,7 +582,7 @@ impl Scheduler {
     }
 
     /// Holds a fire whose workflow left the runtime before its run started
-    /// (CLOACINA-T-1713), or whose start the database refused. The wait ends
+    /// (CLOACINA-T-1713), or whose start a pause or the database refused. The wait ends
     /// after `pause`, when the runtime has the workflow. The function gives
     /// the schedule as it is then, because a new version can name another
     /// workflow for the trigger. It gives `None` when the trigger does not
@@ -630,8 +622,13 @@ impl Scheduler {
     ) -> Result<KeptFire, ValidationError> {
         let schedules = self.dal.schedule();
         let row = schedules.get_by_trigger_name(trigger_name).await?;
-        if row.is_none_or(|row| row.id != schedule_id) {
+        let Some(row) = row.filter(|row| row.id == schedule_id) else {
             return Ok(KeptFire::End);
+        };
+        // The runtime first, then the pauses. In the other order, a pause and
+        // then a load between the two reads start a run in the pause.
+        if self.runtime.get_workflow(&row.workflow_name).is_none() {
+            return Ok(KeptFire::Wait);
         }
         // The enabled triggers leave out a trigger with a pause, and one
         // whose workflow has a pause.
@@ -781,35 +778,6 @@ impl Scheduler {
                 schedule_execution_id, trigger_name, e
             );
         }
-    }
-
-    /// Creates an audit record for a trigger execution.
-    async fn create_trigger_execution_audit(
-        &self,
-        schedule_id: UniversalUuid,
-        context_hash: &str,
-    ) -> Result<crate::models::schedule::ScheduleExecution, TriggerError> {
-        let new_execution = NewScheduleExecution {
-            schedule_id,
-            workflow_execution_id: None,
-            scheduled_time: None,
-            claimed_at: None,
-            context_hash: Some(context_hash.to_string()),
-        };
-
-        let execution = self
-            .dal
-            .schedule_execution()
-            .create(new_execution)
-            .await
-            .map_err(|e| TriggerError::ConnectionPool(e.to_string()))?;
-
-        debug!(
-            "Created trigger execution audit record {} for schedule {}",
-            execution.id, schedule_id
-        );
-
-        Ok(execution)
     }
 
     /// Hands a trigger workflow off to the workflow executor and returns the

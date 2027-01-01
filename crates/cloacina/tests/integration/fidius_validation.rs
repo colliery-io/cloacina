@@ -108,7 +108,7 @@ fn test_metadata_fidelity() {
     );
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Method index 0 = get_task_metadata (zero-arg)
     let metadata: PackageTasksMetadata = handle
@@ -194,7 +194,7 @@ fn test_task_execution_fidelity() {
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Execute a task with a known context
     let request = TaskExecutionRequest {
@@ -242,7 +242,7 @@ fn test_unknown_task_returns_error() {
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
 
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     let request = TaskExecutionRequest {
         task_name: "nonexistent_task".to_string(),
@@ -310,10 +310,13 @@ fn test_plugin_info_populated() {
     //       TriggerPackageMetadata, CLOACINA-T-1308 `cursor_json` on
     //       TriggerInvokeRequest and TriggerInvokeResult (8 was not released)
     //       and CLOACINA-T-1378 the method `invoke_accumulator_poll` at the
-    //       end (same version: 9 is not released)
+    //       end
+    //  10 — CLOACINA-T-1734 the plugin ABI of fidius 0.7, and CLOACINA-T-1723
+    //       `removed_keys` on TaskExecutionResult (same version: 10 is not
+    //       released)
     assert_eq!(
-        plugin.info.interface_version, 9,
-        "Interface version should be 9 (CLOACINA-T-1310 async execute_task, log_context)"
+        plugin.info.interface_version, 10,
+        "Interface version should be 10 (CLOACINA-T-1734 the plugin ABI of fidius 0.7)"
     );
     assert_eq!(
         plugin.method_count, 12,
@@ -339,7 +342,7 @@ fn test_input_interface_populated() {
     let loaded =
         fidius_host::loader::load_library(&dylib_path).expect("Failed to load plugin library");
     let plugin = loaded.plugins.into_iter().next().unwrap();
-    let handle = fidius_host::PluginHandle::from_loaded(plugin);
+    let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
 
     // Method index 9 = get_input_interface (optional since interface v3).
     let desc: InputInterfaceDescriptor = handle

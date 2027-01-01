@@ -1,6 +1,6 @@
 ---
 title: "FFI Vtable Reference"
-description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-10, interface version 9, optional-since semantics, and wire types."
+description: "Method-by-method specification of the CloacinaPlugin FFI vtable: indices 0-11, interface version 10, optional-since semantics, and wire types."
 sidebar:
   order: 31
 ---
@@ -59,7 +59,9 @@ packaged task go to the placement of the fleet.
 
 This method runs a named task (`TaskExecutionRequest`: `task_name`,
 `context_json`, `resolved_secrets`, `task_execution_id`, `log_context`). The
-`context_json` of the result holds the updated context.
+`context_json` of the result holds the updated context, and `removed_keys` the
+keys that the task removed with `Context::remove`. The host lays the context over
+the input and then takes out the removed keys.
 
 It is an `async fn` since version 9. The host calls it with fidius's
 `call_method_async`. The task runs on the async runtime of the package, with
@@ -249,7 +251,7 @@ not use a host interface does not import it.
 
 ## Version history
 
-The interface version is **9**. The loader refuses a library of another
+The interface version is **10**. The loader refuses a library of another
 version (`plugin interface mismatch`); see the
 [generated reference](../api/rust/cloacina-workflow-plugin/) for the rules.
 
@@ -283,9 +285,14 @@ version (`plugin interface mismatch`); see the
   A package from an earlier commit of version 9 does not have the method.
   A host does not load a reactor of that package that has a polling
   accumulator. Build the package again.
+- **9 → 10**: `TaskExecutionResult` got `removed_keys` at its end. The ABI of
+  the fidius library
+  went from 600 to 700, and a host loads only libraries of its own ABI. The
+  server finds the packages to build again by the interface version, so it
+  goes up with each fidius ABI.
 
 The compiler records the interface version on each Rust package that it
-builds. An agent reports its version when it registers. The server sends a
+builds, and on each Python package with a bundled native provider. An agent reports its version when it registers. The server sends a
 package only to an agent with the same version.
 
 ## Related

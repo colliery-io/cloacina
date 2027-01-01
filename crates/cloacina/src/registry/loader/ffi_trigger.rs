@@ -49,6 +49,7 @@ pub struct FfiTriggerImpl {
     poll_interval: Duration,
     allow_concurrent: bool,
     cron_expression: Option<String>,
+    poll_timeout: Option<Duration>,
 }
 
 impl FfiTriggerImpl {
@@ -79,7 +80,9 @@ impl FfiTriggerImpl {
             .ok_or_else(|| format!("the library {} exposes no plugin", path.display()))?;
         crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
             .map_err(|e| format!("open the library {}: {e}", path.display()))?;
-        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let handle = fidius_host::PluginHandle::from_loaded(plugin)
+            .map(Arc::new)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
         let declared =
             crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)?
                 .into_iter()
@@ -131,7 +134,15 @@ impl FfiTriggerImpl {
             poll_interval,
             allow_concurrent,
             cron_expression,
+            poll_timeout: None,
         }
+    }
+
+    /// Set the time limit of one poll, the `poll_timeout` of the trigger
+    /// (CLOACINA-T-1495). With `None`, the scheduler uses its own limit.
+    pub fn with_poll_timeout(mut self, poll_timeout: Option<Duration>) -> Self {
+        self.poll_timeout = poll_timeout;
+        self
     }
 }
 
@@ -167,7 +178,9 @@ impl FfiTriggerImpl {
         // CLOACINA-T-1209: no trigger call into a library of another interface.
         crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
             .map_err(|e| format!("open the library {}: {e}", path.display()))?;
-        let handle = Arc::new(fidius_host::PluginHandle::from_loaded(plugin));
+        let handle = fidius_host::PluginHandle::from_loaded(plugin)
+            .map(Arc::new)
+            .map_err(|e| format!("open the library {}: {e}", path.display()))?;
         Ok(Self::new(
             handle,
             name.to_string(),
@@ -205,6 +218,10 @@ impl Trigger for FfiTriggerImpl {
 
     fn cron_expression(&self) -> Option<String> {
         self.cron_expression.clone()
+    }
+
+    fn poll_wait(&self) -> Option<Duration> {
+        self.poll_timeout
     }
 
     async fn poll(&self) -> Result<TriggerResult, TriggerError> {

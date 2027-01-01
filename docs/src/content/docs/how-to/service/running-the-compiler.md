@@ -130,8 +130,9 @@ read and write access to its `--home` and its `--cargo-target-dir`, and read
 access to the `--vendor-dir`.
 
 Give it the [build role](#the-build-role-of-a-tenant) of its tenant
-(`<tenant>$build`, or `public$build`), with `--tenant-schema <tenant>`. For a
-compiler that you run yourself, set a password with `ALTER ROLE "<tenant>$build" WITH PASSWORD '…'`.
+(`<tenant>$build$<database>`, or `public$build$<database>`), with
+`--tenant-schema <tenant>`. For a compiler that you run yourself, set a password
+with `ALTER ROLE "<tenant>$build$<database>" WITH PASSWORD '…'`.
 
 :::caution
 Do not give the compiler the admin database role of the server. A build does
@@ -175,6 +176,9 @@ package as it is:
   upload the package again.
 - A package with no `Cargo.lock` gets one from the fetch, with the newest
   versions that agree with `Cargo.toml`. Then the build runs with that lock.
+
+To give a package the lock of your repository, see
+[Use Crates of Your Repository in a Package](../use-crates-of-your-repository/).
 
 Without `--locked`, the fetch updates a lock that does not agree with
 `Cargo.toml`, and the build can use other versions than the lock names.
@@ -378,6 +382,17 @@ compiler stays `pending`, for a Rust package and for a Python package. After
 one minute, `cloacinactl package inspect <id>` shows a `Pending` line that
 names the tenant.
 
+### Compilers that share a target folder
+
+Compilers that you run yourself can have the same `--cargo-target-dir`, if the
+file system of the folder has file locks. The builds in that folder run one
+after the other, and each package version gets its own library. The time that a
+build waits counts in its `--build-timeout-s`.
+
+Give the compilers of each tenant their own folder. The build code of a tenant
+can write to the target folder. In a shared folder, it can change the output of
+the builds of other tenants.
+
 ### Compilers the server makes
 
 With a fleet actuator (`CLOACINA_FLEET_ACTUATOR=kubernetes` or `docker`) and
@@ -453,8 +468,11 @@ code of the build container has the same meaning.
 
 With the Docker actuator, a build is one container with the labels
 `cloacina.compiler=true`, `cloacina.compiler-tenant=<tenant>` and
-`cloacina.build-id=<package id>` (or `maintenance`). The container has no
-hardening and no NetworkPolicy, and no resource limits.
+`cloacina.build-id=<package id>` (or `maintenance`). The label
+`cloacina.deployment` names the server that started it (see [Two servers on
+one Docker
+daemon](../deploy-an-execution-agent-fleet/#two-servers-on-one-docker-daemon)).
+The container has no hardening and no NetworkPolicy, and no resource limits.
 
 **The resources.** A build pod has a request of 1 CPU and 4Gi of memory, and
 a limit of 2 CPU and 6Gi (`fleet.compiler.resources`). The address space of
@@ -475,7 +493,7 @@ target folder and the `uv` cache:
 
 | Cache | Kubernetes | Docker |
 |---|---|---|
-| `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<tenant>` |
+| `volume` (default) | The PersistentVolumeClaim `cloacina-compiler-cache` of the tenant, at `/var/cloacina/cache` (hardened pods only) | The named volume `cloacina-compiler-cache-<deployment>-<tenant>`. The server does not remove it |
 | `none` | `emptyDir` volumes: each build is cold | The folders of the image: each build is cold |
 | `sccache` | sccache keeps the compiled dependencies in an S3-compatible bucket. The cargo home, the target folder and the `uv` cache are `emptyDir` volumes | sccache keeps the compiled dependencies in the bucket. The folders of the image |
 
@@ -484,8 +502,9 @@ With `volume`:
 - Each package has its own target folder,
   `/var/cloacina/cache/target/<package name>`. Two builds of different
   packages do not wait for each other. A new version of a package finds the
-  output of the last version. Two builds of the same package wait for the
-  lock of cargo.
+  output of the last version. Two builds of the same package run one after
+  the other, and each version gets its own library. The time that a build
+  waits counts in its `--build-timeout-s`.
 - The server makes the claim at the first build of the tenant, keeps it, and
   deletes it with the tenant. Only the first build on a claim is cold.
 - The access mode is `fleet.compiler.cache.accessMode`. With
@@ -573,11 +592,19 @@ health or metrics port.
 
 ### The build role of a tenant
 
-Each tenant has a second PostgreSQL role, for builds only: `<tenant>$build`,
-in lower case (`public$build` for `public`). A tenant name cannot hold `$`,
-so no tenant role has that name. A name longer than 57 characters becomes its
-first 40 characters, `$build$` and 16 hex digits of its SHA-256. The server
-makes the role, and it has these rights and no others:
+Each tenant has a second PostgreSQL role, for builds only:
+`<tenant>$build$<database>`, for example `acme$build$cloacina`. The tenant is in
+lower case, and `public` has `public$build$cloacina`. The database is what
+`SELECT current_database()` gives. A tenant name cannot hold `$`, so no tenant
+role has that name.
+
+The name has a short form when it is longer than 63 bytes. It also has one when
+the database name holds a character other than `a-z`, `0-9`, `_` and `-`. The short form is
+the first 40 characters of the tenant, `$build$` and 16 hex digits. The digits
+are the start of the SHA-256 of the tenant, a zero byte and the database. The
+server writes the name to its log when it makes the role (`build role made`).
+
+The server makes the role, and it has these rights and no others:
 
 | Table, in the own schema of the tenant | Rights |
 |---|---|
@@ -590,16 +617,16 @@ makes the role, and it has these rights and no others:
 
 The role also has `USAGE` on the schema. The last two tables are for the
 schema check at start. The role has no right on another schema, on any table
-of `public`, or to create a table. `public$build` has these tables of
-`public` and nothing else there.
+of `public`, or to create a table. The build role of `public` has these tables
+of `public` and nothing else there.
 
-The role belongs to the PostgreSQL server. It has these rights in each
-Cloacina database of that server that has the tenant. Thus give each
-deployment its own PostgreSQL server: see
+The role belongs to the PostgreSQL server, and its name holds the database. It
+has rights in that database only. The role `<tenant>$build` of 0.15 or earlier
+does not hold the database: see
 [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
 
 - **When the server makes it.** At tenant create; for each tenant at each
-  server start, after the migrations of the tenant; and `public$build` at each
+  server start, after the migrations of the tenant; and for `public` at each
   server start. Each time it holds the migration lock.
 - **Grants after a migration.** The server gives the grants again after each
   migration of the tenant schema.
@@ -617,7 +644,7 @@ deployment its own PostgreSQL server: see
 - **After an upgrade.** A server of 0.13.0 or later deletes the compiler
   Deployment `cloacina-compiler` of an older server in each tenant namespace.
   It does this at its first tick as leader. On Docker, it removes each
-  compiler container with no `cloacina.build-id` label. A build in progress
+  compiler container of its own database with no `cloacina.build-id` label. A build in progress
   stops. Its row goes back to `pending` and builds again as a Job.
 - **The own role of the tenant.** Tenant create also makes the tenant role.
   The server gives its password back one time, stores it nowhere and does not

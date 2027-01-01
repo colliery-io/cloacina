@@ -37,10 +37,11 @@ stored secrets of a restored database.
 ### Restore on a new PostgreSQL server
 
 A dump does not hold PostgreSQL roles: they belong to the server, not to the
-database. Each tenant has a user (`acme`), a build role (`"acme$build"`) and a
-server role (`"acme$server"`). On a new server, `pg_restore` restores all
+database. Each tenant has a user (`acme`), a build role
+(`"acme$build$cloacina"` in the database `cloacina`) and a server role
+(`"acme$server$cloacina"`). On a new server, `pg_restore` restores all
 tables and rows. It then shows one error for each grant, such as
-`role "acme$server" does not exist`, and ends with exit code 1.
+`role "acme$server$cloacina" does not exist`, and ends with exit code 1.
 
 To restore with no error, copy the roles first:
 
@@ -68,10 +69,48 @@ the database as the tenant needs that user. To make it, run
 `cloacinactl tenant create acme`: the command keeps the tables of the tenant,
 and gives the user a new password.
 
-Do not restore a copy of a deployment, for example for staging, into a second
-database on the PostgreSQL server of that deployment. The two databases then
-share their roles. See
+Restore a copy of a deployment, for example for staging, on a PostgreSQL server
+of its own. On the server of the original, the two databases share the user of
+each tenant. The build login of the original also opens the build tables of the
+copy until a server starts on the copy. See
 [One PostgreSQL server for each deployment](../../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
+### Take the tenant namespaces back
+
+With the Kubernetes fleet actuator, each tenant namespace has the label
+`cloacina.deployment`, which names the database. The label has the system
+identifier of the PostgreSQL cluster and the OID of the database. A restored
+database has a new value when you make a new database or a new PostgreSQL
+server for it, and after `pg_upgrade`. A restore into the same database keeps
+the value.
+
+With a new value, the server does not know if the old deployment still runs.
+So it changes nothing in the namespaces. The agents that run continue, but the
+server does not scale them and starts no builds. The server logs the reason
+and the command, and each pool shows them in `problems`.
+
+1. Stop each server that uses the old database.
+2. Read the reason. It gives the old value and the new value:
+
+   ```bash
+   cloacinactl tenant pool get public default
+   ```
+
+3. Put the new value on all the namespaces of the deployment:
+
+   ```bash
+   kubectl label namespace -l cloacina.deployment=<old value> \
+     cloacina.deployment=<new value> --overwrite
+   ```
+
+The server uses the namespaces at its next pass. It does not need a restart,
+and the agents do not restart.
+
+Do not do this for a copy, for example for staging, while the original runs.
+Give the copy its own prefix. See
+[Two deployments in one cluster](../deploying-to-kubernetes/#two-deployments-in-one-cluster).
+
+### Drop a database
 
 If you drop a database and do not restore it, its roles stay on the PostgreSQL
 server. See

@@ -18,6 +18,7 @@
 
 use super::*;
 use crate::actuator::docker::AgentKeyState;
+use crate::actuator::namespaces::fake::{FakeCluster, namespaces, namespaces_of};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -60,7 +61,6 @@ type AppliedServiceAccount = (String, String, BTreeMap<String, String>);
 /// count.
 struct MockOps {
     ready: u32,
-    namespaces: Mutex<Vec<String>>,
     secrets: AtomicU32,
     deployments: AtomicU32,
     scales: Mutex<Vec<(String, u32)>>,
@@ -110,7 +110,6 @@ impl MockOps {
             refuse_pod_patch: std::sync::atomic::AtomicBool::new(false),
             events: Mutex::new(Vec::new()),
             ready,
-            namespaces: Mutex::new(Vec::new()),
             secrets: AtomicU32::new(0),
             deployments: AtomicU32::new(0),
             scales: Mutex::new(Vec::new()),
@@ -131,10 +130,6 @@ impl MockOps {
 
 #[async_trait]
 impl KubeOps for MockOps {
-    async fn ensure_namespace(&self, namespace: &str) -> Result<(), ActuatorError> {
-        self.namespaces.lock().unwrap().push(namespace.to_string());
-        Ok(())
-    }
     async fn ensure_secret(
         &self,
         namespace: &str,
@@ -652,6 +647,9 @@ impl KeyMinter for MockMinter {
             AgentKeyState::Invalid
         })
     }
+    async fn has_key(&self, _tenant_id: &str, _key_id: &str) -> Result<bool, ActuatorError> {
+        unreachable!("only the Docker actuator calls it")
+    }
     async fn revoke(&self, _key_id: &str) -> Result<(), ActuatorError> {
         Ok(())
     }
@@ -760,26 +758,83 @@ async fn another_pool_runs_its_stored_count() {
 }
 
 fn actuator(ops: Arc<MockOps>, minter: Arc<MockMinter>) -> KubernetesActuator {
-    KubernetesActuator::new(ops, minter, config())
+    KubernetesActuator::new(ops, minter, config(), namespaces())
+}
+
+/// The server of `deployment` in `cluster`.
+fn server_in(
+    cluster: &Arc<FakeCluster>,
+    deployment: &str,
+    ops: Arc<MockOps>,
+    minter: Arc<MockMinter>,
+) -> KubernetesActuator {
+    KubernetesActuator::new(ops, minter, config(), namespaces_of(cluster, deployment))
+}
+
+/// CLOACINA-T-1769: two servers with two databases and the same tenant in one
+/// cluster. The second server writes, scales and deletes nothing in the
+/// namespace of the first one. Its log and its API give one reason.
+#[tokio::test]
+async fn a_second_deployment_changes_nothing_in_the_namespace_of_the_first() {
+    let cluster = Arc::new(FakeCluster::default());
+    let first = server_in(
+        &cluster,
+        "1-1",
+        Arc::new(MockOps::with_ready(0)),
+        Arc::new(MockMinter::default()),
+    );
+    first.reconcile("public", 2).await.unwrap();
+
+    let ops = Arc::new(MockOps::with_ready(2));
+    let minter = Arc::new(MockMinter::default());
+    let second = server_in(&cluster, "2-2", ops.clone(), minter.clone());
+    let refused = second.reconcile("public", 1).await.unwrap_err();
+    assert!(
+        matches!(refused, ActuatorError::NamespaceTaken(_)),
+        "{refused:?}"
+    );
+    let problems = second.pool_problems("public", DEFAULT_AGENT_POOL).await;
+    assert_eq!(problems.unwrap(), [refused.to_string()]);
+    assert_eq!(
+        second.build_refusal("public").await.unwrap(),
+        Some(refused.to_string())
+    );
+    second.remove_pool("public", "big").await.unwrap();
+    second.remove_agents("public").await.unwrap();
+
+    assert_eq!(ops.secrets.load(Ordering::SeqCst), 0);
+    assert_eq!(ops.deployments.load(Ordering::SeqCst), 0);
+    assert!(ops.scaled.lock().unwrap().is_empty());
+    assert!(ops.network_policies.lock().unwrap().is_empty());
+    assert!(ops.pool_policies.lock().unwrap().is_empty());
+    assert!(ops.deleted.lock().unwrap().is_empty());
+    assert_eq!(minter.minted.load(Ordering::SeqCst), 0);
+
+    // The first one, and a second replica of it, go on.
+    first.reconcile("public", 3).await.unwrap();
+    let replica = Arc::new(MockOps::with_ready(2));
+    server_in(&cluster, "1-1", replica.clone(), minter)
+        .reconcile("public", 3)
+        .await
+        .unwrap();
+    assert_eq!(replica.scaled.lock().unwrap().last().unwrap().1, 3);
 }
 
 #[tokio::test]
 async fn reconcile_scales_from_zero_and_mints_one_key() {
     let ops = Arc::new(MockOps::with_ready(0));
     let minter = Arc::new(MockMinter::default());
-    let act = actuator(ops.clone(), minter.clone());
+    let cluster = Arc::new(FakeCluster::default());
+    let act = server_in(&cluster, "1-1", ops.clone(), minter.clone());
 
     let out = act.reconcile("acme", 3).await.unwrap();
 
     assert_eq!(out.spawned, 3);
     assert_eq!(out.stopped, 0);
     assert_eq!(out.running, 3);
-    // Namespace ensured (REQ-007), secret minted+upserted once, deployment
+    // Namespace made (REQ-007), secret minted+upserted once, deployment
     // ensured, scaled to the desired replica count.
-    assert_eq!(
-        ops.namespaces.lock().unwrap().as_slice(),
-        &["cloacina-tenant-acme".to_string()]
-    );
+    assert_eq!(cluster.names(), ["cloacina-tenant-acme"]);
     assert_eq!(minter.minted.load(Ordering::SeqCst), 1);
     assert_eq!(ops.secrets.load(Ordering::SeqCst), 1);
     assert_eq!(ops.deployments.load(Ordering::SeqCst), 1);
@@ -805,10 +860,15 @@ async fn the_extra_ca_bundle_goes_to_the_tenant_namespace_and_the_agents() {
     let ops = Arc::new(MockOps::with_ready(0));
     let mut cfg = config();
     cfg.extra_ca_bundle = Some(pem.to_string());
-    KubernetesActuator::new(ops.clone(), Arc::new(MockMinter::default()), cfg)
-        .reconcile("acme", 1)
-        .await
-        .unwrap();
+    KubernetesActuator::new(
+        ops.clone(),
+        Arc::new(MockMinter::default()),
+        cfg,
+        namespaces(),
+    )
+    .reconcile("acme", 1)
+    .await
+    .unwrap();
     assert_eq!(
         ops.secret_values
             .lock()
@@ -905,7 +965,7 @@ async fn preflight_refuses_the_start_when_the_agent_policy_cannot_be_written() {
     let minter = Arc::new(MockMinter::default());
 
     let ops = Arc::new(MockOps::with_ready(0));
-    KubernetesActuator::new(ops, minter.clone(), config())
+    KubernetesActuator::new(ops, minter.clone(), config(), namespaces())
         .preflight()
         .await
         .expect("the server may write NetworkPolicies");
@@ -913,7 +973,7 @@ async fn preflight_refuses_the_start_when_the_agent_policy_cannot_be_written() {
     let mut cfg = config();
     cfg.server_endpoint = None;
     let ops = Arc::new(MockOps::with_ready(0));
-    let err = KubernetesActuator::new(ops, minter.clone(), cfg)
+    let err = KubernetesActuator::new(ops, minter.clone(), cfg, namespaces())
         .preflight()
         .await
         .expect_err("no server endpoint stops the start")
@@ -925,7 +985,7 @@ async fn preflight_refuses_the_start_when_the_agent_policy_cannot_be_written() {
     let ops = Arc::new(MockOps::with_ready(0));
     *ops.denied_network_policy_verbs.lock().unwrap() =
         vec!["create".to_string(), "delete".to_string()];
-    let err = KubernetesActuator::new(ops, minter.clone(), config())
+    let err = KubernetesActuator::new(ops, minter.clone(), config(), namespaces())
         .preflight()
         .await
         .expect_err("a verb the RBAC does not grant stops the start")
@@ -942,7 +1002,7 @@ async fn preflight_refuses_the_start_when_the_agent_policy_cannot_be_written() {
     cfg.server_endpoint = None;
     let ops = Arc::new(MockOps::with_ready(0));
     *ops.denied_network_policy_verbs.lock().unwrap() = vec!["create".to_string()];
-    KubernetesActuator::new(ops, minter, cfg)
+    KubernetesActuator::new(ops, minter, cfg, namespaces())
         .preflight()
         .await
         .expect("with the policy off nothing is checked");
@@ -956,7 +1016,7 @@ async fn reconcile_skips_network_policy_when_disabled_or_unplumbed() {
     cfg.server_endpoint = None;
     let ops = Arc::new(MockOps::with_ready(0));
     let minter = Arc::new(MockMinter::default());
-    let act = KubernetesActuator::new(ops.clone(), minter, cfg);
+    let act = KubernetesActuator::new(ops.clone(), minter, cfg, namespaces());
     act.reconcile("acme", 1).await.unwrap();
     assert!(ops.network_policies.lock().unwrap().is_empty());
 
@@ -965,7 +1025,7 @@ async fn reconcile_skips_network_policy_when_disabled_or_unplumbed() {
     cfg.network_policy_enabled = false;
     let ops = Arc::new(MockOps::with_ready(0));
     let minter = Arc::new(MockMinter::default());
-    let act = KubernetesActuator::new(ops.clone(), minter, cfg);
+    let act = KubernetesActuator::new(ops.clone(), minter, cfg, namespaces());
     act.reconcile("acme", 1).await.unwrap();
     assert!(ops.network_policies.lock().unwrap().is_empty());
 }
@@ -1434,7 +1494,12 @@ async fn reconcile_gives_the_agents_the_log_format_of_the_config() {
         let mut cfg = config();
         cfg.agent_log_format = format;
         let ops = Arc::new(MockOps::with_ready(0));
-        let act = KubernetesActuator::new(ops.clone(), Arc::new(MockMinter::default()), cfg);
+        let act = KubernetesActuator::new(
+            ops.clone(),
+            Arc::new(MockMinter::default()),
+            cfg,
+            namespaces(),
+        );
 
         act.reconcile("acme", 1).await.unwrap();
 
@@ -1913,10 +1978,6 @@ async fn reconcile_runs_one_deployment_per_pool_at_its_own_count() {
     assert_eq!(specs[1].max_concurrency, Some(1));
     // Every pool is in the tenant's one namespace.
     assert!(specs.iter().all(|s| s.namespace == "cloacina-tenant-acme"));
-    assert_eq!(
-        ops.namespaces.lock().unwrap().as_slice(),
-        &["cloacina-tenant-acme".to_string()]
-    );
     let names: Vec<String> = ops
         .pool_policies
         .lock()
@@ -1935,14 +1996,14 @@ async fn reconcile_writes_no_pool_policy_when_the_tenant_policy_is_off() {
     let mut cfg = config();
     cfg.network_policy_enabled = false;
     let ops = Arc::new(MockOps::with_ready(0));
-    let act = KubernetesActuator::new(ops.clone(), minter(), cfg);
+    let act = KubernetesActuator::new(ops.clone(), minter(), cfg, namespaces());
     act.reconcile("acme", 1).await.unwrap();
     assert!(ops.pool_policies.lock().unwrap().is_empty());
 
     let mut cfg = config();
     cfg.server_endpoint = None;
     let ops = Arc::new(MockOps::with_ready(0));
-    let act = KubernetesActuator::new(ops.clone(), minter(), cfg);
+    let act = KubernetesActuator::new(ops.clone(), minter(), cfg, namespaces());
     act.reconcile("acme", 1).await.unwrap();
     assert!(ops.pool_policies.lock().unwrap().is_empty());
 }
@@ -1950,11 +2011,12 @@ async fn reconcile_writes_no_pool_policy_when_the_tenant_policy_is_off() {
 #[tokio::test]
 async fn reconcile_changes_nothing_when_the_pools_cannot_be_read() {
     let ops = Arc::new(MockOps::with_ready(2));
-    let act = actuator(ops.clone(), minter()).with_pools(Arc::new(BrokenPools));
+    let cluster = Arc::new(FakeCluster::default());
+    let act = server_in(&cluster, "1-1", ops.clone(), minter()).with_pools(Arc::new(BrokenPools));
     let err = act.reconcile("acme", 2).await.unwrap_err();
     assert!(matches!(err, ActuatorError::Settings(_)));
     // Not resized to the defaults: nothing was applied or scaled.
-    assert!(ops.namespaces.lock().unwrap().is_empty());
+    assert!(cluster.names().is_empty());
     assert!(ops.deployment_specs.lock().unwrap().is_empty());
     assert!(ops.scaled.lock().unwrap().is_empty());
 }
@@ -2470,7 +2532,7 @@ async fn the_revoke_of_the_old_key_sends_the_cross_server_notice() {
     inner.others.store(1, Ordering::SeqCst);
     let notice = Arc::new(CountingNotice::default());
     let minter = minter_with_notice(inner.clone(), Some(notice.clone()));
-    let act = KubernetesActuator::new(ops.clone(), minter, config());
+    let act = KubernetesActuator::new(ops.clone(), minter, config(), namespaces());
     act.reconcile("acme", 2).await.unwrap();
     assert_eq!(inner.kept.lock().unwrap().len(), 1);
     assert_eq!(notice.0.load(Ordering::SeqCst), 1);

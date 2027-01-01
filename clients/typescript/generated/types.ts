@@ -2157,7 +2157,8 @@ export interface components {
              * @description What stops the agents of the pool from starting, one sentence each
              *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
              *     status and the pod events of the pool. It names each Secret of the
-             *     pool that is not in the tenant namespace. Empty when nothing is wrong,
+             *     pool that is not in the tenant namespace, and a tenant namespace that
+             *     belongs to a different deployment. Empty when nothing is wrong,
              *     and with an actuator that does not check. An answer of an older
              *     server has no such field: it decodes as empty.
              */
@@ -3614,7 +3615,8 @@ export interface components {
                  * @description What stops the agents of the pool from starting, one sentence each
                  *     (CLOACINA-T-1511). The Kubernetes actuator reads it from the pod
                  *     status and the pod events of the pool. It names each Secret of the
-                 *     pool that is not in the tenant namespace. Empty when nothing is wrong,
+                 *     pool that is not in the tenant namespace, and a tenant namespace that
+                 *     belongs to a different deployment. Empty when nothing is wrong,
                  *     and with an actuator that does not check. An answer of an older
                  *     server has no such field: it decodes as empty.
                  */
@@ -4968,8 +4970,9 @@ export interface components {
                 paused?: boolean;
                 /**
                  * Format: int32
-                 * @description The plugin interface version of the Rust build of the package. Absent
-                 *     for a Python package, and for a build with no recorded interface yet.
+                 * @description The plugin interface version of the build of the package. Absent for a
+                 *     Python package with no native provider, and for a build with no recorded
+                 *     interface yet.
                  */
                 plugin_interface_version?: number | null;
                 /** @description IDs of the tasks in this package. */
@@ -5439,11 +5442,12 @@ export interface components {
              */
             paused?: boolean;
             /**
-             * @description Why a `pending` package has no build yet: how long it has waited for a
-             *     compiler, and which compiler builds it. A compiler builds the packages
-             *     of one tenant. Absent in the first minute after the upload, and for a
-             *     package that is not `pending`. Also absent for a version that a newer
-             *     one replaced, and on a server that starts the builds itself.
+             * @description Why a package has no build yet. For a `pending` package it tells how
+             *     long the package has waited, and for what. That is the compiler of its
+             *     tenant, or a server that starts the builds itself. On such a server a
+             *     `building` package has a reason too, when its build does not start or
+             *     does not report. Absent in the first minute after the upload, for a
+             *     build that reports, and for a version that a newer one replaced.
              */
             pending_reason?: string | null;
             /**
@@ -5633,8 +5637,9 @@ export interface components {
             paused?: boolean;
             /**
              * Format: int32
-             * @description The plugin interface version of the Rust build of the package. Absent
-             *     for a Python package, and for a build with no recorded interface yet.
+             * @description The plugin interface version of the build of the package. Absent for a
+             *     Python package with no native provider, and for a build with no recorded
+             *     interface yet.
              */
             plugin_interface_version?: number | null;
             /** @description IDs of the tasks in this package. */
@@ -7594,6 +7599,15 @@ export interface operations {
             };
             /** @description Internal error. Codes: `internal_error`. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The accumulator had no room for the event within 5 seconds, because its reactor is behind. The event is not taken: send it again later. Codes: `accumulator_full`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

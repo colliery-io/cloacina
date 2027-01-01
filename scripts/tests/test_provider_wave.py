@@ -8,6 +8,8 @@ temporary folder and points the script at it.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -189,6 +191,46 @@ provider = false
         (pg / "Cargo.toml").write_text((pg / "Cargo.toml").read_text()
                                        + '\n[patch.crates-io]\ncloacina-provider-sql-common = { path = "../cloacina-provider-sql-common" }\n')
         self.assertTrue(any("[patch] table" in f for f in wave.boundary(pg)))
+
+    # The entry of a lock file that was written with the support patch.
+    LOCAL_ENTRY = """version = 4
+
+[[package]]
+name = "cloacina-provider-pg"
+version = "0.2.0"
+dependencies = [
+ "cloacina-provider-sql-common",
+]
+
+[[package]]
+name = "cloacina-provider-sql-common"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+"""
+    PUBLISHED_ENTRY = LOCAL_ENTRY.replace(
+        'sql-common"\nversion = "0.2.0"\n',
+        'sql-common"\nversion = "0.2.0"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n')
+
+    def test_boundary_refuses_a_lock_file_with_a_support_crate_from_its_folder(self):
+        # CLOACINA-T-1595: `cargo publish` refused duckdb, mysql and postgres.
+        pg = self.sql_provider()
+        (pg / "certify").mkdir()
+        for lock in (pg / "Cargo.lock", pg / "certify" / "Cargo.lock"):
+            lock.write_text(self.LOCAL_ENTRY)
+            fails = wave.boundary(pg)
+            self.assertEqual(len(fails), 1, fails)
+            self.assertIn(f"{lock.relative_to(self.repo)}: takes the support crate "
+                          "cloacina-provider-sql-common 0.2.0 from its folder", fails[0])
+            self.assertIn("cargo update --workspace", fails[0])
+            lock.write_text(self.PUBLISHED_ENTRY)
+            self.assertEqual(wave.boundary(pg), [])
+
+    def test_a_lock_file_names_the_provider_itself_by_folder(self):
+        (self.db / "Cargo.lock").write_text(self.LOCK)
+        self.assertEqual(wave.boundary(self.db), [])
 
     def test_support_check_and_wait(self):
         pg = self.sql_provider()
@@ -472,6 +514,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         notes = wave.wave_notes("2026.12", v, dry_run=True)
         self.assertIn("| 0.13 pass, 0.14 fail, 0.15 pass | left out: certify against core 0.14 failed |",
                       notes)
+
+    def test_a_leg_with_no_verdict_refuses_the_publish_and_names_the_core(self):
+        """CLOACINA-T-1751: a leg that gets no runner writes no verdict file."""
+        published = ["0.13.0", "0.14.0"]
+        matrix = [r for r in wave.matrix_rows(lambda name: None, lambda name: published)
+                  if r["dir"] == "cloacina-provider-db"]
+        self.assertEqual([r["core"] for r in matrix], ["0.13", "0.14"])
+        db = {"name": matrix[0]["name"], "dir": "cloacina-provider-db", "version": "0.2.0",
+              "candidate": True, "published": "pending", "certified": True}
+        d = self.legs(dict(db, core="0.13"))
+        out, err = io.StringIO(), io.StringIO()
+        args = ["--verdicts", str(d), "--matrix", json.dumps(matrix)]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(wave.main(["gate", *args]), 0)
+        self.assertEqual(json.loads(out.getvalue()), [])
+        self.assertIn(f"{db['name']} is left out: certify against core 0.14 (no verdict) failed",
+                      err.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            wave.main(["notes", "--wave", "2026.12", *args])
+        self.assertIn("| 0.13 pass, 0.14 fail | left out: certify against core 0.14 (no verdict) failed |",
+                      out.getvalue())
+        # No leg of the provider wrote a verdict.
+        v = wave.read_verdicts(self.repo / "no-verdicts", matrix)
+        self.assertEqual(wave.gate_rows(v), [])
+        self.assertEqual(v[db["name"]]["cores"], {"0.13": False, "0.14": False})
+        # Each leg wrote one.
+        d = self.legs(dict(db, core="0.13"), dict(db, core="0.14"))
+        self.assertEqual([r["name"] for r in wave.gate_rows(wave.read_verdicts(d, matrix))], [db["name"]])
 
     def test_compat_records_the_passing_legs_of_a_refused_provider(self):
         db = {"name": "cloacina-provider-db", "dir": "cloacina-provider-db", "version": "0.2.0",

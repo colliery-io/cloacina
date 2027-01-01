@@ -56,11 +56,14 @@
 //! bytes `FIDIUS\0\0`, the FNV-1a interface hash of the trait shape, and the
 //! wire format, bincode. The wire format is positional.
 //!
-//! The interface version is 9. The workflow loaders do not check the
+//! The interface version is 10. The workflow loaders do not check the
 //! interface hash. They read the interface version from the library
 //! descriptor, and refuse a library of another version. The error starts
 //! with `plugin interface mismatch` and names both versions.
 //!
+//! - Increase the version when the fidius ABI changes. The server finds the
+//!   packages to build again, and the agents that load a package, by this
+//!   number only.
 //! - Do not delete or reorder a method: that breaks each built package.
 //! - To add a method, in one edit: increase the version, mark the new
 //!   method `#[optional(since = N)]`, and add its `METHOD_*` constant.
@@ -364,6 +367,7 @@ macro_rules! package {
                                 success: false,
                                 context_json: None,
                                 error: Some(format!("Unknown task: {}", request.task_name)),
+                                removed_keys: ::std::vec::Vec::new(),
                             });
                         }
                     };
@@ -418,12 +422,17 @@ macro_rules! package {
                                 success: true,
                                 context_json: Some(ctx_json),
                                 error: None,
+                                removed_keys: updated
+                                    .removed_keys()
+                                    .map(::std::string::String::from)
+                                    .collect(),
                             })
                         }
                         Err(e) => Ok($crate::TaskExecutionResult {
                             success: false,
                             context_json: None,
                             error: Some(format!("Task '{}' failed: {:?}", request.task_name, e)),
+                            removed_keys: ::std::vec::Vec::new(),
                         }),
                     }
                 }
@@ -1292,7 +1301,12 @@ mod plugin_interface {
     // method needs no new version. A package built from an earlier commit of
     // version 9 does not have the method: a host does not load its reactor with
     // a polling accumulator until the package is built again (CLOACINA-T-1397).
-    #[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]
+    // version 9 → 10 (CLOACINA-T-1734): the fidius ABI went from 600 to 700.
+    // version 10 also covers (CLOACINA-T-1723): `TaskExecutionResult` gained
+    // `removed_keys` at its end, so the host learns which keys a packaged task
+    // removed. Version 10 is not released, so the field needs no new version. A
+    // package built from an earlier commit of version 10 must be built again.
+    #[fidius::plugin_interface(version = 10, buffer = PluginAllocated)]
     #[allow(async_fn_in_trait)]
     #[warn(missing_docs)]
     pub trait CloacinaPlugin: Send + Sync {

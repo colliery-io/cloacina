@@ -31,7 +31,7 @@ your own process.
 
 | Symbol | Notes |
 |--------|-------|
-| `DefaultRunner`, `WorkflowResult`, `DefaultRunnerConfig` | The [runner](runner/) that you embed in your process, its result and its [configuration](configuration/) |
+| `DefaultRunner`, `WorkflowResult`, `TaskResult`, `DefaultRunnerConfig` | The [runner](runner/) that you embed in your process, its results and its [configuration](configuration/) |
 | `_shutdown_all_runners` | Internal. The module registers it with `atexit`, so the runner threads stop before the interpreter shuts down |
 | `DatabaseAdmin`, `TenantConfig`, `TenantCredentials` | Tenant administration. The wheel has these classes only when its `postgres` feature is on. The published PyPI wheel turns it on |
 

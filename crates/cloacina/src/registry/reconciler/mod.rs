@@ -35,7 +35,9 @@ mod earlier_version;
 mod from_document;
 mod load_state;
 mod loading;
+mod pass_loads;
 mod run_versions;
+mod trigger_names;
 
 pub(crate) use run_versions::ReconcilerSlot;
 
@@ -240,6 +242,9 @@ pub(super) struct PackageState {
     /// The trigger names that the reconciler registered for this package.
     pub(super) trigger_names: Vec<String>,
 
+    /// The triggers that this package declares, cron and poll.
+    pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
+
     /// The name of the computation graph that the reconciler loaded for this package, if any.
     pub(super) graph_name: Option<String>,
 
@@ -251,19 +256,46 @@ pub(super) struct PackageState {
     /// different package is not in this list.
     pub(super) reactor_names: Vec<String>,
 
-    /// The schedule IDs that the reconciler made for the trigger declarations
+    /// The schedule ids that the reconciler got for the trigger declarations
     /// of this package, through the attached `CronWorkflowRegistrar`. These are
     /// the cron rows of `#[trigger(cron = ...)]` and the poll rows of
     /// `#[trigger(poll_interval = ...)]` (COLLIERY-I-0123 / WS-6). The list is
-    /// empty when the reconciler has no registrar. `unload_package` deletes these
-    /// schedules by id when it removes the package.
-    pub(super) cron_schedule_ids: Vec<String>,
+    /// empty when the reconciler has no registrar. The unload puts them into
+    /// [`RegistryReconciler::replaced_schedules`].
+    pub(super) schedule_ids: Vec<String>,
 
     /// The names of the trigger-less graphs that the reconciler registered
     /// through the FFI bridge for this package (CLOACINA-T-0553). `step_load_triggerless_cgs`
     /// fills it for a cdylib package. It is empty for a Python load and a load
     /// from the document. `unload_package` removes each name from the runtime.
     pub(super) triggerless_graph_names: Vec<String>,
+}
+
+/// A package version whose load did all steps but the last ones. No other user
+/// of the runtime sees it. It has no schedule row and no subscription row yet.
+pub(super) struct StagedPackage {
+    pub(super) state: PackageState,
+    /// The triggers of the package, for their schedule rows.
+    pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
+    /// The triggers that the workflow subscribes to.
+    pub(super) workflow_triggers: Vec<String>,
+    /// The reactors that the workflow subscribes to (CLOACINA-T-1224).
+    pub(super) reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
+    /// What the load registered in the runtime.
+    pub(super) parts: Option<crate::runtime::LoadStage>,
+}
+
+/// The schedule row of a trigger, as the registrar reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerSchedule {
+    /// The schedule ID.
+    pub id: String,
+    /// The name of the trigger.
+    pub trigger_name: String,
+    /// The workflow that the trigger starts.
+    pub workflow_name: String,
+    /// `true` for a cron trigger, `false` for a poll trigger.
+    pub cron: bool,
 }
 
 /// The trait that the reconciler uses to register and unregister the cron
@@ -317,14 +349,33 @@ pub trait CronWorkflowRegistrar: Send + Sync {
     /// [`register_cron_workflow`](Self::register_cron_workflow) returned.
     async fn unregister_cron_workflow(&self, schedule_id: &str) -> Result<(), String>;
 
-    /// Returns the ids of all schedule rows that exist now, cron and poll.
-    /// The reconciler reads them before a load (CLOACINA-T-1057). The register
-    /// calls are upserts, so a new load of a package gets back the id of a row
-    /// that exists. A failed load must delete only the rows that it made.
+    /// Deletes the schedule `schedule_id` of the package `package_name`, when
+    /// no version of the package uses it (CLOACINA-T-1755). The reconciler
+    /// calls this function at the end of a pass, for a schedule that no
+    /// package holds in this process. `loaded` has the versions of the
+    /// package that this process has loaded.
     ///
-    /// The default is the empty set, so an older registrar still compiles.
-    /// With the default, a failed load deletes each id that the load got.
-    /// `DalCronRegistrar` reads the rows.
+    /// Returns `false`, and keeps the schedule, when the registry has a
+    /// different version of the package in service. Another process can have
+    /// that version loaded, with this schedule. The reconciler then asks again
+    /// at the end of the next pass.
+    ///
+    /// The default deletes the schedule, so an older registrar still compiles.
+    /// `DalCronRegistrar` reads the versions in the transaction of the delete.
+    async fn unregister_replaced_schedule(
+        &self,
+        schedule_id: &str,
+        package_name: &str,
+        loaded: &[WorkflowPackageId],
+    ) -> Result<bool, String> {
+        let _ = (package_name, loaded);
+        self.unregister_cron_workflow(schedule_id).await?;
+        Ok(true)
+    }
+
+    /// The reconciler does not call this function. A load writes its schedule
+    /// rows after each step that can fail, so it has no row to take back.
+    #[deprecated(note = "the reconciler does not call it")]
     async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
         Ok(std::collections::HashSet::new())
     }
@@ -365,15 +416,16 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         Ok(())
     }
 
-    /// Returns the ids of the schedules of the package triggers `trigger_names`
-    /// (CLOACINA-T-1665), cron and poll. The reconciler calls this function for
-    /// a version that another version replaced before a restart.
+    /// Returns the schedules of the package triggers `trigger_names`, cron and
+    /// poll. The reconciler calls this function for a version that another
+    /// version replaced before a restart (CLOACINA-T-1665). It also calls it to
+    /// learn which of two packages has a trigger name (CLOACINA-T-1632).
     ///
     /// The default returns none, so an older registrar still compiles.
-    async fn schedule_ids_of_triggers(
+    async fn schedules_of_triggers(
         &self,
         trigger_names: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<TriggerSchedule>, String> {
         let _ = trigger_names;
         Ok(Vec::new())
     }
@@ -514,17 +566,22 @@ pub struct RegistryReconciler {
     /// its rows and their watermark.
     pub(super) unloaded_subscription_workflows: tokio::sync::Mutex<Vec<String>>,
 
-    /// CLOACINA-T-1697: the schedules of the versions that this pass replaces
-    /// with another version of their package. Their rows stay while the new
-    /// version loads, and a trigger that it declares takes its row. At the end
-    /// of the pass, the reconciler deletes each one that no loaded package
-    /// holds.
-    pub(super) replaced_schedule_ids: tokio::sync::Mutex<Vec<String>>,
+    /// CLOACINA-T-1697, CLOACINA-T-1755: the schedules of the versions that
+    /// a pass unloaded. Their rows stay while the other versions of the pass
+    /// load, and a trigger that a new version declares takes its row. At the
+    /// end of the pass, [`Self::delete_replaced_schedules`] deletes each one
+    /// that no version in service uses.
+    replaced_schedules: tokio::sync::Mutex<Vec<earlier_version::ReplacedSchedule>>,
 
     /// CLOACINA-T-1639: the tasks of the versions that another version
     /// replaced, for the runs that started on them. It is the last lock that a
     /// thread takes, as a registry of the runtime is.
     earlier_versions: parking_lot::Mutex<run_versions::EarlierVersions>,
+
+    /// CLOACINA-T-1767: the reactor of another package that the load of a graph
+    /// missed. The load sets it when it fails for that reason, and the pass
+    /// takes it.
+    missing_reactor: parking_lot::Mutex<Option<String>>,
 
     /// CLOACINA-T-1027: the check of the task placements of a package (agent
     /// pool, CPU and memory requests) at load. `None` loads every package.
@@ -608,8 +665,9 @@ impl RegistryReconciler {
             cron_registrar: None,
             subscription_registrar: None,
             unloaded_subscription_workflows: tokio::sync::Mutex::new(Vec::new()),
-            replaced_schedule_ids: tokio::sync::Mutex::new(Vec::new()),
+            replaced_schedules: tokio::sync::Mutex::new(Vec::new()),
             earlier_versions: parking_lot::Mutex::new(HashMap::new()),
+            missing_reactor: parking_lot::Mutex::new(None),
             placement_check: crate::registry::task_placement_check(),
             reactor_host: crate::reactor::host::reactor_host(),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
@@ -656,7 +714,7 @@ impl RegistryReconciler {
     /// same view as the reconciler.
     #[doc(hidden)] // Not API. Stays `pub`: `cloacinactl daemon` calls it in a normal build.
     pub fn with_runtime(mut self, runtime: Arc<crate::Runtime>) -> Self {
-        self.runtime = Some(runtime);
+        self.runtime = Some(Arc::new(runtime.for_loads()));
         self
     }
 
@@ -955,7 +1013,7 @@ impl RegistryReconciler {
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
             .map(|p| p.package_name.as_str())
             .collect();
-        let mut replaced: HashMap<String, WorkflowMetadata> = HashMap::new();
+        let mut pass = pass_loads::PassLoads::default();
 
         debug!(
             "Reconciliation: {} packages to load, {} to unload",
@@ -963,29 +1021,25 @@ impl RegistryReconciler {
             packages_to_unload.len()
         );
 
-        let mut result = ReconcileResult {
-            packages_loaded: Vec::new(),
-            packages_unloaded: refused_after_revoke,
-            packages_failed: Vec::new(),
-            total_packages_tracked: 0,
-            reconciliation_duration: Duration::ZERO,
-        };
+        pass.unloaded = refused_after_revoke;
 
         // Unload packages that are no longer in the database
         for package_id in packages_to_unload {
             let earlier = self.replace_version(package_id, &names_to_load).await;
             match self.unload_package(package_id).await {
                 Ok(()) => {
-                    result.packages_unloaded.push(package_id);
+                    pass.unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
+                    // It can free the trigger name that a failed load needs.
+                    self.make_failed_loads_due().await;
                     if let Some(earlier) = earlier {
-                        replaced.insert(earlier.package_name.clone(), earlier);
+                        pass.replaced.insert(earlier.package_name.clone(), earlier);
                     }
                 }
                 Err(e) => {
                     let error_msg = format!("Failed to unload package {}: {}", package_id, e);
                     error!("{}", error_msg);
-                    result.packages_failed.push((package_id, error_msg));
+                    pass.failed.push((package_id, error_msg));
 
                     if !self.config.continue_on_package_error {
                         return Err(e);
@@ -995,135 +1049,23 @@ impl RegistryReconciler {
         }
 
         // Load packages that are new in the database
-        info!(
-            "Reconciler: {} package(s) to load: {:?}",
-            packages_to_load.len(),
-            packages_to_load
-        );
-        for (pkg_idx, package_id) in packages_to_load.iter().enumerate() {
-            info!(
-                "Reconciler: starting package {}/{} (id={})",
-                pkg_idx + 1,
-                packages_to_load.len(),
-                package_id
-            );
-            // Find the package metadata in db_packages
-            if let Some(package_metadata) = db_packages.iter().find(|p| p.id == *package_id) {
-                info!(
-                    "Reconciler: loading {} v{} (id={})",
-                    package_metadata.package_name, package_metadata.version, package_id
-                );
-                if !replaced.contains_key(&package_metadata.package_name)
-                    && let Some(earlier) = self.version_before_restart(package_metadata).await
-                {
-                    replaced.insert(earlier.package_name.clone(), earlier);
-                }
-                match self.load_package(package_metadata.clone()).await {
-                    Ok(()) => {
-                        self.record_loaded(package_metadata).await;
-                        result.packages_loaded.push(*package_id);
-                        info!(
-                            "Loaded package: {} v{}",
-                            package_metadata.package_name, package_metadata.version
-                        );
-                    }
-                    Err(e) => {
-                        let error_msg = format!(
-                            "Failed to load package {} ({}:{}): {}",
-                            package_id, package_metadata.package_name, package_metadata.version, e
-                        );
-
-                        // CLOACINA-T-1664: another version of this package was
-                        // in service before this one. That version goes back
-                        // into service.
-                        let went_back = match replaced.remove(&package_metadata.package_name) {
-                            Some(earlier) => {
-                                self.return_to_earlier_version(
-                                    package_metadata,
-                                    earlier,
-                                    &e,
-                                    &mut result,
-                                )
-                                .await
-                            }
-                            None => false,
-                        };
-
-                        // CLOACINA-T-0835, CLOACINA-T-1085: a library built for
-                        // another plugin interface or fidius ABI may be fixed
-                        // by a rebuild from kept source. One rebuild per
-                        // package per interface version, recorded on the row:
-                        // after it, the row is marked as needing a new
-                        // publish and no rebuild is asked for again, in this
-                        // process or another.
-                        if !went_back && is_stale_artifact_error(&error_msg) {
-                            let built_for =
-                                crate::registry::plugin_interface::built_for_of_error(&error_msg);
-                            let reason = crate::registry::plugin_interface::needs_new_build_reason(
-                                built_for,
-                                &format!("the rebuilt library still fails to load: {e}"),
-                            );
-                            use crate::registry::workflow_registry::InterfaceRebuild;
-                            match self
-                                .registry
-                                .request_interface_rebuild(*package_id, built_for, &reason)
-                                .await
-                            {
-                                Ok(InterfaceRebuild::Requested) => warn!(
-                                    "Package {} v{} was built for another plugin interface or \
-                                     fidius ABI; asked for one rebuild from its kept source",
-                                    package_metadata.package_name, package_metadata.version
-                                ),
-                                Ok(InterfaceRebuild::Marked) => warn!(
-                                    "Package {} v{} needs a new publish: {}",
-                                    package_metadata.package_name, package_metadata.version, reason
-                                ),
-                                Ok(InterfaceRebuild::Unchanged) => debug!(
-                                    "Stale artifact for {} v{}, but this registry cannot \
-                                     schedule a rebuild",
-                                    package_metadata.package_name, package_metadata.version
-                                ),
-                                Err(req_err) => warn!(
-                                    "Failed to record the interface check of {} v{}: {}",
-                                    package_metadata.package_name,
-                                    package_metadata.version,
-                                    req_err
-                                ),
-                            }
-                        }
-
-                        if went_back {
-                            error!("{}", error_msg);
-                        } else {
-                            self.record_failed_load(package_metadata, &e.to_string())
-                                .await;
-                        }
-                        result.packages_failed.push((*package_id, error_msg));
-
-                        if !self.config.continue_on_package_error {
-                            return Err(e);
-                        }
-                    }
-                }
-            } else {
-                let error_msg = format!("Package {} not found in database during load", package_id);
-                error!("{}", error_msg);
-                result.packages_failed.push((*package_id, error_msg));
-            }
-        }
+        let to_load: Vec<_> = packages_to_load
+            .iter()
+            .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
+            .collect();
+        self.load_all(&to_load, &mut pass).await?;
 
         // CLOACINA-T-1224: after the loads, so a workflow that a new version
         // loaded in this pass keeps its subscription rows.
         self.remove_subscriptions_of_unloaded_workflows().await;
 
-        // Update total packages tracked
-        let loaded_packages = self.loaded_packages.read().await;
-        result.total_packages_tracked = loaded_packages.len();
-        drop(loaded_packages);
-
-        result.reconciliation_duration = start_time.elapsed();
-
-        Ok(result)
+        Ok(ReconcileResult {
+            packages_loaded: pass.loaded,
+            packages_unloaded: pass.unloaded,
+            packages_failed: pass.failed,
+            total_packages_tracked: self.loaded_packages.read().await.len(),
+            reconciliation_duration: start_time.elapsed(),
+        })
     }
 
     /// Removes the package subscription rows of each workflow that an unload
@@ -1616,16 +1558,10 @@ impl RegistryReconciler {
     }
 }
 
-/// CLOACINA-T-0835: tells if this load failure means that the compiled artifact
-/// is STALE. The rule is [`crate::registry::plugin_interface::is_stale_artifact_error`]
-/// (CLOACINA-T-1085: this includes a library of a different plugin interface version).
-fn is_stale_artifact_error(message: &str) -> bool {
-    crate::registry::plugin_interface::is_stale_artifact_error(message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::plugin_interface::is_stale_artifact_error;
 
     #[test]
     fn stale_artifact_classifier_matches_abi_and_interface_hash() {

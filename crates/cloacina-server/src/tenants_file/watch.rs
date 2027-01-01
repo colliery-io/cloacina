@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use crate::AppState;
+use crate::autoscaler::limit::{NO_ANSWER, STEP_LIMIT, StepLimit};
 
 use super::reconcile::{self, Outcome};
 
@@ -114,15 +115,33 @@ pub fn read(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
 /// What the watch has handled: the digest of the last file that needs no
 /// new pass. The next read tries a file again when its apply failed for a
 /// tenant, or when another replica held the lock.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Watch {
     handled: Option<String>,
     /// The digest of the file whose member rules this replica has checked
     /// (CLOACINA-T-1521).
     members: Option<String>,
+    /// The time limit of each step of a pass (CLOACINA-T-1726).
+    limit: StepLimit,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self::with_limit(STEP_LIMIT)
+    }
 }
 
 impl Watch {
+    /// A watch that has handled nothing. `limit` is the time limit of each
+    /// step of a pass.
+    pub fn with_limit(limit: Duration) -> Self {
+        Self {
+            handled: None,
+            members: None,
+            limit: StepLimit::of_loop("tenants file", limit),
+        }
+    }
+
     /// True when the file of `digest` needs a pass.
     pub fn needs_pass(&self, digest: &str) -> bool {
         self.handled.as_deref() != Some(digest)
@@ -155,7 +174,7 @@ pub async fn read_and_apply(
         *last = Some(digest.clone());
     }
     let outcome = if watch.needs_pass(&digest) {
-        let outcome = pass_under_lock(state, &bytes, &digest).await;
+        let outcome = pass_under_lock(state, &bytes, &digest, &watch.limit).await;
         watch.note(&digest, outcome.as_ref());
         outcome
     } else {
@@ -165,7 +184,9 @@ pub async fn read_and_apply(
     // Each replica installs them, after the pass, also when another replica
     // applied the file or the database has it applied already (a restart).
     if watch.members.as_deref() != Some(digest.as_str()) {
-        match reconcile::install_members(state, &bytes).await {
+        let install = reconcile::install_members(state, &bytes);
+        let installed = watch.limit.run("member rules", install).await;
+        match installed.unwrap_or_else(|| Err(NO_ANSWER.to_string())) {
             Ok(_) => watch.members = Some(digest),
             Err(e) => warn!(
                 error = %e,
@@ -179,18 +200,28 @@ pub async fn read_and_apply(
 /// [`reconcile::pass`] under the advisory lock. `None`: another replica holds
 /// the lock, or the server could not reach Postgres.
 #[cfg(feature = "postgres")]
-async fn pass_under_lock(state: &AppState, bytes: &[u8], digest: &str) -> Option<Outcome> {
+async fn pass_under_lock(
+    state: &AppState,
+    bytes: &[u8],
+    digest: &str,
+    limit: &StepLimit,
+) -> Option<Outcome> {
     crate::autoscaler::leader::with_advisory_leadership(
         &state.database,
         TENANTS_FILE_LOCK_KEY,
         "tenants file",
-        || reconcile::pass(state, bytes, digest),
+        || reconcile::pass(state, bytes, digest, limit),
     )
     .await
 }
 
 #[cfg(not(feature = "postgres"))]
-async fn pass_under_lock(_state: &AppState, _bytes: &[u8], _digest: &str) -> Option<Outcome> {
+async fn pass_under_lock(
+    _state: &AppState,
+    _bytes: &[u8],
+    _digest: &str,
+    _limit: &StepLimit,
+) -> Option<Outcome> {
     warn!("the tenants file needs Postgres; nothing applied");
     None
 }

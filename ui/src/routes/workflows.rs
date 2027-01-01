@@ -53,6 +53,15 @@ pub(crate) fn load_mark(load_status: Option<&str>) -> Option<(&'static str, &'st
     }
 }
 
+/// The mark of a row whose package has no build and no task list. Only the
+/// build tells if it is a workflow or a graph (CLOACINA-T-1659).
+pub(crate) const KIND_NOT_KNOWN: &str = "kind not known yet";
+
+/// True for a row with the mark [`KIND_NOT_KNOWN`].
+pub(crate) fn kind_not_known(w: &WorkflowSummary) -> bool {
+    w.tasks.is_empty() && unbuilt_status(w).is_some()
+}
+
 /// True for a row of the Workflows list. A package in service with no task
 /// is a graph package, and is not in the list. A package with no build, or
 /// whose load failed, can have no task list yet, and is in the list.
@@ -173,6 +182,7 @@ pub fn Workflows() -> impl IntoView {
                                     children=move |w| {
                                         let unbuilt = unbuilt_status(&w);
                                         let in_service = unbuilt.is_none();
+                                        let kind_not_known = kind_not_known(&w);
                                         let pkg_for_pause = w.package_name.clone();
                                         let pkg_for_run = w.package_name.clone();
                                         let wf_for_run = w.workflow_name.clone();
@@ -203,6 +213,11 @@ pub fn Workflows() -> impl IntoView {
                                                             <Pill color=token::GOLD>"paused"</Pill>
                                                         </Show>
                                                         {unbuilt.map(|status| view! { <BuildStatusBadge status=status /> })}
+                                                        {kind_not_known.then(|| view! {
+                                                            <span title="The build tells if this package is a workflow or a graph.">
+                                                                <Pill color=token::MUTED>{KIND_NOT_KNOWN}</Pill>
+                                                            </span>
+                                                        })}
                                                         {load_mark(w.load_status.as_deref()).map(|(text, color)| view! {
                                                             <span title=w.load_error.clone().unwrap_or_default()>
                                                                 <Pill color=color>{text}</Pill>
@@ -312,6 +327,22 @@ mod tests {
             Some(("not loaded", token::BAD))
         );
         assert_eq!(load_mark(Some("waiting")), Some(("loading", token::GOLD)));
+    }
+
+    #[test]
+    fn a_package_with_no_build_and_no_task_has_a_kind_that_is_not_known() {
+        let row = |tasks: &[&str], build_status: &str| WorkflowSummary {
+            build_status: Some(build_status.into()),
+            ..built(tasks, None)
+        };
+        for build_status in ["pending", "building", "failed"] {
+            assert!(kind_not_known(&row(&[], build_status)), "{build_status}");
+            assert!(is_listed(&row(&[], build_status)), "{build_status}");
+        }
+        // The task list of a Python package is there before its build.
+        assert!(!kind_not_known(&row(&["a"], "pending")));
+        assert!(!kind_not_known(&built(&[], Some("failed"))));
+        assert!(!kind_not_known(&built(&["a"], None)));
     }
 
     #[test]

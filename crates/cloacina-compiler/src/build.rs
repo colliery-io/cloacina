@@ -27,6 +27,7 @@ use cloacina::dal::unified::workflow_registry_storage::UnifiedRegistryStorage;
 use cloacina::packaging::build_child::{
     ChildPolicy, ChildStep, build_child_command, kill_child_group,
 };
+use cloacina::packaging::target_folder::{LOCK_RETRY, TargetFolderLock};
 use cloacina::registry::package_description::{PackageDescription, PackageDocs};
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use cloacina::security::audit;
@@ -232,12 +233,26 @@ type BuildParts = (
     Option<PackageDescription>,
 );
 
+/// A bundled provider for `store_package_providers`: name, version, runtime
+/// and archive.
+type ProviderRow = (String, String, String, Vec<u8>);
+
+/// The parts of a built package that the describe step reads.
+struct BuiltPackage<'a> {
+    /// The built cdylib. Empty for a Python package.
+    library: &'a [u8],
+    /// The uploaded package.
+    archive: &'a [u8],
+    /// The bundled constructor providers: name and archive.
+    providers: &'a [(String, Vec<u8>)],
+}
+
 /// Describe a built package in a child process (CLOACINA-T-1074).
 ///
-/// For a Rust package, the child reads `library`, the built cdylib. For a
-/// Python package, `library` is empty, and the child reads `archive`, the
-/// uploaded package. It also gets the bundled providers of the package, and
-/// the dependencies that the registry holds for the platform of the compiler.
+/// For a Rust package, the child reads the library. For a Python package, it
+/// reads the archive. It also gets the dependencies that the registry holds
+/// for the platform of the compiler. For the two languages, the child gets the
+/// bundled providers.
 ///
 /// The build calls it. The pass over old packages also calls it: packages
 /// built before the document existed, or with an older format. An `Err`
@@ -246,24 +261,24 @@ type BuildParts = (
 /// `new_version`: the build of an upload. The describe step then also refuses
 /// a Python package that uses `cloaca.WorkflowBuilder` (CLOACINA-T-1731). A
 /// version that is in service already keeps its document.
-pub(crate) async fn describe_stored(
+async fn describe_stored(
     registry: &WorkflowRegistryImpl<UnifiedRegistryStorage>,
     meta: &cloacina::registry::types::WorkflowMetadata,
     new_version: bool,
-    library: &[u8],
-    archive: &[u8],
+    built: BuiltPackage<'_>,
     work: &Path,
     config: &CompilerConfig,
 ) -> Result<PackageDescription, String> {
     use cloacina::registry::WorkflowRegistry;
 
+    let BuiltPackage {
+        library,
+        archive,
+        providers,
+    } = built;
     let (package_name, version) = (meta.package_name.as_str(), meta.version.as_str());
-    let providers = registry
-        .get_package_providers(package_name, version)
-        .await
-        .map_err(|e| format!("failed to read the bundled providers: {e}"))?;
     let document = if !library.is_empty() {
-        crate::describe::describe(DescribeInput::Rust { library }, work, config).await?
+        crate::describe::describe(DescribeInput::Rust { library, providers }, work, config).await?
     } else {
         let platform = cloacina_workflow_plugin::python_env::host_platform();
         let vendored_set = registry
@@ -274,7 +289,7 @@ pub(crate) async fn describe_stored(
             DescribeInput::Python {
                 archive,
                 vendored_set: vendored_set.as_deref(),
-                providers: &providers,
+                providers,
                 new_version,
             },
             work,
@@ -351,6 +366,8 @@ pub(crate) async fn describe_existing(
     package_id: uuid::Uuid,
     config: &CompilerConfig,
 ) -> Result<PackageDescription, String> {
+    use cloacina::registry::WorkflowRegistry;
+
     let (meta, source_bytes) = registry
         .get_source_for_build(package_id)
         .await
@@ -386,12 +403,19 @@ pub(crate) async fn describe_existing(
         return Err("the package row holds no built library".to_string());
     }
 
+    let providers = registry
+        .get_package_providers(&meta.package_name, &meta.version)
+        .await
+        .map_err(|e| format!("failed to read the bundled providers: {e}"))?;
     let mut document = describe_stored(
         registry,
         &meta,
         false,
-        if language == "python" { &[] } else { &library },
-        &source_bytes,
+        BuiltPackage {
+            library: if language == "python" { &[] } else { &library },
+            archive: &source_bytes,
+            providers: &providers,
+        },
         work.path(),
         config,
     )
@@ -421,7 +445,11 @@ pub(crate) async fn open_stored_library(
         .map_err(|e| format!("failed to ensure tmp_root {}: {e}", tmp_root.display()))?;
     let work = TempDir::new_in(&tmp_root)
         .map_err(|e| format!("failed to create a scratch folder: {e}"))?;
-    crate::describe::describe(DescribeInput::Rust { library }, work.path(), config)
+    let input = DescribeInput::Rust {
+        library,
+        providers: &[],
+    };
+    crate::describe::describe(input, work.path(), config)
         .await
         .map(|_| ())
 }
@@ -476,8 +504,6 @@ pub(crate) async fn unpack_claimed(
     .await
     .map_err(|e| format!("unpack task panicked: {e}"))?
     .map_err(|e| format!("unpack of the package archive failed: {e}"))?;
-    mark_source_as_new(&source_dir)
-        .map_err(|e| format!("failed to set the file times of the unpacked source: {e}"))?;
 
     let manifest = load_manifest(&source_dir)?;
     let language = manifest_language(&manifest);
@@ -505,8 +531,10 @@ pub(crate) async fn unpack_claimed(
 /// can share one cargo target folder. There, cargo knows a package by its
 /// name and its version, not by its folder or its content. Cargo reads a
 /// package as built when no source file is newer than the last build. So a
-/// source with older file times got the library of the earlier source. With
-/// the time of the unpack, each source is newer than each build that ended
+/// source with older file times got the library of the earlier source.
+///
+/// The build calls this function when it holds the lock of the target folder
+/// (CLOACINA-T-1759). So each source is newer than each build that ended
 /// before it.
 fn mark_source_as_new(dir: &Path) -> std::io::Result<()> {
     let now = std::time::SystemTime::now();
@@ -620,6 +648,7 @@ async fn run_build(
         .min(u128::from(u64::MAX)) as u64;
     let final_result: Result<BuildParts, BuildError> = match result {
         Ok(success) => {
+            use cloacina::packaging::constructor_provider::ProviderRuntime;
             // CLOACINA-T-0836/T-0831: bundle the constructor providers this package
             // consumes (resolve → build per the provider's declared runtime →
             // pack) into `package_providers`, so the reconciler can resolve its
@@ -636,7 +665,7 @@ async fn run_build(
             // audit emit below — a bare `?` here would short-circuit past BOTH
             // the success emit and the Err(..) match arms, leaving the CLOACINA-T-0576
             // audit stream with a started event and no finished event.
-            let bundle_result: Result<(), BuildError> = async {
+            let bundle_result: Result<Vec<ProviderRow>, BuildError> = async {
                 // `[metadata.providers]` from the (untyped) manifest, deserialized
                 // through the canonical ProviderDep schema. AUTHORITATIVE for
                 // Python (no Cargo.toml); ADDITIVE for Rust (CLOACINA-T-0907): a
@@ -726,42 +755,23 @@ async fn run_build(
                         }
                     }
                 }
-                if !packed.is_empty() {
-                    use cloacina::packaging::constructor_provider::ProviderRuntime;
-                    // CLOACINA-T-0908: a PRIMARY compile (no build_target) stores
-                    // NULL-triple rows for every provider; a PER-TARGET compile
-                    // stores triple-keyed rows for NATIVE providers only — wasm
-                    // bundles are arch-neutral, the primary row serves all archs.
-                    let target_triple = config.build_target.as_deref();
-                    let rows: Vec<(String, String, String, Vec<u8>)> = packed
-                        .into_iter()
-                        .filter(|p| target_triple.is_none() || p.runtime == ProviderRuntime::Native)
-                        .map(|p| {
-                            let runtime = match p.runtime {
-                                ProviderRuntime::Native => "native".to_string(),
-                                ProviderRuntime::Wasm => "wasm".to_string(),
-                            };
-                            (p.provider_name, p.version, runtime, p.archive)
-                        })
-                        .collect();
-                    if !rows.is_empty() {
-                        registry
-                            .store_package_providers(
-                                &meta.package_name,
-                                &meta.version,
-                                target_triple,
-                                rows,
-                            )
-                            .await
-                            .map_err(|e| {
-                                BuildError::internal(format!(
-                                    "failed to store bundled providers for {} v{}: {e}",
-                                    meta.package_name, meta.version
-                                ))
-                            })?;
-                    }
-                }
-                Ok(())
+                // CLOACINA-T-0908: a PRIMARY compile (no build_target) stores
+                // NULL-triple rows for every provider; a PER-TARGET compile
+                // stores triple-keyed rows for NATIVE providers only — wasm
+                // bundles are arch-neutral, the primary row serves all archs.
+                Ok(packed
+                    .into_iter()
+                    .filter(|p| {
+                        config.build_target.is_none() || p.runtime == ProviderRuntime::Native
+                    })
+                    .map(|p| {
+                        let runtime = match p.runtime {
+                            ProviderRuntime::Native => "native".to_string(),
+                            ProviderRuntime::Wasm => "wasm".to_string(),
+                        };
+                        (p.provider_name, p.version, runtime, p.archive)
+                    })
+                    .collect())
             }
             .await;
             // CLOACINA-T-1074: read the package's metadata in a child process
@@ -769,29 +779,59 @@ async fn run_build(
             // resolves its bundled providers. A describe that fails, or
             // passes its time limit, fails the build with the reason; the
             // inner Result keeps the "failed" audit emit below.
-            let described: Result<Option<PackageDescription>, BuildError> = match bundle_result {
-                Err(err) => Err(err),
+            let described: Result<Option<PackageDescription>, BuildError> = async {
+                let rows = bundle_result?;
                 // A per-target compiler fills a library; the primary
                 // compiler describes the package.
-                Ok(()) if config.build_target.is_some() => Ok(None),
-                Ok(()) => describe_stored(
-                    registry,
-                    &meta,
-                    true,
-                    &success.artifact,
-                    &source_bytes,
-                    work.path(),
-                    config,
-                )
-                .await
-                .map(Some)
-                .map_err(|reason| {
-                    BuildError::internal(format!(
-                        "describe of {} v{} failed: {reason}",
-                        meta.package_name, meta.version
-                    ))
-                }),
-            };
+                let document = if config.build_target.is_some() {
+                    None
+                } else {
+                    let providers: Vec<(String, Vec<u8>)> = rows
+                        .iter()
+                        .map(|(name, _, _, archive)| (name.clone(), archive.clone()))
+                        .collect();
+                    let described = describe_stored(
+                        registry,
+                        &meta,
+                        true,
+                        BuiltPackage {
+                            library: &success.artifact,
+                            archive: &source_bytes,
+                            providers: &providers,
+                        },
+                        work.path(),
+                        config,
+                    )
+                    .await
+                    .map_err(|reason| {
+                        BuildError::internal(format!(
+                            "describe of {} v{} failed: {reason}",
+                            meta.package_name, meta.version
+                        ))
+                    })?;
+                    Some(described)
+                };
+                // CLOACINA-T-1734: after the describe. A rebuild of a package
+                // in service that fails keeps the providers of its library.
+                if !rows.is_empty() {
+                    registry
+                        .store_package_providers(
+                            &meta.package_name,
+                            &meta.version,
+                            config.build_target.as_deref(),
+                            rows,
+                        )
+                        .await
+                        .map_err(|e| {
+                            BuildError::internal(format!(
+                                "failed to store bundled providers for {} v{}: {e}",
+                                meta.package_name, meta.version
+                            ))
+                        })?;
+                }
+                Ok(document)
+            }
+            .await;
             let mut document = match described {
                 Ok(document) => document,
                 Err(err) => {
@@ -1441,19 +1481,28 @@ async fn cargo_build(
     cmd.current_dir(source_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The time limit covers the wait for the target folder and the build.
+    let started = std::time::Instant::now();
+    let timeout = config.build_timeout;
+
     // Share a cargo target cache across builds so transitive deps
     // (cloacina-workflow, cloacina-macros, tokio, …) compile once and are
     // reused by every subsequent package. Without this, every build is a
     // cold ~120-crate compile.
-    if let Some(target_dir) = &config.cargo_target_dir {
-        std::fs::create_dir_all(target_dir).map_err(|e| {
-            BuildError::internal(format!(
-                "failed to create cargo_target_dir {}: {e}",
-                target_dir.display()
-            ))
-        })?;
-        cmd.env("CARGO_TARGET_DIR", target_dir);
-    }
+    // CLOACINA-T-1759: another compiler can use the same folder. This build
+    // holds the lock until it has read its library.
+    let _target_lock = match &config.cargo_target_dir {
+        Some(target_dir) => {
+            cmd.env("CARGO_TARGET_DIR", target_dir);
+            Some(lock_target_folder(target_dir, started, timeout).await?)
+        }
+        None => None,
+    };
+    mark_source_as_new(source_dir).map_err(|e| {
+        BuildError::internal(format!(
+            "failed to set the file times of the unpacked source: {e}"
+        ))
+    })?;
     // Default the produced cdylibs to line-tables-only debuginfo. These are
     // deployment artifacts the agent/server dlopen — never debugged
     // interactively — so full `debuginfo=2` only buys an LLVM memory blowup
@@ -1469,9 +1518,6 @@ async fn cargo_build(
     let mut child = cmd
         .spawn()
         .map_err(|e| BuildError::internal(format!("failed to spawn cargo: {e}")))?;
-
-    let started = std::time::Instant::now();
-    let timeout = config.build_timeout;
 
     // Drain stdout + stderr concurrently with the wait. We want stderr available
     // both for the failure-tail message *and* for parsing missing-dep errors
@@ -1494,7 +1540,7 @@ async fn cargo_build(
     });
 
     let exit_status: std::process::ExitStatus =
-        match tokio::time::timeout(timeout, child.wait()).await {
+        match tokio::time::timeout(timeout.saturating_sub(started.elapsed()), child.wait()).await {
             Ok(Ok(status)) => status,
             Ok(Err(e)) => {
                 return Err(BuildError::internal(format!("cargo wait failed: {e}")));
@@ -1591,6 +1637,32 @@ async fn cargo_build(
         artifact,
         exit_status: cargo_exit_status_code,
     })
+}
+
+/// Wait for the lock of the shared target folder (CLOACINA-T-1759). The wait
+/// is a part of the build, so it ends at the time limit of the build.
+async fn lock_target_folder(
+    target_dir: &Path,
+    started: std::time::Instant,
+    timeout: Duration,
+) -> Result<TargetFolderLock, BuildError> {
+    loop {
+        match TargetFolderLock::try_take(target_dir) {
+            Ok(Some(lock)) => return Ok(lock),
+            Ok(None) if started.elapsed() >= timeout => {
+                return Err(BuildError::TimedOut {
+                    elapsed: started.elapsed(),
+                });
+            }
+            Ok(None) => tokio::time::sleep(LOCK_RETRY).await,
+            Err(e) => {
+                return Err(BuildError::internal(format!(
+                    "failed to lock the target folder {}: {e}",
+                    target_dir.display()
+                )));
+            }
+        }
+    }
 }
 
 fn profile_for_flags(flags: &[String]) -> &'static str {
@@ -2054,6 +2126,65 @@ mod tests {
         let result = cargo_build(uuid::Uuid::new_v4(), &package, &config).await;
 
         assert!(result.is_ok(), "build failed: {:?}", result.err());
+    }
+
+    // -----------------------------------------------------------------------
+    // CLOACINA-T-1759: builds that share a target folder
+    // -----------------------------------------------------------------------
+
+    /// Make the package `t1759-probe` 0.0.0, in a folder of its own. Its
+    /// library holds the text `t1759 source <mark>`.
+    fn marked_package(work: &Path, mark: &str) -> PathBuf {
+        let pkg = work.join(mark).join("t1759-probe");
+        std::fs::create_dir_all(pkg.join("src")).expect("mkdir src");
+        std::fs::write(
+            pkg.join("Cargo.toml"),
+            "[package]\nname = \"t1759-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write Cargo.toml");
+        let text = format!("t1759 source {mark}");
+        std::fs::write(
+            pkg.join("src/lib.rs"),
+            format!(
+                "#[unsafe(no_mangle)]\npub static T1759_MARK: [u8; {}] = *b\"{text}\";\n",
+                text.len()
+            ),
+        )
+        .expect("write src/lib.rs");
+        pkg
+    }
+
+    /// True when the library holds the text of the source `mark`.
+    fn holds_mark(library: &[u8], mark: &str) -> bool {
+        let text = format!("t1759 source {mark}");
+        library.windows(text.len()).any(|w| w == text.as_bytes())
+    }
+
+    /// CLOACINA-T-1759: two builds share a target folder and run at the same
+    /// time. Their packages have one name, one version and different source.
+    /// Each build gives the library of its own source.
+    ///
+    /// Serial: another test of this module puts a stand-in `cargo` on `PATH`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn builds_that_share_a_target_folder_keep_their_own_library() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = test_config(tmp.path(), Duration::from_secs(300));
+        for round in 0..3 {
+            let marks = [format!("left-{round}"), format!("right-{round}")];
+            let [left, right] = marks.each_ref().map(|m| marked_package(tmp.path(), m));
+            let (left, right) = tokio::join!(
+                cargo_build(uuid::Uuid::new_v4(), &left, &config),
+                cargo_build(uuid::Uuid::new_v4(), &right, &config),
+            );
+            for (built, mark) in [left, right].into_iter().zip(&marks) {
+                let library = built.expect("the build ends well").artifact;
+                assert!(
+                    holds_mark(&library, mark),
+                    "the build of {mark} gave the library of the other build"
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

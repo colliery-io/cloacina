@@ -145,8 +145,9 @@ pub(crate) async fn require_recipient(
     if let Err(why) = principal.may_subscribe(recipient, agent_row.as_ref()) {
         metrics::counter!("cloacina_delivery_refused_subscriptions_total", "reason" => why.as_str())
             .increment(1);
+        // The kind only: the rest is text of the caller (CLOACINA-T-1789).
         warn!(
-            recipient = %recipient,
+            recipient_kind = recipient.split_once(':').map_or("unknown", |(kind, _)| kind),
             key = %auth.name,
             tenant = ?auth.tenant_id,
             reason = %why,

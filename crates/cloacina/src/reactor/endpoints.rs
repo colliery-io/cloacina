@@ -42,8 +42,8 @@ pub enum EndpointRegistryError {
     #[error("no reactor registered for '{0}'")]
     ReactorNotFound(String),
 
-    /// No channel of the accumulator took the bytes.
-    #[error("failed to send to accumulator '{name}': channel closed")]
+    /// The accumulator did not take the bytes.
+    #[error("failed to send to accumulator '{name}': its channel is full or closed")]
     AccumulatorSendFailed {
         /// The name of the accumulator.
         name: String,
@@ -599,7 +599,7 @@ impl EndpointRegistry {
 
     /// Records an operator inject into an accumulator. Only the REST inject
     /// endpoint calls it: the path of a human operator. The WebSocket push of
-    /// an accumulator also uses `send_to_accumulator`. But it is the feed of a
+    /// an accumulator uses the same send. But it is the feed of a
     /// data source, for example the demo producer, so it must NOT count here.
     pub async fn note_accumulator_operator_inject(&self, name: &str, scope: EndpointScope<'_>) {
         let now = chrono::Utc::now().timestamp_millis();
@@ -935,25 +935,79 @@ impl EndpointRegistry {
         }
     }
 
-    /// Sends bytes to each accumulator under `name`. It does not wait: a full
-    /// channel drops the bytes, with a warning.
+    /// Sends bytes to each accumulator under `name`, if each has room now. It
+    /// is for a caller that keeps the event in the outbox and tries it again
+    /// (CLOACINA-T-1383): it must not wait for one full accumulator.
     ///
-    /// Returns how many channels took the bytes, always at least 1. A full
-    /// channel does not wait: it drops its copy and logs a warning. The
-    /// registry removes a closed channel.
+    /// Either each open channel gets the bytes, or none does. Gives how many
+    /// channels took them.
     ///
     /// # Errors
-    /// `AccumulatorNotFound` when no accumulator has the name `name`.
-    /// `AccumulatorSendFailed` when no channel took the bytes, because each is
-    /// full or closed. [`crate::reactor::routing::inject_event`] then forwards
-    /// the event to the outbox (CLOACINA-T-1478).
-    pub async fn send_to_accumulator(
+    /// Returns `AccumulatorNotFound` when no accumulator with senders has this name.
+    /// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
+    /// Returns `AccumulatorSendFailed` when a channel is full, or no channel is open.
+    pub(crate) async fn try_send_to_accumulator(
         &self,
         name: &str,
         scope: EndpointScope<'_>,
         bytes: Vec<u8>,
     ) -> Result<usize, EndpointRegistryError> {
-        let mut inner = self.inner.write().await;
+        let (key, senders) = self.accumulator_senders(name, scope).await?;
+        let mut room = Vec::with_capacity(senders.len());
+        for sender in &senders {
+            match sender.try_reserve() {
+                Ok(permit) => room.push(permit),
+                Err(mpsc::error::TrySendError::Closed(())) => {}
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    return Err(EndpointRegistryError::AccumulatorSendFailed {
+                        name: name.to_string(),
+                    });
+                }
+            }
+        }
+        self.fill(name, &key, senders.len(), room, bytes).await
+    }
+
+    /// Sends serialized bytes to each accumulator under `name`, and waits for
+    /// room in each channel (CLOACINA-T-1324, CLOACINA-T-1383). The events of
+    /// one caller arrive in their order.
+    ///
+    /// Either each open channel gets the bytes, or none does. A caller that
+    /// drops the future, for example at a time limit, has sent nothing. The
+    /// wait has no limit of its own. It ends when the accumulator stops. A
+    /// graph function must not wait for an accumulator of its own reactor: the
+    /// reactor makes room only after the function returns.
+    ///
+    /// Gives how many channels took the bytes.
+    ///
+    /// # Errors
+    /// Returns `AccumulatorNotFound` when no accumulator with senders has this name.
+    /// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
+    /// Returns `AccumulatorSendFailed` when no channel is open.
+    pub async fn send_to_accumulator_waiting(
+        &self,
+        name: &str,
+        scope: EndpointScope<'_>,
+        bytes: Vec<u8>,
+    ) -> Result<usize, EndpointRegistryError> {
+        // The lock is not held while the send waits.
+        let (key, senders) = self.accumulator_senders(name, scope).await?;
+        let mut room = Vec::with_capacity(senders.len());
+        for sender in &senders {
+            if let Ok(permit) = sender.reserve().await {
+                room.push(permit);
+            }
+        }
+        self.fill(name, &key, senders.len(), room, bytes).await
+    }
+
+    /// The channels of the accumulator `name` in `scope`, at least one.
+    async fn accumulator_senders(
+        &self,
+        name: &str,
+        scope: EndpointScope<'_>,
+    ) -> Result<(EndpointKey, Vec<mpsc::Sender<Vec<u8>>>), EndpointRegistryError> {
+        let inner = self.inner.read().await;
         let key = match resolve_key(&inner.accumulators, scope, name, self.tenants_required) {
             Ok(k) => k,
             Err(ResolveMiss::NotFound) => {
@@ -967,94 +1021,34 @@ impl EndpointRegistry {
                 });
             }
         };
-        let senders = &mut inner
-            .accumulators
-            .get_mut(&key)
-            .ok_or_else(|| EndpointRegistryError::AccumulatorNotFound(name.to_string()))?
-            .senders;
-
-        if senders.is_empty() {
-            return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
-        }
-
-        let mut sent = 0;
-        let mut closed = Vec::new();
-
-        for (i, sender) in senders.iter().enumerate() {
-            match sender.try_send(bytes.clone()) {
-                Ok(()) => sent += 1,
-                Err(mpsc::error::TrySendError::Closed(_)) => closed.push(i),
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Channel full: this channel drops its copy; not counted.
-                    tracing::warn!(
-                        accumulator = %name,
-                        "accumulator channel full, dropping message"
-                    );
-                }
+        match inner.accumulators.get(&key) {
+            Some(entry) if !entry.senders.is_empty() => {
+                let senders = entry.senders.clone();
+                Ok((key, senders))
             }
+            _ => Err(EndpointRegistryError::AccumulatorNotFound(name.to_string())),
         }
-
-        // Prune closed channels (reverse order to preserve indices)
-        for i in closed.into_iter().rev() {
-            senders.remove(i);
-        }
-
-        if sent == 0 {
-            return Err(EndpointRegistryError::AccumulatorSendFailed {
-                name: name.to_string(),
-            });
-        }
-
-        Ok(sent)
     }
 
-    /// Sends serialized bytes to an accumulator, and waits for room in its
-    /// channel (CLOACINA-T-1324). [`Self::send_to_accumulator`] drops what a
-    /// full channel cannot take. The worker of a graph runner must not drop
-    /// it, because the agent acks an injected event when a checkpoint covers
-    /// it. The events of one caller arrive in their order. Gives how many
-    /// senders took the bytes.
-    ///
-    /// # Errors
-    /// Returns `AccumulatorNotFound` when no accumulator with senders has this name.
-    /// Returns `AmbiguousEndpoint` when the name matches in more than one tenant.
-    /// Returns `AccumulatorSendFailed` when no sender took the bytes.
-    pub async fn send_to_accumulator_waiting(
+    /// Puts `bytes` in each place of `room`. When `room` is not all of the
+    /// `channels` of the accumulator, the others are not open, and the registry
+    /// removes them.
+    async fn fill(
         &self,
         name: &str,
-        scope: EndpointScope<'_>,
+        key: &EndpointKey,
+        channels: usize,
+        room: Vec<mpsc::Permit<'_, Vec<u8>>>,
         bytes: Vec<u8>,
     ) -> Result<usize, EndpointRegistryError> {
-        // The lock is not held while the send waits.
-        let senders = {
-            let inner = self.inner.read().await;
-            let key = match resolve_key(&inner.accumulators, scope, name, self.tenants_required) {
-                Ok(k) => k,
-                Err(ResolveMiss::NotFound) => {
-                    return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
-                }
-                Err(ResolveMiss::Ambiguous(tenants)) => {
-                    return Err(EndpointRegistryError::AmbiguousEndpoint {
-                        kind: "accumulator",
-                        name: name.to_string(),
-                        tenants,
-                    });
-                }
-            };
-            inner
-                .accumulators
-                .get(&key)
-                .map(|entry| entry.senders.clone())
-                .unwrap_or_default()
-        };
-        if senders.is_empty() {
-            return Err(EndpointRegistryError::AccumulatorNotFound(name.to_string()));
+        let sent = room.len();
+        for permit in room {
+            permit.send(bytes.clone());
         }
-        let mut sent = 0;
-        for sender in &senders {
-            if sender.send(bytes.clone()).await.is_ok() {
-                sent += 1;
-            }
+        if sent < channels
+            && let Some(entry) = self.inner.write().await.accumulators.get_mut(key)
+        {
+            entry.senders.retain(|sender| !sender.is_closed());
         }
         if sent == 0 {
             return Err(EndpointRegistryError::AccumulatorSendFailed {

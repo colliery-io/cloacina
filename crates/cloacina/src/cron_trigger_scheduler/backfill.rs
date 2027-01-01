@@ -40,6 +40,7 @@ use tracing::{debug, error, info, warn};
 
 use super::Scheduler;
 use super::cron::compute_cron_sleep_delay;
+use super::fan_out::StartFailure;
 use crate::cron_evaluator::{CronError, CronEvaluator};
 use crate::dal::unified::schedule::{CronClaimOutcome, CronFireCandidate};
 use crate::database::universal_types::UniversalUuid;
@@ -280,7 +281,10 @@ impl Scheduler {
 
             // The same handoff as a cron fire: the keys of the run come from
             // `stamp_cron_fire_keys`, which adds `backfill_id` for this type.
-            match self.execute_cron_workflow(schedule, scheduled_time).await {
+            match self
+                .execute_cron_workflow(schedule, scheduled_time, schedule_execution_id)
+                .await
+            {
                 Ok(handle) => {
                     let workflow_execution_id = UniversalUuid(handle.execution_id);
                     if let Err(e) = self
@@ -309,15 +313,19 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
-                    // The unload of the package came between the claim and
-                    // the start of the run (CLOACINA-T-1697).
-                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                    // The unload of the package (CLOACINA-T-1697) or a pause
+                    // (CLOACINA-T-1772) came between the claim and the start
+                    // of the run.
+                    if StartFailure::of(&e) == StartFailure::Held
                         && self
                             .return_fires(schedule, &candidates, &claimed, index)
                             .await
                     {
                         self.backfill_held.lock().insert(schedule.id);
                         return Ok(());
+                    }
+                    if self.stays_open(schedule, scheduled_time, &e) {
+                        continue;
                     }
                     // The interval counts as failed: its row is closed with
                     // no workflow execution. The backfill goes on.

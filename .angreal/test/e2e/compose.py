@@ -213,6 +213,12 @@ def _down(page: _Page):
         "checking that a package builds and runs on the release images",
     ],
     when_not_to_use=["unit testing", "running without docker"],
+    tool=angreal.ToolDescription(
+        "Runs the compose files of deploy/docker-compose with the project `cloacina-compose-e2e`, or the "
+        "one that `COMPOSE_PROJECT_NAME` names. It removes the containers and the volumes of that project "
+        "before and after the run. Do not set `COMPOSE_PROJECT_NAME` to a deployment that has data.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="cloacinactl",

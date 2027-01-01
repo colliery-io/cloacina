@@ -42,7 +42,9 @@ fn mark(event: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(f, "{} {} {}", event, now, std::process::id());
+        // One write for the whole line: two processes append to the file.
+        let line = format!("{} {} {}\n", event, now, std::process::id());
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

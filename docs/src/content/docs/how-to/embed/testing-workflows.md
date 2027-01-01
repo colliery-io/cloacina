@@ -88,54 +88,32 @@ pub mod orders {
 
 ### Test the tasks in dependency order
 
-The `#[task]` macro makes a struct for each task function. The name of the struct is the function name in camel case with `Task` at the end: `fetch_orders` gives `FetchOrdersTask`. The struct is in the module of the workflow.
-
-`FetchOrdersTask::new()` gives a task with no dependencies. The runner of the application sets them from the workflow, but `TestRunner` does not know the workflow. Set the dependencies with `with_dependencies`. If you do not, `TestRunner` can run the tasks in the wrong order. `dependency_task_ids()` gives the list from the `#[task]` attribute, so the test does not repeat it:
+`register_workflow` takes the name of the workflow. It registers each task with the dependencies that the workflow declares:
 
 ```rust title="orders/tests/orders.rs"
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use cloacina::executor::{WorkflowExecutor, WorkflowStatus};
-use cloacina::{Context, DefaultRunner, TASK_ATTEMPT_KEY, TaskNamespace};
+use cloacina::{Context, DefaultRunner, TASK_ATTEMPT_KEY};
 use cloacina_testing::{BoundaryEmitter, TestRunner};
-use orders::orders::{CountOrdersTask, FetchOrdersTask, TotalOrdersTask, WriteReportTask, fetch_orders};
+use orders::orders::{TotalOrdersTask, fetch_orders};
 use serde_json::json;
-
-/// The dependencies of a task. `TestRunner` compares the task IDs only.
-fn dependencies(task_ids: &[&str]) -> Vec<TaskNamespace> {
-    task_ids
-        .iter()
-        .map(|id| TaskNamespace::new("public", "embedded", "orders", id))
-        .collect()
-}
-
-/// A `TestRunner` with each task of the workflow.
-fn orders_runner() -> TestRunner {
-    TestRunner::new()
-        .register(Arc::new(FetchOrdersTask::new()))
-        .register(Arc::new(
-            TotalOrdersTask::new()
-                .with_dependencies(dependencies(TotalOrdersTask::dependency_task_ids())),
-        ))
-        .register(Arc::new(
-            CountOrdersTask::new()
-                .with_dependencies(dependencies(CountOrdersTask::dependency_task_ids())),
-        ))
-        .register(Arc::new(
-            WriteReportTask::new()
-                .with_dependencies(dependencies(WriteReportTask::dependency_task_ids())),
-        ))
-}
 
 #[tokio::test]
 async fn the_report_has_the_count_and_the_total() {
-    let result = orders_runner().run(Context::new()).await.unwrap();
+    let result = TestRunner::new()
+        .register_workflow("orders")
+        .run(Context::new())
+        .await
+        .unwrap();
 
     result.assert_all_completed();
     assert_eq!(result.context.get("report"), Some(&json!("2 orders, total 42")));
 }
 ```
+
+The test finds the workflow by its name, because it imports the crate that declares it. If there is no workflow with that name, `register_workflow` panics and gives the names that it knows.
 
 `TestRunner` sorts the tasks by their dependencies and runs them one at a time. Each task gets the context that the task before it returned. `result.task_outcomes` has the tasks in the order in which they ran. If the dependencies have a cycle, `run()` returns `TestRunnerError::CyclicDependency`.
 
@@ -147,7 +125,11 @@ cargo test
 
 ### Test one task
 
-The macro keeps the task function. Call it with a context that has the values of the upstream tasks. Or register one task: `TestRunner` ignores a dependency on a task that you did not register.
+The macro keeps the task function. Call it with a context that has the values of the upstream tasks.
+
+Or register one task. The `#[task]` macro makes a struct for each task function, in the module of the workflow. The name of the struct is the function name in camel case with `Task` at the end: `total_orders` gives `TotalOrdersTask`.
+
+`TestRunner` ignores a dependency on a task that you did not register. If the task then fails, the error names that dependency. The usual cause is a value that the test did not put in the context.
 
 ```rust title="orders/tests/orders.rs"
 #[tokio::test]
@@ -171,11 +153,25 @@ async fn total_orders_adds_the_orders() {
     assert!(result["total_orders"].is_completed());
     assert_eq!(result.context.get("total"), Some(&json!(6)));
 }
+
+#[tokio::test]
+async fn total_orders_needs_the_orders() {
+    let result = TestRunner::new()
+        .register(Arc::new(TotalOrdersTask::new()))
+        .run(Context::new())
+        .await
+        .unwrap();
+
+    let error = result["total_orders"].unwrap_error().to_string();
+    assert!(error.contains("depends on [\"fetch_orders\"]"));
+}
 ```
+
+A task that you register after `register_workflow` takes the place of the workflow task with the same ID. Use this to replace a task that calls an external service.
 
 ### Test a failure
 
-`TestRunner` applies no retry policy: it runs each task one time. It also writes no attempt number, so `context.attempt()` is `None`. To test the code for one attempt, write the number under `TASK_ATTEMPT_KEY`. Each task of that run then reads the same number.
+By default, `TestRunner` runs each task one time. It also writes no attempt number, so `context.attempt()` is `None`. To test the code for one attempt, write the number under `TASK_ATTEMPT_KEY`. Each task of that run then reads the same number.
 
 When a task fails, `TestRunner` skips the tasks that depend on it, directly or through other tasks:
 
@@ -185,7 +181,11 @@ async fn the_first_attempt_fails() {
     let mut context = Context::new();
     context.insert(TASK_ATTEMPT_KEY, json!(1)).unwrap();
 
-    let result = orders_runner().run(context).await.unwrap();
+    let result = TestRunner::new()
+        .register_workflow("orders")
+        .run(context)
+        .await
+        .unwrap();
 
     result.assert_task_failed("fetch_orders");
     result.assert_task_skipped("total_orders");
@@ -197,7 +197,23 @@ async fn the_first_attempt_fails() {
 
 ### Test a retry
 
-Run the workflow with a `DefaultRunner`. It applies the retry policy of each task and writes the attempt number:
+With `with_retries`, `TestRunner` applies the retry policy of each task: the number of attempts and the retry conditions. It writes the attempt number, and it does not wait for the retry delay:
+
+```rust title="orders/tests/orders.rs"
+#[tokio::test]
+async fn the_second_attempt_fetches_the_orders() {
+    let result = TestRunner::new()
+        .register_workflow("orders")
+        .with_retries()
+        .run(Context::new())
+        .await
+        .unwrap();
+
+    result.assert_all_completed();
+}
+```
+
+To see the number of attempts, run the workflow with a `DefaultRunner`:
 
 ```rust title="orders/tests/orders.rs"
 #[tokio::test]
@@ -217,7 +233,7 @@ async fn the_run_completes_after_a_retry() {
 }
 ```
 
-Set a short `retry_delay_ms`, or the test waits for the delay: the default is one second. The runner finds the workflow by its name, because the test imports the crate that declares it.
+Set a short `retry_delay_ms`, or the test waits for the delay: the default is one second.
 
 ### Test with BoundaryEmitter
 
@@ -239,13 +255,17 @@ The [testing crate reference](../../../reference/testing-crate/) gives the full 
 
 ## Test a packaged Rust crate
 
-A crate for the server depends on `cloacina-workflow`, not on `cloacina`. For the tests, add `cloacina` as a development dependency:
+A crate for the server depends on `cloacina-workflow`, not on `cloacina`. Turn on the `packaged` feature by default, as `cloacinactl package new` does. The macros then make the code of a package in a local build too:
 
 ```toml title="orders-package/Cargo.toml"
 [package]
 name = "orders-package"
 version = "0.1.0"
 edition = "2024"
+
+[features]
+default = ["packaged"]
+packaged = []
 
 [dependencies]
 cloacina-workflow = { version = "0.15", features = ["packaged", "macros"] }
@@ -254,6 +274,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [dev-dependencies]
+# For the test of a whole run only.
 cloacina = { version = "0.15", features = ["macros", "sqlite"] }
 cloacina-testing = "0.15"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
@@ -282,20 +303,14 @@ mod tests;
 ```
 
 ```rust title="orders-package/src/tests.rs"
-use std::sync::Arc;
-
-use cloacina::DefaultRunner;
-use cloacina::executor::{WorkflowExecutor, WorkflowStatus};
 use cloacina_testing::TestRunner;
 use cloacina_workflow::Context;
 use serde_json::json;
 
-use crate::orders_package::FetchOrdersTask;
-
 #[tokio::test]
 async fn fetch_orders_writes_the_orders() {
     let result = TestRunner::new()
-        .register(Arc::new(FetchOrdersTask::new()))
+        .register_workflow("orders_package")
         .run(Context::new())
         .await
         .unwrap();
@@ -304,8 +319,13 @@ async fn fetch_orders_writes_the_orders() {
     assert_eq!(result.context.get("orders"), Some(&json!([40, 2])));
 }
 
+/// The code of a package has no workflow for a `DefaultRunner`.
+#[cfg(not(feature = "packaged"))]
 #[tokio::test]
 async fn the_run_completes() {
+    use cloacina::DefaultRunner;
+    use cloacina::executor::{WorkflowExecutor, WorkflowStatus};
+
     let runner = DefaultRunner::new("sqlite://:memory:").await.unwrap();
     let result = runner.execute("orders_package", Context::new()).await.unwrap();
     runner.shutdown().await.unwrap();
@@ -314,13 +334,16 @@ async fn the_run_completes() {
 }
 ```
 
-Run them with `--lib`:
+The first command runs the tests of the tasks. The second command also tests a whole run with a `DefaultRunner`:
 
 ```bash title="orders-package"
-cargo test --lib
+cargo test
+cargo test --lib --no-default-features
 ```
 
-A plain `cargo test` fails. The compiler service adds the `packaged` feature when it builds the crate. A local build does not have that feature, so the macros make the code for an embedded workflow, and that code uses `cloacina`. Cargo gives a development dependency to the tests in the library only. A plain `cargo test` also builds the library without its tests, and that build has no `cloacina`. For the same reason, tests in the `tests/` folder do not build.
+The second command needs `cloacina` as a development dependency. Without the `packaged` feature, the macros make the code of an embedded workflow, and that code uses `cloacina`. Cargo gives a development dependency to the tests in the library only. For this reason, the command needs `--lib`.
+
+If your `Cargo.toml` has no `packaged` feature, a plain `cargo test` fails with `cannot find module or crate cloacina`. Add the `[features]` table from this page. Do not run `cargo add cloacina`.
 
 [Migrating from Library to Service Mode](../../service/migrating-to-service-mode/) gives the other steps from an embedded crate to a packaged crate.
 
@@ -412,13 +435,13 @@ A module of a Python package has no `WorkflowBuilder`. To test it, put the impor
 
 ## When two parallel tasks write the same key
 
-Two tasks that run in parallel each get their own copy of the context. The next task gets the merge of the two copies. For a key that both copies have:
+Two tasks that run in parallel each get their own copy of the context. The next task gets the merge of the two copies. If one task changed a key and the other task did not, the changed value wins. For a key that both tasks changed:
 
 - Two lists join. An item that is in the two lists is there one time.
 - Two objects merge key by key, with the same rules.
 - For all other values, the task that is last in `dependencies` wins. The task that ends last has no effect on this.
 
-A copy also has the keys that the task received and did not change. If the first task changes such a key and the last task does not, the old value wins. Thus let each parallel task write its own keys, and combine them in the next task.
+To keep the two values, let each parallel task write its own keys, and combine them in the next task.
 
 This test shows the rules, which are the same in Rust:
 
@@ -451,7 +474,7 @@ with cloaca.WorkflowBuilder("merge") as builder:
         return context
 
 
-def test_the_last_dependency_wins():
+def test_the_merge_of_two_tasks():
     runner = cloaca.DefaultRunner("sqlite://:memory:")
     try:
         context = runner.execute("merge", cloaca.Context()).final_context
@@ -460,8 +483,8 @@ def test_the_last_dependency_wins():
 
     assert context.get("checks") == ["price", "stock"]
     assert context.get("source") == "stock"
-    # `stock` did not change `state`, and its copy has the old value.
-    assert context.get("state") == "loaded"
+    # `stock` did not change `state`, so the value of `price` stays.
+    assert context.get("state") == "priced"
 ```
 
 The Rust `TestRunner` merges nothing: the second task gets the context of the first one. There, a second `context.insert` of the same key returns an error. Use a `DefaultRunner` to test a merge.

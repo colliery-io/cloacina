@@ -31,8 +31,8 @@ The command takes `--actor`, `--until`, `--limit` (default 50, maximum 200) and 
 | `actor_identity` | The person that the server made the key for at login: `oidc:<issuer>:<sub>` or `local:<account_id>`. `null` for a key that a person made by hand. |
 | `action` | One of the fixed strings below. |
 | `target_kind` | The kind of object of the action: `package`, `workflow`, `trigger`, `instance`, `backfill`, `key`, `tenant`, `secret`, `trusted_key`, `fleet`, `limit`, `pool`, `account`, `reactor`, `accumulator`, `agent`, `session`. |
-| `target` | The name or ID of the target. `null` on a `denied` row. |
-| `outcome` | `ok`, or `denied` when the authorization refused the request. |
+| `target` | The name or ID of the target. `null` when the authorization refused the request. |
+| `outcome` | `ok`, or `denied` when the server refused the request. |
 | `detail` | A small JSON object with facts of the action. |
 
 The record never holds a secret value, an API key, a password, a request body or an execution context.
@@ -123,9 +123,29 @@ These rows have the actor `server` and no route:
 
 ### Denied requests
 
-When the authorization refuses a request on a route above, the server writes a row with the same `action`, `denied` and no `target`. `detail` has the `reason` (`tenant_access_denied`, `insufficient_role`, `platform_admin_required`) and the URL `path`. `tenant_id` is the tenant in the path, so a tenant admin sees the attempts on its tenant.
+When the authorization refuses a request on a route above, the server writes a row with the same `action`, `denied` and no `target`. `detail` has the `reason` (`tenant_access_denied`, `insufficient_role`, `platform_admin_required`) and the `path`. `tenant_id` is the tenant in the path, so a tenant admin sees the attempts on its tenant. It is `null` when the tenant does not exist.
 
-The server does not record a denied read or a request with no valid key (`401`). It does not record a request that failed after the authorization (`404`, `409`, `500`).
+`path` is the template of the route, for example `/v1/tenants/acme/secrets/{name}`. The server fills in only a tenant that exists and an ID that is a UUID. A different value in the path can be a key or a password that the caller put in the wrong place. The record does not hold it, and it does not hold the query string.
+
+The server does not record a denied read or a request with no valid key (`401`). It does not record a request that failed after the authorization (`404`, `409`, `500`), except as below.
+
+The server also writes a `denied` row when it refuses a permitted request (status `4xx`) for one of these actions:
+
+- `key.create`, `key.revoke`, `key.update`
+- `trusted_key.add`, `trusted_key.revoke`
+- `account.create`, `account.disable`, `account.password_reset`
+- `secret.create`, `secret.rotate`, `secret.delete`
+- `limit.set`, `limit.clear`, `pool.set`, `pool.delete`
+- `package_source.set`, `package_source.delete`
+- `tenant.create`, `tenant.delete`, `settings.set`
+
+`detail.reason` is the error code of the response, for example `trusted_key_exists`. The row has a `target` only when the path has a known one:
+
+- a tenant that exists
+- an ID that is a UUID
+- a pool that the server does not remove because it has agents (`pool_has_agents`)
+
+A row with the reason `secret_not_found` thus does not give the name. The row holds nothing of the request body.
 
 ## Who uploaded a package
 

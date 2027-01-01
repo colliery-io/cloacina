@@ -65,6 +65,7 @@ mod reactor_subscriptions;
 mod triggers;
 
 pub(crate) use cron::stamp_cron_fire_keys;
+pub(crate) use fan_out::StartFailure;
 #[cfg(feature = "test-support")]
 pub use reactor_subscriptions::MAX_CONSECUTIVE_PREDICATE_ERRORS;
 
@@ -208,7 +209,7 @@ pub struct Scheduler {
     last_reactor_prune: Option<Instant>,
     /// Cache of compiled CEL predicates, one for each subscription
     /// (CLOACINA-T-0602). The key is the subscription id; the value is
-    /// `(expression_string, program)`. So the scheduler can invalidate an entry
+    /// the expression with its program. So the scheduler can invalidate an entry
     /// when the expression text changes, with no restart. It is an `Arc<Mutex>`
     /// for shared interior mutability across `Scheduler` clones (the active
     /// poller is single-threaded, but the type is `Clone`).
@@ -224,16 +225,27 @@ pub struct Scheduler {
     /// How long the database can refuse the start of a kept fire before the
     /// fire ends (CLOACINA-T-1747).
     failed_start_limit: Duration,
+    /// A cron recovery service runs beside this scheduler (CLOACINA-T-1764).
+    /// Then a fire that did not start stays open for it.
+    has_cron_recovery: bool,
 }
 
 /// A set of schedule ids: the held cron schedules, the held backfills, or the
 /// trigger polls in flight.
 type CronHeldSet = Arc<parking_lot::Mutex<std::collections::HashSet<UniversalUuid>>>;
 
-/// CLOACINA-T-0602 — alias to satisfy clippy::type_complexity on the
-/// Scheduler's predicate cache field.
-type PredicateCache =
-    Arc<parking_lot::Mutex<HashMap<UniversalUuid, (String, Arc<cel_interpreter::Program>)>>>;
+/// The compiled predicate of each subscription (CLOACINA-T-0602).
+type PredicateCache = Arc<parking_lot::Mutex<HashMap<UniversalUuid, CachedPredicate>>>;
+
+/// The compiled predicate of one subscription.
+struct CachedPredicate {
+    /// The text that `program` comes from.
+    expression: String,
+    program: Arc<cel_interpreter::Program>,
+    /// Whether the scheduler wrote the warning that the predicate reads a hex
+    /// string (CLOACINA-T-1737). It writes the warning one time.
+    warned_of_hex: bool,
+}
 
 impl Scheduler {
     /// Creates a new unified scheduler.
@@ -268,7 +280,15 @@ impl Scheduler {
             polls_in_flight: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
             kept_fires: fan_out::KeptFires::default(),
             failed_start_limit: fan_out::FAILED_START_LIMIT,
+            has_cron_recovery: false,
         }
+    }
+
+    /// Tells the scheduler if a cron recovery service runs beside it. An open
+    /// fire holds a slot of its schedule, and only that service frees it.
+    pub(crate) fn with_cron_recovery(mut self, runs: bool) -> Self {
+        self.has_cron_recovery = runs;
+        self
     }
 
     /// Creates a new unified scheduler with default configuration.

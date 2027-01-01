@@ -111,7 +111,7 @@ fn cancelled_runs() -> diesel::dsl::Select<
 }
 
 /// The heartbeat time before which a claim is stale.
-fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
+pub(super) fn stale_cutoff(threshold: std::time::Duration) -> UniversalTimestamp {
     UniversalTimestamp(
         chrono::Utc::now()
             - chrono::Duration::from_std(threshold).unwrap_or(chrono::Duration::seconds(60)),
@@ -236,11 +236,16 @@ impl<'a> TaskExecutionDAL<'a> {
                 }
 
                 // Insert execution event with retry details
-                let event_data = serde_json::json!({
+                let mut event_data = serde_json::json!({
                     "attempt": new_attempt,
                     "retry_at": retry_at.to_string()
-                })
-                .to_string();
+                });
+                // CLOACINA-T-1613: the message of the failed attempt, as the
+                // `task_failed` event of the last attempt has it.
+                if let Some(text) = &error {
+                    event_data["error"] = crate::error_details::error_message(text).into();
+                }
+                let event_data = event_data.to_string();
                 let event = NewUnifiedExecutionEvent {
                     id: UniversalUuid::new_v4(),
                     workflow_execution_id: task.workflow_execution_id,
@@ -624,6 +629,10 @@ impl<'a> TaskExecutionDAL<'a> {
 
     /// Release the claim of a runner on a task (on completion or failure).
     ///
+    /// A `Running` task keeps its claim (CLOACINA-T-1770): the write of its end
+    /// failed. The heartbeat has stopped, so the claim gets stale, and the
+    /// stale claim sweeper recovers the task. Nothing recovers it with no claim.
+    ///
     /// Clears `claimed_by` and `heartbeat_at`, and `fleet_agent_id`
     /// (CLOACINA-T-1027): a task with no dispatch is on no agent. It also
     /// clears the fleet dispatch (`fleet_dispatch_id`, `fleet_packet_row_id`,
@@ -648,7 +657,8 @@ impl<'a> TaskExecutionDAL<'a> {
             diesel::update(
                 task_executions::table
                     .find(task_id)
-                    .filter(task_executions::claimed_by.eq(Some(runner_id))),
+                    .filter(task_executions::claimed_by.eq(Some(runner_id)))
+                    .filter(task_executions::status.ne("Running")),
             )
             .set(no_claim!(now))
             .execute(conn)
@@ -901,6 +911,29 @@ impl<'a> TaskExecutionDAL<'a> {
                 })
             })
             .collect())
+    }
+
+    /// The `Running` tasks that no runner has a claim on, with no write for
+    /// `limit` (CLOACINA-T-1770). No heartbeat tells if the body of such a task
+    /// still runs. So the caller ends the task and does not run it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when it cannot get a database connection, or when the query fails.
+    #[cfg_attr(not(feature = "test-support"), doc(hidden))] // Not API: the engine uses it.
+    pub async fn find_unclaimed_running(
+        &self,
+        limit: std::time::Duration,
+    ) -> Result<Vec<UniversalUuid>, ValidationError> {
+        let cutoff = stale_cutoff(limit);
+        Ok(crate::interact_on_backend!(self.dal, |conn| {
+            task_executions::table
+                .filter(task_executions::status.eq("Running"))
+                .filter(task_executions::claimed_by.is_null())
+                .filter(task_executions::updated_at.lt(cutoff))
+                .select(task_executions::id)
+                .load(conn)
+        })?)
     }
 
     /// Retrieves the `Ready` tasks that are due: `retry_at` is NULL or has
@@ -1482,6 +1515,39 @@ mod defer_dispatch_after_start_tests {
         );
     }
 
+    /// CLOACINA-T-1613: the retry event has the message of the failed
+    /// attempt, with no traceback. With no error text, it has no `error`.
+    #[tokio::test]
+    async fn the_retry_event_has_the_error_of_the_failed_attempt() {
+        let dal = unique_dal().await;
+        let task_id = ready_task(&dal).await;
+        let failure = crate::error_details::with_error_details("no route", "Traceback: one");
+        dal.task_execution()
+            .schedule_retry(task_id, in_seconds(5), 2, Some(&failure))
+            .await
+            .unwrap();
+        dal.task_execution()
+            .schedule_retry(task_id, in_seconds(5), 3, None)
+            .await
+            .unwrap();
+
+        let workflow = row(&dal, task_id).await.workflow_execution_id;
+        let events: Vec<serde_json::Value> = dal
+            .execution_event()
+            .list_by_workflow(workflow)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.event_type == "task_retry_scheduled")
+            .map(|event| serde_json::from_str(&event.event_data.unwrap()).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["attempt"], 2);
+        assert_eq!(events[0]["error"], "no route");
+        assert_eq!(events[1]["attempt"], 3);
+        assert!(events[1].get("error").is_none(), "{}", events[1]);
+    }
+
     #[tokio::test]
     async fn a_fetch_refusal_of_a_task_claimed_by_another_runner_changes_nothing() {
         let dal = unique_dal().await;
@@ -1607,12 +1673,9 @@ mod fleet_dispatch_tests {
             Some("d1")
         );
 
-        assert!(
-            dal.task_execution()
-                .release_runner_claim(task_id, runner)
-                .await
-                .unwrap()
-        );
+        let tasks = dal.task_execution();
+        assert!(tasks.mark_completed(task_id, Some(runner)).await.unwrap());
+        assert!(tasks.release_runner_claim(task_id, runner).await.unwrap());
         let task = row(&dal, task_id).await;
         assert_eq!(task.fleet_dispatch_id, None);
         assert_eq!(task.fleet_packet_row_id, None);
@@ -1647,6 +1710,7 @@ mod fleet_dispatch_tests {
         assert_eq!(task.fleet_packet_row_id, Some(7));
         assert_eq!(task.fleet_dispatch_claimed_by, Some(second));
 
+        assert!(tasks.mark_completed(task_id, Some(second)).await.unwrap());
         assert!(tasks.release_runner_claim(task_id, second).await.unwrap());
         let task = row(&dal, task_id).await;
         assert_eq!(task.claimed_by, None);

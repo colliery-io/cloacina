@@ -662,7 +662,7 @@ mod refusals {
                     memory_bytes: None,
                     agent_version: None,
                     protocol_version: None,
-                    plugin_interface_version: None,
+                    plugin_interface_version: Some(cloacina::fleet::PLUGIN_INTERFACE_VERSION),
                 },
                 Vec::new(),
                 // CLOACINA-T-1050: the agent's tenant is its key's.
@@ -940,6 +940,7 @@ mod refusals {
             0,
             AgentOutcome::Success {
                 context: serde_json::json!({}),
+                removed_keys: Vec::new(),
             },
         )
         .await;
@@ -980,6 +981,7 @@ mod refusals {
                 after,
                 AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
             )
             .await;
@@ -1087,6 +1089,7 @@ mod refusals {
                 duration_ms: 500,
                 outcome: AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
                 output: None,
             },
@@ -1366,6 +1369,7 @@ mod refusals {
         // The second try: the agent has a free slot and runs the task.
         let done = AgentOutcome::Success {
             context: serde_json::json!({"done": true}),
+            removed_keys: Vec::new(),
         };
         let second = dispatch(&stack, &event, first, done).await;
         assert!(second > first, "the second try is a new packet");
@@ -1405,22 +1409,25 @@ mod refusals {
         assert_eq!(aged.unwrap(), 1);
     }
 
-    /// The next dispatch try comes [`NO_CAPACITY_RETRY_DELAY`] after the
-    /// put-off. `dispatched_at` is a time before the dispatch. So the check
-    /// does not depend on how long the test took to get here.
-    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+    /// The next dispatch try comes `delay` after the put-off.
+    /// `dispatched_at` is a time before the dispatch. So the check does not
+    /// depend on how long the test took to get here.
+    fn assert_delay(
+        task: &TaskExecution,
+        dispatched_at: chrono::DateTime<chrono::Utc>,
+        delay: Duration,
+    ) {
         let at = task.retry_at.expect("the next dispatch try has a time").0;
-        let put_off_at = at - chrono::Duration::from_std(NO_CAPACITY_RETRY_DELAY).unwrap();
+        let put_off_at = at - chrono::Duration::from_std(delay).unwrap();
         assert!(
             (dispatched_at..=chrono::Utc::now()).contains(&put_off_at),
-            "the first delay is 2 s: dispatched at {dispatched_at}, next try at {at}"
+            "the delay is {delay:?}: dispatched at {dispatched_at}, next try at {at}"
         );
     }
 
-    /// Seconds from now until the task's next dispatch try.
-    fn retry_in_seconds(task: &TaskExecution) -> f64 {
-        let at = task.retry_at.expect("the next dispatch try has a time");
-        (at.0 - chrono::Utc::now()).num_milliseconds() as f64 / 1000.0
+    /// The first delay is [`NO_CAPACITY_RETRY_DELAY`].
+    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+        assert_delay(task, dispatched_at, NO_CAPACITY_RETRY_DELAY);
     }
 
     #[tokio::test]
@@ -1482,6 +1489,7 @@ mod refusals {
 
         let done = AgentOutcome::Success {
             context: serde_json::json!({"done": true}),
+            removed_keys: Vec::new(),
         };
         let third = dispatch(&stack, &event, second, done).await;
         assert!(third > second, "each try is a new packet");
@@ -1540,29 +1548,32 @@ mod refusals {
         // Under the limit the task waits, with a delay that grows to 30 s.
         let first = dispatch(&stack, &event, 0, fetch_refused()).await;
         fetch_wait_started(&stack.dal, &event, 100).await;
+        let dispatched_at = chrono::Utc::now();
         let second = dispatch(&stack, &event, first, fetch_refused()).await;
         let waiting = row(&stack.dal, &event).await;
         assert_eq!(waiting.status, "Ready");
-        let retry_in = retry_in_seconds(&waiting);
-        assert!(
-            retry_in > 25.0 && retry_in <= 30.0,
-            "the delay is at its 30 s cap, got {retry_in}"
-        );
+        assert_delay(&waiting, dispatched_at, ARTIFACT_FETCH_RETRY_DELAY_MAX);
 
-        // Just under the limit, the last try comes at the limit.
+        // When less than the longest delay is left of the limit, the last
+        // try comes at the limit.
         fetch_wait_started(
             &stack.dal,
             &event,
-            DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64 - 10,
+            DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64 - 29,
         )
         .await;
+        let dispatched_at = chrono::Utc::now();
         let third = dispatch(&stack, &event, second, fetch_refused()).await;
         let waiting = row(&stack.dal, &event).await;
         assert_eq!(waiting.status, "Ready");
-        let retry_in = retry_in_seconds(&waiting);
+        let since = waiting.artifact_fetch_wait_since.expect("the wait").0;
+        let limit_at =
+            since + chrono::Duration::seconds(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64);
+        let after_limit = waiting.retry_at.expect("the last try has a time").0 - limit_at;
         assert!(
-            retry_in > 5.0 && retry_in <= 10.0,
-            "the delay is what is left of the limit, got {retry_in}"
+            after_limit >= chrono::Duration::zero()
+                && after_limit <= chrono::Utc::now() - dispatched_at,
+            "the last try comes at the limit {limit_at}, and not {after_limit} after it"
         );
 
         // Past the limit the attempt fails, and the task has no retries.
@@ -1710,6 +1721,7 @@ mod refusals {
             first,
             AgentOutcome::Success {
                 context: serde_json::json!({"done": true, TASK_ATTEMPT_KEY: 2}),
+                removed_keys: Vec::new(),
             },
             None,
             2,
@@ -1827,6 +1839,7 @@ mod refusals {
             0,
             AgentOutcome::Success {
                 context: serde_json::json!({}),
+                removed_keys: Vec::new(),
             },
             None,
             1,
@@ -2339,6 +2352,84 @@ mod refusals {
         fn done() -> AgentOutcome {
             AgentOutcome::Success {
                 context: serde_json::json!({"done": true}),
+                removed_keys: Vec::new(),
+            }
+        }
+
+        /// CLOACINA-T-1723: gives the run of `event` a first context.
+        async fn first_context(dal: &DAL, event: &TaskReadyEvent, value: serde_json::Value) {
+            use cloacina::database::schema::unified::workflow_executions;
+            use diesel::prelude::*;
+            let context = value_to_context(value).unwrap();
+            let id = dal.context().create(&context).await.unwrap();
+            let run = event.workflow_execution_id;
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(workflow_executions::table.find(run))
+                        .set(workflow_executions::context_id.eq(id))
+                        .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+        }
+
+        /// The record of the changes of the task, without its first fields.
+        async fn record(dal: &DAL, event: &TaskReadyEvent) -> serde_json::Value {
+            let row = row(dal, event).await;
+            let mut configuration: serde_json::Value =
+                serde_json::from_str(&row.task_configuration).unwrap();
+            let mut record = configuration["context_writes"].take();
+            assert_eq!(record["version"], 1);
+            let fields = record.as_object_mut().unwrap();
+            fields.remove("version");
+            fields.remove("context_id");
+            record
+        }
+
+        /// CLOACINA-T-1723: the server records what the task changed, from the
+        /// report of the agent. A key that is only missing is not a removal.
+        /// A task that returns a new context, or an agent of 0.15.0, sends no
+        /// removed keys. The replica that takes over a dispatch records the
+        /// same.
+        #[tokio::test]
+        async fn the_changes_of_a_reported_task_are_recorded() {
+            for (removed, expected) in [
+                (
+                    vec!["draft"],
+                    serde_json::json!({"wrote": ["/n"], "removed": {"draft": "long_task"}}),
+                ),
+                (
+                    vec![],
+                    serde_json::json!({"wrote": ["/n"], "dropped": ["/draft"]}),
+                ),
+            ] {
+                let outcome = || AgentOutcome::Success {
+                    context: serde_json::json!({"id": 7, "n": 1}),
+                    removed_keys: removed.iter().map(|key| (*key).to_string()).collect(),
+                };
+                let first = serde_json::json!({"id": 7, "draft": 1});
+
+                let a = stack(policy(3, RetryCondition::AllErrors)).await;
+                let event = waiting_task(&a.dal).await;
+                first_context(&a.dal, &event, first.clone()).await;
+                let (executor, dispatched) = (a.executor.clone(), event.clone());
+                let run = tokio::spawn(async move { executor.execute(dispatched).await });
+                agent_reports(&a, &event, 0, outcome()).await;
+                run.await.unwrap().unwrap();
+                assert_eq!(record(&a.dal, &event).await, expected);
+
+                let a = stack(policy(3, RetryCondition::AllErrors)).await;
+                let b = another_replica(&a);
+                let event = waiting_task(&a.dal).await;
+                first_context(&a.dal, &event, first).await;
+                let (_, packet) = dispatched_then_replica_stops(&a, &event).await;
+                b.executor.take_over_stale_dispatches().await;
+                b.coordinator
+                    .accept(&b.dal, event.task_execution_id, report(&packet, outcome()))
+                    .await
+                    .unwrap();
+                b.coordinator.collect_stored(&b.dal).await.unwrap();
+                until_status(&b.dal, &event, "Completed").await;
+                assert_eq!(record(&b.dal, &event).await, expected);
             }
         }
 
@@ -3198,6 +3289,7 @@ mod refusals {
                 0,
                 AgentOutcome::Success {
                     context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
                 },
             )
             .await;
@@ -3380,6 +3472,91 @@ mod refusals {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        /// The interface state of the stored build of `full_pkg`.
+        async fn set_interface(dal: &DAL, built_for: u32, checked_for: Option<u32>) {
+            use cloacina::database::schema::unified::workflow_packages;
+            use diesel::prelude::*;
+            let set: Result<usize, diesel::result::Error> =
+                cloacina::interact_on_backend!(dal, |conn| {
+                    diesel::update(
+                        workflow_packages::table
+                            .filter(workflow_packages::package_name.eq("full_pkg")),
+                    )
+                    .set((
+                        workflow_packages::plugin_interface_version.eq(Some(built_for as i32)),
+                        workflow_packages::interface_checked_for.eq(checked_for.map(|v| v as i32)),
+                    ))
+                    .execute(conn)
+                });
+            assert_eq!(set.unwrap(), 1);
+        }
+
+        /// CLOACINA-T-1774: after an upgrade, only new agents are live and the
+        /// compiler has not built the package again. The task waits with its
+        /// attempt, and it runs after the build.
+        #[tokio::test]
+        async fn a_task_waits_for_the_new_build_of_its_package_and_then_runs() {
+            let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+            let stack = stack(RetryPolicy::builder().max_attempts(1).build()).await;
+            let event = waiting_task(&stack.dal).await;
+            set_interface(&stack.dal, server - 1, Some(server - 1)).await;
+
+            stack
+                .executor
+                .execute(event.clone())
+                .await
+                .expect("the dispatch returns");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Ready", "the task waits; it did not fail");
+            assert_eq!(after.attempt, 1, "a wait uses no attempt");
+            assert_eq!(after.last_error, None, "a wait is not an error");
+            assert_eq!(
+                after.wait_reason.as_deref(),
+                Some(TaskWaitReason::PLUGIN_INTERFACE)
+            );
+            assert_eq!(packets_sent(&stack).await, 0);
+
+            // The compiler built it again, in place.
+            set_interface(&stack.dal, server, Some(server)).await;
+            let executor = stack.executor.clone();
+            let dispatched = event.clone();
+            let run = tokio::spawn(async move { executor.execute(dispatched).await });
+            agent_reports_on_attempt(
+                &stack,
+                &event,
+                0,
+                AgentOutcome::Success {
+                    context: serde_json::json!({}),
+                    removed_keys: Vec::new(),
+                },
+                None,
+                1,
+            )
+            .await;
+            run.await.unwrap().expect("the dispatch returns a result");
+            assert_eq!(row(&stack.dal, &event).await.status, "Completed");
+        }
+
+        /// CLOACINA-T-1085: the compiler checked the package and it still has
+        /// the old interface. No build comes, so the task fails at once.
+        #[tokio::test]
+        async fn a_task_fails_when_the_compiler_could_not_build_its_package_again() {
+            let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
+            let stack = stack(RetryPolicy::builder().max_attempts(3).build()).await;
+            let event = waiting_task(&stack.dal).await;
+            set_interface(&stack.dal, server - 1, Some(server)).await;
+
+            stack
+                .executor
+                .execute(event.clone())
+                .await
+                .expect("the dispatch returns");
+            let after = row(&stack.dal, &event).await;
+            assert_eq!(after.status, "Failed", "no retry can help");
+            let error = after.last_error.expect("the task has an error");
+            assert!(error.contains("publish the package again"), "{error}");
         }
 
         /// A run that binds a secret that the package does not declare

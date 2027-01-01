@@ -477,6 +477,12 @@ def helm_lint():
     expect(rbac, "fleet RBAC",
             present=['resources: ["events"]\n    verbs: ["list"]',
                      'resources: ["secrets"]\n    verbs: ["create", "patch"]'])
+    # CLOACINA-T-1769: the server reads the label of a tenant namespace, and
+    # the prefix of its name is a value.
+    expect(rbac, "fleet RBAC, namespaces",
+            present=['resources: ["namespaces"]\n    verbs: ["create", "get", "patch"]'])
+    expect(out, "namespace prefix, default",
+            present=[env_entry("CLOACINA_FLEET_NAMESPACE_PREFIX", "cloacina-tenant-")])
     if len(re.findall(r'resources: \["secrets"\]', rbac)) != 1:
         print("error: helm template (fleet RBAC): more than one rule on secrets",
               file=sys.stderr)

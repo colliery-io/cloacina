@@ -17,6 +17,9 @@
 //! The unit tests of `compiler`.
 
 use super::*;
+use crate::actuator::kubernetes::tenant_namespace;
+use crate::actuator::namespaces::DEFAULT_NAMESPACE_PREFIX;
+use crate::actuator::namespaces::fake::{FakeCluster, FakeRecords, namespaces, namespaces_of};
 
 type Applied = (KubeKind, String, String, serde_json::Value);
 
@@ -183,7 +186,7 @@ impl CompilerKubeOps for FakeKube {
     }
 }
 
-/// A fake [`BuildCredentials`]: `<tenant>$build` and a numbered password.
+/// A fake [`BuildCredentials`]: `<tenant>$build$cloacina` and a numbered password.
 #[derive(Default)]
 struct FakeCredentials {
     issued: Mutex<Vec<String>>,
@@ -198,7 +201,7 @@ impl BuildCredentials for FakeCredentials {
         let mut issued = self.issued.lock().unwrap();
         issued.push(tenant_id.to_string());
         Ok(cloacina::database::BuildCredential {
-            role: cloacina::database::build_role_name(tenant_id),
+            role: cloacina::database::build_role_name(tenant_id, "cloacina"),
             password: format!("buildpw{}", issued.len()),
         })
     }
@@ -242,6 +245,7 @@ fn builds_with(
         "kube-system".to_string(),
         credentials,
         Arc::new(FakeSources::default()),
+        namespaces(),
     )
 }
 
@@ -1213,7 +1217,6 @@ async fn a_start_writes_the_secret_only_when_the_tenant_has_no_live_build() {
     assert_eq!(
         ops.applied_kinds(),
         vec![
-            KubeKind::Namespace,
             // CLOACINA-T-1483: the package sources, then the database URL.
             KubeKind::Secret,
             KubeKind::Secret,
@@ -1266,6 +1269,80 @@ async fn a_start_writes_the_secret_only_when_the_tenant_has_no_live_build() {
     assert!(ops.claims.lock().unwrap().is_empty());
 }
 
+/// CLOACINA-T-1769: two servers with two databases and the same tenant in one
+/// cluster. The second server does not see, delete or start a build in the
+/// namespace of the first one.
+#[tokio::test]
+async fn a_second_deployment_leaves_the_builds_of_the_first_alone() {
+    let ops = Arc::new(FakeKube::default());
+    let cluster = Arc::new(FakeCluster::default());
+    let server = |deployment: &str| {
+        KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
+            namespaces_of(&cluster, deployment),
+        )
+    };
+    let (first, second) = (server("1-1"), server("2-2"));
+    first
+        .start(&start("public", package(), true))
+        .await
+        .unwrap();
+    let applied = ops.applied.lock().unwrap().len();
+
+    assert!(second.list().await.unwrap().is_empty());
+    let refused = second.start(&start("public", package(), true)).await;
+    assert!(
+        matches!(refused, Err(ActuatorError::NamespaceTaken(_))),
+        "{refused:?}"
+    );
+    second.remove("public").await.unwrap();
+    second.remove_old("public").await.unwrap();
+
+    assert_eq!(ops.applied.lock().unwrap().len(), applied);
+    assert!(ops.deleted.lock().unwrap().is_empty());
+    assert!(ops.deleted_jobs.lock().unwrap().is_empty());
+    assert!(ops.patches.lock().unwrap().is_empty());
+    assert_eq!(*ops.claim_deletes.lock().unwrap(), 0);
+    assert_eq!(first.list().await.unwrap().len(), 1);
+}
+
+/// CLOACINA-T-1769: a build of a server of version 0.15.0 runs during the
+/// upgrade, and its tenant has no agents. The new server still sees it.
+#[tokio::test]
+async fn an_upgrade_keeps_a_running_build() {
+    let id: Uuid = ID.parse().unwrap();
+    let ops = Arc::new(FakeKube::default());
+    ops.job("acme", ID, JobStatus::Active);
+    for (packages, seen) in [([id].into(), 1), (Default::default(), 0)] {
+        let cluster = FakeCluster::with_unlabelled(&tenant_namespace("acme"), None, vec![id]);
+        let records = FakeRecords {
+            packages,
+            ..Default::default()
+        };
+        let own = TenantNamespaces::new(
+            DEFAULT_NAMESPACE_PREFIX,
+            "1-1",
+            Arc::new(cluster),
+            Arc::new(records),
+        );
+        let b = KubeBuilds::new(
+            ops.clone(),
+            settings(),
+            true,
+            "kube-system".to_string(),
+            Arc::new(FakeCredentials::default()),
+            Arc::new(FakeSources::default()),
+            Arc::new(own),
+        );
+        assert_eq!(b.list().await.unwrap().len(), seen);
+    }
+}
+
 #[tokio::test]
 async fn the_policy_is_not_written_when_fleet_policies_are_off() {
     let ops = Arc::new(FakeKube::default());
@@ -1276,6 +1353,7 @@ async fn the_policy_is_not_written_when_fleet_policies_are_off() {
         "kube-system".to_string(),
         Arc::new(FakeCredentials::default()),
         Arc::new(FakeSources::default()),
+        namespaces(),
     )
     .start(&start("acme", package(), true))
     .await
@@ -1303,6 +1381,7 @@ async fn a_failed_password_issue_starts_nothing() {
         "kube-system".to_string(),
         Arc::new(Refusing),
         Arc::new(FakeSources::default()),
+        namespaces(),
     );
     assert!(b.start(&start("acme", package(), true)).await.is_err());
     assert!(ops.created.lock().unwrap().is_empty());
@@ -1344,6 +1423,7 @@ async fn a_start_writes_the_tenants_own_package_sources() {
         "kube-system".to_string(),
         Arc::new(FakeCredentials::default()),
         Arc::new(sources),
+        namespaces(),
     );
     b.start(&start("acme", package(), true)).await.unwrap();
     b.start(&start("beta", package(), true)).await.unwrap();
@@ -1391,6 +1471,7 @@ async fn package_sources_that_do_not_read_start_nothing() {
             fail: true,
             ..Default::default()
         }),
+        namespaces(),
     );
     let err = b.start(&start("acme", package(), true)).await.unwrap_err();
     assert!(err.to_string().contains("corp-git"), "{err}");
@@ -2840,15 +2921,31 @@ struct FakeDocker {
     ends: Mutex<HashMap<String, ContainerEnd>>,
     started: Mutex<Vec<CompilerContainer>>,
     removed: Mutex<Vec<String>>,
+    /// The origins of the containers with no deployment label.
+    origins: Mutex<HashMap<String, ContainerOrigin>>,
 }
 
 impl FakeDocker {
+    /// Adds a container of an earlier version, with no deployment label.
+    fn add_unlabelled(&self, id: &str, build_id: Option<&str>, url: &str, network: &str) {
+        self.add(id, "acme", build_id, true);
+        self.containers.lock().unwrap().last_mut().unwrap().labelled = false;
+        self.origins.lock().unwrap().insert(
+            id.to_string(),
+            ContainerOrigin {
+                database_url: url.to_string(),
+                network: Some(network.to_string()),
+            },
+        );
+    }
+
     fn add(&self, id: &str, tenant: &str, build_id: Option<&str>, running: bool) {
         self.containers.lock().unwrap().push(BuildContainer {
             id: id.to_string(),
             tenant_id: tenant.to_string(),
             build_id: build_id.map(str::to_string),
             running,
+            labelled: true,
         });
     }
 }
@@ -2860,6 +2957,9 @@ impl CompilerContainerOps for FakeDocker {
     }
     async fn container_end(&self, id: &str) -> Result<ContainerEnd, ActuatorError> {
         Ok(self.ends.lock().unwrap()[id])
+    }
+    async fn container_origin(&self, id: &str) -> Result<Option<ContainerOrigin>, ActuatorError> {
+        Ok(self.origins.lock().unwrap().get(id).cloned())
     }
     async fn start_container(&self, spec: CompilerContainer) -> Result<(), ActuatorError> {
         let id = format!("c{}", self.started.lock().unwrap().len());
@@ -2880,7 +2980,7 @@ fn docker(
 ) -> (DockerBuilds, Arc<FakeCredentials>) {
     let credentials = Arc::new(FakeCredentials::default());
     (
-        DockerBuilds::new(ops, settings, credentials.clone()),
+        DockerBuilds::new(ops, settings, credentials.clone(), "d1".to_string()),
         credentials,
     )
 }
@@ -2929,7 +3029,7 @@ async fn docker_runs_one_container_per_build() {
     assert_eq!(
         c.volume,
         Some((
-            "cloacina-compiler-cache-acme".to_string(),
+            "cloacina-compiler-cache-d1-acme".to_string(),
             "/var/cloacina/cache".to_string()
         ))
     );
@@ -3101,4 +3201,162 @@ async fn docker_removes_the_old_compilers_and_a_removed_tenants_builds() {
         .collect();
     assert_eq!(left, ["build-acme"]);
     d.remove("beta").await.unwrap();
+}
+
+/// CLOACINA-T-1761: a compiler container of an earlier version has no
+/// deployment label. The build side owns it when it builds for the same database
+/// on the same network. It leaves each other one alone.
+#[tokio::test]
+async fn docker_containers_with_no_deployment_label_are_owned_by_their_database() {
+    let ops = Arc::new(FakeDocker::default());
+    let mut s = settings();
+    s.database_url = "postgres://admin:s3cret@db/cloacina".to_string();
+    s.docker_network = Some("one_default".to_string());
+    let ours = "postgres://build:old@db:5432/cloacina?sslmode=disable";
+    ops.add_unlabelled("ours", Some(ID), ours, "one_default");
+    ops.add_unlabelled("ours-old", None, ours, "one_default");
+    ops.add_unlabelled("other-network", Some(MAINTENANCE), ours, "two_default");
+    ops.add_unlabelled(
+        "other-database",
+        None,
+        "postgres://build:old@db:5432/staging",
+        "one_default",
+    );
+    ops.add_unlabelled("not-a-url", Some(ID), "db", "one_default");
+    let (d, _) = docker(ops.clone(), s);
+
+    let listed: Vec<String> = d
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.name)
+        .collect();
+    assert_eq!(listed, ["ours"]);
+    d.remove_old("acme").await.unwrap();
+    assert_eq!(*ops.removed.lock().unwrap(), ["ours-old"]);
+    d.remove("acme").await.unwrap();
+    assert_eq!(*ops.removed.lock().unwrap(), ["ours-old", "ours"]);
+
+    // With no network setting, the daemon shows `default` or `bridge`.
+    assert_eq!(network_name(Some("bridge")), network_name(None));
+    assert_eq!(network_name(Some("default")), network_name(None));
+}
+
+/// The agent keys of one deployment: the ids that it made.
+#[derive(Default)]
+struct OwnKeys {
+    made: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl super::super::docker::KeyMinter for OwnKeys {
+    async fn mint(&self, _: &str) -> Result<super::super::docker::MintedKey, ActuatorError> {
+        let id = Uuid::new_v4().to_string();
+        self.made.lock().unwrap().push(id.clone());
+        Ok(super::super::docker::MintedKey {
+            id,
+            plaintext: "clk_test".to_string(),
+        })
+    }
+    async fn agent_key_state(
+        &self,
+        tenant_id: &str,
+        key_id: &str,
+    ) -> Result<super::super::docker::AgentKeyState, ActuatorError> {
+        use super::super::docker::AgentKeyState;
+        Ok(if self.has_key(tenant_id, key_id).await? {
+            AgentKeyState::Live
+        } else {
+            AgentKeyState::Invalid
+        })
+    }
+    async fn has_key(&self, _: &str, key_id: &str) -> Result<bool, ActuatorError> {
+        Ok(self.made.lock().unwrap().iter().any(|k| k == key_id))
+    }
+    async fn revoke(&self, _: &str) -> Result<(), ActuatorError> {
+        Ok(())
+    }
+    async fn revoke_others(&self, _: &str, _: &[String]) -> Result<u32, ActuatorError> {
+        Ok(0)
+    }
+    async fn revoke_older(&self, _: &str, _: &[String]) -> Result<u32, ActuatorError> {
+        Ok(0)
+    }
+}
+
+/// The Docker actuator of the server of `deployment` on `daemon`.
+fn server_on(
+    daemon: &super::super::fake_daemon::FakeDaemon,
+    deployment: &str,
+) -> super::super::docker::DockerActuator {
+    use super::super::docker::{DockerActuator, DockerConfig};
+    let config = DockerConfig {
+        image: "cloacina-agent:latest".to_string(),
+        network: None,
+        server_url: "http://server:8080".to_string(),
+        agent_log_format: Default::default(),
+    };
+    let ops = daemon.ops(deployment);
+    DockerActuator::new(ops.clone(), Arc::new(OwnKeys::default()), config).with_compilers(
+        ops,
+        settings(),
+        Arc::new(FakeCredentials::default()),
+        deployment,
+    )
+}
+
+/// CLOACINA-T-1761: two servers with two databases use one Docker daemon, each
+/// with the tenant `public`. Each one lists, counts and removes only its own
+/// agents and builds.
+#[tokio::test]
+async fn two_servers_on_one_daemon_leave_each_others_containers_alone() {
+    use super::super::FleetActuator;
+    use super::super::deployment::LABEL_DEPLOYMENT;
+
+    let daemon = super::super::fake_daemon::FakeDaemon::start().await;
+    let (one, two) = (server_on(&daemon, "d1"), server_on(&daemon, "d2"));
+
+    // Agents: the second server starts its own, and takes none of the first.
+    assert_eq!(one.reconcile("public", 2).await.unwrap().spawned, 2);
+    let out = two.reconcile("public", 1).await.unwrap();
+    assert_eq!((out.spawned, out.stopped, out.running), (1, 0, 1));
+    let out = one.reconcile("public", 2).await.unwrap();
+    assert_eq!((out.spawned, out.stopped, out.running), (0, 0, 2));
+
+    // Builds: one of each server. An ended build is there for its server only.
+    let build = start("public", package(), true);
+    one.start_build(&build).await.unwrap();
+    two.start_build(&build).await.unwrap();
+    let first = one.list_builds().await.unwrap();
+    assert_eq!(first.len(), 1);
+    daemon.end(&first[0].name);
+    assert_eq!(
+        one.list_builds().await.unwrap()[0].state,
+        BuildState::Succeeded
+    );
+    let second = two.list_builds().await.unwrap();
+    assert_eq!(second.len(), 1);
+    assert!(second[0].is_running());
+
+    // The two builds have two cache volumes.
+    let volumes: Vec<String> = [&first[0].name, &second[0].name]
+        .iter()
+        .map(|id| daemon.containers.lock().unwrap()[*id].body["HostConfig"]["Binds"][0].to_string())
+        .collect();
+    assert!(volumes[0].contains("cache-d1-public:"), "{volumes:?}");
+    assert!(volumes[1].contains("cache-d2-public:"), "{volumes:?}");
+
+    // The second server deletes the tenant: only its containers go.
+    two.remove_old_compilers("public").await.unwrap();
+    two.remove_compiler("public").await.unwrap();
+    two.remove_agents("public").await.unwrap();
+    assert!(daemon.with_label(LABEL_DEPLOYMENT, "d2").is_empty());
+    assert_eq!(daemon.with_label(LABEL_DEPLOYMENT, "d1").len(), 3);
+
+    // The first server after a restart, and a replica of it, own the same ones.
+    assert_eq!(
+        server_on(&daemon, "d1").list_builds().await.unwrap().len(),
+        1
+    );
 }

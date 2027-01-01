@@ -286,17 +286,27 @@ fn cron_sleep_no_schedules_uses_backstop() {
 #[cfg(feature = "sqlite")]
 mod cron_backlog {
     use super::super::*;
+    use crate::cron_recovery::{CronRecoveryConfig, CronRecoveryService};
+    use crate::cron_trigger_scheduler::SchedulerConfig;
+    use crate::cron_trigger_scheduler::triggers::TriggerPoll;
     use crate::dal::DAL;
     use crate::database::universal_types::UniversalTimestamp;
+    use crate::execution_planner::RunPriority;
+    use crate::executor::{
+        StatusCallback, WorkflowExecution, WorkflowExecutionResult, WorkflowExecutor,
+        WorkflowStatus,
+    };
     use crate::models::schedule::NewSchedule;
     use crate::runner::{DefaultRunner, DefaultRunnerConfig};
     use crate::runtime::Runtime;
+    use crate::trigger::TriggerResult;
     use crate::{Task, TaskError, TaskNamespace, Workflow};
     use async_trait::async_trait;
     use chrono::Timelike;
     use std::sync::Arc;
     use std::time::Instant;
     use tokio::sync::watch;
+    use uuid::Uuid;
 
     /// What one run saw: its fire time and its interval.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1046,6 +1056,610 @@ mod cron_backlog {
         fires.sort();
         let expected: Vec<String> = (1..=3).map(|n| backlog.fire(n).to_rfc3339()).collect();
         assert_eq!(fires, expected);
+        runner.shutdown().await.expect("shutdown");
+    }
+
+    /// What goes wrong between the claim of a fire and the link to its run.
+    enum Fault {
+        /// The process stops before the start of the run.
+        StopBeforeStart,
+        /// The process stops after the start of the run, before the link.
+        StopAfterStart,
+        /// The server unloads the package, and the scheduler of another
+        /// replica takes the fires that are due then.
+        Unloaded {
+            schedule: UniversalUuid,
+            other: Box<Scheduler>,
+        },
+        /// The database gives no connection.
+        Refused,
+        /// A pause of the schedule comes just before the start of the run.
+        Paused(UniversalUuid),
+    }
+
+    /// The executor of a scheduler that has a [`Fault`]. Each other call goes to the
+    /// runner.
+    struct FaultyExecutor {
+        runner: DefaultRunner,
+        fault: Fault,
+        /// The scheduler got to the fault.
+        reached: tokio::sync::Notify,
+    }
+
+    impl FaultyExecutor {
+        fn new(runner: &DefaultRunner, fault: Fault) -> Arc<Self> {
+            Arc::new(Self {
+                runner: runner.clone(),
+                fault,
+                reached: tokio::sync::Notify::new(),
+            })
+        }
+
+        async fn stop(&self) -> ! {
+            self.reached.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl WorkflowExecutor for FaultyExecutor {
+        async fn execute_async_as(
+            &self,
+            run_id: Uuid,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+            priority: RunPriority,
+            cursor: Option<crate::trigger::CursorSave>,
+        ) -> Result<WorkflowExecution, WorkflowExecutionError> {
+            match &self.fault {
+                Fault::StopBeforeStart => self.stop().await,
+                Fault::StopAfterStart => {
+                    self.runner
+                        .execute_async_as(run_id, workflow_name, context, priority, cursor)
+                        .await?;
+                    self.stop().await
+                }
+                Fault::Unloaded { schedule, other } => {
+                    let row = other.dal.schedule().get_by_id(*schedule).await;
+                    other
+                        .process_cron_schedule(&row.expect("row"), Utc::now())
+                        .await
+                        .expect("pass of the other replica");
+                    Err(WorkflowExecutionError::WorkflowNotFound {
+                        workflow_name: workflow_name.to_string(),
+                    })
+                }
+                Fault::Refused => Err(WorkflowExecutionError::Validation(
+                    crate::error::ValidationError::ConnectionPool("no slot".to_string()),
+                )),
+                Fault::Paused(schedule) => {
+                    let paused = self.runner.dal().schedule().pause(*schedule).await;
+                    paused.expect("pause");
+                    self.runner
+                        .execute_async_as(run_id, workflow_name, context, priority, cursor)
+                        .await
+                }
+            }
+        }
+
+        async fn execute_as(
+            &self,
+            run_id: Uuid,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+            priority: RunPriority,
+        ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+            self.execute_async_as(run_id, workflow_name, context, priority, None)
+                .await?;
+            self.runner.get_execution_result(run_id).await
+        }
+
+        async fn execute(
+            &self,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+        ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+            self.runner.execute(workflow_name, context).await
+        }
+
+        async fn execute_async(
+            &self,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+        ) -> Result<WorkflowExecution, WorkflowExecutionError> {
+            self.runner.execute_async(workflow_name, context).await
+        }
+
+        async fn get_execution_status(
+            &self,
+            id: Uuid,
+        ) -> Result<WorkflowStatus, WorkflowExecutionError> {
+            self.runner.get_execution_status(id).await
+        }
+
+        async fn get_execution_result(
+            &self,
+            id: Uuid,
+        ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+            self.runner.get_execution_result(id).await
+        }
+
+        async fn cancel_execution(&self, id: Uuid) -> Result<(), WorkflowExecutionError> {
+            self.runner.cancel_execution(id).await
+        }
+
+        async fn pause_execution(
+            &self,
+            id: Uuid,
+            reason: Option<&str>,
+        ) -> Result<(), WorkflowExecutionError> {
+            self.runner.pause_execution(id, reason).await
+        }
+
+        async fn resume_execution(&self, id: Uuid) -> Result<(), WorkflowExecutionError> {
+            self.runner.resume_execution(id).await
+        }
+
+        async fn execute_with_callback(
+            &self,
+            workflow_name: &str,
+            context: Context<serde_json::Value>,
+            callback: Box<dyn StatusCallback>,
+        ) -> Result<WorkflowExecutionResult, WorkflowExecutionError> {
+            self.runner
+                .execute_with_callback(workflow_name, context, callback)
+                .await
+        }
+
+        async fn list_executions(
+            &self,
+        ) -> Result<Vec<WorkflowExecutionResult>, WorkflowExecutionError> {
+            self.runner.list_executions().await
+        }
+
+        async fn shutdown(&self) -> Result<(), WorkflowExecutionError> {
+            self.runner.shutdown().await
+        }
+    }
+
+    /// A runner whose own scheduler is off: the test drives the passes.
+    async fn runner_with_no_scheduler(
+        runtime: &Arc<Runtime>,
+        dir: &tempfile::TempDir,
+    ) -> DefaultRunner {
+        let url = format!("sqlite://{}", dir.path().join("scheduler.db").display());
+        let config = DefaultRunnerConfig::builder()
+            .enable_cron_scheduling(false)
+            .enable_trigger_scheduling(false)
+            .enable_registry_reconciler(false)
+            .build()
+            .expect("runner config");
+        DefaultRunner::builder()
+            .database_url(&url)
+            .with_config(config)
+            .runtime_arc(runtime.clone())
+            .build()
+            .await
+            .expect("runner")
+    }
+
+    /// Writes the bound params of a schedule.
+    async fn set_params(dal: &DAL, id: UniversalUuid, params: &str) {
+        use crate::database::schema::unified::schedules;
+        use diesel::prelude::*;
+        let params = params.to_string();
+        let conn = dal
+            .database
+            .get_sqlite_connection()
+            .await
+            .expect("connection");
+        conn.interact(move |conn| {
+            diesel::update(schedules::table.find(id))
+                .set(schedules::params.eq(Some(params)))
+                .execute(conn)
+                .expect("params");
+        })
+        .await
+        .expect("write");
+    }
+
+    /// One pass of the cron recovery, for which each open row is old enough.
+    async fn recovery_pass(dal: DAL, executor: Arc<dyn WorkflowExecutor>) {
+        let (_stop, stopped) = watch::channel(false);
+        CronRecoveryService::new(
+            Arc::new(dal),
+            executor,
+            CronRecoveryConfig {
+                lost_threshold_minutes: -1,
+                ..CronRecoveryConfig::default()
+            },
+            stopped,
+        )
+        .check_and_recover_lost_executions()
+        .await
+        .expect("recovery pass");
+    }
+
+    /// Makes a fire of the poll trigger `watch` that stops at `fault`. Gives the
+    /// schedule.
+    async fn stopped_trigger_fire(
+        runner: &DefaultRunner,
+        runtime: &Arc<Runtime>,
+        fault: Fault,
+        result: TriggerResult,
+        cursor: Option<&str>,
+    ) -> Schedule {
+        let dal = runner.dal();
+        let row = NewSchedule::trigger("watch", "history_workflow", Duration::from_secs(60));
+        let id = dal.schedule().upsert_trigger(row).await.expect("row").id;
+        dal.schedule()
+            .set_trigger_cursor(id, cursor.map(String::from))
+            .await
+            .expect("cursor");
+        let schedule = dal.schedule().get_by_id(id).await.expect("row");
+        let executor = FaultyExecutor::new(runner, fault);
+        let (_stop, stopped) = watch::channel(false);
+        let scheduler =
+            Scheduler::with_defaults(Arc::new(dal), executor.clone(), stopped, runtime.clone());
+        let fired = schedule.clone();
+        let poll = TriggerPoll {
+            result,
+            cursor: None,
+        };
+        let fire = tokio::spawn(async move { scheduler.apply_poll(&fired, Ok(poll)).await });
+        executor.reached.notified().await;
+        fire.abort();
+        let _ = fire.await;
+        schedule
+    }
+
+    /// CLOACINA-T-1771. The process stops during the start of a run of a poll
+    /// trigger. The recovery links the run that started. It does not have the
+    /// context of a run that did not start. So it starts that run only for a
+    /// trigger that gave no context and has no cursor. Before the fix it
+    /// started a run with the context of a cron fire in each case.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_poll_fire_whose_process_stops_gets_no_run_with_a_wrong_context() {
+        let rows = || {
+            let mut context = Context::new();
+            context
+                .insert("rows", serde_json::json!([7]))
+                .expect("insert");
+            TriggerResult::Fire(Some(context))
+        };
+        let none = || TriggerResult::Fire(None);
+        for (fault, result, cursor, runs) in [
+            (Fault::StopAfterStart, rows(), None, 1),
+            (Fault::StopAfterStart, none(), None, 1),
+            (Fault::StopBeforeStart, rows(), None, 0),
+            (Fault::StopBeforeStart, none(), Some("1"), 0),
+            (Fault::StopBeforeStart, none(), None, 1),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (_seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let schedule = stopped_trigger_fire(&runner, &runtime, fault, result, cursor).await;
+
+            for _ in 0..3 {
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+                assert!(
+                    wait_until(Duration::from_secs(15), || async {
+                        runner
+                            .list_executions()
+                            .await
+                            .is_ok_and(|all| all.iter().all(|run| run.status.is_terminal()))
+                    })
+                    .await
+                );
+            }
+            let started = runner.list_executions().await.expect("runs");
+            assert_eq!(started.len(), runs);
+            let fires = dal
+                .schedule_execution()
+                .list_by_schedule(schedule.id, 10, 0)
+                .await
+                .expect("rows");
+            assert_eq!(fires.len(), 1);
+            assert!(fires[0].completed_at.is_some(), "the fire is closed");
+            assert_eq!(
+                fires[0].workflow_execution_id.map(|run| run.0),
+                started.first().map(|run| run.execution_id)
+            );
+            if let Some(run) = started.first() {
+                let context = run.final_context.data();
+                assert_eq!(
+                    context.get("trigger_name"),
+                    Some(&serde_json::json!("watch"))
+                );
+                assert_eq!(context.get("scheduled_time"), None);
+            }
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// CLOACINA-T-1765. The process stops between the claim of a fire and the
+    /// link to its run. The recovery gives the fire one run: it links the run
+    /// that started, or starts one when there is none. Before the fix it
+    /// started a second run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fire_whose_process_stops_before_the_link_has_one_run() {
+        for fault in [Fault::StopBeforeStart, Fault::StopAfterStart] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let executor = FaultyExecutor::new(&runner, fault);
+            let (_stop, stopped) = watch::channel(false);
+            let scheduler = Scheduler::with_defaults(
+                Arc::new(dal.clone()),
+                executor.clone(),
+                stopped,
+                runtime.clone(),
+            );
+            let backlog = schedule_with_missed_fires(&dal, "history_workflow", 1, None).await;
+            let id = backlog.schedule.id;
+            let due = dal.schedule().get_by_id(id).await.expect("row");
+            let pass =
+                tokio::spawn(
+                    async move { scheduler.process_cron_schedule(&due, Utc::now()).await },
+                );
+            executor.reached.notified().await;
+            pass.abort();
+            let _ = pass.await;
+
+            // The second and the third pass find nothing left to start.
+            for _ in 0..3 {
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+                assert!(
+                    wait_until(Duration::from_secs(15), || async {
+                        runner
+                            .list_executions()
+                            .await
+                            .is_ok_and(|all| all.iter().all(|run| run.status.is_terminal()))
+                    })
+                    .await
+                );
+            }
+            let runs = runner.list_executions().await.expect("runs");
+            assert_eq!(runs.len(), 1, "one run for the fire");
+            let fires: Vec<String> = seen
+                .lock()
+                .iter()
+                .map(|r| r.scheduled_time.clone())
+                .collect();
+            assert_eq!(fires, [backlog.fire(1).to_rfc3339()]);
+            let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+            let rows = rows.expect("rows");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].workflow_execution_id.map(|run| run.0),
+                Some(runs[0].execution_id)
+            );
+            assert!(rows[0].completed_at.is_some(), "the slot is free");
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// CLOACINA-T-1764. The runs of a batch do not start. In one case the
+    /// server unloads the package, and another replica took a later fire. In
+    /// the other case the database gives no connection.
+    ///
+    /// The cron recovery gives each fire its one run, with the params of the
+    /// schedule. It uses up no attempt before the load of the package. Before
+    /// the fix the scheduler closed the fires with no run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fires_that_do_not_start_run_in_the_recovery() {
+        for refused in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let backlog = schedule_with_missed_fires(&dal, "history_workflow", 3, Some(5)).await;
+            let id = backlog.schedule.id;
+            set_params(&dal, id, r#"{"source": "/a", "is_recovery": "param"}"#).await;
+            let (_stop, stopped) = watch::channel(false);
+            let scheduler = |executor: Arc<dyn WorkflowExecutor>| {
+                Scheduler::new(
+                    Arc::new(dal.clone()),
+                    executor,
+                    SchedulerConfig {
+                        max_catchup_executions: 2,
+                        ..SchedulerConfig::default()
+                    },
+                    stopped.clone(),
+                    runtime.clone(),
+                    Arc::new(tokio::sync::Notify::new()),
+                )
+                .with_cron_recovery(true)
+            };
+            let other = scheduler(Arc::new(runner.clone()));
+            let fault = match refused {
+                true => Fault::Refused,
+                false => Fault::Unloaded {
+                    schedule: id,
+                    other: Box::new(other.clone()),
+                },
+            };
+            let faulty = FaultyExecutor::new(&runner, fault);
+            let due = dal.schedule().get_by_id(id).await.expect("row");
+            scheduler(faulty.clone())
+                .process_cron_schedule(&due, Utc::now())
+                .await
+                .expect("pass");
+            if refused {
+                let due = dal.schedule().get_by_id(id).await.expect("row");
+                let third = other.process_cron_schedule(&due, Utc::now()).await;
+                third.expect("pass of the other replica");
+            } else {
+                // More passes than the recovery has attempts.
+                for _ in 0..5 {
+                    recovery_pass(dal.clone(), faulty.clone()).await;
+                }
+            }
+
+            for _ in 0..2 {
+                recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+            }
+            let done = wait_until(Duration::from_secs(15), || async {
+                let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+                rows.is_ok_and(|rows| rows.iter().all(|row| row.completed_at.is_some()))
+            });
+            assert!(done.await, "each slot is free");
+            let mut fires: Vec<String> = seen
+                .lock()
+                .iter()
+                .map(|r| r.scheduled_time.clone())
+                .collect();
+            fires.sort();
+            let expected: Vec<String> = (1..=3).map(|n| backlog.fire(n).to_rfc3339()).collect();
+            assert_eq!(fires, expected, "refused: {refused}");
+
+            let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+            let first = rows
+                .expect("rows")
+                .into_iter()
+                .find(|row| row.scheduled_time.map(|t| t.0) == Some(backlog.fire(1)))
+                .and_then(|row| row.workflow_execution_id)
+                .expect("the run of the first fire");
+            let result = runner.get_execution_result(first.0).await.expect("result");
+            let context = result.final_context;
+            assert_eq!(context.get("source"), Some(&serde_json::json!("/a")));
+            assert_eq!(context.get("is_recovery"), Some(&serde_json::json!(true)));
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// CLOACINA-T-1772. A pause comes after the scheduler took the fires, just
+    /// before the start of the first run. No run starts in the pause, and the
+    /// fires stay due. After the resume, each fire has one run. Before the fix
+    /// the first run started in the pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pause_before_the_start_holds_the_fires_of_a_schedule() {
+        use crate::models::backfill::NewBackfill;
+        for backfill in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let runtime = Arc::new(Runtime::empty());
+            let (seen, _gate) = register_workflow(&runtime, "history_workflow", true);
+            let runner = runner_with_no_scheduler(&runtime, &dir).await;
+            let dal = runner.dal();
+            let id = if backfill {
+                let start = DateTime::<Utc>::from_timestamp(1_704_067_200, 0).expect("time");
+                let end = start + chrono::Duration::hours(2);
+                let range = NewBackfill::for_range(
+                    "history_workflow",
+                    "0 * * * *",
+                    "UTC",
+                    start,
+                    end,
+                    Some(5),
+                    None,
+                );
+                let row = dal.schedule().create_backfill(range.expect("range")).await;
+                row.expect("backfill").id
+            } else {
+                let backlog =
+                    schedule_with_missed_fires(&dal, "history_workflow", 3, Some(5)).await;
+                backlog.schedule.id
+            };
+            let before = dal.schedule().get_by_id(id).await.expect("row");
+            let (_stop, stopped) = watch::channel(false);
+            let scheduler = |executor: Arc<dyn WorkflowExecutor>| {
+                Scheduler::with_defaults(
+                    Arc::new(dal.clone()),
+                    executor,
+                    stopped.clone(),
+                    runtime.clone(),
+                )
+            };
+            scheduler(FaultyExecutor::new(&runner, Fault::Paused(id)))
+                .check_and_execute_cron_schedules()
+                .await
+                .expect("pass");
+            let given_back = wait_until(Duration::from_secs(15), || async {
+                let row = dal.schedule().get_by_id(id).await.expect("row");
+                row.paused.is_true() && row.next_run_at == before.next_run_at
+            });
+            assert!(
+                given_back.await,
+                "the fires stay due (backfill: {backfill})"
+            );
+            assert_eq!(runner.list_executions().await.expect("runs").len(), 0);
+            let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+            assert_eq!(rows.expect("rows").len(), 0, "no claim stays");
+
+            dal.schedule().resume(id).await.expect("resume");
+            scheduler(Arc::new(runner.clone()))
+                .check_and_execute_cron_schedules()
+                .await
+                .expect("pass");
+            assert!(
+                wait_until(Duration::from_secs(15), || async { seen.lock().len() == 3 }).await,
+                "each fire has its run (backfill: {backfill})"
+            );
+            assert_eq!(runner.list_executions().await.expect("runs").len(), 3);
+            runner.shutdown().await.expect("shutdown");
+        }
+    }
+
+    /// CLOACINA-T-1772. A pause comes just before the start of a run of the cron
+    /// recovery. The recovery starts none in the pause, and the fire uses up no
+    /// attempt. After the resume, the fire has its run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pause_before_the_start_holds_a_recovery() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runtime = Arc::new(Runtime::empty());
+        register_workflow(&runtime, "history_workflow", true);
+        let runner = runner_with_no_scheduler(&runtime, &dir).await;
+        let dal = runner.dal();
+        let stop = Fault::StopBeforeStart;
+        let none = TriggerResult::Fire(None);
+        let id = stopped_trigger_fire(&runner, &runtime, stop, none, None)
+            .await
+            .id;
+        let paused = FaultyExecutor::new(&runner, Fault::Paused(id));
+        recovery_pass(dal.clone(), paused).await;
+        assert_eq!(runner.list_executions().await.expect("runs").len(), 0);
+        let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+        let rows = rows.expect("rows");
+        assert!(rows[0].completed_at.is_none(), "the fire waits");
+        assert_eq!(rows[0].recovery_attempts, 0);
+
+        dal.schedule().resume(id).await.expect("resume");
+        recovery_pass(dal.clone(), Arc::new(runner.clone())).await;
+        assert_eq!(runner.list_executions().await.expect("runs").len(), 1);
+        runner.shutdown().await.expect("shutdown");
+    }
+
+    /// With no cron recovery, nothing frees the slot of an open fire. So the
+    /// scheduler closes a fire that did not start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fire_that_does_not_start_is_closed_with_no_recovery() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runtime = Arc::new(Runtime::empty());
+        register_workflow(&runtime, "history_workflow", true);
+        let runner = runner_with_no_scheduler(&runtime, &dir).await;
+        let dal = runner.dal();
+        let backlog = schedule_with_missed_fires(&dal, "history_workflow", 1, None).await;
+        let id = backlog.schedule.id;
+        let (_stop, stopped) = watch::channel(false);
+        let due = dal.schedule().get_by_id(id).await.expect("row");
+        Scheduler::with_defaults(
+            Arc::new(dal.clone()),
+            FaultyExecutor::new(&runner, Fault::Refused),
+            stopped,
+            runtime,
+        )
+        .process_cron_schedule(&due, Utc::now())
+        .await
+        .expect("pass");
+        let rows = dal.schedule_execution().list_by_schedule(id, 10, 0).await;
+        let rows = rows.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].completed_at.is_some());
         runner.shutdown().await.expect("shutdown");
     }
 

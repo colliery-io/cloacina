@@ -68,7 +68,7 @@ C4Container
 Each call between an agent and the server starts at the agent: the server
 opens no connection to an agent. Kubernetes is there with the `kubernetes`
 actuator only. With the `docker` actuator the server starts the same agents
-as containers on a local Docker daemon, and with `none` you start them.
+as containers on a Docker daemon, and with `none` you start them.
 
 ### The server: how many agents run
 
@@ -507,11 +507,12 @@ many agents each pool should have; an actuator makes it so:
 | Actuator (`CLOACINA_FLEET_ACTUATOR`) | What it does |
 |---|---|
 | `none` (default) | Nothing: you run agents yourself. |
-| `docker` | Starts and stops labelled agent containers on the local Docker daemon. For one user only: no namespaces, no network policy. |
+| `docker` | Starts and stops labelled agent containers on the Docker daemon that `DOCKER_HOST` names (default: the local one). For one user only: no namespaces, no network policy. |
 | `kubernetes` | Runs one agent Deployment per pool in the tenant's namespace, `cloacina-tenant-<t>`, with a NetworkPolicy and hardened pods. |
 
 The actuator is checked at start and fails closed: `docker` refuses to start
-inside Kubernetes or with no Docker socket, `kubernetes` refuses outside a
+inside Kubernetes, with no Docker socket, or with a `DOCKER_HOST` that does
+not work, `kubernetes` refuses outside a
 cluster. A wrong actuator stops the server instead of scaling the wrong
 thing.
 
@@ -520,7 +521,9 @@ container its own key and revokes it when the container stops. Kubernetes
 keeps one key per tenant in a Secret, for the pods that start, and rotates it
 before it expires (see [Key expiry](../security-model/#key-expiry)). Keys the
 actuator mints are named `agent:<tenant>:<uuid>`; do not give that prefix to a
-key of your own. Every list, start and scale is scoped to one tenant.
+key of your own. Every list, start and scale is scoped to one tenant of one
+deployment: the label `cloacina.deployment` on a Docker container or a tenant
+namespace names the database of the server that owns it.
 
 A rotation does not stop a running agent or its tasks. The heartbeat answer
 asks the agent to renew its key, and the agent gets one of its own from
@@ -767,7 +770,11 @@ Each step of a tick, for example the reconcile of one tenant, has a limit of
 5 minutes, and an answer of the Kubernetes API has 60 s. When a step gets no
 answer, the server logs `a step got no answer in its limit` with the step and
 the tenant, and the tick goes on with the next tenant. The next tick starts
-the step again, after the other tenants. A replica that does not get the lock
+the step again, after the other tenants. When 3 tenants in a row get no
+answer, for example while the Kubernetes API is down, that part of the tick
+ends. Then the lock is free soon, and the next tick starts with the other
+tenants. When the server cannot read if a tenant has poll triggers or
+reactors, the tick changes no agent of that tenant. A replica that does not get the lock
 for 10 minutes logs the database session that holds it.
 
 ### Stopping an agent
@@ -836,14 +843,14 @@ in memory, so a new leader starts it again. The Docker actuator has the same
 rule. A failed package stays `failed` until the next publish.
 
 A Job connects to the database as the build role of its tenant
-(`<tenant>$build`), with the URL in the Secret `cloacina-compiler-db`. The
+(`<tenant>$build$<database>`), with the URL in the Secret `cloacina-compiler-db`. The
 server sets a new password only when the tenant has no live build, so a Job
 that runs keeps a password that works.
 
 At its first tick as leader, a server deletes the compiler Deployment
 `cloacina-compiler` that an older server made in each tenant namespace, one
-time for each start. With Docker, it removes each compiler container with no
-`cloacina.build-id` label. A build that ran in it goes back to `pending`, and
+time for each start. With Docker, it removes each compiler container of its
+own database with no `cloacina.build-id` label. A build that ran in it goes back to `pending`, and
 builds again as a Job.
 
 For the settings, the cache and the way to read a failed build, see
@@ -867,8 +874,9 @@ poll runs on an agent of the tenant. The interval, the target workflow and
 
 A poll is held like a task with no memory request, and to
 `--fleet-poll-timeout-s` (30 s); the server waits that plus 10 seconds. A
-provider member trigger uses its own `poll_timeout` (60 s by default) in
-place of `--fleet-poll-timeout-s`. A poll with
+trigger with its own `poll_timeout` uses that limit in place of
+`--fleet-poll-timeout-s`, up to 24 hours. A provider member trigger has 60 s
+by default. A long poll keeps its slot of the agent. A poll with
 no answer (no agent, all full, no answer in time, a refusal, an error) fires
 nothing; the reason is in the trigger's `last_poll_error`, and the next
 interval polls again.

@@ -352,10 +352,17 @@ jobs:
         if: contains(matrix.services, 'aws-emulator')
         run: angreal aws-emulator up
 
-      # As committed: no path dep on core, no [patch], no dev patch.
+      # As committed: no path dep on core, no [patch], no dev patch, and no
+      # lock file with a support crate from its folder (CLOACINA-T-1595). The
+      # verdict gives the reason.
       - name: Build boundary
         id: boundary
-        run: python3 scripts/provider_wave.py boundary "$PROVIDER_DIR"
+        run: |
+          if ! python3 scripts/provider_wave.py boundary "$PROVIDER_DIR" 2> /tmp/boundary.txt; then
+            cat /tmp/boundary.txt >&2
+            echo "reason=$(paste -sd ' ' /tmp/boundary.txt)" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
 
       # The support crates the provider uses (CLOACINA-T-1593). Tag run: each
       # must be on crates.io (the support-publish job put it there). Dry run:
@@ -419,6 +426,7 @@ jobs:
         env:
           WINDOW_STEP: ${{ steps.window.outcome }}
           BOUNDARY: ${{ steps.boundary.outcome }}
+          BOUNDARY_REASON: ${{ steps.boundary.outputs.reason }}
           GUARD: ${{ steps.guard.outcome }}
           PIN: ${{ steps.pin.outcome }}
           CERTIFY: ${{ steps.certify.outcome }}
@@ -432,7 +440,7 @@ jobs:
           e = os.environ
           core = e["CORE"]
           failed = next((s for s, k in (
-              ("core window", "WINDOW_STEP"), ("build boundary", "BOUNDARY"),
+              ("core window", "WINDOW_STEP"), (f"build boundary ({e['BOUNDARY_REASON']})", "BOUNDARY"),
               ("support crates", "SUPPORT"), ("guard", "GUARD"),
               (f"resolve core {core}", "PIN"), (f"certify against core {core}", "CERTIFY"),
           ) if e[k] == "failure"), "")
@@ -468,7 +476,8 @@ jobs:
         run: docker logs cloacina-aws-emulator || true
 
   # The candidates certified against each core of their window, from the
-  # verdicts of the certify legs. One failed leg leaves the provider out.
+  # verdicts of the certify legs. One failed leg leaves the provider out, and
+  # so does a leg of the matrix with no verdict (CLOACINA-T-1751).
   gate:
     name: "Choose what to publish"
     needs: [plan, certify]
@@ -486,8 +495,10 @@ jobs:
           merge-multiple: true
       - name: Certified candidates
         id: pick
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
         run: |
-          rows=$(python3 scripts/provider_wave.py gate --verdicts verdicts)
+          rows=$(python3 scripts/provider_wave.py gate --verdicts verdicts --matrix "$MATRIX")
           echo "$rows"
           echo "matrix=$rows" >> "$GITHUB_OUTPUT"
           if [ "$rows" = "[]" ]; then echo "any=false"; else echo "any=true"; fi >> "$GITHUB_OUTPUT"
@@ -567,6 +578,7 @@ jobs:
     env:
       WAVE: ${{ needs.plan.outputs.wave }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+      MATRIX: ${{ needs.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -583,7 +595,7 @@ jobs:
           python3 scripts/provider_wave.py compat --wave "$WAVE" --verdicts verdicts
           DRY=""
           [ "$PUBLISH" = "true" ] || DRY="--dry-run"
-          python3 scripts/provider_wave.py notes --wave "$WAVE" --verdicts verdicts $DRY > /tmp/wave-notes.md
+          python3 scripts/provider_wave.py notes --wave "$WAVE" --verdicts verdicts --matrix "$MATRIX" $DRY > /tmp/wave-notes.md
           cat /tmp/wave-notes.md >> "$GITHUB_STEP_SUMMARY"
           {
             echo ""

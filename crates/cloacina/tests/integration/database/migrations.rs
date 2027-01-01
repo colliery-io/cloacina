@@ -245,6 +245,76 @@ async fn the_delete_of_a_schedule_gives_it_to_the_runs_with_only_the_link() {
     assert_eq!((copied, with_none, schedules), (1499, 2, 1));
 }
 
+/// CLOACINA-T-1755: on PostgreSQL, the delete of a schedule of an unloaded
+/// version waits for a change of the version in service that is not committed
+/// yet. It then finds that version, and the schedule stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn the_delete_of_a_replaced_schedule_waits_for_a_change_of_the_version() {
+    let schema = new_schema_name("replaced_schedule");
+    let database = Database::new_with_schema(&postgres_test_url(), "cloacina", 2, Some(&schema));
+    database.setup_schema(&schema).await.expect("schema");
+    let mut conn = connect_to(&schema);
+    let (one, two) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+    let schedule = uuid::Uuid::from_u128(10);
+    conn.batch_execute(&format!(
+        "INSERT INTO workflow_registry (id, data) VALUES ('{one}', ''), ('{two}', '');
+         INSERT INTO workflow_packages
+             (id, registry_id, package_name, version, metadata, storage_type, build_status, superseded)
+           VALUES ('{one}', '{one}', 'pkg', '1', '{{}}', 'database', 'success', false),
+                  ('{two}', '{two}', 'pkg', '2', '{{}}', 'database', 'success', true);
+         INSERT INTO schedules (id, schedule_type, workflow_name, cron_expression)
+           VALUES ('{schedule}', 'cron', 'wf', '0 * * * *');"
+    ))
+    .expect("two versions");
+    conn.batch_execute(&format!(
+        "BEGIN;
+         UPDATE workflow_packages SET superseded = true WHERE id = '{one}';
+         UPDATE workflow_packages SET superseded = false WHERE id = '{two}';"
+    ))
+    .expect("a change that is not committed");
+
+    let dal = DAL::new(database.clone());
+    let delete = tokio::spawn({
+        let dal = dal.clone();
+        async move {
+            dal.schedule()
+                .delete_of_package(schedule.into(), "pkg", vec![one.into()])
+                .await
+        }
+    });
+    let mut other = connect_to(&schema);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while count(
+        &mut other,
+        "SELECT COUNT(*) AS count FROM pg_stat_activity \
+         WHERE wait_event_type = 'Lock' AND query LIKE '%workflow_packages%FOR SHARE%'",
+    ) == 0
+    {
+        assert!(
+            !delete.is_finished(),
+            "the delete waits: {:?}",
+            delete.await
+        );
+        assert!(std::time::Instant::now() < deadline, "the delete waits");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    conn.batch_execute("COMMIT").expect("commit");
+    let kept = delete.await.expect("join");
+    let deleted = dal
+        .schedule()
+        .delete_of_package(schedule.into(), "pkg", vec![two.into()])
+        .await;
+    let left = count(&mut other, "SELECT COUNT(*) AS count FROM schedules");
+    drop((conn, other));
+    database.close();
+    drop_schema(&schema);
+
+    assert!(!kept.expect("the first delete"), "version 2 is in service");
+    assert!(deleted.expect("the second delete"));
+    assert_eq!(left, 0);
+}
+
 /// Registrations of one cron schedule at the same moment, as two replicas
 /// that load one package: one row, and each caller gets it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

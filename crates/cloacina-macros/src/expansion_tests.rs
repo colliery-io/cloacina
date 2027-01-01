@@ -711,8 +711,8 @@ fn error_cases() -> Vec<(&'static str, TokenStream)> {
             trigger_error(quote! { on = "w", poll_interval = "5s", runtime = "wasm" }),
         ),
         (
-            "trigger_poll_timeout_without_member",
-            trigger_error(quote! { on = "w", poll_interval = "5s", poll_timeout = "9s" }),
+            "trigger_poll_timeout_with_cron",
+            trigger_error(quote! { on = "w", cron = "0 * * * *", poll_timeout = "9s" }),
         ),
         (
             "trigger_member_with_cron",
@@ -1230,6 +1230,27 @@ fn each_case_expands_without_an_error() {
     for (name, tokens) in cases() {
         let text = tokens.to_string();
         assert!(!text.contains("compile_error"), "{name}: {text}");
+    }
+}
+
+/// CLOACINA-T-1614: a `cfg` on the feature `packaged` is inside an item with
+/// `allow(unexpected_cfgs)`. An `allow` on the item with the `cfg` has no
+/// effect, and an embedded crate then gets a warning at each macro.
+#[test]
+fn a_cfg_on_the_build_mode_gives_no_warning_in_an_embedded_crate() {
+    for (name, tokens) in cases() {
+        let file: syn::File = syn::parse2(tokens).expect("the output parses");
+        for item in &file.items {
+            let code = quote! { #item }.to_string();
+            if !code.contains(r#"feature = "packaged""#) {
+                continue;
+            }
+            let at_the_front = code.split_once("allow (unexpected_cfgs)");
+            assert!(
+                at_the_front.is_some_and(|(before, _)| !before.contains("cfg (")),
+                "{name}: {code}"
+            );
+        }
     }
 }
 

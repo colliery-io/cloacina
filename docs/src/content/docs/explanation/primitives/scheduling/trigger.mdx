@@ -30,8 +30,10 @@ subscribe to its name. There are two kinds of firing rule:
   schedule row, so it stays after a restart. A fire saves it with the run, in
   one transaction; a skip saves it; a failed poll keeps the old value. See
   [Keep a Trigger Cursor](../../../../how-to/workflows/keep-a-trigger-cursor/).
-- A poll has a time limit: `trigger_poll_timeout` (30 s) for a trigger
-  function, or `poll_timeout` (60 s by default) for a provider member.
+- A poll has a time limit. `poll_timeout` on the trigger sets it. The default
+  is 60 s for a provider member. For a trigger function, the default is
+  `trigger_poll_timeout` (30 s), or `--fleet-poll-timeout-s` (30 s) on an
+  agent.
 - A trigger is not polled until its workflow is loaded. The load of a package
   registers a trigger before its workflow, and after a restart the schedule
   row is there before the package. A poll then could fire with no workflow
@@ -44,6 +46,17 @@ subscribe to its name. There are two kinds of firing rule:
   code, which can load later than a workflow of another package.
 - A new version of the package keeps the schedule row of a trigger with the
   same name: its cursor, its pause and the time of its last fire stay.
+- A trigger name is unique in a tenant, for cron and poll triggers together.
+  `cloacinactl package validate` refuses a package that has two triggers with
+  one name. The server does not load a package whose trigger has the name of a
+  trigger of another package in service. The package that has the name stays in
+  service, and the `load_error` of the refused one names the two triggers and
+  their packages. All replicas of a server refuse the same package. The refused
+  package loads when the other package is deleted or no longer declares the
+  name.
+- To move a trigger to another package, publish the version that no longer
+  declares the trigger first. A new version that is refused goes back to the
+  version before it. Use `cloacinactl package activate` to try it again.
 - **On a server** a poll trigger's code runs on an agent of the tenant, in a
   worker process with a memory limit and a kill at the poll time limit. A poll
   trigger needs a running agent and costs one dispatch per poll; a tenant with

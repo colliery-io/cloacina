@@ -35,10 +35,12 @@ pub mod ffi_triggerless_graph;
 /// The `constructors-wasm` feature enables it. The feature is off by default.
 #[cfg(feature = "constructors-wasm")]
 pub mod grants;
+pub mod library_cache;
 pub mod native_library;
 pub mod package_loader;
 pub mod task_registrar;
 
+pub use library_cache::PluginHandleCache;
 pub(crate) use native_library::NativeLoadError;
 pub use native_library::load_native_library;
 pub use package_loader::PackageLoader;
@@ -54,10 +56,10 @@ pub use constructor_loader::{
 };
 #[cfg(feature = "constructors-wasm")]
 pub use constructor_loader::{
-    ProviderScope, ScopedProviderSearch, TriggerBinding, clear_provider_search_path,
-    current_provider_scope, load_constructor_node, load_constructor_node_pinned,
-    load_trigger_constructor_node_pinned_in, provider_search_path, set_provider_search_path,
-    unpack_provider_archive,
+    ProviderScope, ScopedProviderSearch, TriggerBinding, check_native_providers,
+    clear_provider_search_path, current_provider_scope, load_constructor_node,
+    load_constructor_node_pinned, load_trigger_constructor_node_pinned_in, provider_search_path,
+    set_provider_search_path, unpack_provider_archive,
 };
 #[cfg(feature = "constructors-wasm")]
 pub(crate) use constructor_loader::{load_packaged_member_trigger_in, parse_runtime_pin};

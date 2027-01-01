@@ -88,10 +88,10 @@ class Structure(unittest.TestCase):
         command = '@angreal.command(name="down"{})\ndef down(volumes=False):\n    return {}() if volumes else 0\n'
         tool = ', tool=angreal.ToolDescription("Removes the volumes.", risk_level="{}")'
         helper = "def _down():\n    return remove_dev_services()\n\n\n"
-        self.refused("can remove the dev volume", services__dev=command.format("", "remove_dev_services"))
-        self.refused("can remove the dev volume", purge__disk=helper + command.format("", "_down"))
+        self.refused("can remove a volume or a shared container", services__dev=command.format("", "remove_dev_services"))
+        self.refused("can remove a volume or a shared container", purge__disk=helper + command.format("", "_down"))
         self.refused(
-            "can remove the dev volume",
+            "can remove a volume or a shared container",
             services__dev=command.format(tool.format("safe"), "remove_dev_services"),
         )
         self.assertEqual(
@@ -102,6 +102,23 @@ class Structure(unittest.TestCase):
             ),
             [],
         )
+
+    def test_a_command_that_removes_state_of_any_project_says_so_to_agents(self):
+        # CLOACINA-T-1694: `ui down --clean` and `test ui-e2e` had no description for agents.
+        command = '@angreal.command(name="demo"{})\ndef demo(clean=False):\n    {}\n'
+        tool = ', tool=angreal.ToolDescription("Removes the volumes.", risk_level="destructive")'
+        for body in (
+            'args = ["down", *(["-v"] if clean else [])]\n    return demo_compose(*args)',
+            'dev_compose("up", "-d", "--force-recreate", "dex")',
+            'run(["docker", "compose", "-f", FILE, "down", "--volumes"])',
+            'run(["docker", "volume", "rm", name])',
+        ):
+            with self.subTest(body):
+                self.refused("can remove a volume or a shared container", ui__demo=command.format("", body))
+                self.assertEqual(self.problems(ui__demo=command.format(tool, body)), [])
+        for body in ('demo_compose("down")', 'run(["pytest", "-v"])'):
+            with self.subTest(body):
+                self.assertEqual(self.problems(ui__demo=command.format("", body)), [])
 
     def test_one_name_in_two_root_task_files_is_refused(self):
         self.refused("`docs` is a name of task_a.py too", task_a="import docs\n", task_b="from site import docs\n")

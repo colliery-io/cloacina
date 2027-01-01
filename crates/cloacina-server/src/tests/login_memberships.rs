@@ -20,6 +20,7 @@
 //! These tests need Postgres, like the other router tests.
 
 use super::oidc_group_changes::{MockIdp, current, make_due_for_a_check, with_map};
+use super::support::sql;
 use super::*;
 use cloacina_service_dal::ServiceDal;
 use std::collections::HashMap;
@@ -328,17 +329,12 @@ async fn a_key_of_no_oidc_login_is_refused() {
 async fn memberships_with_idp(
     state: &AppState,
     key: &str,
-    idp: &MockIdp,
+    idp: &dyn crate::oidc::IdpClaimsCheck,
 ) -> (StatusCode, serde_json::Value) {
     let auth = crate::routes::auth::validate_token(state, key)
         .await
         .expect("the key works");
-    let response = crate::routes::session::memberships_with(
-        state,
-        auth,
-        Some(idp as &dyn crate::oidc::IdpClaimsCheck),
-    )
-    .await;
+    let response = crate::routes::session::memberships_with(state, auth, Some(idp)).await;
     let status = response.status();
     let bytes = response
         .into_body()
@@ -401,6 +397,225 @@ async fn a_refused_refresh_token_ends_each_key_of_the_login() {
         assert!(!works(&state, old).await);
     }
     assert!(rows_of(&state, login.login_id).await.is_empty());
+}
+
+/// A second call of the same login, between two steps of the first one. When
+/// the first call moves the session row of `when`, the database also moves the
+/// row of `lost` to `other`. So the test runs the route as it is, and it needs
+/// no two calls that must meet.
+struct OtherCall {
+    name: String,
+}
+
+impl OtherCall {
+    async fn takes_a_row(
+        state: &AppState,
+        when: uuid::Uuid,
+        lost: uuid::Uuid,
+        other: uuid::Uuid,
+    ) -> Self {
+        let name = format!("t1661_{}", uuid::Uuid::new_v4().simple());
+        sql(
+            state,
+            format!(
+                "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                 UPDATE oidc_sessions SET key_id = '{other}' WHERE key_id = '{lost}'; \
+                 RETURN NEW; END $$"
+            ),
+        )
+        .await;
+        sql(
+            state,
+            format!(
+                "CREATE TRIGGER {name} BEFORE UPDATE ON oidc_sessions FOR EACH ROW \
+                 WHEN (OLD.key_id = '{when}') EXECUTE FUNCTION {name}()"
+            ),
+        )
+        .await;
+        Self { name }
+    }
+
+    async fn ends(self, state: &AppState) {
+        let name = self.name;
+        sql(state, format!("DROP TRIGGER {name} ON oidc_sessions")).await;
+        sql(state, format!("DROP FUNCTION {name}()")).await;
+    }
+}
+
+/// The key ids of each key of the login, live or revoked. The keys of one
+/// login have one provenance, and the subject is unique to the test.
+async fn key_ids_of(state: &AppState, login: &Login) -> HashMap<uuid::Uuid, bool> {
+    use diesel::RunQueryDsl;
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Uuid)]
+        id: uuid::Uuid,
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        live: bool,
+    }
+    let conn = state
+        .database
+        .get_postgres_connection()
+        .await
+        .expect("connection");
+    let provenance = format!("oidc:{TEST_ISSUER}:{}", login.subject);
+    let rows: Vec<Row> = conn
+        .interact(move |conn| {
+            diesel::sql_query(
+                "SELECT id, revoked_at IS NULL AS live FROM api_keys WHERE issued_via = $1",
+            )
+            .bind::<diesel::sql_types::Text, _>(provenance)
+            .load(conn)
+        })
+        .await
+        .expect("interact")
+        .expect("read the keys of the login");
+    rows.into_iter().map(|r| (r.id, r.live)).collect()
+}
+
+async fn key_id(state: &AppState, key: &str) -> uuid::Uuid {
+    crate::routes::auth::validate_token(state, key)
+        .await
+        .expect("the key works")
+        .key_id
+}
+
+/// Mints a key of the login with no session row: the key that the other call
+/// moves a row to.
+async fn key_of_the_other_call(state: &AppState, login: &Login, tenant: &str) -> uuid::Uuid {
+    let principal = ResolvedPrincipal {
+        tenant: Some(tenant.to_string()),
+        role: "read".to_string(),
+        provenance: format!("oidc:{TEST_ISSUER}:{}", login.subject),
+        max_priority: None,
+    };
+    mint_for_principal(state, &principal, std::time::Duration::from_secs(900))
+        .await
+        .expect("mint")
+        .1
+        .id
+}
+
+fn sorted(mut ids: Vec<uuid::Uuid>) -> Vec<uuid::Uuid> {
+    ids.sort();
+    ids
+}
+
+/// Another call takes the row of `svc-billing` after this call moved the row
+/// of `public` and added a row for `svc-audit`. The answer is 409, and the call
+/// undoes its part. The moved row points at its old key again. The call deletes
+/// the added row and revokes each key that it minted. The row that the other
+/// call took stays with the other call.
+#[tokio::test]
+#[serial]
+async fn a_call_that_loses_a_row_puts_its_part_back_and_answers_login_changed() {
+    // The call works through the tenants in the order of the map.
+    let state = with_map(
+        &test_state().await,
+        "group:eng=public:write;group:eng=svc-audit:read;group:eng=svc-billing:read",
+    );
+    let login = open_login(
+        &state,
+        &[("public", "write"), ("svc-billing", "read")],
+        &["eng"],
+    )
+    .await;
+    let own = key_id(&state, &login.keys["public"]).await;
+    let lost = key_id(&state, &login.keys["svc-billing"]).await;
+    let other = key_of_the_other_call(&state, &login, "svc-billing").await;
+    let before = key_ids_of(&state, &login).await;
+    assert_eq!(before.len(), 3);
+
+    let other_call = OtherCall::takes_a_row(&state, own, lost, other).await;
+    let (status, body, _) = memberships(&state, &login.keys["public"]).await;
+    other_call.ends(&state).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    assert_eq!(body["code"], "login_changed", "body: {body}");
+    assert_eq!(
+        sorted(rows_of(&state, login.login_id).await),
+        sorted(vec![own, other]),
+        "the moved row is back, the added row is gone, and the other call has its row"
+    );
+    let minted: Vec<bool> = key_ids_of(&state, &login)
+        .await
+        .into_iter()
+        .filter(|(id, _)| !before.contains_key(id))
+        .map(|(_, live)| live)
+        .collect();
+    assert_eq!(minted, [false; 3], "each key that the call minted stops");
+    assert!(works(&state, &login.keys["public"]).await);
+
+    // The caller asks again with the key that it still holds.
+    let (status, body, answer) = memberships(&state, &login.keys["public"]).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(answer.len(), 3, "body: {body}");
+    for (key, _) in answer.values() {
+        assert!(works(&state, key).await);
+    }
+    assert_eq!(rows_of(&state, login.login_id).await.len(), 3);
+}
+
+/// An IdP that takes its time: while it answers, another call of the login
+/// moves the caller's row to a key of its own.
+struct IdpDuringAnotherCall<'a> {
+    idp: MockIdp,
+    state: &'a AppState,
+    from: uuid::Uuid,
+    to: uuid::Uuid,
+}
+
+#[async_trait::async_trait]
+impl crate::oidc::IdpClaimsCheck for IdpDuringAnotherCall<'_> {
+    async fn check(&self, refresh_token: &str) -> crate::oidc::ClaimsCheck {
+        let moved = cloacina::dal::DAL::new(self.state.database.clone())
+            .oidc_sessions()
+            .rotate(self.from, self.to)
+            .await
+            .expect("the other call moves the row");
+        assert!(moved);
+        self.idp.check(refresh_token).await
+    }
+}
+
+/// The caller has no row when the call starts to replace the keys. The call
+/// answers 409 before it mints a key.
+#[tokio::test]
+#[serial]
+async fn a_call_whose_own_row_is_gone_mints_no_key_and_answers_login_changed() {
+    let state = with_map(&test_state().await, TWO_TENANTS);
+    let login = open_login(
+        &state,
+        &[("public", "write"), ("svc-billing", "read")],
+        &["eng"],
+    )
+    .await;
+    make_due_for_a_check(&state, login.login_id).await;
+    let own = key_id(&state, &login.keys["public"]).await;
+    let kept = key_id(&state, &login.keys["svc-billing"]).await;
+    let other = key_of_the_other_call(&state, &login, "public").await;
+    let before = key_ids_of(&state, &login).await;
+    let idp = IdpDuringAnotherCall {
+        idp: MockIdp::new(current(&login.subject, &["eng"], None)),
+        state: &state,
+        from: own,
+        to: other,
+    };
+
+    let (status, body) = memberships_with_idp(&state, &login.keys["public"], &idp).await;
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+    assert_eq!(body["code"], "login_changed", "body: {body}");
+    assert_eq!(idp.idp.calls(), 1);
+    assert_eq!(key_ids_of(&state, &login).await, before);
+    assert_eq!(
+        sorted(rows_of(&state, login.login_id).await),
+        sorted(vec![kept, other])
+    );
+
+    // A live key of the login gives the memberships.
+    let (status, body, answer) = memberships(&state, &login.keys["svc-billing"]).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(answer.len(), 2, "body: {body}");
 }
 
 /// Logout with one key of a login ends each key of that login, and no key of

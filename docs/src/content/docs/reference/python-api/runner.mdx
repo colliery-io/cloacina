@@ -12,7 +12,7 @@ connections, the task scheduling and the executions. It also gives cron
 schedules, trigger management and reactor subscriptions.
 
 :::note[Wheel-only]
-`DefaultRunner`, `WorkflowResult` and `DefaultRunnerConfig` are only in the
+`DefaultRunner`, `WorkflowResult`, `TaskResult` and `DefaultRunnerConfig` are only in the
 pip-installed `cloaca` wheel. A packaged `.cloacina` workflow cannot use them,
 because there the server or the agent is the runner. The runner runs its async
 runtime on its own operating system thread. Each method releases the Global
@@ -60,32 +60,67 @@ Run a registered workflow with `context` (a `Context`) as its first context.
 Returns a [`WorkflowResult`](#workflowresult). Raises `ValueError` if no
 workflow has that name, or if the engine refuses the execution.
 
+### `get_execution_result(execution_id)`
+
+Read the result of the execution with the ID `execution_id` (a UUID string).
+Returns a [`WorkflowResult`](#workflowresult). A call, a schedule or a trigger
+can have started the execution. The histories of
+[cron schedules](#other-cron-methods) and [triggers](#trigger-management) give
+the ID as `workflow_execution_id`.
+
+The method does not wait. The result of an execution that has not ended has the
+status at this time, for example `"Running"`. Raises `ValueError` if
+`execution_id` is not a UUID, or if no execution has that ID.
+
+```python
+for run in runner.get_cron_execution_history(schedule_id):
+    if run["workflow_execution_id"]:
+        result = runner.get_execution_result(run["workflow_execution_id"])
+        for task in result.task_results:
+            print(task.task_name, task.status, task.attempt_count)
+```
+
 ## WorkflowResult
 
-`execute()` returns a `WorkflowResult`: the outcome of one execution. The
+`execute()` and `get_execution_result()` return a `WorkflowResult`: the outcome of one execution. The
 `cloaca` package has no `PipelineResult` class. You can only read the
 properties:
 
 | Property | Type | Meaning |
 |----------|------|---------|
+| `execution_id` | `str` | The ID of the execution, as a UUID string |
 | `status` | `str` | The last status of the execution |
 | `start_time` | `str` | The start of the execution, as an RFC 3339 timestamp string |
 | `end_time` | `str` or `None` | The end of the execution, as an RFC 3339 timestamp string; `None` if the engine did not record it |
 | `final_context` | `Context` | The context at the end of the execution |
 | `error_message` | `str` or `None` | The failure message if the workflow did not complete; `None` on success |
+| `task_results` | `list[TaskResult]` | The [result of each task](#taskresult) |
 
 The timestamps are strings, not `datetime` objects: parse them with
-`datetime.fromisoformat()`. The class has no `duration`, `workflow_name` or
-`execution_id` property. `repr(result)` gives
+`datetime.fromisoformat()`. The class has no `duration` or `workflow_name`
+property. `repr(result)` gives
 `WorkflowResult(status=<status>, error=<message or None>)`.
 
 `status` is the name of a value of the engine's `WorkflowStatus` enum:
 `"Completed"` (all tasks completed), `"Failed"`, `"Pending"`, `"Running"`,
 `"Cancelled"` or `"Paused"`.
 
-The result does not tell which task failed or why. The execution records in
-the database hold that data. After a failure, `final_context` still holds the
-values that the tasks wrote before the failure.
+After a failure, `final_context` still holds the values that the tasks wrote
+before the failure.
+
+### TaskResult
+
+`task_results` has one `TaskResult` for each task of the execution. You can only
+read the properties:
+
+| Property | Type | Meaning |
+|----------|------|---------|
+| `task_name` | `str` | The full name of the task: tenant, package, workflow and task ID, with `::` between them |
+| `status` | `str` | `"Pending"`, `"Running"`, `"Completed"`, `"Failed"`, `"Skipped"` or `"Cancelled"` |
+| `start_time` | `str` or `None` | The start of the last attempt, as an RFC 3339 timestamp string |
+| `end_time` | `str` or `None` | The end of the task, as an RFC 3339 timestamp string |
+| `attempt_count` | `int` | The number of attempts. A task that completes at the first attempt has `1`. |
+| `error_message` | `str` or `None` | The error of a task that failed |
 
 ## Cron scheduling
 
@@ -114,7 +149,7 @@ the schedule ID (a UUID string).
 
 | Method | Notes |
 |--------|-------|
-| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
+| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `trigger_name`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
 | `get_cron_schedule(schedule_id)` | One dict with the same keys. |
 | `update_cron_schedule(schedule_id, cron_expression, timezone)` | Change the expression and the timezone. |
 | `set_cron_schedule_enabled(schedule_id, enabled)` | Enable or disable the schedule. |

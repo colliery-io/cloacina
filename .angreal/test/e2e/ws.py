@@ -11,7 +11,7 @@ import shutil
 from urllib.parse import urlparse
 
 import angreal  # type: ignore
-from harness.api import request
+from harness.api import request, request_json
 from harness.binaries import build_binaries
 from harness.output import print_final_success, print_section_header
 from harness.paths import REPO_ROOT
@@ -61,6 +61,12 @@ def ws_connect(url, timeout=5):
             return False, status, resp.reason
     except Exception as e:
         return False, None, str(e)
+
+
+def _ticket(base_url, key):
+    """A new ticket for the key. The server takes a ticket in `?token=` one
+    time, and it never takes a key there."""
+    return request_json("POST", f"{base_url}/v1/auth/ws-ticket", key)["ticket"]
 
 
 @test()
@@ -134,31 +140,25 @@ def _ws_scenarios(db_url):
             print(f"  FAIL: connected={connected}, status={status}, err={err}")
             failed += 1
 
-        # --- Test 3: Accumulator WS — with token → 403 (no authZ policy) ---
-        print_section_header("Test 3: Accumulator WS — with token (no authZ policy)")
+        # --- Test 3: Accumulator WS — with a ticket → 403 (no authZ policy) ---
+        print_section_header("Test 3: Accumulator WS — with a ticket (no authZ policy)")
         connected, status, err = ws_connect(
-            f"{base_url}/v1/ws/accumulator/alpha?token={token}"
+            f"{base_url}/v1/ws/accumulator/alpha?token={_ticket(base_url, token)}"
         )
         if not connected and status == 403:
             print("  PASS: rejected with 403 (deny-by-default, no authZ policy)")
-            passed += 1
-        elif connected:
-            print("  PASS: connected (authZ policy may be open)")
             passed += 1
         else:
             print(f"  FAIL: connected={connected}, status={status}, err={err}")
             failed += 1
 
-        # --- Test 4: Reactor WS — with token → 403 (no authZ policy) ---
-        print_section_header("Test 4: Reactor WS — with token (no authZ policy)")
+        # --- Test 4: Reactor WS — with a ticket → 403 (no authZ policy) ---
+        print_section_header("Test 4: Reactor WS — with a ticket (no authZ policy)")
         connected, status, err = ws_connect(
-            f"{base_url}/v1/ws/reactor/test_graph?token={token}"
+            f"{base_url}/v1/ws/reactor/test_graph?token={_ticket(base_url, token)}"
         )
         if not connected and status == 403:
             print("  PASS: rejected with 403 (deny-by-default)")
-            passed += 1
-        elif connected:
-            print("  PASS: connected (authZ policy may be open)")
             passed += 1
         else:
             print(f"  FAIL: connected={connected}, status={status}, err={err}")

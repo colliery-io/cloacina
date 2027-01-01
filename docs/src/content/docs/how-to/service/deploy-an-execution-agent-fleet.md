@@ -162,8 +162,9 @@ of the agent. So set there what the reactors of the tenant need (for example
 
 ## Agent and server versions
 
-An agent registers with its release and with the plugin interface version of
-the Rust packages that it loads.
+An agent registers with its release and with the plugin interface version that
+it loads. Rust packages have such a version, and Python packages with a bundled
+native provider.
 
 The rules are in
 [Version skew](../../../reference/compatibility-promise/#version-skew).
@@ -174,12 +175,17 @@ Upgrade the server first, then the agents.
   that sends no release counts as 0.12. A refused agent logs the message at
   error level, and registers again every 60 seconds. It does not exit. The
   tasks of the tenant wait; they do not fail for that reason.
-- **Plugin interface.** The server sends a Rust package only to an agent that
-  loads its plugin interface version. If no agent of the tenant and pool loads
-  it, the task waits, and the server log says
-  `no agent of tenant <t>, pool <p> loads plugin interface 9 (agents here: 7)`.
-  Upgrade the agents, or build the package again with a compiler of their
-  release.
+- **Plugin interface.** The server sends such a package only to an agent that
+  loads its plugin interface version. If the live agents of the tenant and
+  pool load only another version, there are two cases:
+  - The package has the version of the server. The task waits, and the server
+    log says
+    `no agent of tenant <t>, pool <p> loads plugin interface 10 (agents here: 9)`.
+    Upgrade the agents.
+  - The package has an older version. The task waits until the compiler builds
+    the package again. If the build does not help, the task fails at once,
+    with the reason.
+    [Publish the package again](../../constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 
 ## 5. Operate the fleet
 
@@ -558,8 +564,13 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
 
 - The actuator makes a tenant key of role `agent` for each container, and
   revokes it when the container stops.
-- `docker` refuses to start if it finds Kubernetes, or if it finds no Docker
-  socket.
+- The actuator uses the Docker daemon that `DOCKER_HOST` names:
+  `unix:///<path>` or `tcp://<host>:<port>` (no TLS). With no `DOCKER_HOST`,
+  it uses `/var/run/docker.sock`. The server logs the address at start.
+- `docker` refuses to start if it finds Kubernetes, if the Docker socket does
+  not exist, or if `DOCKER_HOST` has a different value.
+- Servers with different databases can use one Docker daemon. See
+  [Two servers on one Docker daemon](#two-servers-on-one-docker-daemon).
 - Of the settings of a pool, it applies the image, the memory and CPU limits
   and the max concurrency. It ignores the requests, the ServiceAccount and the
   egress rules.
@@ -570,6 +581,41 @@ cloacina-server --default-executor fleet --bind 0.0.0.0:8080
   [Give the agents of a tenant their provider
   credentials](#give-the-agents-of-a-tenant-their-provider-credentials)).
 
+#### Two servers on one Docker daemon
+
+Each container that a server starts has the label `cloacina.deployment`. Its
+value names the database of the server: the system identifier of the
+PostgreSQL cluster and the oid of the database. All replicas of a server have
+the same value. The server logs it at start. A server lists, counts and removes
+only the containers with its own value.
+
+The server reads the value with the PostgreSQL function `pg_control_system()`.
+By default, each role can call it. If the call fails, a server with the Docker
+actuator does not start.
+
+Two servers with different databases on one daemon share:
+
+- the CPU, the memory and the disk of the host. The build limit is for each
+  server;
+- the images of the daemon;
+- the Docker network, when `CLOACINA_AGENT_NETWORK` has the same value for the
+  two.
+
+They do not share the build cache. Each server has its own cache volume for
+each tenant.
+
+A database that you move with a dump, or upgrade with `pg_upgrade`, gets a new
+value. The server then leaves its old containers alone. Before the move, stop
+the server and remove them:
+
+```bash
+docker ps -a --filter label=cloacina.deployment --format '{{.ID}} {{.Label "cloacina.deployment"}}'
+docker rm -f <container id>
+```
+
+A copy of the PostgreSQL data folder keeps the value. Do not use one daemon for
+a server on such a copy and the server on the original.
+
 ### Kubernetes actuator (production)
 
 On Kubernetes, the Helm chart sets up the actuator (`fleet.actuator=kubernetes`).
@@ -577,6 +623,10 @@ It scales an agent Deployment in the own namespace of each tenant, with
 least-privilege RBAC, hardened pods with no probes and no ServiceAccount
 token, and a `NetworkPolicy` for each tenant. See
 [Deploying to Kubernetes](../deploying-to-kubernetes/#hardened-agent-pods--networkpolicy).
+
+Two servers with different databases in one cluster need two namespace
+prefixes. See
+[Two deployments in one cluster](../deploying-to-kubernetes/#two-deployments-in-one-cluster).
 
 ### Autoscaler tuning
 

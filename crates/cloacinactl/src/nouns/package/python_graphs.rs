@@ -67,7 +67,7 @@ pub(crate) fn dropped_graph_warnings(dir: &Path, meta: &CloacinaMetadata) -> Vec
 }
 
 /// The `.py` files in `dir` and in the folders below it.
-fn python_files(dir: &Path, files: &mut Vec<PathBuf>) {
+pub(super) fn python_files(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -83,7 +83,7 @@ fn python_files(dir: &Path, files: &mut Vec<PathBuf>) {
 
 /// A part of Python source: a word, the text of a string, or another character.
 #[derive(Debug, PartialEq)]
-enum Token {
+pub(super) enum Token {
     Word(String),
     Text(String),
     Other(char),
@@ -91,9 +91,18 @@ enum Token {
 
 /// Splits Python source. It leaves out the comments and the white space.
 fn tokens(source: &str) -> Vec<Token> {
+    tokens_at(source)
+        .into_iter()
+        .map(|(_, token)| token)
+        .collect()
+}
+
+/// The parts of Python source, each one with its offset.
+pub(super) fn tokens_at(source: &str) -> Vec<(usize, Token)> {
     let mut out = Vec::new();
     let mut rest = source;
     while let Some(c) = rest.chars().next() {
+        let at = source.len() - rest.len();
         if c == '#' {
             rest = rest.find('\n').map_or("", |end| &rest[end..]);
         } else if c == '"' || c == '\'' {
@@ -113,17 +122,17 @@ fn tokens(source: &str) -> Vec<Token> {
                 };
                 end += skipped;
             }
-            out.push(Token::Text(start[..end].to_string()));
+            out.push((at, Token::Text(start[..end].to_string())));
             rest = start.get(end + quote.len()..).unwrap_or("");
         } else if c.is_alphanumeric() || c == '_' {
             let end = rest
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(rest.len());
-            out.push(Token::Word(rest[..end].to_string()));
+            out.push((at, Token::Word(rest[..end].to_string())));
             rest = &rest[end..];
         } else {
             if !c.is_whitespace() {
-                out.push(Token::Other(c));
+                out.push((at, Token::Other(c)));
             }
             rest = &rest[c.len_utf8()..];
         }

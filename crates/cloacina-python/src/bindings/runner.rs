@@ -64,6 +64,15 @@ enum RuntimeMessage {
             >,
         >,
     },
+    GetExecutionResult {
+        execution_id: uuid::Uuid,
+        response_tx: oneshot::Sender<
+            Result<
+                cloacina::executor::WorkflowExecutionResult,
+                cloacina::executor::WorkflowExecutionError,
+            >,
+        >,
+    },
     RegisterCronWorkflow {
         workflow_name: String,
         cron_expression: String,
@@ -251,6 +260,12 @@ impl AsyncRuntimeHandle {
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     fn shutdown(&mut self) -> Result<(), ShutdownError> {
+        // The atexit hook also shuts down a runner that the program shut down.
+        // Its thread has ended, so there is no one to send to (CLOACINA-T-1614).
+        let Some(handle) = self.thread_handle.take() else {
+            debug!("Async runtime already shut down");
+            return Ok(());
+        };
         let start = std::time::Instant::now();
         debug!("Initiating async runtime shutdown");
 
@@ -260,44 +275,36 @@ impl AsyncRuntimeHandle {
         }
 
         // Wait for thread to finish with timeout
-        match self.thread_handle.take() {
-            Some(handle) => {
-                let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
 
-                let join_thread = thread::spawn(move || {
-                    let result = handle.join();
-                    let _ = done_tx.send(result);
-                });
+        let join_thread = thread::spawn(move || {
+            let result = handle.join();
+            let _ = done_tx.send(result);
+        });
 
-                match done_rx.recv_timeout(SHUTDOWN_TIMEOUT) {
-                    Ok(Ok(())) => {
-                        debug!(
-                            duration_ms = start.elapsed().as_millis() as u64,
-                            "Async runtime shutdown completed successfully"
-                        );
-                        Ok(())
-                    }
-                    Ok(Err(_panic_payload)) => {
-                        error!("Async runtime thread panicked during shutdown");
-                        Err(ShutdownError::ThreadPanic)
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        error!(
-                            timeout_secs = SHUTDOWN_TIMEOUT.as_secs(),
-                            "Async runtime shutdown timed out - thread may be stuck"
-                        );
-                        drop(join_thread);
-                        Err(ShutdownError::Timeout(SHUTDOWN_TIMEOUT.as_secs()))
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        error!("Join thread disconnected unexpectedly");
-                        Err(ShutdownError::ThreadPanic)
-                    }
-                }
-            }
-            _ => {
-                debug!("Async runtime already shut down");
+        match done_rx.recv_timeout(SHUTDOWN_TIMEOUT) {
+            Ok(Ok(())) => {
+                debug!(
+                    duration_ms = start.elapsed().as_millis() as u64,
+                    "Async runtime shutdown completed successfully"
+                );
                 Ok(())
+            }
+            Ok(Err(_panic_payload)) => {
+                error!("Async runtime thread panicked during shutdown");
+                Err(ShutdownError::ThreadPanic)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                error!(
+                    timeout_secs = SHUTDOWN_TIMEOUT.as_secs(),
+                    "Async runtime shutdown timed out - thread may be stuck"
+                );
+                drop(join_thread);
+                Err(ShutdownError::Timeout(SHUTDOWN_TIMEOUT.as_secs()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                error!("Join thread disconnected unexpectedly");
+                Err(ShutdownError::ThreadPanic)
             }
         }
     }
@@ -333,6 +340,70 @@ impl Drop for AsyncRuntimeHandle {
     }
 }
 
+/// The Python wrapper of the `TaskResult` of one task of an execution
+/// (CLOACINA-T-1613).
+#[pyclass(name = "TaskResult")]
+pub struct PyTaskResult {
+    inner: cloacina::executor::TaskResult,
+}
+
+#[pymethods]
+impl PyTaskResult {
+    /// The full name of the task: tenant, package, workflow and task id.
+    #[getter]
+    pub fn task_name(&self) -> &str {
+        &self.inner.task_name
+    }
+
+    /// The status of the task, as the name of the Rust status value.
+    #[getter]
+    pub fn status(&self) -> &'static str {
+        use cloacina::task::TaskState;
+        match self.inner.status {
+            TaskState::Pending => "Pending",
+            TaskState::Running { .. } => "Running",
+            TaskState::Completed { .. } => "Completed",
+            TaskState::Failed { .. } => "Failed",
+            TaskState::Skipped { .. } => "Skipped",
+            TaskState::Cancelled { .. } => "Cancelled",
+        }
+    }
+
+    /// The start time of the last attempt, as an RFC 3339 string, or `None`.
+    #[getter]
+    pub fn start_time(&self) -> Option<String> {
+        self.inner.start_time.map(|t| t.to_rfc3339())
+    }
+
+    /// The end time of the task, as an RFC 3339 string, or `None`.
+    #[getter]
+    pub fn end_time(&self) -> Option<String> {
+        self.inner.end_time.map(|t| t.to_rfc3339())
+    }
+
+    /// The number of attempts of the task. A task with no retry has `1`.
+    #[getter]
+    pub fn attempt_count(&self) -> i32 {
+        self.inner.attempt_count
+    }
+
+    /// The error message of the task, or `None`.
+    #[getter]
+    pub fn error_message(&self) -> Option<&str> {
+        self.inner.error_message.as_deref()
+    }
+
+    /// Gives the string form, with the name, the status and the attempts.
+    pub fn __repr__(&self) -> String {
+        format!(
+            "TaskResult(task_name={}, status={}, attempt_count={})",
+            self.task_name(),
+            self.status(),
+            self.attempt_count()
+        )
+    }
+}
+
 /// The Python wrapper of `WorkflowExecutionResult`.
 #[pyclass(name = "WorkflowResult")]
 pub struct PyWorkflowResult {
@@ -341,6 +412,23 @@ pub struct PyWorkflowResult {
 
 #[pymethods]
 impl PyWorkflowResult {
+    /// The id of the execution, as a UUID string.
+    #[getter]
+    pub fn execution_id(&self) -> String {
+        self.inner.execution_id.to_string()
+    }
+
+    /// The result of each task of the execution.
+    #[getter]
+    pub fn task_results(&self) -> Vec<PyTaskResult> {
+        self.inner
+            .task_results
+            .iter()
+            .cloned()
+            .map(|inner| PyTaskResult { inner })
+            .collect()
+    }
+
     /// The status of the execution, as the debug form of the Rust status value.
     #[getter]
     pub fn status(&self) -> String {
@@ -418,6 +506,10 @@ fn schedule_to_cron_dict(
 ) -> PyResult<Py<PyAny>> {
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("id", schedule.id.to_string())?;
+    dict.set_item(
+        "trigger_name",
+        schedule.trigger_name.as_deref().unwrap_or(""),
+    )?;
     dict.set_item("workflow_name", &schedule.workflow_name)?;
     dict.set_item(
         "cron_expression",
@@ -578,6 +670,12 @@ async fn handle_message(runner: Arc<cloacina::DefaultRunner>, message: RuntimeMe
             response_tx,
         } => {
             let _ = response_tx.send(runner.execute(&workflow_name, context).await);
+        }
+        RuntimeMessage::GetExecutionResult {
+            execution_id,
+            response_tx,
+        } => {
+            let _ = response_tx.send(runner.get_execution_result(execution_id).await);
         }
         RuntimeMessage::RegisterCronWorkflow {
             workflow_name,
@@ -906,8 +1004,9 @@ async fn register_embedded_python_triggers(
                     message: format!("Failed to read trigger schedule '{}': {}", name, e),
                 },
             )?;
-        if let Some(existing) = existing {
-            schedule.enabled = Some(existing.enabled);
+        match existing {
+            Some(existing) => schedule.enabled = Some(existing.enabled),
+            None => free_name_of_cron_schedule(&dal, &name, None).await,
         }
         dal.schedule().upsert_trigger(schedule).await.map_err(|e| {
             cloacina::executor::WorkflowExecutionError::Configuration {
@@ -935,32 +1034,78 @@ async fn register_embedded_cron_trigger(
 ) {
     let workflow = trigger.workflow_name();
     let timezone = trigger.cron_timezone().unwrap_or_else(|| "UTC".to_string());
-    let options = match cloacina::models::schedule::CronScheduleOptions::from_declared(
+    let options = cloacina::models::schedule::CronScheduleOptions::from_declared(
         trigger.cron_catchup_policy().as_deref(),
         trigger.cron_max_active_runs(),
-    ) {
-        Ok(options) => options,
-        Err(e) => {
-            warn!(
-                "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
-                name, workflow, e
-            );
-            return;
-        }
+    );
+    let registered = match options {
+        Ok(options) => runner
+            .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
     };
-    match runner
-        .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
-        .await
-    {
-        Ok(id) => info!(
-            "Registered embedded Python cron trigger '{}' for workflow '{}' \
-             (cron='{}', timezone='{}', id={})",
-            name, workflow, cron, timezone, id
-        ),
+    match registered {
+        Ok(id) => {
+            info!(
+                "Registered embedded Python cron trigger '{}' for workflow '{}' \
+                 (cron='{}', timezone='{}', id={})",
+                name, workflow, cron, timezone, id
+            );
+            name_embedded_cron_schedule(&runner.dal(), id, name).await;
+        }
         Err(e) => warn!(
             "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
             name, workflow, e
         ),
+    }
+}
+
+/// Gives the cron schedule `id` the name of its trigger (CLOACINA-T-1632).
+async fn name_embedded_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    id: cloacina::UniversalUuid,
+    name: &str,
+) {
+    free_name_of_cron_schedule(dal, name, Some(id)).await;
+    match dal.schedule().name_cron_schedule(id, name).await {
+        Ok(true) => {}
+        Ok(false) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: a poll trigger \
+             has the same name",
+            name
+        ),
+        Err(e) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: {}",
+            name, e
+        ),
+    }
+}
+
+/// Takes the trigger name `name` from each cron schedule other than `keep`.
+/// The trigger had such a schedule when it had another expression, or when it
+/// was a cron trigger before. The name is unique.
+async fn free_name_of_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    name: &str,
+    keep: Option<cloacina::UniversalUuid>,
+) {
+    let freed = async {
+        let held: Vec<_> = dal
+            .schedule()
+            .list(Some("cron"), false, i64::MAX, 0)
+            .await?
+            .into_iter()
+            .filter(|s| s.trigger_name.as_deref() == Some(name) && Some(s.id) != keep)
+            .map(|s| s.id)
+            .collect();
+        dal.schedule()
+            .release_trigger_names(held, vec![name.to_string()], false)
+            .await
+    };
+    let freed: Result<(), cloacina::error::ValidationError> = freed.await;
+    if let Err(e) = freed {
+        warn!("The trigger name '{}' is not free: {}", name, e);
     }
 }
 
@@ -1226,6 +1371,37 @@ impl PyDefaultRunner {
             response_tx,
         };
         let result = self.send_and_recv(message, response_rx, py, "Workflow execution failed")?;
+        Ok(PyWorkflowResult::from_result(result))
+    }
+
+    /// Reads the result of the execution `execution_id`, as `execute` gives
+    /// it. The execution can have any start: a call, a schedule or a trigger.
+    /// It does not wait: the result of an execution that has not ended has
+    /// its status at this time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ValueError` when `execution_id` is not a UUID, or when no execution has this id.
+    /// Returns a `ValueError` when the runtime thread does not take the message or does not answer.
+    pub fn get_execution_result(
+        &self,
+        execution_id: &str,
+        py: Python,
+    ) -> PyResult<PyWorkflowResult> {
+        let execution_id = execution_id
+            .parse::<uuid::Uuid>()
+            .map_err(|e| PyValueError::new_err(format!("Invalid execution ID: {e}")))?;
+        let (response_tx, response_rx) = oneshot::channel();
+        let message = RuntimeMessage::GetExecutionResult {
+            execution_id,
+            response_tx,
+        };
+        let result = self.send_and_recv(
+            message,
+            response_rx,
+            py,
+            "Failed to read the execution result",
+        )?;
         Ok(PyWorkflowResult::from_result(result))
     }
 
@@ -1838,6 +2014,43 @@ mod tests {
         });
     }
 
+    /// CLOACINA-T-1614: the exit hook runs after an explicit `shutdown()`. It
+    /// has no thread to stop, and it writes no line.
+    #[test]
+    #[serial]
+    fn the_exit_hook_after_a_shutdown_writes_no_line() {
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        Python::initialize();
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        Python::attach(|py| {
+            let runner = PyDefaultRunner::new(py, &unique_sqlite_url()).unwrap();
+            runner.shutdown(py).expect("Shutdown should succeed");
+            capture.0.lock().unwrap().clear();
+            _shutdown_all_runners(py).expect("the exit hook");
+        });
+        // The hook marks the end of the interpreter, which goes on here.
+        ATEXIT_FIRED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(log, "");
+    }
+
     #[test]
     #[serial]
     fn test_runner_context_manager() {
@@ -2175,6 +2388,7 @@ def beside_a_graph():
                             get("timezone"),
                             get("catchup_policy"),
                             get("max_active_runs"),
+                            get("trigger_name"),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -2186,6 +2400,7 @@ def beside_a_graph():
             "UTC".to_string(),
             "run_all".to_string(),
             "2".to_string(),
+            "hourly_cron".to_string(),
         )];
 
         let runner = Python::attach(|py| {
@@ -2671,6 +2886,90 @@ def beside_a_graph():
         let repr = py_result.__repr__();
         assert!(repr.contains("Completed"));
         assert!(repr.contains("None")); // no error
+    }
+
+    /// CLOACINA-T-1613: the result has the id of the execution and the result
+    /// of each task.
+    #[test]
+    fn a_workflow_result_has_its_id_and_its_task_results() {
+        let now = chrono::Utc::now();
+        let id = uuid::Uuid::new_v4();
+        let task =
+            |name: &str, status, attempts, error: Option<&str>| cloacina::executor::TaskResult {
+                task_name: name.to_string(),
+                status,
+                start_time: Some(now),
+                end_time: None,
+                duration: None,
+                attempt_count: attempts,
+                error_message: error.map(str::to_string),
+            };
+        let py_result =
+            PyWorkflowResult::from_result(cloacina::executor::WorkflowExecutionResult {
+                execution_id: id,
+                workflow_name: "wf".to_string(),
+                status: cloacina::executor::WorkflowStatus::Failed,
+                start_time: now,
+                end_time: None,
+                duration: None,
+                final_context: cloacina::Context::new(),
+                task_results: vec![
+                    task(
+                        "load",
+                        cloacina::task::TaskState::Completed {
+                            completion_time: now,
+                        },
+                        3,
+                        None,
+                    ),
+                    task(
+                        "store",
+                        cloacina::task::TaskState::Failed {
+                            error: "disk full".to_string(),
+                            failure_time: now,
+                        },
+                        1,
+                        Some("disk full"),
+                    ),
+                ],
+                error_message: None,
+            });
+
+        assert_eq!(py_result.execution_id(), id.to_string());
+        let tasks = py_result.task_results();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].start_time(), Some(now.to_rfc3339()));
+        assert_eq!(tasks[0].end_time(), None);
+        assert_eq!(tasks[0].error_message(), None);
+        assert_eq!(
+            tasks[0].__repr__(),
+            "TaskResult(task_name=load, status=Completed, attempt_count=3)"
+        );
+        assert_eq!(tasks[1].status(), "Failed");
+        assert_eq!(tasks[1].error_message(), Some("disk full"));
+    }
+
+    /// CLOACINA-T-1613: a value that is not a UUID, and an id of no
+    /// execution, are errors.
+    #[test]
+    #[serial]
+    fn an_unknown_execution_id_is_an_error() {
+        Python::initialize();
+        let url = unique_sqlite_url();
+        let runner =
+            Python::attach(|py| PyDefaultRunner::new(py, &url)).expect("Failed to create runner");
+        Python::attach(|py| {
+            let error = |id: &str| match runner.get_execution_result(id, py) {
+                Ok(_) => panic!("{id} must be an error"),
+                Err(e) => e.to_string(),
+            };
+            assert!(error("run-7").contains("Invalid execution ID"));
+            assert!(
+                error(&uuid::Uuid::new_v4().to_string())
+                    .contains("Failed to read the execution result")
+            );
+            runner.shutdown(py).unwrap();
+        });
     }
 
     #[test]

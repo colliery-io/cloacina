@@ -717,20 +717,31 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(())
     }
 
-    async fn existing_schedule_ids(&self) -> Result<std::collections::HashSet<String>, String> {
-        let dal = DAL::new(self.database.clone());
-        let schedules = dal
+    async fn unregister_replaced_schedule(
+        &self,
+        schedule_id: &str,
+        package_name: &str,
+        loaded: &[uuid::Uuid],
+    ) -> Result<bool, String> {
+        let deleted = DAL::new(self.database.clone())
             .schedule()
-            .list(None, false, i64::MAX, 0)
+            .delete_of_package(
+                parse_schedule_id(schedule_id)?,
+                package_name,
+                loaded.iter().copied().map(UniversalUuid::from).collect(),
+            )
             .await
-            .map_err(|e| format!("Failed to list schedules: {}", e))?;
-        Ok(schedules.into_iter().map(|s| s.id.to_string()).collect())
+            .map_err(|e| format!("Failed to delete the schedule: {}", e))?;
+        if deleted {
+            self.cron_change.notify_one();
+        }
+        Ok(deleted)
     }
 
-    async fn schedule_ids_of_triggers(
+    async fn schedules_of_triggers(
         &self,
         trigger_names: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<crate::registry::reconciler::TriggerSchedule>, String> {
         let schedules = DAL::new(self.database.clone())
             .schedule()
             .list(None, false, i64::MAX, 0)
@@ -740,12 +751,16 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(schedules
             .into_iter()
             .filter(|s| s.instance_name.is_none())
-            .filter(|s| {
-                s.trigger_name
-                    .as_ref()
-                    .is_some_and(|name| trigger_names.contains(name))
+            .filter_map(|s| {
+                let cron = s.cron_expression.is_some();
+                let trigger_name = s.trigger_name.filter(|name| trigger_names.contains(name))?;
+                Some(crate::registry::reconciler::TriggerSchedule {
+                    id: s.id.to_string(),
+                    trigger_name,
+                    workflow_name: s.workflow_name,
+                    cron,
+                })
             })
-            .map(|s| s.id.to_string())
             .collect())
     }
 

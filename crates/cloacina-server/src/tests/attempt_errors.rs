@@ -90,4 +90,22 @@ async fn the_tasks_route_gives_the_error_of_each_failed_attempt() {
     assert_eq!(errors[1]["message"], "second failure");
     assert!(errors[1]["details"].is_null());
     assert!(errors[0]["failed_at"].as_str().is_some());
+
+    // CLOACINA-T-1613: the events of the execution have the two errors too.
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!("/v1/tenants/public/executions/{}/events", wf.0))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send_request(build_router(state.clone()), request).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let error_of = |event_type: &str| {
+        let events = body["events"].as_array().expect("events");
+        let event = events.iter().find(|e| e["event_type"] == event_type);
+        let data = event.and_then(|e| e["event_data"].as_str()).expect("data");
+        serde_json::from_str::<serde_json::Value>(data).unwrap()["error"].clone()
+    };
+    assert_eq!(error_of("task_retry_scheduled"), "first failure");
+    assert_eq!(error_of("task_failed"), "second failure");
 }

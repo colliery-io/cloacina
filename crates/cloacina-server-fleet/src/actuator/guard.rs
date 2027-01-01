@@ -20,20 +20,21 @@
 //! The server checks the selection at start and **fails closed**. The Docker
 //! actuator REFUSES to start when it finds Kubernetes. Thus the server never
 //! scales Docker containers on a host whose real substrate is a cluster. It
-//! also refuses when it cannot reach a Docker socket. An actuator with a bad
-//! configuration must give a clear error at start, and never scale the wrong
-//! thing silently.
+//! also refuses when `DOCKER_HOST` has a value that does not work, and when
+//! the Docker socket does not exist. An actuator with a bad configuration must
+//! give a clear error at start, and never scale the wrong thing silently.
 //!
-//! The [`Substrate`] trait holds the Kubernetes and Docker socket probes. Thus
-//! a unit test of the decision logic ([`evaluate`]) does not touch the real
-//! host.
+//! The [`Substrate`] trait holds the Kubernetes and Docker probes. Thus a unit
+//! test of the decision logic ([`evaluate`]) does not touch the real host.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use cloacina::database::Database;
 
+use super::deployment::deployment_identity;
 use super::docker::DockerActuator;
+use super::docker_host::DockerEndpoint;
 use super::kubernetes::KubernetesActuator;
 use super::{ActuatorError, FleetActuator, NoopActuator};
 
@@ -41,9 +42,6 @@ use super::{ActuatorError, FleetActuator, NoopActuator};
 /// exists, or when the `KUBERNETES_SERVICE_HOST` variable has a value, the
 /// server runs inside a pod.
 const K8S_SA_TOKEN_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
-
-/// The default Unix socket of the Docker daemon.
-const DOCKER_SOCK_PATH: &str = "/var/run/docker.sock";
 
 /// The errors of the actuator build at start. Each variant is fatal: when
 /// `build_actuator` returns one, the server must refuse to start (fail
@@ -78,13 +76,17 @@ impl std::error::Error for GuardError {}
 /// Probes the runtime substrate. The caller gives the probe, so a test of
 /// [`evaluate`] does not use the environment, file system or Docker daemon of
 /// the real host.
-pub trait Substrate {
+pub trait Substrate: Sync {
     /// Whether the server runs inside Kubernetes: the service account token
     /// mount exists, or `KUBERNETES_SERVICE_HOST` has a value.
     fn kubernetes_detected(&self) -> bool;
-    /// Whether the server can reach a Docker daemon: `DOCKER_HOST` has a value,
-    /// or the default socket exists.
-    fn docker_socket_reachable(&self) -> bool;
+    /// The Docker daemon that `DOCKER_HOST` names, or the default socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns the cause when there is no daemon address that the actuator can
+    /// use.
+    fn docker_endpoint(&self) -> Result<DockerEndpoint, String>;
 }
 
 /// The real host substrate: it reads environment variables and the file
@@ -97,22 +99,20 @@ impl Substrate for HostSubstrate {
             || Path::new(K8S_SA_TOKEN_PATH).exists()
     }
 
-    fn docker_socket_reachable(&self) -> bool {
-        // An explicit DOCKER_HOST (tcp:// or unix://) is an operator-declared
-        // daemon endpoint; otherwise fall back to the default unix socket.
-        std::env::var_os("DOCKER_HOST").is_some() || Path::new(DOCKER_SOCK_PATH).exists()
+    fn docker_endpoint(&self) -> Result<DockerEndpoint, String> {
+        DockerEndpoint::from_env()
     }
 }
 
 /// The checked result of [`evaluate`]: which actuator to build. The decision
 /// is apart from the build, so a unit test of the decision needs no Docker
 /// client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Actuation is off: build a `NoopActuator`.
     Noop,
-    /// Build the Docker actuator.
-    Docker,
+    /// Build the Docker actuator on this daemon.
+    Docker(DockerEndpoint),
     /// Build the Kubernetes actuator.
     Kubernetes,
 }
@@ -123,7 +123,7 @@ pub enum Decision {
 ///
 /// - `none` → [`Decision::Noop`].
 /// - `docker` → **refuse** if the probe finds Kubernetes; **unavailable** if there
-///   is no Docker socket; else [`Decision::Docker`].
+///   is no daemon address that works; else [`Decision::Docker`] with the address.
 /// - `kubernetes` → **refuse** when the server is not in a cluster (no
 ///   service account token and no `KUBERNETES_SERVICE_HOST`, fail closed);
 ///   else [`Decision::Kubernetes`] (CLOACINA-T-0814).
@@ -132,7 +132,8 @@ pub enum Decision {
 /// # Errors
 ///
 /// Returns `GuardError::Refused` when the substrate does not match the kind.
-/// Returns `GuardError::Unavailable` when no Docker socket is reachable.
+/// Returns `GuardError::Unavailable` when `DOCKER_HOST` has a value that does
+/// not work, or the Docker socket does not exist.
 /// Returns `GuardError::Unknown` for a kind it does not know.
 pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, GuardError> {
     match kind {
@@ -147,15 +148,12 @@ pub fn evaluate(kind: &str, substrate: &dyn Substrate) -> Result<Decision, Guard
                         .to_string(),
                 ));
             }
-            if !substrate.docker_socket_reachable() {
-                return Err(GuardError::Unavailable(
-                    "CLOACINA_FLEET_ACTUATOR=docker but no Docker daemon socket is reachable \
-                     (no DOCKER_HOST and no /var/run/docker.sock). Mount the Docker socket or \
-                     set the actuator to 'none'."
-                        .to_string(),
-                ));
-            }
-            Ok(Decision::Docker)
+            substrate
+                .docker_endpoint()
+                .map(Decision::Docker)
+                .map_err(|e| {
+                    GuardError::Unavailable(format!("CLOACINA_FLEET_ACTUATOR=docker: {e}"))
+                })
         }
         "kubernetes" => {
             if !substrate.kubernetes_detected() {
@@ -219,8 +217,9 @@ pub fn docker_single_user_warning(kind: &str, tenants: usize) -> Option<String> 
 /// # Errors
 ///
 /// Returns the `GuardError` of [`evaluate`]. Returns
-/// `GuardError::Unavailable` when the constructor of the actuator fails.
-pub fn build_actuator(
+/// `GuardError::Unavailable` when the constructor of the actuator fails, or
+/// when the actuator cannot read the identity of the deployment.
+pub async fn build_actuator(
     kind: &str,
     substrate: &dyn Substrate,
     database: Database,
@@ -234,15 +233,31 @@ pub fn build_actuator(
     build_actuator_with(
         kind,
         substrate,
-        move || {
-            DockerActuator::from_env(db_docker, compilers_docker, agent_log_format, notice_docker)
-                .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
+        move |endpoint| async move {
+            let deployment = deployment_identity(&db_docker).await?;
+            DockerActuator::from_env(
+                &endpoint,
+                &deployment,
+                db_docker,
+                compilers_docker,
+                agent_log_format,
+                notice_docker,
+            )
+            .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
         },
-        move || {
-            KubernetesActuator::from_env(database, compilers, agent_log_format, key_notice)
-                .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
+        move || async move {
+            let deployment = deployment_identity(&database).await?;
+            KubernetesActuator::from_env(
+                &deployment,
+                database,
+                compilers,
+                agent_log_format,
+                key_notice,
+            )
+            .map(|a| Arc::new(a) as Arc<dyn FleetActuator>)
         },
     )
+    .await
 }
 
 /// [`build_actuator`] with the constructors of each substrate as arguments.
@@ -250,29 +265,34 @@ pub fn build_actuator(
 /// The real Kubernetes and Docker clients need the real host (a cluster or a
 /// daemon), so a unit test cannot build them. With this seam, tests give mock
 /// constructors. Then they check the *wiring*: a checked `kubernetes` or
-/// `docker` decision goes to the actuator of that kind and returns it. Production
+/// `docker` decision goes to the actuator of that kind and returns it. The
+/// Docker constructor gets the daemon address of the check. Production
 /// calls [`build_actuator`] with the real constructors.
 ///
 /// # Errors
 ///
 /// Returns the `GuardError` of [`evaluate`]. Returns
 /// `GuardError::Unavailable` when the constructor of the substrate fails.
-pub fn build_actuator_with<D, K>(
+pub async fn build_actuator_with<D, F, K, G>(
     kind: &str,
     substrate: &dyn Substrate,
     build_docker: D,
     build_kubernetes: K,
 ) -> Result<Arc<dyn FleetActuator>, GuardError>
 where
-    D: FnOnce() -> Result<Arc<dyn FleetActuator>, ActuatorError>,
-    K: FnOnce() -> Result<Arc<dyn FleetActuator>, ActuatorError>,
+    D: FnOnce(DockerEndpoint) -> F,
+    F: Future<Output = Result<Arc<dyn FleetActuator>, ActuatorError>>,
+    K: FnOnce() -> G,
+    G: Future<Output = Result<Arc<dyn FleetActuator>, ActuatorError>>,
 {
     match evaluate(kind, substrate)? {
         Decision::Noop => Ok(Arc::new(NoopActuator)),
-        Decision::Docker => build_docker().map_err(|e| GuardError::Unavailable(e.to_string())),
-        Decision::Kubernetes => {
-            build_kubernetes().map_err(|e| GuardError::Unavailable(e.to_string()))
-        }
+        Decision::Docker(endpoint) => build_docker(endpoint)
+            .await
+            .map_err(|e| GuardError::Unavailable(e.to_string())),
+        Decision::Kubernetes => build_kubernetes()
+            .await
+            .map_err(|e| GuardError::Unavailable(e.to_string())),
     }
 }
 
@@ -289,9 +309,17 @@ mod tests {
         fn kubernetes_detected(&self) -> bool {
             self.k8s
         }
-        fn docker_socket_reachable(&self) -> bool {
-            self.docker
+        fn docker_endpoint(&self) -> Result<DockerEndpoint, String> {
+            if self.docker {
+                Ok(endpoint())
+            } else {
+                Err("no daemon".to_string())
+            }
         }
+    }
+
+    fn endpoint() -> DockerEndpoint {
+        DockerEndpoint::Tcp("192.0.2.10:2375".to_string())
     }
 
     #[test]
@@ -320,7 +348,10 @@ mod tests {
             k8s: false,
             docker: true,
         };
-        assert_eq!(evaluate("docker", &s).unwrap(), Decision::Docker);
+        assert_eq!(
+            evaluate("docker", &s).unwrap(),
+            Decision::Docker(endpoint())
+        );
     }
 
     #[test]
@@ -385,30 +416,52 @@ mod tests {
         }
     }
 
-    fn never_docker() -> Result<Arc<dyn FleetActuator>, ActuatorError> {
+    async fn never_docker(_: DockerEndpoint) -> Result<Arc<dyn FleetActuator>, ActuatorError> {
         panic!("docker constructor must not be called");
     }
-    fn never_kube() -> Result<Arc<dyn FleetActuator>, ActuatorError> {
+    async fn never_kube() -> Result<Arc<dyn FleetActuator>, ActuatorError> {
         panic!("kubernetes constructor must not be called");
     }
 
-    #[test]
-    fn build_routes_kubernetes_when_in_cluster() {
+    #[tokio::test]
+    async fn build_routes_kubernetes_when_in_cluster() {
         // Mock the kube-client construction so no real cluster is needed; assert
         // the validated `kubernetes` decision routes to (and returns) it.
         let s = FakeSubstrate {
             k8s: true,
             docker: false,
         };
-        let actuator = build_actuator_with("kubernetes", &s, never_docker, || {
+        let actuator = build_actuator_with("kubernetes", &s, never_docker, || async {
             Ok(Arc::new(TaggedActuator("kubernetes")) as Arc<dyn FleetActuator>)
         })
+        .await
         .expect("kubernetes in-cluster should build");
         assert_eq!(actuator.kind(), "kubernetes");
     }
 
-    #[test]
-    fn build_refuses_kubernetes_when_not_in_cluster() {
+    /// CLOACINA-T-1760: the client gets the daemon address of the check.
+    #[tokio::test]
+    async fn build_gives_docker_the_checked_daemon() {
+        let s = FakeSubstrate {
+            k8s: false,
+            docker: true,
+        };
+        let actuator = build_actuator_with(
+            "docker",
+            &s,
+            |given| async move {
+                assert_eq!(given, endpoint());
+                Ok(Arc::new(TaggedActuator("docker")) as Arc<dyn FleetActuator>)
+            },
+            never_kube,
+        )
+        .await
+        .expect("docker with a daemon builds");
+        assert_eq!(actuator.kind(), "docker");
+    }
+
+    #[tokio::test]
+    async fn build_refuses_kubernetes_when_not_in_cluster() {
         // Fail-closed: neither constructor runs; the guard refuses before build.
         let s = FakeSubstrate {
             k8s: false,
@@ -416,36 +469,39 @@ mod tests {
         };
         // `build_actuator_with`'s Ok type (Arc<dyn FleetActuator>) isn't Debug,
         // so match rather than unwrap_err.
-        match build_actuator_with("kubernetes", &s, never_docker, never_kube) {
+        match build_actuator_with("kubernetes", &s, never_docker, never_kube).await {
             Err(GuardError::Refused(_)) => {}
             other => panic!("expected Refused, got {:?}", other.err()),
         }
     }
 
-    #[test]
-    fn build_surfaces_kube_construction_failure_as_unavailable() {
+    #[tokio::test]
+    async fn build_surfaces_kube_construction_failure_as_unavailable() {
         // An in-cluster decision whose client construction fails must become a
         // fatal Unavailable (the server refuses to boot), not a silent noop.
         let s = FakeSubstrate {
             k8s: true,
             docker: false,
         };
-        match build_actuator_with("kubernetes", &s, never_docker, || {
+        match build_actuator_with("kubernetes", &s, never_docker, || async {
             Err(ActuatorError::Substrate("no kubeconfig".into()))
-        }) {
+        })
+        .await
+        {
             Err(GuardError::Unavailable(_)) => {}
             other => panic!("expected Unavailable, got {:?}", other.err()),
         }
     }
 
-    #[test]
-    fn build_noop_constructs_neither() {
+    #[tokio::test]
+    async fn build_noop_constructs_neither() {
         let s = FakeSubstrate {
             k8s: false,
             docker: false,
         };
-        let actuator =
-            build_actuator_with("none", &s, never_docker, never_kube).expect("none builds noop");
+        let actuator = build_actuator_with("none", &s, never_docker, never_kube)
+            .await
+            .expect("none builds noop");
         assert_eq!(actuator.kind(), "none");
     }
 

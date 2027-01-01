@@ -51,7 +51,9 @@ fn mark(task: &str, event: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(f, "{} {} {} {}", task, event, now, agent);
+        // One write for the whole line: two processes append to the file.
+        let line = format!("{} {} {} {}\n", task, event, now, agent);
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

@@ -94,6 +94,22 @@ runner.shutdown()
 Run the program. The runner fires the workflow at each interval, and the output of
 the task shows each time. Nothing else starts the workflow.
 
+## The keys that a scheduled run adds
+
+The scheduler puts these keys in the context of each scheduled run. Each value is a
+string. A task reads them as it reads any other key.
+
+| Key | Value |
+|---|---|
+| `schedule_id` | The ID of the schedule. |
+| `schedule_expression` | The cron expression. |
+| `schedule_timezone` | The time zone of the schedule. |
+| `scheduled_time` | The fire time of this run, in UTC. |
+| `interval_start` | The fire time of the expression before this one, in UTC. |
+| `interval_end` | The same time as `scheduled_time`. |
+
+A manual run has no schedule. It has only the two interval keys, and only when you give them.
+
 ## Cron expressions
 
 A Cloacina cron expression has an **optional seconds field** at the start. Thus two lengths are valid:

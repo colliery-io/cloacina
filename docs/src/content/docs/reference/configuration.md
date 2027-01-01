@@ -40,7 +40,7 @@ the getter of the same name. Make the struct only with
 | `priority_aging_interval` | `Duration` | `120s` | The ageing interval of waiting work. For each interval that a task waits, its priority improves by one. Zero turns ageing off. |
 | `scheduler_poll_interval` | `Duration` | `100ms` | How often the task scheduler looks for tasks whose dependencies are complete. |
 | `task_timeout` | `Duration` | `300s` (5 min) | The longest time that one task can run. After it, the task times out. |
-| `workflow_timeout` | `Option<Duration>` | `Some(3600s)` (1 hr) | The longest time that the blocking `execute()` call waits for an execution to finish. `None` turns the timeout off. It applies only to the wait of `execute()`; it does not limit the handles of `execute_async`. |
+| `workflow_timeout` | `Option<Duration>` | `Some(3600s)` (1 hr) | The longest time that the blocking `execute()` call waits for an execution to complete, fail or be cancelled. `None` turns the timeout off. It applies only to the wait of `execute()`; it does not limit the handles of `execute_async`. |
 | `db_pool_size` | `u32` | `10` | Number of database connections in the connection pool. |
 | `enable_recovery` | `bool` | `true` | Whether the stale-claim sweeper runs. It takes back the task executions whose runner heartbeats expired. The sweeper is the *only* task recovery path. Turn it off only outside the standard runner loop. |
 
@@ -63,7 +63,7 @@ the getter of the same name. Make the struct only with
 |---|---|---|---|
 | `enable_trigger_scheduling` | `bool` | `true` | Turns triggers on or off. |
 | `trigger_base_poll_interval` | `Duration` | `1s` | The base interval of the trigger checks. A trigger can set its own interval. |
-| `trigger_poll_timeout` | `Duration` | `30s` | Time limit of one trigger poll. A provider member trigger uses its own `poll_timeout` (60 s by default). |
+| `trigger_poll_timeout` | `Duration` | `30s` | Time limit of one trigger poll. A trigger with a `poll_timeout` uses that limit. A provider member trigger has 60 s by default. |
 
 ### Registry
 

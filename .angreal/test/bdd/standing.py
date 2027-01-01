@@ -389,6 +389,13 @@ def _disturb():
         "unit testing the product",
         "a quick check of one change: the full run builds images and leaves a cluster standing",
     ],
+    tool=angreal.ToolDescription(
+        "Starts the standing k3s cluster of the behaviour suite, which other sessions on this machine "
+        "use, or attaches to it. `--down` removes the cluster with its volumes: each database, package and "
+        "result in it is gone. `--disturb` stops parts of the cluster on purpose. Do not use `--down` or "
+        "`--disturb` unless the user asks for it. `--dry-run`, `--self-test` and `--check` remove nothing.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="dry_run", long="dry-run", takes_value=False, is_flag=True,
                   help="Parse every feature and resolve every step of every chapter; no cluster")

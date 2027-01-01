@@ -26,20 +26,14 @@ use std::time::Duration;
 
 use crate::context::Context;
 use crate::error::TaskError;
-use crate::registry::loader::package_loader::LibrarySource;
 use crate::retry::RetryPolicy;
 use crate::task::{Task, TaskNamespace};
 use cloacina_workflow_plugin::{TaskExecutionRequest, TaskExecutionResult};
 
-/// A persistent handle to a loaded workflow plugin library.
-///
-/// The registrar loads it once from a copy of the compiled library. It stays
-/// open for the life of the package. All task instances of the package share
-/// this handle.
+/// A handle to the library of a package that runs its tasks. All task
+/// instances of the package share it.
 pub(super) struct LoadedWorkflowPlugin {
     handle: std::sync::Mutex<fidius_host::PluginHandle>,
-    // Keep the temp dir alive so the dylib file isn't deleted while loaded
-    _temp_dir: tempfile::TempDir,
 }
 
 // Safety: fidius PluginHandle wraps a libloading::Library which is Send.
@@ -48,71 +42,11 @@ unsafe impl Send for LoadedWorkflowPlugin {}
 unsafe impl Sync for LoadedWorkflowPlugin {}
 
 impl LoadedWorkflowPlugin {
-    /// Load a workflow plugin from a copy of its library.
-    pub(super) fn load(library: LibrarySource<'_>, package_name: &str) -> Result<Self, TaskError> {
-        let temp_dir = tempfile::TempDir::new().map_err(|e| TaskError::ExecutionFailed {
-            task_id: package_name.to_string(),
-            message: format!("Failed to create temp dir: {}", e),
-            timestamp: Utc::now(),
-        })?;
-
-        let library_extension = crate::registry::loader::package_loader::get_library_extension();
-        let temp_path = temp_dir
-            .path()
-            .join(format!("workflow_plugin.{}", library_extension));
-        library
-            .stage(&temp_path)
-            .map_err(|e| TaskError::ExecutionFailed {
-                task_id: package_name.to_string(),
-                message: format!("Failed to write library: {}", e),
-                timestamp: Utc::now(),
-            })?;
-
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| TaskError::ExecutionFailed {
-                task_id: package_name.to_string(),
-                message: format!("Failed to load plugin library: {}", e),
-                timestamp: Utc::now(),
-            },
-        )?;
-
-        // CLOACINA-T-0897: bind the host-callback table on THIS image.
-        //
-        // Binding is per loaded library, and this is a distinct `dlopen` of a
-        // freshly written temp file — a different dylib image, with its own
-        // bind cell, from the one the package loader binds for metadata
-        // extraction. This is the image whose tasks actually RUN, so without a
-        // bind here `defer_until` fails with "not bound" even though the log
-        // says a bind succeeded elsewhere. (Exactly what the e2e lane caught.)
-        crate::registry::loader::package_loader::bind_engine_host(&loaded, &temp_path);
-        // CLOACINA-T-1310: tasks run on the library's async runtime; give it a
-        // worker per CPU, before its first call starts it.
-        set_package_async_workers(&loaded, &temp_path);
-
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| TaskError::ExecutionFailed {
-                    task_id: package_name.to_string(),
-                    message: "Plugin library contains no plugins".to_string(),
-                    timestamp: Utc::now(),
-                })?;
-        // CLOACINA-T-1085: no call into a library of another interface.
-        crate::registry::plugin_interface::check_plugin_interface(plugin.info.interface_version)
-            .map_err(|message| TaskError::ExecutionFailed {
-                task_id: package_name.to_string(),
-                message: format!("Failed to load plugin library: {message}"),
-                timestamp: Utc::now(),
-            })?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
-        Ok(Self {
+    /// Run the tasks of a package through `handle`.
+    pub(super) fn new(handle: fidius_host::PluginHandle) -> Self {
+        Self {
             handle: std::sync::Mutex::new(handle),
-            _temp_dir: temp_dir,
-        })
+        }
     }
 
     /// Start `execute_task` on the loaded plugin (CLOACINA-T-1310).
@@ -141,47 +75,6 @@ impl LoadedWorkflowPlugin {
             call.await
                 .map_err(|e| format!("execute_task FFI call failed: {}", e))
         })
-    }
-}
-
-/// The worker count of the async runtime of a package (CLOACINA-T-1310). It is
-/// one per CPU: the number of threads that can run tasks. The fidius default
-/// is 1.
-pub(crate) fn package_async_workers() -> u32 {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 256) as u32
-}
-
-/// Set the worker count of the async runtime of a package that just loaded.
-/// The function calls the `fidius_set_async_workers` export of the library. A
-/// library without the export (no async entry points) stays as it is. The
-/// function logs a refusal, and the package runs with the count it has.
-pub(crate) fn set_package_async_workers(
-    loaded: &fidius_host::loader::LoadedLibrary,
-    library_path: &std::path::Path,
-) {
-    type SetWorkers = unsafe extern "C" fn(u32) -> i32;
-    let workers = package_async_workers();
-    // SAFETY: the export has this signature in every fidius 0.6 library
-    // (`fidius_plugin_registry!`); a library without it gives an error here.
-    let set = match unsafe {
-        loaded
-            .library
-            .get::<SetWorkers>(b"fidius_set_async_workers")
-    } {
-        Ok(set) => set,
-        Err(_) => return,
-    };
-    // SAFETY: the export takes a count and returns a status; no pointers.
-    let status = unsafe { set(workers) };
-    if status != 0 {
-        tracing::debug!(
-            library = %library_path.display(),
-            workers,
-            status,
-            "the package's async runtime keeps its worker count"
-        );
     }
 }
 
@@ -250,15 +143,6 @@ pub(super) fn parse_retry_policy(json: &str, task_name: &str) -> RetryPolicy {
 }
 
 impl DynamicLibraryTask {
-    /// Load a plugin library. The registrar calls it once for each
-    /// package, at registration.
-    pub(super) fn load_plugin(
-        library: LibrarySource<'_>,
-        package_name: &str,
-    ) -> Result<LoadedWorkflowPlugin, TaskError> {
-        LoadedWorkflowPlugin::load(library, package_name)
-    }
-
     /// Create a new dynamic library task with a shared plugin handle.
     pub(super) fn new(
         plugin: Arc<LoadedWorkflowPlugin>,
@@ -416,6 +300,10 @@ impl Task for DynamicLibraryTask {
                     }
                 }
             }
+
+            // CLOACINA-T-1723: the result lies over the input, so a key that
+            // the task removed is still here.
+            result_context.take_out(result.removed_keys);
 
             Ok(result_context)
         } else {

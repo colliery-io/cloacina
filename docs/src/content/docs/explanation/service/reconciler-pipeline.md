@@ -26,22 +26,28 @@ waits until the first import ends.
 
 ## The load order
 
-1. **Cron schedules.** Each cron trigger becomes a schedule row. Poll
-   triggers get their schedule rows here too.
-2. **Poll triggers.** Each one is registered with the trigger scheduler.
-3. **Reactors.** Each reactor is started with its accumulators in the graph
+1. **Poll triggers.** Each one is registered with the trigger scheduler.
+2. **Reactors.** Each reactor is started with its accumulators in the graph
    scheduler.
-4. **Graphs with no trigger**, which a task invokes
+3. **Graphs with no trigger**, which a task invokes
    (`#[task(invokes = "...")]`).
-5. **The reactor-bound graph.** It binds to its reactor, which must be
+4. **The reactor-bound graph.** It binds to its reactor, which must be
    loaded already. Constructor nodes the package declares are resolved here
    too.
-6. **Tasks and the workflow.** The tasks are registered, then the workflow,
-   and the workflow's trigger subscriptions are checked.
+5. **Tasks and the workflow.** The tasks are registered, then the workflow,
+   and the reconciler checks its trigger subscriptions.
+6. **Schedules.** Each cron trigger and each poll trigger gets its schedule
+   row. No step after this one fails the load.
+7. **In service.** The schedulers and the executors now see the package, with
+   all its parts at the same time.
 
-That is the order in process. From the metadata document it is: cron
-schedules, reactors and the graph, tasks and the workflow, then poll triggers
-(whose code runs on agents). The server does not start a reactor or load a
+Before step 7, only the reconciler sees what the load registered. An execution
+of the workflow cannot start, and a fire of a trigger waits. After step 7, each
+new execution gets a pin to the version that made its workflow.
+
+That is the order in process. From the metadata document it is: reactors and
+the graph, tasks and the workflow, poll triggers (whose code runs on agents),
+then the schedules. The server does not start a reactor or load a
 graph: the reconciler hands the reactors and the graph of the package to the
 server's reactor assigner, which gives each reactor to an agent of the tenant
 (see [Reactors on agents](../execution-agent-fleet/#reactors-on-agents)).
@@ -51,16 +57,36 @@ server's reactor assigner, which gives each reactor to an agent of the tenant
 Each step depends only on steps before it:
 
 - A workflow can subscribe to a trigger (`triggers = ["my_trigger"]`). The
-  check fails unless the trigger is registered.
-- A graph names its reactor. `load_graph()` fails with "reactor 'X' not
-  loaded" unless the reactor runs.
+  load fails when no package has the trigger. The trigger can be in a package
+  that loads later in the same pass: see
+  [Packages that need each other](#packages-that-need-each-other).
+- A graph names its reactor. The reactor can be in a package that loads later
+  in the same pass: see
+  [Packages that need each other](#packages-that-need-each-other). When no
+  package has the reactor, the load fails with "no such reactor is loaded".
 - A task that invokes a graph needs the graph registered.
+
+## Packages that need each other
+
+A pass loads the packages in the order of their uploads. When a workflow
+subscribes to a trigger that is not there yet, its package waits before step 6.
+At the end of the pass, the reconciler looks at each package that waits:
+
+1. A package whose triggers are now there goes into service.
+2. A package that needs a trigger that no package has fails.
+3. Packages that need only the triggers of each other go into service together.
+
+A Rust graph can use a reactor of another package. A load that does not find
+the reactor stops and leaves nothing. The reconciler loads that package again
+at the end of the pass, when the reactor is there.
+
+So the order of two uploads that one pass gets has no effect.
 
 ## Unload
 
 Unload goes the other way: the workflow, graphs with no trigger, the graph
-(unbound from its reactor), the package's own reactors, triggers and cron
-schedule rows, then the tasks and the constructor nodes.
+(unbound from its reactor), the package's own reactors, the triggers, then the
+tasks and the constructor nodes. The schedule rows go at the end of the pass.
 
 A new version of a package is an unload and a load in one pass: the
 reconciler unloads the old version, then loads the new one. The schedule rows
@@ -85,6 +111,10 @@ of the old version stay in the database until the end of the pass:
 - A trigger that the new version does not declare loses its row at the end of
   the pass. A cron trigger with a new expression or a new timezone gets a new
   row, and its first fire counts from the load.
+- The registry decides which rows go. When the version in service is one that
+  this server has not loaded, the rows stay until the next pass. This occurs
+  when a newer version comes into service during the pass, and when a second
+  server went back to the earlier version after a failed load.
 
 No restart is necessary.
 
@@ -167,15 +197,16 @@ An agent keeps the files of a package in its own work folder.
 
 ## Failures
 
-A load that fails at any step is not recorded as loaded. The schedule rows
-it made are removed, so a failed load leaves no schedule firing. A row that
-existed before the load keeps its `next_run_at` and `last_run_at`. One
+A load that fails at any step is not recorded as loaded. It writes no schedule
+row, so a failed load leaves no schedule firing. A row that existed before the
+load keeps its `next_run_at` and `last_run_at`. One
 package's load never changes what another package registered.
 
 The import of a Python package registers its tasks, its workflow, its
-triggers and its reactors. When the load fails, in the import or after it,
-each of them is removed. So no run starts on the code of a version that did
-not load, and the next version has only its own tasks.
+triggers and its reactors, and only the reconciler sees them. When the load
+fails, in the import or after it, each of them is removed. A graph and the
+reactors that the load started stop. So no run starts on the code of a version
+that did not load, and the next version has only its own tasks.
 
 When the load of a new version fails, the server goes back to the version
 that was in service. The registry retired that version when the new one was
@@ -262,9 +293,11 @@ that reactor's contract, the accumulators it declares:
 - In a Python package, the graph's accumulator list must equal the
   reactor's, in order: the reactor contract check of the scheduler refuses
   the version on any difference, with a reason that names both lists.
-- In a Rust package, a publisher that is not loaded yet fails the load, and
-  the version is not refused: the reconciler tries it again on the pass after
-  the publishing package loaded.
+- In a Rust package, a reactor that no package of the pass has fails the load,
+  and the version is not refused: the reconciler tries it again on the pass
+  after the publishing package loaded. When an earlier version was in service,
+  the package goes back to it, and the reconciler does not try the new version
+  again.
 
 The reconciler records what each load registered (task namespaces, workflow
 name, trigger names, schedule ids, reactor names, graph names), so unload

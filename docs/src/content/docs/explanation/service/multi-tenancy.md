@@ -144,7 +144,10 @@ One replica takes each cron fire; see
 - **Namespace.** With the Kubernetes actuator, a tenant's agents and
   build Jobs run in the tenant's own namespace, `cloacina-tenant-<t>`. Names
   that differ only in case or `_` runs share one namespace, so tenant create
-  refuses the second (`409 tenant_namespace_taken`).
+  refuses the second (`409 tenant_namespace_taken`). A label on the
+  namespace names the deployment that it belongs to, and another deployment in
+  the cluster changes nothing in it. See
+  [Two deployments in one cluster](../../../how-to/service/deploying-to-kubernetes/#two-deployments-in-one-cluster).
 
 ## How the server keeps tenants apart
 
@@ -182,14 +185,14 @@ C4Component
     UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
-The server role of a tenant has the name `<tenant>$server`. It cannot log
+The server role of a tenant has the name `<tenant>$server$<database>`. It cannot log
 in: each connection of the pool connects as the admin user and then takes
 the role. The runner of a tenant (`TenantRunnerCache`) and the API requests
 for the tenant use this pool. An agent has no database connection. Its key belongs to one
 tenant, and the registry gives a task only to an agent whose tenant is the
 tenant of the task. The actuator gives the agents of a tenant a key of
 that tenant only. The diagram does not show the build role
-`<tenant>$build`, which `DatabaseAdmin` also makes.
+`<tenant>$build$<database>`, which `DatabaseAdmin` also makes.
 
 ## Removing a tenant
 
@@ -226,31 +229,46 @@ slow the others. A platform admin key reaches every tenant. With
 
 ## One PostgreSQL server for each deployment
 
-Give each Cloacina deployment a PostgreSQL server of its own. Do not put the
-databases of two deployments, for example staging and production, on one
-PostgreSQL server. A PostgreSQL server here is one instance with all its
-databases. The replicas of one deployment share one database, so the rule
-does not touch them.
+Give each Cloacina deployment a PostgreSQL server of its own when you can. A
+PostgreSQL server here is one instance with all its databases. The replicas of
+one deployment share one database, so the rule does not touch them.
 
-A PostgreSQL role belongs to the server, not to one database. The name of a
-build role or a server role holds the tenant and not the database. Thus each
-Cloacina database of a PostgreSQL server uses the same `public$build` and
-`public$server`. Two deployments on one PostgreSQL server have these faults:
+A PostgreSQL role belongs to the server, not to one database. The names of
+the build role and the server role hold the database, for example
+`acme$build$cloacina_staging`. Thus two deployments with two databases on one
+PostgreSQL server share neither of them. Each deployment can have its own
+admin user. A build login of one database opens no table of the other, and a
+new build password in one deployment does not change the other.
 
-- **A build login opens the two databases.** `public$build` has its rights in
-  each of them. Build code of staging can then read and change the package
-  rows and the build artifacts of `public` in production.
-- **One deployment stops the builds of the other.** A server sets a new
-  password on the build role when a build starts and the tenant has no live
-  build. A build container of the other deployment that starts with the
-  password from before cannot log in. It shows
-  `password authentication failed for user "public$build"`.
-- **With a second admin user, the second server does not start.** Only the
-  user that made `public$server`, or a superuser, can grant it. The start fails
-  with `permission denied to grant role "public$server"`.
+Two limits stay:
+
 - **A tenant name is in use one time only.** Each tenant has a database user
-  with its name. The second deployment cannot create a tenant `acme` when the
-  first one has it.
+  with its name, and this name does not hold the database. The second
+  deployment cannot create a tenant `acme` when the first one has it. Staging
+  with the tenant names of production needs a PostgreSQL server of its own.
+- **The roles of 0.15 stay after an upgrade.** A server of 0.15 or earlier
+  makes `<tenant>$build` and `<tenant>$server`, with no database in the name.
+  All Cloacina databases of the PostgreSQL server share them. An upgrade
+  leaves them with their rights, for a rolling upgrade and a way back. Until
+  they are gone, the old build login opens the build tables of each of these
+  databases. The upgrade notes in the
+  [changelog](https://github.com/colliery-io/cloacina/blob/main/CHANGELOG.md)
+  have the statements that remove them.
+
+### When a database gets a different name
+
+The server asks the database for its name at each start, and stores nothing.
+For `public` and each tenant, it makes the two roles of that name. Then it
+takes the rights in this database away from the roles that hold a different
+database name, and drops each of them that no other database uses.
+
+- **A renamed database** gets new roles at the next start. A build password
+  that you set by hand must be set again.
+- **A copy on the same PostgreSQL server** (`CREATE DATABASE ... TEMPLATE`,
+  or a restore under a different name) holds the rights of the roles of the
+  original. Until a server starts on the copy, the build login of the
+  original opens the build tables of the copy. The start changes nothing in
+  the original.
 
 Embedded use has the same limit for a schema that `DatabaseAdmin` makes: see
 [Give each tenant its own database user](../../../how-to/embed/multi-tenant-setup/#give-each-tenant-its-own-database-user).

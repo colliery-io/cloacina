@@ -105,7 +105,7 @@ fn test_a_new_route_with_no_row_stops_the_start() {
 
 /// The clean-up of the tenants and roles a test makes (CLOACINA-T-1193).
 mod role_cleanup;
-use role_cleanup::Cleanup;
+use role_cleanup::{Cleanup, build_role, server_role};
 
 /// The helpers that more than one test module uses (CLOACINA-T-1453).
 mod support;
@@ -144,6 +144,9 @@ mod execution_trigger;
 mod fleet_key_pool;
 /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
 mod json_body_routes;
+/// The time limits of the retention loop and of the tenants file
+/// (CLOACINA-T-1726).
+mod loop_step_limit;
 /// The ops metrics snapshot says where tasks run (CLOACINA-T-1566).
 mod ops_metrics_mode;
 /// The package delete in each build state (CLOACINA-T-1122).
@@ -181,6 +184,8 @@ mod package_signing;
 /// The source of a package in the routes, and the refusal of a dirty
 /// source (CLOACINA-T-1372).
 mod package_source;
+/// Why a package waits on a server that starts the builds (CLOACINA-T-1623).
+mod pending_build_reason;
 mod task_output;
 /// The declarations of the tenants file and its state (CLOACINA-T-1513).
 mod tenant_declarations;
@@ -232,6 +237,9 @@ mod reactor_firings_tenant;
 /// router (CLOACINA-T-1380).
 mod reactor_limits_in_process;
 
+/// A full accumulator of a reactor in the server process (CLOACINA-T-1383).
+mod accumulator_full;
+
 /// The global tables move to `cloacina_global`; `public`'s own pool
 /// (CLOACINA-T-1080).
 mod global_split;
@@ -279,6 +287,10 @@ mod secret_binding_routes;
 /// The checks of the execute route before a run starts: a paused
 /// workflow, and a workflow that the tenant did not install (CLOACINA-T-1561).
 mod execute_gates;
+
+/// The identity that the Docker actuator writes on its containers
+/// (CLOACINA-T-1761).
+mod deployment_identity;
 
 /// The reactor and accumulator routes read the declared slots from the
 /// caller's tenant (CLOACINA-T-1247).
@@ -426,6 +438,7 @@ async fn test_state() -> AppState {
         package_load_mode: cloacina::registry::PackageLoadMode::InProcess,
         tasks_run_in_process: true,
         build_policy: None,
+        build_waits: Arc::default(),
     }
 }
 
@@ -990,6 +1003,7 @@ async fn fleet_result_posted_to_another_replica_resolves_the_wait_of_the_dispatc
         duration_ms: 5,
         outcome: AgentOutcome::Success {
             context: serde_json::json!({"k": "v"}),
+            removed_keys: Vec::new(),
         },
         output: None,
     };
@@ -1364,7 +1378,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
 
     // Fire it: push one event, then wait for the reactor task to die.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0916_alpha",
             cloacina::reactor::endpoints::EndpointScope::untenanted(),
             b"{\"v\":1}".to_vec(),
@@ -2309,11 +2323,13 @@ const CARDINALITY_IGNORED_LABELS: &[&str] = &["le", "quantile", "tenant"];
 /// without the labels of [`CARDINALITY_IGNORED_LABELS`].
 /// `cloacina_component_health` has five `state` label sets for each graph
 /// and component that a test loads. The tests share one recorder. In a full
-/// run, the graphs of the CLOACINA-T-1247 test put it over 64.
+/// run, the graphs of the CLOACINA-T-1247 test put it over 64, and the graph
+/// of the CLOACINA-T-1383 tests puts it over 128.
 fn cardinality_ceiling(metric: &str) -> usize {
     match metric {
-        "cloacina_api_request_duration_seconds" | "cloacina_api_requests_total" => 256,
-        "cloacina_component_health" => 128,
+        "cloacina_api_request_duration_seconds"
+        | "cloacina_api_requests_total"
+        | "cloacina_component_health" => 256,
         _ => 64,
     }
 }

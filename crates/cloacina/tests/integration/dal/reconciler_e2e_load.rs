@@ -49,7 +49,7 @@
 //! than expecting host-process inventory to span cdylibs — tracked
 //! separately so this e2e suite can ship.
 
-use crate::fixtures::get_or_init_fixture;
+use crate::fixtures::{TestFixture, get_or_init_fixture};
 use cloacina::Runtime;
 use cloacina::computation_graph::scheduler::ComputationGraphScheduler;
 use cloacina::reactor::endpoints::{EndpointRegistry, EndpointScope};
@@ -236,7 +236,7 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
         // `default_tenant_id` ("public"), so the send must resolve in that
         // tenant's scope — the same way the WS bridge scopes by the
         // authenticated key's tenant (CLOACINA-T-0921).
-        .send_to_accumulator("alpha", EndpointScope::tenant("public"), event_bytes)
+        .send_to_accumulator_waiting("alpha", EndpointScope::tenant("public"), event_bytes)
         .await
         .expect("event send to accumulator should succeed");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -319,7 +319,7 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
 /// into one cdylib, including a workflow that subscribes to a trigger
 /// declared in the same cdylib (`triggers = ["mixed_trigger"]`). Before
 /// the FFI Trigger bridge landed, this load failed at
-/// `validate_workflow_trigger_subscriptions` because
+/// the check of the trigger subscriptions because
 /// `Runtime::seed_from_inventory` doesn't see entries from
 /// independently-compiled cdylibs (each fixture is its own
 /// `[workspace]`). With the bridge, `step_load_custom_triggers` now
@@ -447,4 +447,163 @@ async fn reconciler_loads_mixed_rust_with_in_package_trigger_subscription() {
     );
 
     scheduler.shutdown_all().await;
+}
+
+/// An empty registry, and a reconciler with a graph scheduler.
+struct GraphServer {
+    db: cloacina::Database,
+    scheduler: Arc<ComputationGraphScheduler>,
+    reconciler: RegistryReconciler,
+    dir: tempfile::TempDir,
+}
+
+impl GraphServer {
+    fn registry(
+        db: &cloacina::Database,
+    ) -> WorkflowRegistryImpl<cloacina::dal::UnifiedRegistryStorage> {
+        let storage = cloacina::dal::UnifiedRegistryStorage::new(db.clone());
+        WorkflowRegistryImpl::new(storage, db.clone()).expect("registry")
+    }
+
+    async fn start(fixture: &mut TestFixture) -> Self {
+        fixture.reset_database().await;
+        fixture.initialize().await;
+        let db = fixture.get_database();
+        let scheduler = Arc::new(ComputationGraphScheduler::new(EndpointRegistry::new()));
+        let (_, stopped) = watch::channel(false);
+        let reconciler = RegistryReconciler::new(
+            Arc::new(Self::registry(&db)),
+            ReconcilerConfig {
+                default_tenant_id: "public".to_string(),
+                ..ReconcilerConfig::default()
+            },
+            stopped,
+        )
+        .expect("reconciler")
+        .with_runtime(Arc::new(Runtime::empty()))
+        .with_graph_scheduler(scheduler.clone());
+        Self {
+            db,
+            scheduler,
+            reconciler,
+            dir: tempfile::TempDir::new().expect("tempdir"),
+        }
+    }
+
+    /// Stores `version` of a fixture as built, as after an upload.
+    async fn publish(&self, fixture: &str, version: &str) {
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/fixtures")
+            .join(fixture);
+        let source = self.dir.path().join(format!("{fixture}-{version}"));
+        std::fs::create_dir_all(source.join("src")).expect("source folder");
+        for file in ["Cargo.toml", "src/lib.rs"] {
+            std::fs::copy(examples.join(file), source.join(file)).expect("copy");
+        }
+        let manifest = std::fs::read_to_string(examples.join("package.toml")).expect("manifest");
+        std::fs::write(
+            source.join("package.toml"),
+            manifest.replace("version = \"0.1.0\"", &format!("version = \"{version}\"")),
+        )
+        .expect("package.toml");
+        let archive = self
+            .dir
+            .path()
+            .join(format!("{fixture}-{version}.cloacina"));
+        fidius_core::package::pack_package(&source, Some(&archive)).expect("pack");
+        let mut registry = Self::registry(&self.db);
+        let id = registry
+            .register_workflow_package(std::fs::read(&archive).expect("archive"))
+            .await
+            .expect("register");
+        registry.claim_next_build().await.expect("claim");
+        registry
+            .mark_build_success(id, read_fixture_dylib(fixture))
+            .await
+            .expect("mark built");
+    }
+
+    /// The packages in service, as `name version`.
+    async fn in_service(&self) -> Vec<String> {
+        let status = self.reconciler.get_status().await;
+        let mut names: Vec<String> = status
+            .package_details
+            .iter()
+            .map(|p| format!("{} {}", p.package_name, p.version))
+            .collect();
+        names.sort();
+        names
+    }
+
+    async fn graphs(&self) -> Vec<String> {
+        let graphs = self.scheduler.list_graphs().await;
+        graphs.into_iter().map(|g| g.name).collect()
+    }
+}
+
+const PUBLISHER: &str = "reactor-only-rust";
+const SUBSCRIBER: &str = "reactor-subscriber-rust";
+
+/// CLOACINA-T-1767: one pass gets a reactor and the graph of another package
+/// that uses it. Each order of the uploads ends with the two in service, for
+/// the first version and for a new one. Before the fix, the new version of the
+/// graph failed when it came first, and its package went back.
+#[tokio::test]
+#[serial]
+async fn a_graph_and_the_reactor_of_another_package_load_in_each_order() {
+    let db = get_or_init_fixture().await;
+    let mut db = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for order in [[PUBLISHER, SUBSCRIBER], [SUBSCRIBER, PUBLISHER]] {
+        let server = GraphServer::start(&mut db).await;
+        for (version, order) in [("1.0.0", [PUBLISHER, SUBSCRIBER]), ("2.0.0", order)] {
+            for fixture in order {
+                server.publish(fixture, version).await;
+            }
+            let pass = server.reconciler.reconcile().await.expect("reconcile");
+            assert_eq!(pass.packages_failed, vec![], "{order:?} {version}");
+            assert_eq!(
+                server.in_service().await,
+                [
+                    format!("{PUBLISHER} {version}"),
+                    format!("{SUBSCRIBER} {version}")
+                ],
+                "{order:?}"
+            );
+            assert_eq!(server.graphs().await, ["subscriber_graph"], "{order:?}");
+        }
+        server.scheduler.shutdown_all().await;
+    }
+
+    // The first versions, with the graph first.
+    let server = GraphServer::start(&mut db).await;
+    for fixture in [SUBSCRIBER, PUBLISHER] {
+        server.publish(fixture, "1.0.0").await;
+    }
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(pass.packages_failed, vec![]);
+    assert_eq!(server.graphs().await, ["subscriber_graph"]);
+    server.scheduler.shutdown_all().await;
+}
+
+/// CLOACINA-T-1767: a graph whose reactor no package has fails, and the
+/// message names the reactor. It loads after the package of the reactor comes.
+#[tokio::test]
+#[serial]
+async fn a_graph_whose_reactor_no_package_has_fails_and_names_it() {
+    let db = get_or_init_fixture().await;
+    let mut db = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let server = GraphServer::start(&mut db).await;
+    server.publish(SUBSCRIBER, "1.0.0").await;
+    let pass = server.reconciler.reconcile().await.expect("reconcile");
+    assert_eq!(pass.packages_failed.len(), 1);
+    let reason = &pass.packages_failed[0].1;
+    assert!(
+        reason.contains(
+            "package 'reactor-subscriber-rust' subscribes to reactor 'shared_rx' but no such \
+             reactor is loaded"
+        ),
+        "{reason}"
+    );
+    assert!(server.in_service().await.is_empty());
+    server.scheduler.shutdown_all().await;
 }

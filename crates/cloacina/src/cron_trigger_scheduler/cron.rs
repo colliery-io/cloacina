@@ -22,6 +22,7 @@
 //! backfill pass of the same check.
 
 use super::Scheduler;
+use super::fan_out::StartFailure;
 use crate::context::Context;
 use crate::cron_evaluator::CronEvaluator;
 use crate::dal::unified::schedule::{ClaimedCronFire, CronClaimOutcome, CronFireCandidate};
@@ -107,13 +108,11 @@ pub(crate) fn stamp_cron_fire_keys(
     }
     for (key, value) in keys {
         let value = serde_json::Value::String(value);
-        if context.update(key, value.clone()).is_err() {
-            context
-                .insert(key, value)
-                .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                    message: format!("Context error: {}", e),
-                })?;
-        }
+        crate::workflow_instance::set_context_key(context, key, value).map_err(|e| {
+            WorkflowExecutionError::ExecutionFailed {
+                message: format!("Context error: {}", e),
+            }
+        })?;
     }
     Ok(())
 }
@@ -368,7 +367,10 @@ impl Scheduler {
             // Hand off to the workflow executor (async — the execution id
             // exists as soon as the handoff is accepted). The schedule
             // execution row was written by the claim, before the handoff.
-            match self.execute_cron_workflow(schedule, scheduled_time).await {
+            match self
+                .execute_cron_workflow(schedule, scheduled_time, audit_record_id)
+                .await
+            {
                 Ok(handle) => {
                     let workflow_execution_id = UniversalUuid(handle.execution_id);
 
@@ -410,15 +412,19 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
-                    // The unload of the package came between the claim and
-                    // the start of the run (CLOACINA-T-1697).
-                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                    // The unload of the package (CLOACINA-T-1697) or a pause
+                    // (CLOACINA-T-1772) came between the claim and the start
+                    // of the run.
+                    if StartFailure::of(&e) == StartFailure::Held
                         && self
                             .return_fires(schedule, &candidates, &claimed, index)
                             .await
                     {
                         self.cron_held.lock().insert(schedule.id);
                         return Ok(());
+                    }
+                    if self.stays_open(schedule, scheduled_time, &e) {
+                        continue;
                     }
                     error!(
                         "Failed to execute workflow {} for cron schedule {} (scheduled: {}): {}",
@@ -448,8 +454,9 @@ impl Scheduler {
 
     /// Gives the fires of a claim from `from` on back to the schedule
     /// (CLOACINA-T-1697). It is for fires whose workflow this runner does not
-    /// know any more. The first of them is then due again. Returns `false` when it did not give them back, for
-    /// example because another claim moved the schedule.
+    /// know any more, or whose runs a pause holds. The first of them is then due
+    /// again. Returns `false` when it did not give them back, for example
+    /// because another claim moved the schedule.
     pub(super) async fn return_fires(
         &self,
         schedule: &Schedule,
@@ -479,8 +486,8 @@ impl Scheduler {
         match returned {
             Ok(true) => {
                 warn!(
-                    "Schedule {}: its workflow '{}' was unloaded before the run of {} started; \
-                     the schedule stays due",
+                    "Schedule {}: an unload or a pause of its workflow '{}' came before the run \
+                     of {} started; the schedule stays due",
                     schedule.id, schedule.workflow_name, next_run
                 );
                 true
@@ -494,6 +501,31 @@ impl Scheduler {
                 false
             }
         }
+    }
+
+    /// Tells if the cron recovery gives this fire its run (CLOACINA-T-1764).
+    /// Then its row must stay open. It is so for a fire with no loaded workflow
+    /// or with a pause, when another replica took a later fire. The method
+    /// [`Self::return_fires`] did not give it back. It is also so after a
+    /// database error.
+    ///
+    /// The recovery starts the run with the id of the row. So a start that the
+    /// database recorded in spite of the error gets no second run.
+    pub(super) fn stays_open(
+        &self,
+        schedule: &Schedule,
+        scheduled_time: DateTime<Utc>,
+        error: &WorkflowExecutionError,
+    ) -> bool {
+        let stays = self.has_cron_recovery && StartFailure::of(error) != StartFailure::Final;
+        if stays {
+            warn!(
+                "Schedule {}: the run of workflow '{}' for {} did not start; \
+                 the cron recovery starts it: {}",
+                schedule.id, schedule.workflow_name, scheduled_time, error
+            );
+        }
+        stays
     }
 
     /// Waits for a cron-fired workflow execution to reach a terminal state, and
@@ -624,13 +656,18 @@ impl Scheduler {
 
     /// Executes a cron workflow: hands it off to the workflow executor.
     ///
-    /// Returns the execution handle from `execute_async_with_priority`. So the
-    /// caller can link the audit record at handoff (the execution id exists at
-    /// once), and wait for completion apart (CLOACINA-T-0914 finding 5).
+    /// Returns the execution handle. So the caller can link the audit record at
+    /// handoff (the execution id exists at once), and wait for completion apart
+    /// (CLOACINA-T-0914 finding 5).
+    ///
+    /// The run gets the id of the audit record of its fire. So when the process
+    /// stops before the link, the cron recovery finds the run by that id and
+    /// starts no second one (CLOACINA-T-1765).
     pub(super) async fn execute_cron_workflow(
         &self,
         schedule: &Schedule,
         scheduled_time: DateTime<Utc>,
+        schedule_execution_id: UniversalUuid,
     ) -> Result<crate::executor::WorkflowExecution, WorkflowExecutionError> {
         let mut context = Context::new();
         // COLLIERY-I-0115: a named instance's bound params are delivered as
@@ -652,12 +689,14 @@ impl Scheduler {
 
         // CLOACINA-T-1123: a schedule created with a priority gives the run
         // that priority, held to its creator's limit at this fire.
-        let (handle, _priority) = self
+        let handle = self
             .executor
-            .execute_async_with_priority(
+            .execute_async_as(
+                schedule_execution_id.0,
                 &schedule.workflow_name,
                 context,
                 crate::execution_planner::RunPriority::fired_by(schedule.id.0),
+                None,
             )
             .await?;
 

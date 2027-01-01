@@ -49,7 +49,9 @@ these rows of the tenant:
 - its settings and its package sources.
 
 It drops the schema, the tenant user, the build role
-(`"<tenant>$build"`) and the server role (`"<tenant>$server"`). A tenant
+(`"<tenant>$build$<database>"`) and the server role
+(`"<tenant>$server$<database>"`). It also drops the roles `"<tenant>$build"` and
+`"<tenant>$server"` of 0.15 or earlier when no other database uses them. A tenant
 that you make again with the same name gets new roles, and nothing of the old
 tenant. The server refuses a package that an old trusted key signed.
 
@@ -61,13 +63,14 @@ tenants. If the database is already gone, see
 These stay:
 
 - The build role and the server role of the `public` tenant
-  (`"public$build"`, `"public$server"`). Each Cloacina database of a
-  PostgreSQL server uses them.
+  (`"public$build$<database>"`, `"public$server$<database>"`). To drop them
+  after a `DROP DATABASE`, see
+  [Remove the roles of a dropped database](#remove-the-roles-of-a-dropped-database).
 - The audit rows. A new tenant with the same name does not see them.
   `GET /v1/audit?tenant={name}` (platform admin) gives all of them.
 - The login throttle counters. They expire, and they give no access.
-- On Kubernetes, the empty namespace `cloacina-tenant-<name>`, and the
-  ServiceAccounts that pools named. The server has no `delete` permission on
+- On Kubernetes, the empty namespace `cloacina-tenant-<name>` with its label
+  `cloacina.deployment`, and the ServiceAccounts that pools named. The server has no `delete` permission on
   them. It deletes the Deployments and NetworkPolicies of the tenant. It
   writes an empty value over the secrets in `cloacina-agent-key` and
   `cloacina-compiler-db`.
@@ -167,8 +170,9 @@ earlier steps stay done. Do these steps:
    These are common causes:
    - PostgreSQL refuses `DROP SCHEMA` (the admin user lost `CREATEROLE`).
    - A connection holds a lock in the schema of the tenant for more than
-     5 seconds. For example, the runner of another server before its next
-     runner pass.
+     15 seconds. For example, a `psql` session with an open transaction. The
+     delete tries 3 times, so the short transactions of another server do not
+     stop it.
    - The user of the tenant owns objects outside its schema. Remove them,
      then delete again.
 3. **Last step**: drop the schema manually with `psql`. The caches of the
@@ -177,30 +181,37 @@ earlier steps stay done. Do these steps:
 
 ## Remove the roles of a dropped database
 
-A database that you dropped leaves three roles for each tenant: `acme`,
-`"acme$build"` and `"acme$server"`. A server on a new database then refuses to
-create the tenant `acme`. The message tells that the database user exists and
-the tenant does not.
+A database `cloacina` that you dropped leaves three roles for each tenant:
+`acme`, `"acme$build$cloacina"` and `"acme$server$cloacina"`. A server on a new
+database then refuses to create the tenant `acme`. The message tells that the
+database user exists and the tenant does not.
 
-On that server, delete the tenant. The delete drops the three roles, also when
-the tenant has no schema:
+On that server, delete the tenant. The delete drops the user, also when the
+tenant has no schema. It drops the two other roles when the new database has the
+name of the dropped one:
 
 ```sh
 cloacinactl --profile prod tenant delete acme
 cloacinactl --profile prod tenant create acme
 ```
 
-PostgreSQL refuses to drop a role that a different database uses. The delete
+PostgreSQL refuses to drop a user that a different database uses. The delete
 then fails and changes no role.
 
-With no server, run this as the admin user of PostgreSQL:
+With no server, or when the new database has a different name, run this as the
+admin user of PostgreSQL. Put the name of the dropped database in the role names:
 
 ```sql
-DROP ROLE IF EXISTS acme, "acme$build", "acme$server";
+DROP ROLE IF EXISTS acme, "acme$build$cloacina", "acme$server$cloacina";
+DROP ROLE IF EXISTS "public$build$cloacina", "public$server$cloacina";
 ```
 
-When the PostgreSQL server holds no Cloacina database, drop
-`"public$build"` and `"public$server"` in the same way.
+A long name has a hash in place of the database. To find the roles that
+stay, list them:
+
+```sql
+SELECT rolname FROM pg_roles WHERE rolname ~ '\$(build|server)(\$|$)' ORDER BY 1;
+```
 
 ## Not in this guide
 

@@ -267,6 +267,11 @@ pub struct TaskExecutionResult {
     pub context_json: Option<String>,
     /// Error message (on failure)
     pub error: Option<String>,
+    /// CLOACINA-T-1723: the keys that the task removed from the context with
+    /// `Context::remove`. A key that is only missing in `context_json` is not
+    /// a removal.
+    #[serde(default)]
+    pub removed_keys: Vec<String>,
 }
 
 // ============================================================================
@@ -558,9 +563,9 @@ pub struct TriggerPackageMetadata {
     #[serde(default)]
     pub member: Option<ProviderMemberRef>,
     /// The time limit of one poll, as `"<n>ms"` (the `#[trigger(poll_timeout
-    /// = "..")]` attribute of a trigger that a provider member runs,
-    /// CLOACINA-T-1306). `None`: the trigger sets none; a member trigger then
-    /// has 60 s. Last field: the FFI wire is positional bincode (interface
+    /// = "..")]` attribute, CLOACINA-T-1306). `None`: the trigger sets none. A
+    /// member trigger then has 60 s, and a trigger function has the limit of
+    /// the host. Last field: the FFI wire is positional bincode (interface
     /// version 8, not released). `default` reads a stored package document
     /// from before the field.
     #[serde(default)]
@@ -954,6 +959,7 @@ mod tests {
             success: true,
             context_json: Some(r#"{"updated": true}"#.to_string()),
             error: None,
+            removed_keys: vec!["draft".to_string()],
         };
 
         let json = serde_json::to_string(&result).unwrap();
@@ -961,6 +967,7 @@ mod tests {
         assert!(roundtrip.success);
         assert!(roundtrip.context_json.is_some());
         assert!(roundtrip.error.is_none());
+        assert_eq!(roundtrip.removed_keys, ["draft"]);
     }
 
     #[test]
@@ -969,6 +976,7 @@ mod tests {
             success: false,
             context_json: None,
             error: Some("Task panicked".to_string()),
+            removed_keys: Vec::new(),
         };
 
         let json = serde_json::to_string(&result).unwrap();

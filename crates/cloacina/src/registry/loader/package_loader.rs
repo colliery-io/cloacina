@@ -21,9 +21,8 @@
 
 use serde::Deserialize;
 use std::path::Path;
-use tempfile::TempDir;
-use tokio::fs;
 
+use super::library_cache::PluginHandleCache;
 use crate::registry::error::LoaderError;
 pub use cloacina_storage::registry::package_metadata::{PackageMetadata, TaskDocs, TaskMetadata};
 
@@ -40,9 +39,8 @@ pub fn get_library_extension() -> &'static str {
 
 /// The source of a package library (CLOACINA-T-1505). `Bytes`: the
 /// reconciler reads the library from the database. `File`: an agent keeps
-/// the library in its cache. Each load writes the library to a temp path of
-/// its own, so that `dlopen` opens an image of its own. The file system
-/// copies a file: this process does not read its bytes.
+/// the library in its cache. The file system copies a file: this process does
+/// not hold its bytes in memory.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LibrarySource<'a> {
     /// The library's bytes.
@@ -58,18 +56,6 @@ impl LibrarySource<'_> {
             Self::Bytes(bytes) => std::fs::write(dest, bytes),
             Self::File(path) => std::fs::copy(path, dest).map(|_| ()),
         }
-    }
-
-    /// Write the library at `dest`, off the async runtime's threads.
-    pub(crate) async fn stage_async(self, dest: &Path) -> Result<(), LoaderError> {
-        let written = match self {
-            Self::Bytes(bytes) => fs::write(dest, bytes).await,
-            Self::File(path) => fs::copy(path, dest).await.map(|_| ()),
-        };
-        written.map_err(|e| LoaderError::FileSystem {
-            path: dest.to_string_lossy().to_string(),
-            error: e.to_string(),
-        })
     }
 }
 
@@ -114,7 +100,7 @@ pub(crate) fn check_loaded_interface(
 }
 
 /// [`check_loaded_interface`] against the interface version `loads`.
-fn check_loaded_interface_against(
+pub(crate) fn check_loaded_interface_against(
     plugin: &fidius_host::loader::LoadedPlugin,
     library_path: &Path,
     loads: u32,
@@ -250,76 +236,40 @@ pub(crate) fn bind_engine_log(loaded: &fidius_host::loader::LoadedLibrary, libra
     }
 }
 
-/// Shared cache of plugin handles. The handles stay open, so no library gets a
-/// `dlclose`.
-///
-/// fidius uses the `inventory` crate. It builds a global intrusive linked list
-/// through `__attribute__((constructor))`. A `dlclose` of a cdylib unmaps the
-/// list nodes, but the head pointer still points to them. A second cdylib then
-/// crashes when its constructors walk the bad list (macOS sends SIGKILL). With
-/// the handles open, no `dlclose` occurs.
-pub(crate) type PluginHandleCache =
-    std::sync::Arc<std::sync::Mutex<Vec<fidius_host::PluginHandle>>>;
-
-/// Reads the metadata of compiled workflow libraries through fidius. It
-/// writes each library to a file in its own temporary directory, and then
-/// opens that file.
+/// Reads the metadata of compiled workflow libraries through fidius.
 pub struct PackageLoader {
-    temp_dir: TempDir,
-    /// Shared cache of plugin handles. It stops a `dlclose` of a loaded library.
+    /// The open libraries. The task registrar of the reconciler shares them.
     handle_cache: PluginHandleCache,
     /// The plugin interface version that this loader opens (CLOACINA-T-1209).
     plugin_interface: u32,
 }
 
 impl PackageLoader {
-    /// Create a package loader with its own temporary directory and handle cache.
+    /// Create a package loader with a handle cache of its own.
     ///
     /// # Errors
     ///
     /// Returns `LoaderError::TempDirectory` when the function cannot make the
     /// temporary directory.
     pub fn new() -> Result<Self, LoaderError> {
-        Self::with_handle_cache(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        Self::with_handle_cache(PluginHandleCache::new()?)
     }
 
     /// Create a package loader with a shared handle cache.
     ///
     /// # Errors
     ///
-    /// Returns `LoaderError::TempDirectory` when the function cannot make the
-    /// temporary directory.
+    /// This function always returns `Ok`.
     pub fn with_handle_cache(cache: PluginHandleCache) -> Result<Self, LoaderError> {
-        let temp_dir = TempDir::new().map_err(|e| LoaderError::TempDirectory {
-            error: e.to_string(),
-        })?;
-
         Ok(Self {
-            temp_dir,
             handle_cache: cache,
             plugin_interface: crate::fleet::PLUGIN_INTERFACE_VERSION,
         })
     }
 
-    /// The first plugin of an open library. The function refuses it when its
-    /// interface version is not the one that this loader opens
-    /// (CLOACINA-T-1085, CLOACINA-T-1209). So no call goes into a library of
-    /// another interface.
-    fn checked_plugin(
-        &self,
-        loaded: fidius_host::loader::LoadedLibrary,
-        library_path: &Path,
-    ) -> Result<fidius_host::loader::LoadedPlugin, LoaderError> {
-        let plugin =
-            loaded
-                .plugins
-                .into_iter()
-                .next()
-                .ok_or_else(|| LoaderError::MetadataExtraction {
-                    reason: "Plugin library contains no plugins".to_string(),
-                })?;
-        check_loaded_interface_against(&plugin, library_path, self.plugin_interface)?;
-        Ok(plugin)
+    /// The first plugin of the library, for the metadata calls.
+    fn open(&self, library: LibrarySource<'_>) -> Result<fidius_host::PluginHandle, LoaderError> {
+        self.handle_cache.open(library, self.plugin_interface)
     }
 
     /// Get the shared handle cache (to give to a `TaskRegistrar`).
@@ -389,47 +339,7 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<PackageMetadata, LoaderError> {
-        let library_extension = get_library_extension();
-        let unique_id = uuid::Uuid::new_v4();
-        let temp_path = self
-            .temp_dir
-            .path()
-            .join(format!("pkg_{}.{}", unique_id, library_extension));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
-
-        self.extract_metadata_from_so(&temp_path).await
-    }
-
-    /// Read the metadata from a library file through the fidius-host plugin API.
-    ///
-    /// The function keeps the plugin handle in the cache, so the library gets no
-    /// `dlclose` ([`PluginHandleCache`] gives the reason).
-    async fn extract_metadata_from_so(
-        &self,
-        library_path: &Path,
-    ) -> Result<PackageMetadata, LoaderError> {
-        // Load via fidius-host — validates magic, ABI version, wire format, etc.
-        let loaded = crate::registry::loader::load_native_library(library_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: library_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        // CLOACINA-T-0897: install the host-callback table BEFORE any plugin
-        // method runs, so a task that calls `defer_until` can reach back for
-        // its slot. Must happen here — `loaded` is consumed just below, and
-        // binding is per loaded library.
-        bind_engine_host(&loaded, library_path);
-
-        let plugin = self.checked_plugin(loaded, library_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
+        let handle = self.open(LibrarySource::Bytes(package_data))?;
 
         let ffi_metadata: cloacina_workflow_plugin::PackageTasksMetadata = handle
             .call_method(cloacina_workflow_plugin::METHOD_GET_TASK_METADATA, &())
@@ -479,13 +389,6 @@ impl PackageLoader {
                 (Vec::new(), Vec::new())
             }
         };
-
-        // Keep the handle alive — dropping it triggers dlclose which corrupts
-        // the inventory linked list (see struct-level docs).
-        // PluginHandle holds an Arc<Library> that keeps the dylib mapped.
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
-        }
 
         let mut pkg = self.convert_plugin_metadata_to_rust(ffi_metadata)?;
         pkg.declared_params = declared_params;
@@ -560,7 +463,7 @@ impl PackageLoader {
             workflow_triggers: meta.triggers,
             workflow_reactor_subscriptions: meta.reactor_subscriptions,
             // Populated by the caller via the input-interface entrypoint
-            // (extract_metadata_from_so); empty here.
+            // (extract_metadata); empty here.
             declared_params: Vec::new(),
             declared_surfaces: Vec::new(),
             // Docs come from the compiler parse at build success (CLOACINA-T-0754).
@@ -588,45 +491,14 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Option<cloacina_workflow_plugin::GraphPackageMetadata>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self.temp_dir.path().join(format!(
-            "graph_{}.{}",
-            uuid::Uuid::new_v4(),
-            library_extension
-        ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
+        let handle = self.open(LibrarySource::Bytes(package_data))?;
 
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        // CLOACINA-T-1209: the graph read checks the interface as the task
-        // read does.
-        let plugin = self.checked_plugin(loaded, &temp_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
-        let result = graph_metadata_of(
+        graph_metadata_of(
             handle.call_method::<(), cloacina_workflow_plugin::GraphPackageMetadata>(
                 cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA,
                 &(),
             ),
-        );
-
-        // Keep handle alive to prevent dlclose
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
-        }
-
-        result
+        )
     }
 
     /// Read the reactor metadata from the bytes of a compiled library (T-B,
@@ -650,38 +522,10 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::ReactorPackageMetadata>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self.temp_dir.path().join(format!(
-            "reactor_{}.{}",
-            uuid::Uuid::new_v4(),
-            library_extension
-        ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
+        let handle = self.open(LibrarySource::Bytes(package_data))?;
 
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        let plugin = self.checked_plugin(loaded, &temp_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
-        let result = crate::computation_graph::packaging_bridge::call_get_reactor_metadata(&handle)
-            .map_err(|e| LoaderError::MetadataExtraction { reason: e });
-
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
-        }
-
-        result
+        crate::computation_graph::packaging_bridge::call_get_reactor_metadata(&handle)
+            .map_err(|e| LoaderError::MetadataExtraction { reason: e })
     }
 
     /// Read the packaged `constructor!(...)` node declarations from the bytes of
@@ -729,34 +573,10 @@ impl PackageLoader {
         &self,
         library: LibrarySource<'_>,
     ) -> Result<Vec<cloacina_workflow_plugin::ConstructorPackageMetadata>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self.temp_dir.path().join(format!(
-            "constructor_{}.{}",
-            uuid::Uuid::new_v4(),
-            library_extension
-        ));
-        library.stage_async(&temp_path).await?;
+        let handle = self.open(library)?;
 
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        let plugin = self.checked_plugin(loaded, &temp_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
-        let result =
-            crate::computation_graph::packaging_bridge::call_get_constructor_metadata(&handle)
-                .map_err(|e| LoaderError::MetadataExtraction { reason: e });
-
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
-        }
-
-        result
+        crate::computation_graph::packaging_bridge::call_get_constructor_metadata(&handle)
+            .map_err(|e| LoaderError::MetadataExtraction { reason: e })
     }
 
     /// Read the trigger metadata from the bytes of a compiled library (T-B,
@@ -778,38 +598,10 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::TriggerPackageMetadata>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self.temp_dir.path().join(format!(
-            "trigger_{}.{}",
-            uuid::Uuid::new_v4(),
-            library_extension
-        ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
+        let handle = self.open(LibrarySource::Bytes(package_data))?;
 
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        let plugin = self.checked_plugin(loaded, &temp_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
-
-        let result = crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)
-            .map_err(|e| LoaderError::MetadataExtraction { reason: e });
-
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
-        }
-
-        result
+        crate::computation_graph::packaging_bridge::call_get_trigger_metadata(&handle)
+            .map_err(|e| LoaderError::MetadataExtraction { reason: e })
     }
 
     /// Read the metadata of the trigger-less computation graphs from the bytes
@@ -835,29 +627,7 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Vec<cloacina_workflow_plugin::TriggerlessGraphMetadataEntry>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self.temp_dir.path().join(format!(
-            "triggerless_{}.{}",
-            uuid::Uuid::new_v4(),
-            library_extension
-        ));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
-
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-
-        let plugin = self.checked_plugin(loaded, &temp_path)?;
-
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
+        let handle = self.open(LibrarySource::Bytes(package_data))?;
 
         // Method index 7 = get_triggerless_graph_metadata. NotImplemented
         // (older plugins) returns an Ok(Vec::new()) at the call_method
@@ -871,19 +641,13 @@ impl PackageLoader {
             &(),
         );
 
-        let out = match result {
+        match result {
             Ok(v) => Ok(v),
             Err(fidius_host::CallError::NotImplemented { .. }) => Ok(Vec::new()),
             Err(e) => Err(LoaderError::MetadataExtraction {
                 reason: format!("get_triggerless_graph_metadata failed: {:?}", e),
             }),
-        };
-
-        if let Ok(mut cache) = self.handle_cache.lock() {
-            cache.push(handle);
         }
-
-        out
     }
 
     /// Read the full metadata of a library file with one open
@@ -933,7 +697,12 @@ impl PackageLoader {
                 })?;
         // CLOACINA-T-1085: no call into a library of another interface.
         check_loaded_interface(&plugin, library_path)?;
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
+        let handle = fidius_host::PluginHandle::from_loaded(plugin).map_err(|e| {
+            LoaderError::LibraryLoad {
+                path: library_path.display().to_string(),
+                error: e.to_string(),
+            }
+        })?;
 
         let tasks: cloacina_workflow_plugin::PackageTasksMetadata = handle
             .call_method(cloacina_workflow_plugin::METHOD_GET_TASK_METADATA, &())
@@ -1022,7 +791,7 @@ impl PackageLoader {
     /// code does not read the temp directory of the loader.
     #[cfg(test)]
     pub fn temp_dir(&self) -> &Path {
-        self.temp_dir.path()
+        self.handle_cache.folder()
     }
 
     /// Check that a package has the required symbols: load it through
@@ -1036,28 +805,7 @@ impl PackageLoader {
         &self,
         package_data: &[u8],
     ) -> Result<Vec<String>, LoaderError> {
-        let library_extension = get_library_extension();
-        let temp_path = self
-            .temp_dir
-            .path()
-            .join(format!("validation_package.{}", library_extension));
-        fs::write(&temp_path, package_data)
-            .await
-            .map_err(|e| LoaderError::FileSystem {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            })?;
-
-        // Load via fidius-host — if this succeeds the plugin is valid.
-        // Keep the loaded library alive to prevent dlclose.
-        let loaded = crate::registry::loader::load_native_library(&temp_path).map_err(
-            |e: crate::registry::loader::NativeLoadError| LoaderError::LibraryLoad {
-                path: temp_path.to_string_lossy().to_string(),
-                error: e.to_string(),
-            },
-        )?;
-        // Prevent dlclose by keeping the library handle alive
-        std::mem::forget(loaded);
+        self.open(LibrarySource::Bytes(package_data))?;
 
         // Return the fidius registry symbol
         Ok(vec!["fidius_get_registry".to_string()])

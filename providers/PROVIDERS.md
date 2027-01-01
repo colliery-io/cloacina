@@ -17,19 +17,19 @@ it mechanically.
 
 | Provider | Version | Kind | Members | Core | Status |
 |---|---|---|---|---|---|
-| `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | core range `0.15` | 0.1.0 published (wave 2026.08.2); wave 2026.12 would publish 0.1.1 (CLOACINA-T-1593) |
-| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | core range `>=0.14, <0.16` | 0.1.0 published (wave 2026.08.2); wave 2026.12 would publish 0.1.1 (CLOACINA-T-1593) |
-| `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.1.0 (CLOACINA-T-1593) |
-| `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core range `0.15` | never published; wave 2026.12 would publish 0.2.0 (CLOACINA-T-1593) |
-| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | never published; wave 2026.12 would publish 0.1.0 before the SQL providers (CLOACINA-T-1593) |
+| `cloacina-provider-kafka` | 0.1.1 | native stream accumulator | `kafka_source` | core range `0.15` | 0.1.1 published (wave 2026.12.1); 0.1.0 published (wave 2026.08.2) |
+| `cloacina-provider-fs` | 0.1.1 | WASM task suite | `read_file`, `write_file` | core range `>=0.14, <0.16` | 0.1.1 published (wave 2026.12.1); 0.1.0 published (wave 2026.08.2) |
+| `cloacina-provider-postgres` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-mysql` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-duckdb` | 0.1.0 | native task and trigger suite | `query`, `execute`, `query_to_file`, `rows_present`, `new_rows` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-http` | 0.1.0 | WASM (wasm32-wasip3) task and trigger suite | `request`, `url_matches` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-slack` | 0.1.0 | WASM (wasm32-wasip3) task suite | `post_message` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-pagerduty` | 0.1.0 | WASM (wasm32-wasip3) task suite | `trigger_incident`, `resolve_incident` | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-s3` | 0.1.0 | native task and trigger suite | `get_object`, `put_object`, `list`, `copy`, `delete`, `presign_get`, `presign_put`, `new_objects` (trigger) | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-athena` | 0.1.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-glue` | 0.1.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core range `0.15` | 0.1.0 published (wave 2026.12.1) |
+| `cloacina-provider-iceberg` | 0.2.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core range `0.15` | 0.2.0 published (wave 2026.12.1) |
+| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | 0.1.0 published on 2026-12-24, before the SQL providers |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 
@@ -196,6 +196,27 @@ The wave publishes support crates itself (CLOACINA-T-1593):
 `boundary` is not changed by this: a committed `[patch]` table, also one for
 a support crate, and a path dep on core still fail it.
 
+#### A new version of a support crate
+
+`cargo publish` refuses a provider when a committed lock file takes a support
+crate from its folder: the entry has no `source`. A lock file that you write
+with the support patch has such an entry. `boundary` fails that provider in
+each dry run and each tag run (CLOACINA-T-1595). The verdict names the
+provider, the lock file and the support crate.
+
+A pull request that raises the version of a support crate cannot have the
+correct lock files, because crates.io does not have the version. Do these
+steps:
+
+1. Merge the pull request of the support crate.
+2. Cut a wave. The tag run publishes the support crate. The wave leaves out
+   each provider that has a lock file with the crate from its folder.
+3. Run `cargo update --workspace` in the folder of each such lock file: the
+   provider folder and its `certify/` folder.
+4. Commit the lock files in a provider pull request. Each lock file then has
+   the published version of the support crate.
+5. Do a dry run, and cut the wave of the providers.
+
 ### The build boundary
 
 A release builds the tagged commit as it is committed. It changes no file.
@@ -207,6 +228,7 @@ A release builds the tagged commit as it is committed. It changes no file.
 - To move a provider to a new core minor, change the range and the version
   of the provider in a commit, with a CHANGELOG entry. A person reviews it.
 - A manifest has no path dep on `crates/*` and no `[patch]` table.
+- A lock file has no support crate from its folder.
 
 To build a provider against the core crates in `crates/` (for example
 before a core release), turn on the dev patch:
@@ -226,7 +248,9 @@ warning for each patch that a provider does not use.
 The release workflow never turns on the dev patch.
 `python3 scripts/provider_wave.py boundary <provider-dir>` fails when the
 dev patch is on, or when a manifest has a path dep on core or a `[patch]`
-table. Each wave leg runs it first.
+table. It also fails when a lock file takes a support crate from its folder.
+Each wave leg runs it first, and `angreal providers wave` runs it for each
+provider.
 
 ### The release gate
 
@@ -246,6 +270,8 @@ its window (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699):
   does not (for example `"0.13"` when 0.14 is published) fails that leg.
 - One failed leg refuses the publish of the provider. The verdict names
   the core minor, for example "certify against core 0.14 failed".
+- A leg that wrote no verdict is a failed leg, for example a leg that got no
+  runner. The provider is not published until that leg runs and certifies.
 - A provider with no floor (a path dep on core), or with no published
   minor at or above its floor, has one leg, which fails.
 

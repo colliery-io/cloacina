@@ -200,8 +200,8 @@ def integration(
 
     Two layers run per backend:
       1. Rust integration tests (cargo test -p cloacina --test integration ...).
-         The SQLite backend also runs the test programs sqlite_runner_restart
-         and trigger_cursor_embedded.
+         The SQLite backend also runs the test programs sqlite_runner_restart,
+         trigger_cursor_embedded and sqlite_many_package_versions.
       2. Python pytest scenarios under tests/python/ against a freshly built
          cloaca wheel — these exercise the Python binding surface end-to-end.
     Use --skip-python to run only the Rust layer, --skip-rust to run only the
@@ -319,15 +319,16 @@ def _run_backends(
                 for cargo_cmd in core_test_commands(backend_name, feature_args, filter):
                     subprocess.run(cargo_cmd, check=True, env=test_env)
 
-            # cloacina-server lib tests (CLOACINA-T-0636), with those of its
-            # agent fleet, cloacina-server-fleet. These are DB-backed
+            # cloacina-server tests (CLOACINA-T-0636), with the programs of its
+            # `tests/` (CLOACINA-T-1694) and the tests of its agent fleet,
+            # cloacina-server-fleet. These are DB-backed
             # router/handler/metrics tests living in cloacina-server's lib
             # target; they need Postgres (the server is Postgres-only) so they
             # run only in the postgres lane. Previously orphaned — no suite ran
             # them, so they drifted.
             if backend_name == "postgres" and not skip_rust:
-                print_section_header("Running cloacina-server and cloacina-server-fleet lib tests (Postgres)")
-                server_cmd = ["cargo", "test", "-p", "cloacina-server", "-p", "cloacina-server-fleet", "--lib"]
+                print_section_header("Running cloacina-server and cloacina-server-fleet tests (Postgres)")
+                server_cmd = ["cargo", "test", "-p", "cloacina-server", "-p", "cloacina-server-fleet", "--tests"]
                 if filter:
                     server_cmd.append(filter)
                 server_cmd += ["--", "--test-threads=1"]

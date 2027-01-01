@@ -21,9 +21,9 @@ guards can run it directly:
     python scripts/provider_wave.py matrix [--json]
     python scripts/provider_wave.py boundary <provider-dir-name>
     python scripts/provider_wave.py dev-patch on|off|status
-    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> [--dry-run]
+    python scripts/provider_wave.py notes --wave <wave-id> --verdicts <dir> --matrix <json> [--dry-run]
     python scripts/provider_wave.py pin-core <provider-dir-name> <core-minor>
-    python scripts/provider_wave.py gate --verdicts <dir>
+    python scripts/provider_wave.py gate --verdicts <dir> --matrix <json>
     python scripts/provider_wave.py support [--json] [--candidates]
     python scripts/provider_wave.py support-patch <provider-dir-name> --cargo-config <path>
     python scripts/provider_wave.py support-check <provider-dir-name>
@@ -42,7 +42,9 @@ commit as committed. `dev-patch on` writes the git-ignored
 `providers/.cargo/config.toml`, a `[patch.crates-io]` to the core crates in
 `crates/`, for development and CI against unreleased core; cargo reads it
 when it runs in a folder under providers/. The release never turns it on, and
-`boundary` fails when it is on or a manifest has a path dep on `crates/`.
+`boundary` fails when it is on or a manifest has a path dep on `crates/`. It
+also fails when a committed lock file takes a support crate from its folder
+(CLOACINA-T-1595).
 
 The release gate (CLOACINA-T-1365, decision 3 of COLLIERY-I-0699): a provider
 certifies against each core minor of its window, the floor of its committed
@@ -431,7 +433,8 @@ DEV_PATCH = PROVIDERS_DIR / ".cargo" / "config.toml"
 
 def boundary(provider_dir: Path) -> list:
     """The build boundary of a release: the provider and its certify harness
-    resolve core from crates.io, as committed. Returns the failures."""
+    resolve core and the support crates from crates.io, as committed. Returns
+    the failures."""
     fails = []
     if DEV_PATCH.exists():
         fails.append(f"{DEV_PATCH.relative_to(REPO)} exists: the dev patch is on "
@@ -445,7 +448,40 @@ def boundary(provider_dir: Path) -> list:
             fails.append(f"{rel}: path dep on core: {m.group('dep')}")
         if re.search(r"^\[patch[.\]]", text, re.MULTILINE):
             fails.append(f"{rel}: has a [patch] table")
+    return fails + lock_support_paths(provider_dir)
+
+
+def lock_support_paths(provider_dir: Path) -> list:
+    """CLOACINA-T-1595: the committed lock files of the provider and its
+    certify harness take each support crate from crates.io. A lock file
+    written with the support patch has the crate with no `source`. `cargo
+    publish` resolves such an entry again and then refuses the changed tree.
+    Returns the failures, each with the way out."""
+    support = {manifest_field(d / "Cargo.toml", "name") for d in support_crates()}
+    fails = []
+    for lock in (provider_dir / "Cargo.lock", provider_dir / "certify" / "Cargo.lock"):
+        if not lock.exists():
+            continue
+        for name, version, source in lock_packages(lock.read_text()):
+            if name in support and source is None:
+                fails.append(
+                    f"{lock.relative_to(REPO)}: takes the support crate {name} {version} from "
+                    "its folder, not from crates.io. When crates.io has that version, run "
+                    "`cargo update --workspace` in the folder of the lock file and commit it")
     return fails
+
+
+def lock_packages(lock_text: str) -> list:
+    """[(name, version, source)] of a Cargo.lock. `source` is None for a crate
+    from a folder."""
+    out = []
+    for block in lock_text.split("[[package]]")[1:]:
+        name, version, source = (
+            re.search(rf'^{field} = "([^"]+)"', block, re.MULTILINE)
+            for field in ("name", "version", "source"))
+        if name and version:
+            out.append((name.group(1), version.group(1), source.group(1) if source else None))
+    return out
 
 
 def core_crates() -> list:
@@ -638,18 +674,9 @@ def matrix_rows(published_lookup=crates_io_version, core_lookup=None) -> list:
 def lock_core_packages(lock_text: str) -> list:
     """[(name, version)] of the core crates (`cloacina*`, not a provider) that a
     Cargo.lock takes from crates.io."""
-    out = []
-    for block in lock_text.split("[[package]]")[1:]:
-        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE)
-        version = re.search(r'^version = "([^"]+)"', block, re.MULTILINE)
-        source = re.search(r'^source = "([^"]+)"', block, re.MULTILINE)
-        if not (name and version and source):
-            continue
-        n = name.group(1)
-        if (n == "cloacina" or n.startswith("cloacina-")) and not n.startswith(PROVIDER_PREFIX) \
-                and source.group(1).startswith("registry+"):
-            out.append((n, version.group(1)))
-    return out
+    return [(n, version) for n, version, source in lock_packages(lock_text)
+            if (n == "cloacina" or n.startswith("cloacina-")) and not n.startswith(PROVIDER_PREFIX)
+            and (source or "").startswith("registry+")]
 
 
 def pin_core(folder: Path, core: str, versions_of=crate_versions, run=subprocess.run) -> list:
@@ -712,18 +739,27 @@ def _certified_state(v) -> str:
     return "certified (no new version)"
 
 
-def read_verdicts(verdict_dir: Path) -> dict:
+def read_verdicts(verdict_dir: Path, matrix=()) -> dict:
     """{provider name: verdict} from the `*.json` verdict files of the legs.
 
     A provider has one certify verdict per core of its window (`core`). It is
     certified only when every leg certified (CLOACINA-T-1365); `cores` maps each
     core to its outcome, and `failed_step` is the step of the first failed leg,
     which names its core. A publish verdict (`"stage": "publish"`) then sets
-    `published`."""
+    `published`.
+
+    `matrix` has the rows of the legs of the wave (`matrix --json`). A leg of
+    it with no verdict file is a failed leg (CLOACINA-T-1751): a leg that gets
+    no runner writes none."""
     files = [v for v in all_verdict_files(verdict_dir) if v.get("stage") != "support"]
     out = {}
-    legs = sorted((v for v in files if v.get("stage") != "publish"),
-                  key=lambda v: core_sort(v.get("core")))
+    legs = [v for v in files if v.get("stage") != "publish"]
+    seen = {(v["name"], v.get("core") or "") for v in legs}
+    legs += [{"name": r["name"], "dir": r["dir"], "version": r["version"],
+              "candidate": r["candidate"], "core": r["core"], "certified": False,
+              "failed_step": f"certify against core {r['core'] or 'none'} (no verdict)"}
+             for r in matrix if (r["name"], r["core"]) not in seen]
+    legs.sort(key=lambda v: core_sort(v.get("core")))
     for v in legs:
         p = out.setdefault(v["name"], {"name": v["name"], "cores": {}, "certified": True,
                                        "published": "no", "failed_step": ""})
@@ -875,7 +911,7 @@ def cmd_boundary(args) -> int:
     for f in fails:
         print(f"✗ {args.provider}: {f}", file=sys.stderr)
     if not fails:
-        print(f"✓ {args.provider}: builds as committed, core from crates.io")
+        print(f"✓ {args.provider}: builds as committed, core and support crates from crates.io")
     return 1 if fails else 0
 
 
@@ -900,8 +936,13 @@ def cmd_pin_core(args) -> int:
 
 
 def cmd_gate(args) -> int:
-    rows = gate_rows(read_verdicts(Path(args.verdicts)))
+    verdicts = read_verdicts(Path(args.verdicts), json.loads(args.matrix))
+    rows = gate_rows(verdicts)
     print(json.dumps(rows))
+    # On stderr: stdout is the publish matrix.
+    for name, v in sorted(verdicts.items()):
+        if v.get("candidate") and not v.get("certified"):
+            print(f"::warning::{name} is {provider_state(v)}", file=sys.stderr)
     return 0
 
 
@@ -971,7 +1012,8 @@ def cmd_dev_patch(args) -> int:
 
 def cmd_notes(args) -> int:
     d = Path(args.verdicts)
-    print(wave_notes(args.wave, read_verdicts(d), args.dry_run, read_support_verdicts(d)), end="")
+    verdicts = read_verdicts(d, json.loads(args.matrix))
+    print(wave_notes(args.wave, verdicts, args.dry_run, read_support_verdicts(d)), end="")
     return 0
 
 
@@ -1062,9 +1104,11 @@ def main(argv) -> int:
     pin.add_argument("core", help="the core minor, e.g. 0.13")
     gt = sub.add_parser("gate")
     gt.add_argument("--verdicts", required=True)
+    gt.add_argument("--matrix", required=True, help="the legs of the wave (`matrix --json`)")
     n = sub.add_parser("notes")
     n.add_argument("--wave", required=True)
     n.add_argument("--verdicts", required=True)
+    n.add_argument("--matrix", required=True, help="the legs of the wave (`matrix --json`)")
     n.add_argument("--dry-run", action="store_true")
     su = sub.add_parser("support")
     su.add_argument("--json", action="store_true")

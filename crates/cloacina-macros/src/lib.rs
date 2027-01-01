@@ -68,6 +68,22 @@ mod workflow_attr;
 
 use proc_macro::TokenStream;
 
+/// Puts generated items that have a `cfg` on the feature `packaged` in one
+/// scope with no name.
+///
+/// rustc checks a `cfg` of a macro against the features of the crate that
+/// uses the macro. An embedded crate has no feature `packaged`, so it got one
+/// warning for each `cfg` (CLOACINA-T-1614). An `allow` on the item with the
+/// `cfg` has no effect: it must be on an item around it.
+fn build_mode_scope(items: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    quote::quote! {
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #items
+        };
+    }
+}
+
 /// Declare a task.
 ///
 /// Put `#[task]` on a function. The attributes set the retry policy, the
@@ -488,7 +504,7 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// | `max_active_runs` | integer literal | not declared | The maximum number of active runs of the cron schedule, from 1 to 2147483647. At the limit, the scheduler starts no new run, and the schedule stays due. If not declared, a `run_all` schedule runs one fire time at a time, and a `skip` schedule has no limit. |
 /// | `allow_concurrent` | boolean | `false` | If `true`, two or more firings can run at the same time. |
 /// | `name` | string literal | the function name | The trigger name. Registration and schedule records use it. |
-/// | `poll_timeout` | string literal | `"60s"` | The time limit of one poll of a provider member (`from` and `constructor`). At the limit, the host stops the call and the poll fails. |
+/// | `poll_timeout` | string literal | `"60s"` with a provider member, else the limit of the host | The time limit of one poll. At the limit, the poll fails. Not with `cron`. |
 /// | `from` | string literal | none | The provider of the member that runs the trigger, `"name[@version]"`. |
 /// | `constructor` | string literal | none | The name of the trigger member in the provider. |
 /// | `config` | `{ key = value, ... }` | none | The config of the member, bound by name at load. |
@@ -509,8 +525,9 @@ pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `catchup` or `max_active_runs` with `poll_interval` is a compile error.
 /// - `from` without `constructor`, or `constructor` without `from`, is a
 ///   compile error. An empty `from` or `constructor` is a compile error.
-/// - `config`, `grants`, `runtime` or `poll_timeout` without `from` and
-///   `constructor` is a compile error. A `poll_timeout` of 0 is a compile
+/// - `config`, `grants` or `runtime` without `from` and `constructor` is a
+///   compile error.
+/// - `poll_timeout` with `cron`, or a `poll_timeout` of 0, is a compile
 ///   error.
 /// - A provider member with `cron` is a compile error: use `poll_interval`.
 /// - A poll trigger function has no parameter or one parameter (the cursor).

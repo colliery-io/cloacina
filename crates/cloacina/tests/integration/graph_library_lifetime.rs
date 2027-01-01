@@ -16,8 +16,8 @@
 
 //! CLOACINA-T-1226: an unloaded graph keeps its library open.
 //!
-//! Closing a cdylib corrupts the `inventory` list that fidius builds (see
-//! `PackageLoader`), so the host never closes a package library. These tests
+//! Code of a package can run after its unload, so the host does not close the
+//! library (see `PluginHandleCache`). These tests
 //! load the `reactor-subscriber-rust` graph, fire it, drop it as an unload
 //! does, check that its library is still mapped, then load and fire it again.
 
@@ -26,8 +26,8 @@ use std::collections::BTreeSet;
 use cloacina::computation_graph::packaging_bridge::build_declaration_from_ffi;
 use cloacina::computation_graph::{GraphResult, InputCache, SourceName};
 
-/// The temp file name `LoadedGraphPlugin` writes each graph library to.
-const GRAPH_IMAGE_MARK: &str = "graph_plugin.";
+/// The start of the file name that a package library gets when it opens.
+const GRAPH_IMAGE_MARK: &str = "/pkg_";
 
 fn fixture_dylib(name: &str) -> Option<Vec<u8>> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
@@ -140,7 +140,7 @@ async fn unloaded_graph_keeps_its_library_open() {
         std::fs::write(&path, &bytes).unwrap();
         let loaded = fidius_host::loader::load_library(&path).expect("load fixture");
         let plugin = loaded.plugins.into_iter().next().expect("one plugin");
-        let handle = fidius_host::PluginHandle::from_loaded(plugin);
+        let handle = fidius_host::PluginHandle::from_loaded(plugin).expect("make the handle");
         let meta: cloacina_workflow_plugin::GraphPackageMetadata = handle
             .call_method(cloacina_workflow_plugin::METHOD_GET_GRAPH_METADATA, &())
             .expect("get_graph_metadata");

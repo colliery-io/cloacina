@@ -258,7 +258,7 @@ error, sizes the buffers and checks the ABI, so there are no hand-written
 `extern "C"` functions and no raw pointers in the types.
 
 The trait is `CloacinaPlugin` in `cloacina-workflow-plugin`, declared with
-`#[fidius::plugin_interface(version = 9, buffer = PluginAllocated)]`. Its
+`#[fidius::plugin_interface(version = 10, buffer = PluginAllocated)]`. Its
 twelve methods are called by index; the
 [FFI vtable reference](../../../reference/ffi-vtable/) lists them, the version
 since which each is optional, and the wire types. A plugin that lacks an
@@ -293,14 +293,27 @@ depend on exactly that one crate, which is what makes the check meaningful.
 
 ## A library is loaded once and never closed
 
-The host loads a library once, when the package is registered, and every call
-goes through that handle. The package loader never closes (`dlclose`) a library it has opened. The
-`inventory` crate keeps a global linked list that each library adds to from a
-constructor function at load. Closing a library unmaps its list nodes while the
-list still points at them; the next library to load walks the broken list and
-the process dies (on macOS, with SIGKILL). So the package loader keeps every
-handle it opens. The cost is memory: each version of a package that was loaded
-stays mapped until the process ends.
+A runner opens the library of a package version one time. The steps of the load
+and the calls of the tasks, graphs and triggers use that one library, so they
+also share its `static` values. The runners of two tenants in one process each
+open a library of their own.
+
+The runner does not close (`dlclose`) the library when a new version replaces
+the package. Code of the package can still run, for example a thread that it
+started, and a close would crash the process. The cost is memory: each version
+that the runner loaded stays open until the runner stops. An old version that
+no execution needs keeps no worker threads.
+
+**The limit on macOS.** macOS gives a process 512 thread-local keys. Each open
+library uses one, and gives it back only when the process ends. So a process can
+load about 450 package versions, for all its tenants together. The daemon can
+load about 220, because it opens one more library to read the triggers of a
+version. After that, the
+load of a new version fails with `this process cannot open more package
+libraries`, and the versions that are loaded continue to run. Start the process
+again: it then opens only the versions in use. Linux does not have this limit. A
+server that uses [execution agents](../../service/execution-agent-fleet/) opens
+no package library on the two systems.
 
 A synchronous fidius call must not use a handle from two threads at once. The
 host holds each graph plugin's handle behind a mutex and calls it in

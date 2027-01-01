@@ -147,3 +147,61 @@ async fn a_cron_schedule_of_a_paused_workflow_starts_no_run_until_the_resume() {
     assert!(started.await.is_ok(), "no run after the resume");
     runner.shutdown().await.unwrap();
 }
+
+/// CLOACINA-T-1772. A pause of the workflow is not committed yet when a trigger
+/// starts a run. The start waits for the pause and writes nothing. A person can
+/// start a run in the pause. After the resume the same fire starts its run.
+#[tokio::test]
+async fn a_pause_during_the_start_of_a_fired_run_holds_it() {
+    use super::cron_basic::fixture_schema_database;
+    use crate::dal::execution_status_race::while_held;
+    use cloacina::execution_planner::RunPriority;
+
+    const WORKFLOW: &str = "t1772_held";
+    const PAUSE: &[&str] = &["UPDATE workflow_packages SET paused = (1 = 1)"];
+    let fixture = get_or_init_fixture().await;
+    let mut fixture = fixture.lock().unwrap_or_else(|e| e.into_inner());
+    fixture.initialize().await;
+    fixture.reset_database().await;
+    let dal = fixture.get_dal();
+    let mut workflow = Workflow::builder(WORKFLOW)
+        .add_task(Arc::new(t1698_work_task()))
+        .unwrap()
+        .build()
+        .unwrap();
+    workflow.set_package("t1772_held-package");
+    let runtime = cloacina::Runtime::empty();
+    runtime.register_workflow(WORKFLOW.to_string(), move || workflow.clone());
+    let version = upload(&dal, WORKFLOW, "1.0.0").await;
+    build(&dal, version).await;
+    let config = DefaultRunnerConfig::builder()
+        .enable_cron_scheduling(false)
+        .enable_registry_reconciler(false)
+        .build()
+        .unwrap();
+    let database = fixture_schema_database(&fixture);
+    let runner = DefaultRunner::with_database(database, config, Some(Arc::new(runtime)))
+        .await
+        .unwrap();
+    let run = uuid::Uuid::new_v4();
+    let mut context = Context::new();
+    context.insert("rows", serde_json::json!([7])).unwrap();
+    let fire = || {
+        let context = context.clone_data();
+        runner.execute_async_as(run, WORKFLOW, context, RunPriority::default(), None)
+    };
+    let held = while_held(&dal, PAUSE, fire()).await;
+    let error = held.err().expect("the pause holds the run").to_string();
+    assert!(error.contains("until the resume"), "{error}");
+    let runs = runner.list_executions().await.unwrap();
+    assert_eq!(runs.len(), 0, "a run started in the pause");
+
+    let by_hand = runner.execute_async(WORKFLOW, Context::new()).await;
+    by_hand.unwrap();
+    let registry = registry(&dal);
+    registry.set_workflow_paused(WORKFLOW, false).await.unwrap();
+    fire().await.unwrap();
+    let runs = runner.list_executions().await.unwrap();
+    assert_eq!(runs.len(), 2);
+    runner.shutdown().await.unwrap();
+}

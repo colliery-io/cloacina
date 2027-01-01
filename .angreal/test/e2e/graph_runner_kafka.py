@@ -166,14 +166,15 @@ def graph_runner_kafka():
             f"{time.time() - killed_at:.0f} s after the kill; offset 10 is committed"
         )
 
-    # 4. CLOACINA-T-1381: the two commit modes of the provider, with this
-    # broker. The test is in the core crate; no other job runs it with a
-    # broker, so this lane does. CLOACINA_KAFKA_REQUIRED makes a missing
-    # broker a failure, not a skip.
-    name = "each_commit_mode_commits_as_it_says"
+    # 4. The tests of the provider in the core crate, with this broker: the
+    # two commit modes (CLOACINA-T-1381), and the place in the consumer group
+    # that a stopped source gives up (CLOACINA-T-1402). No other job runs them
+    # with a broker, so this lane does. CLOACINA_KAFKA_REQUIRED makes a
+    # missing broker a failure, not a skip.
+    names = ["each_commit_mode_commits_as_it_says", "a_full_kafka_source_leaves_its_group_at_shutdown"]
     done = subprocess.run(
         ["cargo", "test", "-p", "cloacina", "--features", "constructors-wasm",
-         "--test", "constructor_provider_kafka_native", "--", name, "--exact", "--nocapture"],
+         "--test", "constructor_provider_kafka_native", "--", *names, "--exact", "--nocapture"],
         cwd=REPO_ROOT,
         env={**os.environ, "CLOACINA_KAFKA_BROKER": BROKER, "CLOACINA_KAFKA_REQUIRED": "1"},
         capture_output=True,
@@ -182,10 +183,11 @@ def graph_runner_kafka():
         check=False,
     )
     text = done.stdout + done.stderr
-    assert done.returncode == 0 and f"test {name} ... ok" in text, text[-3000:]
+    assert done.returncode == 0 and f"test result: ok. {len(names)} passed" in text, text[-3000:]
     for line in text.splitlines():
         if line.startswith("ok: "):
             print(f"  {line}")
     print("  ok: the commit modes `auto` and `after_stored` commit as they say")
+    print("  ok: a stopped source behind a full accumulator leaves its consumer group")
 
     print_final_success("graph runner Kafka e2e passed")

@@ -68,17 +68,19 @@ first makes the tenant, the second gets `AdminError::TenantExists`.
 5. **Run the migrations**: `SET LOCAL search_path TO tenant_xyz, public` (the
    change ends with the transaction), then each Cloacina migration in the
    schema, under the migration lock.
-6. **Make the build role**: `CREATE ROLE "tenant_xyz$build" LOGIN NOINHERIT`,
-   with no password, and grants on the build tables of the tenant only:
+6. **Make the build role**, here in the database `mydb`:
+   `CREATE ROLE "tenant_xyz$build$mydb" LOGIN NOINHERIT`, with no password. If
+   the role is there already, the call clears its password. The role gets grants
+   on the build tables of the tenant only:
    ```sql
-   GRANT USAGE ON SCHEMA tenant_xyz TO "tenant_xyz$build";
-   GRANT SELECT, UPDATE ON tenant_xyz.workflow_packages TO "tenant_xyz$build";
-   GRANT SELECT ON tenant_xyz.workflow_registry TO "tenant_xyz$build";
-   GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_providers TO "tenant_xyz$build";
-   GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_artifacts TO "tenant_xyz$build";
+   GRANT USAGE ON SCHEMA tenant_xyz TO "tenant_xyz$build$mydb";
+   GRANT SELECT, UPDATE ON tenant_xyz.workflow_packages TO "tenant_xyz$build$mydb";
+   GRANT SELECT ON tenant_xyz.workflow_registry TO "tenant_xyz$build$mydb";
+   GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_providers TO "tenant_xyz$build$mydb";
+   GRANT SELECT, INSERT, DELETE ON tenant_xyz.package_artifacts TO "tenant_xyz$build$mydb";
    ```
 7. **Make the server role.**
-   - `CREATE ROLE "tenant_xyz$server" NOLOGIN NOINHERIT`: no password and no
+   - `CREATE ROLE "tenant_xyz$server$mydb" NOLOGIN NOINHERIT`: no password and no
      login.
    - `GRANT USAGE ON SCHEMA tenant_xyz`. Then
      `GRANT SELECT, INSERT, UPDATE, DELETE` on each table of
@@ -92,25 +94,40 @@ first makes the tenant, the second gets `AdminError::TenantExists`.
      the release row.
    - The connected user becomes a member that can take the role. On
      PostgreSQL 16 and later:
-     `GRANT "tenant_xyz$server" TO CURRENT_USER WITH INHERIT FALSE, SET TRUE`.
+     `GRANT "tenant_xyz$server$mydb" TO CURRENT_USER WITH INHERIT FALSE, SET TRUE`.
      Before PostgreSQL 16, a plain `GRANT`.
 
 ### The build role and the server role
 
-`build_role_name(schema)` and `server_role_name(schema)` give the role
-names: the schema name in lower case, with `$build` or `$server`. After
-each migration run, `migrate_tenant_schema` makes each absent role and gives
-the grants again. Thus a tenant from an older version gets the roles at the
-next server start. `ensure_build_role(schema)` and
-`ensure_server_role(schema)` do the same for one schema, under the migration
-lock. At start, the server runs `ensure_build_role` for `public`
-(`public$build`), and makes `public$server` after it moves the global
-tables.
+`build_role_name(schema, database)` and `server_role_name(schema, database)`
+give the role names. After each migration run, `migrate_tenant_schema` makes
+each absent role and gives the grants again. Thus a tenant from an older
+version gets the roles at the next server start. `ensure_build_role(schema)`
+and `ensure_server_role(schema)` do the same for one schema, under the
+migration lock. At start, the server runs `ensure_build_role` for `public`. It
+runs `ensure_server_role` for `public` after it moves the global tables.
 
-The names do not hold the database, and a role belongs to the PostgreSQL
-server. Two databases of one server that have the same schema name share the
-two roles, their rights and the password. See
+A role belongs to the PostgreSQL server, so its name holds the database:
+`<schema>$build$<database>` and `<schema>$server$<database>`, with the schema in
+lower case. The database is what `current_database()` answers. To get it, call
+`Database::database_name()`.
+
+A name that is longer than 63 bytes has a short
+form. A database name with a character other than `a-z`, `0-9`, `_` and `-` also
+gives the short form. That is the start of the schema name (40 characters, or 39 for the
+server role), `$build$` or `$server$`, and 16 hex digits. The digits are the
+start of the SHA-256 of the schema, a zero byte and the database.
+
+After the grants, each of these calls looks for more roles of the schema. It
+finds each one that holds a different database name and has a right in this
+database. This is the
+case after a rename, or in a copy of a database. The call takes these rights
+away. Then it drops each of these roles that no other database uses. See
 [One PostgreSQL server for each deployment](../../explanation/service/multi-tenancy/#one-postgresql-server-for-each-deployment).
+
+A version before this one made `<schema>$build` and `<schema>$server`. The calls
+do not touch them. `list_old_role_members(schemas)` gives the roles that are
+members of them.
 
 `issue_build_password(schema)` sets a new random password on the build role
 and gives back a `BuildCredential` with the role and the password. The server
@@ -118,7 +135,7 @@ calls it each time it starts the compiler of a tenant, and writes the
 password only into the database URL of that compiler.
 
 The server pool of a tenant connects as the admin user. At each checkout, it
-runs `SET ROLE "tenant_xyz$server"` (`Database::with_session_role`).
+runs `SET ROLE "tenant_xyz$server$mydb"` (`Database::with_session_role`).
 
 ### The global schema (server only)
 
@@ -160,7 +177,9 @@ the error names each column that differs.
 ### What `remove_tenant` does
 
 `remove_tenant` does these steps in one transaction. Each lock wait has a
-limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`).
+limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`). After a lock wait that gets to its
+limit, and after a deadlock, the function runs the transaction again. It runs the
+transaction 3 times at most.
 
 1. **Delete the rows of the tenant in the admin schema** (`TENANT_ROWS`,
    `TENANT_FLEET_ROWS`). These are its API keys and their sessions, WebSocket
@@ -175,9 +194,12 @@ limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`).
 4. **Drop the user**: `DROP USER IF EXISTS xyz_user`. The username can be
    different from the schema name.
 5. **Drop the build role and the server role**:
-   `DROP ROLE IF EXISTS "tenant_xyz$build"` and
-   `DROP ROLE IF EXISTS "tenant_xyz$server"`. Their grants went with the
+   `DROP ROLE IF EXISTS "tenant_xyz$build$mydb"` and
+   `DROP ROLE IF EXISTS "tenant_xyz$server$mydb"`. Their grants went with the
    schema.
+6. **Try to drop the roles of an earlier version**: `"tenant_xyz$build"` and
+   `"tenant_xyz$server"`. When a different database uses one, it stays, and the
+   call does not fail.
 
 If a step fails, the transaction rolls back and the call returns the error.
 A second call then finishes the removal. A call for a removed tenant
