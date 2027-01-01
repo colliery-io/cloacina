@@ -33,6 +33,9 @@ use cloacina::models::schedule::{NewSchedule, Schedule};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+/// A wait that gets no event in this time is a hang. No test measures it.
+const HANG: Duration = Duration::from_secs(120);
+
 /// The workflow that the test schedules run.
 const WORKFLOW: &str = "t1031_report";
 
@@ -138,10 +141,35 @@ async fn fires(dal: &DAL, schedule: &Schedule) -> usize {
         .len()
 }
 
+/// Polls until the schedule has no fire left that is due: its next fire is in
+/// the future. A `run_all` schedule takes its missed fires one at a time, each
+/// after the run of the fire before it. So the time grows with the number of
+/// fires, and the guard counts from the last fire. Returns the count of fires.
+async fn wait_until_caught_up(dal: &DAL, schedule: &Schedule) -> usize {
+    let mut seen = 0;
+    let mut deadline = tokio::time::Instant::now() + HANG;
+    loop {
+        let row = dal.schedule().get_by_id(schedule.id).await.expect("read");
+        let now = fires(dal, schedule).await;
+        if row.next_run_at.is_some_and(|t| t.0 > chrono::Utc::now()) {
+            return now;
+        }
+        if now > seen {
+            seen = now;
+            deadline = tokio::time::Instant::now() + HANG;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no new fire in {HANG:?} after {seen} fires, and one is due"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// Polls until the schedule has at least `at_least` fires. Returns the last
 /// count that it saw.
 async fn wait_for_fires(dal: &DAL, schedule: &Schedule, at_least: usize) -> usize {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + HANG;
     loop {
         let seen = fires(dal, schedule).await;
         if seen >= at_least || tokio::time::Instant::now() >= deadline {
@@ -154,7 +182,7 @@ async fn wait_for_fires(dal: &DAL, schedule: &Schedule, at_least: usize) -> usiz
 /// Polls until `counter` is at least `at_least`. Returns the last value that
 /// it saw.
 async fn wait_for_runs(counter: &AtomicUsize, at_least: usize) -> usize {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + HANG;
     loop {
         let seen = counter.load(Ordering::SeqCst);
         if seen >= at_least || tokio::time::Instant::now() >= deadline {
@@ -280,23 +308,18 @@ async fn after_a_restart_schedules_fire_and_missed_fires_follow_the_policy() {
         1
     );
 
-    let skip_after = wait_for_fires(&dal, &skip, skip_before + 1).await;
-    let run_all_after = wait_for_fires(&dal, &run_all, run_all_before + 3).await;
-    // Let a wrong extra fire show itself.
-    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(
-        fires(&dal, &skip).await,
+        wait_until_caught_up(&dal, &skip).await,
         skip_before + 1,
-        "skip: one fire for the missed fire times (saw {skip_after})"
+        "skip: one fire for the missed fire times"
     );
-    let run_all_new = fires(&dal, &run_all).await - run_all_before;
+    let run_all_new = wait_until_caught_up(&dal, &run_all).await - run_all_before;
     // The hours that began between the last run and now: 3 or 4.
     let missed = (chrono::Utc::now().timestamp().div_euclid(3600)
         - last_run.timestamp().div_euclid(3600)) as usize;
     assert!(
         run_all_new >= 3 && run_all_new <= missed,
-        "run_all: each missed fire time fires (saw {run_all_new} of {missed}, \
-         first read {run_all_after})"
+        "run_all: each missed fire time fires (saw {run_all_new} of {missed})"
     );
     assert!(
         wait_for_runs(&runs, 1 + run_all_new).await > run_all_new,

@@ -92,7 +92,10 @@ async fn step(
         admin: &state.database,
         tenants: &state.tenant_databases,
         live,
-        poll_tenants,
+        poll_floor: &crate::fleet_poll_dispatcher::PollFloor {
+            polls: poll_tenants.clone(),
+            ..Default::default()
+        },
         default_max_agents: state.default_max_agents,
         cfg,
         spare,

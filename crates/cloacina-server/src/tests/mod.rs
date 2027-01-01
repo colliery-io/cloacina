@@ -144,6 +144,9 @@ mod execution_trigger;
 mod fleet_key_pool;
 /// A body the server cannot read gets the envelope (CLOACINA-T-1240).
 mod json_body_routes;
+/// The time limits of the retention loop and of the tenants file
+/// (CLOACINA-T-1726).
+mod loop_step_limit;
 /// The ops metrics snapshot says where tasks run (CLOACINA-T-1566).
 mod ops_metrics_mode;
 /// The package delete in each build state (CLOACINA-T-1122).
