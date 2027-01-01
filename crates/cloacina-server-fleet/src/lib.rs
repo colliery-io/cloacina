@@ -40,6 +40,7 @@
 pub mod actuator;
 pub mod agent_registry;
 pub mod autoscaler;
+pub mod builder_keys;
 pub mod delivery_sink;
 pub mod fleet_coordinator;
 pub mod fleet_executor;

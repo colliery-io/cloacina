@@ -1018,6 +1018,113 @@
       "hidden": false,
       "name": "check-tenants-file",
       "path": "cloacina-server check-tenants-file"
+    },
+    {
+      "about": "List, change or revoke the builder keys of a tenant, and exit. The compiler signs the builds of the tenant with them. The command needs the database URL of the server",
+      "args": [],
+      "hidden": false,
+      "name": "builder-key",
+      "path": "cloacina-server builder-key"
+    },
+    {
+      "about": "Print each builder key of a tenant: the id, the kind, the state, the time and the fingerprint. It prints no private key",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The name of the tenant",
+          "hidden": false,
+          "id": "tenant",
+          "long": "tenant",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "list",
+      "path": "cloacina-server builder-key list"
+    },
+    {
+      "about": "Make a new builder key for a tenant. The next build signs with it. The old key stays trusted, so the packages that have a build keep running. Needs the `CLOACINA_SECRET_KEK` of the server",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The name of the tenant",
+          "hidden": false,
+          "id": "tenant",
+          "long": "tenant",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "rotate",
+      "path": "cloacina-server builder-key rotate"
+    },
+    {
+      "about": "Stop the trust in an old builder key or in the key of a compiler. The builds that it signed do not verify any more. The command refuses the current key: change that one first",
+      "args": [
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The name of the tenant",
+          "hidden": false,
+          "id": "tenant",
+          "long": "tenant",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "TENANT"
+          ]
+        },
+        {
+          "default": null,
+          "env": null,
+          "global": false,
+          "help": "The id of the key, from `builder-key list`",
+          "hidden": false,
+          "id": "key_id",
+          "long": "key-id",
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_delimiter": null,
+          "value_names": [
+            "KEY_ID"
+          ]
+        }
+      ],
+      "hidden": false,
+      "name": "revoke",
+      "path": "cloacina-server builder-key revoke"
     }
   ]
 }

@@ -218,6 +218,9 @@ mod tenant_namespace;
 /// The tenant create steps, called with no request (CLOACINA-T-1514).
 mod tenant_provision;
 
+/// The builder key of each tenant (CLOACINA-T-1779).
+mod builder_keys;
+
 /// The event clean-up of one tenant leaves the others (CLOACINA-T-1223).
 mod tenant_event_cleanup;
 

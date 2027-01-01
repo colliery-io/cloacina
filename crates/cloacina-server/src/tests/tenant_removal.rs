@@ -235,6 +235,15 @@ async fn tenant_rows(state: &AppState, tenant: &str) -> Vec<(&'static str, i64)>
         )
         .await,
     ));
+    out.push((
+        "signing_keys",
+        count(
+            state,
+            "SELECT COUNT(*) AS n FROM signing_keys WHERE org_id = $1::uuid",
+            &org,
+        )
+        .await,
+    ));
     out
 }
 
@@ -244,7 +253,7 @@ fn no_rows(rows: &[(&'static str, i64)]) -> bool {
 
 /// Gives `tenant` one row in each admin-schema table that a tenant can fill.
 /// These are a local account, an API key, a limit, a pool, an agent, a
-/// WebSocket ticket and a trusted key. The desired count comes with the
+/// WebSocket ticket, a trusted key and a builder key. The desired count comes with the
 /// create. Returns the key.
 async fn fill_tenant(state: &AppState, admin_token: &str, tenant: &str) -> String {
     let dal = cloacina::dal::DAL::new(state.database.clone());
@@ -291,6 +300,10 @@ async fn fill_tenant(state: &AppState, admin_token: &str, tenant: &str) -> Strin
         .unwrap();
     let (status, body) = send_request(build_router(state.clone()), request).await;
     assert_eq!(status, StatusCode::CREATED, "trusted key: {body:?}");
+    crate::builder_keys::store(&state.database)
+        .ensure(cloacina::security::tenant_org_id(tenant), &[1; 32])
+        .await
+        .expect("builder key");
     key
 }
 

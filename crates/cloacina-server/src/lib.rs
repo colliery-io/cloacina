@@ -77,6 +77,7 @@ pub fn install_default_crypto_provider() {
 }
 
 pub mod alerts;
+pub mod builder_key_command;
 pub(crate) mod db_wait;
 pub mod execution_mode;
 pub(crate) mod identity;
@@ -102,8 +103,8 @@ pub use cloacina_server_fleet::{
     actuator, fleet_executor, fleet_poll_dispatcher, reactor_assigner, task_output,
 };
 pub(crate) use cloacina_server_fleet::{
-    agent_registry, autoscaler, delivery_sink, fleet_coordinator, fleet_sweep, package_sources,
-    placement_check, secrets, startup_migrations,
+    agent_registry, autoscaler, builder_keys, delivery_sink, fleet_coordinator, fleet_sweep,
+    package_sources, placement_check, secrets, startup_migrations,
 };
 
 /// The CORS settings (CLOACINA-T-0643 / REQ-009). CORS is off until the

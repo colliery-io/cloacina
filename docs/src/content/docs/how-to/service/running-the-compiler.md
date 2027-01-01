@@ -345,6 +345,13 @@ Allow only a folder whose files each author of a package can read. This setting
 is not a sandbox: the code of a package that builds can read each file that the
 compiler can read.
 
+## The builder key
+
+The compiler signs its builds with a [builder key](../security/manage-builder-keys/).
+A build that the server starts gets the key of its tenant. A compiler that you
+run yourself makes its own key in its home folder, or reads it from
+`CLOACINA_BUILDER_KEY`.
+
 ## The schema check at start
 
 The compiler runs no migration. Only the server migrates. At start the
@@ -576,10 +583,12 @@ caches.
   `CLOACINA_TENANT_COMPILER_DATABASE_URL`, or from the URL of the server.
 - The host must resolve from the tenant namespaces. Use a full Service name
   (`<service>.<namespace>.svc.cluster.local`).
+- The Secret also holds the [builder key](../security/manage-builder-keys/) of
+  the tenant. The server writes the key before each build.
 - The server writes the key `python-index-url` of the Secret empty. The
   Python index URL is in the package sources Secret, for the fetch container
   only (see below).
-- The server writes the Secret only when the tenant has no live build. A
+- The server writes the URL only when the tenant has no live build. A
   changed host gets to the builds after the live builds of the tenant end.
 
 When the unpack limit (`CLOACINA_MAX_UNPACKED_BYTES`) of the server is not the

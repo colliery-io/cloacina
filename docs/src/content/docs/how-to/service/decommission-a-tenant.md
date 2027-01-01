@@ -44,7 +44,7 @@ these rows of the tenant:
 - its API keys, login sessions, WebSocket tickets and local accounts;
 - its agent limit, desired count, pools and agent rows;
 - its delivery outbox and reactor rows;
-- its trusted keys, signing keys, package signatures, trust grants and
+- its trusted keys, signing keys, builder keys, package signatures, trust grants and
   secrets;
 - its settings and its package sources.
 

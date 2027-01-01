@@ -19,6 +19,7 @@
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
+use cloacina_server::builder_key_command::{self, BuilderKeyCommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -491,6 +492,11 @@ enum Command {
         /// The tenants file (YAML, `kind: Tenants`).
         path: PathBuf,
     },
+    /// List, change or revoke the builder keys of a tenant, and exit. The
+    /// compiler signs the builds of the tenant with them. The command needs the
+    /// database URL of the server.
+    #[command(subcommand)]
+    BuilderKey(BuilderKeyCommand),
 }
 
 /// Read `--ui-login-methods` (CLOACINA-T-1522). `None`: not set, or empty.
@@ -569,6 +575,13 @@ async fn main() -> Result<()> {
              pass --database-url or set DATABASE_URL"
         )
     })?;
+
+    // CLOACINA-T-1779.
+    if let Some(Command::BuilderKey(command)) = &cli.command {
+        let output = builder_key_command::run(&database_url, command).await?;
+        println!("{output}");
+        return Ok(());
+    }
 
     // CLOACINA-T-1024: the alert webhook. An empty URL means off, like no URL.
     if let Some(url) = cli

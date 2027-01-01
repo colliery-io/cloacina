@@ -580,6 +580,7 @@ async fn serve() -> Result<std::process::ExitCode> {
         describe_program: None,
         sccache_env,
         fetched: None,
+        builder_key: cloacina_compiler::builder_key_from_env()?,
     };
 
     match one_shot {

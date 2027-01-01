@@ -20,8 +20,10 @@
 //! - Sign and verify packages
 //! - Trust chain resolution via ACLs
 //! - Key rotation workflows
+//! - The builder keys of a tenant
 //! - Security failure cases (tampered packages, untrusted signers, revoked keys)
 
+mod builder_keys;
 mod key_rotation;
 mod reconciler_did_check;
 mod security_failures;
