@@ -49,7 +49,7 @@ use tracing::warn;
 use crate::AppState;
 use crate::routes::audit::{self, Action, AuditEvent, actions};
 use crate::routes::auth::{AuthenticatedKey, record_auth_span_fields, validate_token};
-use crate::routes::error::ApiError;
+use crate::routes::error::{ApiError, ErrorCode};
 
 // ---------------------------------------------------------------------------
 // Permissions, roles, limits
@@ -564,6 +564,9 @@ pub struct Row {
     pub audit: Audit,
     /// A limit of the principal that the handler holds the request to.
     pub limit: Option<LimitKind>,
+    /// True when the middleware also writes a `denied` row for a request that
+    /// the handler refuses (CLOACINA-T-1773).
+    pub audit_refusals: bool,
 }
 
 impl Row {
@@ -574,6 +577,7 @@ impl Row {
             credential,
             audit: Audit::Read,
             limit: None,
+            audit_refusals: false,
         }
     }
 
@@ -638,6 +642,14 @@ impl Row {
             target: None,
             noted_only: true,
         };
+        self
+    }
+
+    /// Also writes a `denied` row when the handler refuses the request. It is
+    /// for the changes that decide who can act: keys, trusted keys, accounts
+    /// and tenants (CLOACINA-T-1773).
+    pub const fn audit_refusals(mut self) -> Row {
+        self.audit_refusals = true;
         self
     }
 
@@ -892,7 +904,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/tenants",
-        Row::platform(P::TenantsManage).audit(a::TENANT_CREATE, None),
+        Row::platform(P::TenantsManage)
+            .audit(a::TENANT_CREATE, None)
+            .audit_refusals(),
     );
     t.add(get.clone(), "/v1/tenants", Row::platform(P::TenantsManage));
     // CLOACINA-T-1515: the state of the tenants file, as the tenant list.
@@ -904,7 +918,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         delete.clone(),
         "/v1/tenants/{schema_name}",
-        Row::platform(P::TenantsManage).audit(a::TENANT_DELETE, Some("schema_name")),
+        Row::platform(P::TenantsManage)
+            .audit(a::TENANT_DELETE, Some("schema_name"))
+            .audit_refusals(),
     );
     t.add(
         get.clone(),
@@ -922,13 +938,17 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/auth/keys",
-        Row::platform(P::KeysManage).audit(a::KEY_CREATE, None),
+        Row::platform(P::KeysManage)
+            .audit(a::KEY_CREATE, None)
+            .audit_refusals(),
     );
     t.add(get.clone(), "/v1/auth/keys", Row::platform(P::KeysManage));
     t.add(
         delete.clone(),
         "/v1/auth/keys/{key_id}",
-        Row::platform(P::KeysManage).audit(a::KEY_REVOKE, Some("key_id")),
+        Row::platform(P::KeysManage)
+            .audit(a::KEY_REVOKE, Some("key_id"))
+            .audit_refusals(),
     );
     // A limit and a pool set the size, the cloud identity and the network
     // reach of a tenant's agents: the platform sets them, the tenant reads.
@@ -962,7 +982,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/keys",
-        Row::tenant(P::KeysManage).audit(a::KEY_CREATE, None),
+        Row::tenant(P::KeysManage)
+            .audit(a::KEY_CREATE, None)
+            .audit_refusals(),
     );
     t.add(
         get.clone(),
@@ -972,18 +994,24 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/keys/{key_id}",
-        Row::tenant(P::KeysManage).audit(a::KEY_REVOKE, Some("key_id")),
+        Row::tenant(P::KeysManage)
+            .audit(a::KEY_REVOKE, Some("key_id"))
+            .audit_refusals(),
     );
     // CLOACINA-T-1123: the highest priority a key may set.
     t.add(
         Method::PATCH,
         "/v1/tenants/{tenant_id}/keys/{key_id}",
-        Row::tenant(P::KeysManage).audit(a::KEY_UPDATE, Some("key_id")),
+        Row::tenant(P::KeysManage)
+            .audit(a::KEY_UPDATE, Some("key_id"))
+            .audit_refusals(),
     );
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/accounts",
-        Row::tenant(P::AccountsManage).audit(a::ACCOUNT_CREATE, None),
+        Row::tenant(P::AccountsManage)
+            .audit(a::ACCOUNT_CREATE, None)
+            .audit_refusals(),
     );
     t.add(
         get.clone(),
@@ -993,12 +1021,16 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/accounts/{account_id}",
-        Row::tenant(P::AccountsManage).audit(a::ACCOUNT_DISABLE, Some("account_id")),
+        Row::tenant(P::AccountsManage)
+            .audit(a::ACCOUNT_DISABLE, Some("account_id"))
+            .audit_refusals(),
     );
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/accounts/{account_id}/password",
-        Row::tenant(P::AccountsManage).audit(a::ACCOUNT_PASSWORD_RESET, Some("account_id")),
+        Row::tenant(P::AccountsManage)
+            .audit(a::ACCOUNT_PASSWORD_RESET, Some("account_id"))
+            .audit_refusals(),
     );
     // Even the names of a secret's fields are sensitive: the reads need the
     // same permission as the writes.
@@ -1033,7 +1065,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         post.clone(),
         "/v1/tenants/{tenant_id}/trusted-keys",
-        Row::tenant(P::TrustedKeysManage).audit(a::TRUSTED_KEY_ADD, None),
+        Row::tenant(P::TrustedKeysManage)
+            .audit(a::TRUSTED_KEY_ADD, None)
+            .audit_refusals(),
     );
     t.add(
         get.clone(),
@@ -1043,7 +1077,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         delete.clone(),
         "/v1/tenants/{tenant_id}/trusted-keys/{key_id}",
-        Row::tenant(P::TrustedKeysManage).audit(a::TRUSTED_KEY_REVOKE, Some("key_id")),
+        Row::tenant(P::TrustedKeysManage)
+            .audit(a::TRUSTED_KEY_REVOKE, Some("key_id"))
+            .audit_refusals(),
     );
     // CLOACINA-T-1372: the settings of a tenant; the tenant admin sets them,
     // and a platform admin for any tenant.
@@ -1055,7 +1091,9 @@ pub fn build_authz_table() -> AuthzTable {
     t.add(
         Method::PATCH,
         "/v1/tenants/{tenant_id}/settings",
-        Row::tenant(P::SettingsManage).audit(a::SETTINGS_SET, Some("tenant_id")),
+        Row::tenant(P::SettingsManage)
+            .audit(a::SETTINGS_SET, Some("tenant_id"))
+            .audit_refusals(),
     );
     // CLOACINA-T-1483: the package sources of a tenant are settings too; the
     // tenant admin sets them, and a platform admin for any tenant.
@@ -1588,6 +1626,7 @@ fn ran_ok(status: StatusCode) -> bool {
 }
 
 /// Writes the audit rows of a request that the handler answered.
+#[allow(clippy::too_many_arguments)]
 async fn write_audit(
     state: &AppState,
     key: Option<&AuthenticatedKey>,
@@ -1595,6 +1634,7 @@ async fn write_audit(
     default_tenant: Option<&str>,
     params: &[(String, String)],
     status: StatusCode,
+    code: Option<ErrorCode>,
     notes: audit::Notes,
 ) {
     let Audit::Action {
@@ -1612,18 +1652,29 @@ async fn write_audit(
         // The handler noted nothing: the row of the route gives the target.
         // A request with no key and no note (a failed login) has no actor.
         let Some(key) = key else { return };
-        if !ran_ok(status) {
-            return;
-        }
         let target = target.and_then(|name| {
             params
                 .iter()
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.clone())
         });
-        let event = match target {
-            Some(t) => AuditEvent::ok(action, t),
-            None => AuditEvent::ok_untargeted(action),
+        let event = if row.audit_refusals && status.is_client_error() {
+            // The handler accepted the form of the target only with these two
+            // answers. With the others it can be any text, a key too.
+            let known = matches!(status, StatusCode::NOT_FOUND | StatusCode::CONFLICT);
+            let reason = code.map_or("refused", |c| c.0);
+            AuditEvent::denied(
+                action,
+                target.filter(|_| known),
+                serde_json::json!({ "reason": reason }),
+            )
+        } else if !ran_ok(status) {
+            return;
+        } else {
+            match target {
+                Some(t) => AuditEvent::ok(action, t),
+                None => AuditEvent::ok_untargeted(action),
+            }
         };
         audit::record(state, key, default_tenant, event).await;
         return;
@@ -1656,7 +1707,8 @@ async fn write_audit(
 /// 2. Authenticate as the row says. The key goes into the request extensions,
 ///    for the handler.
 /// 3. Run the matcher. A refusal on an audited route writes a `denied` row.
-/// 4. Call the handler, then write the audit row of the route.
+/// 4. Call the handler, then write the audit row of the route. A row with
+///    [`Row::audit_refusals`] also writes a refusal of the handler.
 // Cognitive complexity 36 (limit 25), 15 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
@@ -1705,7 +1757,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
         // row (a login names the key it minted).
         let (response, notes) = audit::collect_notes(next.run(request)).await;
         let status = response.status();
-        write_audit(&state, None, &row, None, &params, status, notes).await;
+        write_audit(&state, None, &row, None, &params, status, None, notes).await;
         return response;
     };
     record_auth_span_fields(&tracing::Span::current(), &key);
@@ -1770,6 +1822,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     });
     let (response, notes) = audit::collect_notes(next.run(request)).await;
     let status = response.status();
+    let code = response.extensions().get::<ErrorCode>().copied();
     write_audit(
         &state,
         Some(&key),
@@ -1777,6 +1830,7 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
         tenant.as_deref(),
         &params,
         status,
+        code,
         notes,
     )
     .await;

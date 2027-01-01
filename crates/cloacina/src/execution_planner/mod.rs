@@ -140,8 +140,9 @@ use crate::dal::unified::models::{
 };
 use crate::database::schema::unified::{
     contexts, schedules, task_executions, workflow_execution_package_pins, workflow_executions,
+    workflow_packages,
 };
-use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+use crate::database::universal_types::{UniversalBool, UniversalTimestamp, UniversalUuid};
 use crate::dispatcher::Dispatcher;
 use crate::error::ValidationError;
 use crate::task::TaskNamespace;
@@ -149,6 +150,52 @@ use crate::trigger::CursorSave;
 use crate::{Context, Database, Workflow};
 
 use scheduler_loop::SchedulerLoop;
+
+/// The message of the refusal of an execution that a pause holds.
+const HELD_BY_PAUSE: &str =
+    "a pause of the workflow or of the schedule holds the run until the resume";
+
+/// Tells if `error` is the refusal of an execution that a pause holds
+/// (CLOACINA-T-1772). The transaction wrote nothing. The same fire can start after
+/// the resume.
+pub(crate) fn is_held_by_pause(error: &ValidationError) -> bool {
+    matches!(error, ValidationError::ExecutionFailed { message } if message == HELD_BY_PAUSE)
+}
+
+/// What a pause can hold of an execution that a person did not start.
+struct PauseCheck {
+    /// The package of the workflow. A pause of a workflow is on the package
+    /// version in service.
+    package_name: String,
+    /// The schedule that fires the execution.
+    schedule_id: Option<UniversalUuid>,
+}
+
+/// Reads whether a pause holds an execution, in the transaction that creates it.
+/// On PostgreSQL, `for_share` makes a pause at the same time wait until the
+/// execution exists, or makes this read wait for the pause.
+macro_rules! pause_holds {
+    ($conn:expr, $check:expr $(, $lock:ident)?) => {{
+        let mut paused: Vec<UniversalBool> = match $check.schedule_id {
+            Some(id) => schedules::table
+                .find(id)
+                .select(schedules::paused)
+                $(.$lock())?
+                .load($conn)?,
+            None => Vec::new(),
+        };
+        paused.extend(
+            workflow_packages::table
+                .filter(workflow_packages::package_name.eq(&$check.package_name))
+                .filter(workflow_packages::superseded.eq(UniversalBool(false)))
+                .filter(workflow_packages::build_status.eq("success"))
+                .select(workflow_packages::paused)
+                $(.$lock())?
+                .load::<UniversalBool>($conn)?,
+        );
+        paused.iter().any(|paused| paused.is_true())
+    }};
+}
 
 /// One task row the planner writes for a new workflow execution.
 struct PlannedTaskRow {
@@ -481,6 +528,7 @@ impl TaskScheduler {
             input_context,
             run,
             cursor,
+            false,
         )
         .await
     }
@@ -489,8 +537,15 @@ impl TaskScheduler {
     /// with the id of the execution. It fails when an execution has this id
     /// (CLOACINA-T-1747).
     ///
+    /// With `fired`, a schedule, a trigger or a reactor starts the execution, and
+    /// not a person. Then a pause of the workflow or of the schedule in `run`
+    /// refuses it (CLOACINA-T-1772). The read of the pause is in the transaction
+    /// that creates the execution, so no execution starts after the pause.
+    ///
     /// # Errors
     /// Returns the errors of `schedule_workflow_execution_saving_cursor`.
+    /// Returns the error that [`is_held_by_pause`] knows when a pause refuses the
+    /// execution.
     // Cognitive complexity 52 (limit 25), 17 with no tracing macro calls. Clippy
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
@@ -501,6 +556,7 @@ impl TaskScheduler {
         input_context: Context<serde_json::Value>,
         run: RunPriority,
         cursor: Option<CursorSave>,
+        fired: bool,
     ) -> Result<(Uuid, cloacina_api_types::PriorityGrant), ValidationError> {
         info!("Scheduling workflow execution: {}", workflow_name);
 
@@ -593,13 +649,18 @@ impl TaskScheduler {
             });
         }
 
+        let pause_check = fired.then(|| PauseCheck {
+            package_name: workflow.package().to_string(),
+            schedule_id: run.schedule.map(UniversalUuid),
+        });
+
         // Prepare workflow execution data
         let wf_name = workflow_name.to_string();
         let wf_version = current_version.clone();
 
         // Create workflow execution AND tasks in a single atomic transaction
         // This prevents the race condition where the scheduler sees a workflow execution before tasks exist
-        let unpinned = crate::dispatch_backend!(
+        let created = crate::dispatch_backend!(
             self.dal.backend(),
             self.create_workflow_execution_postgres(
                 workflow_execution_id,
@@ -611,8 +672,9 @@ impl TaskScheduler {
                 workflow_priority,
                 pins,
                 cursor.clone(),
+                pause_check,
             )
-            .await?,
+            .await,
             self.create_workflow_execution_sqlite(
                 workflow_execution_id,
                 now,
@@ -623,9 +685,18 @@ impl TaskScheduler {
                 workflow_priority,
                 pins,
                 cursor,
+                pause_check,
             )
-            .await?
+            .await
         );
+        let unpinned = match created {
+            Err(ValidationError::Database(diesel::result::Error::RollbackTransaction)) => {
+                return Err(ValidationError::ExecutionFailed {
+                    message: HELD_BY_PAUSE.to_string(),
+                });
+            }
+            created => created?,
+        };
         for (package, version) in unpinned {
             warn!(
                 workflow = %workflow_name,
@@ -784,6 +855,7 @@ impl TaskScheduler {
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
         cursor: Option<CursorSave>,
+        pause_check: Option<PauseCheck>,
     ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
@@ -800,6 +872,12 @@ impl TaskScheduler {
                         diesel::update(schedules::table.find(save.schedule_id))
                             .set(schedules::trigger_cursor.eq(save.cursor))
                             .execute(conn)?;
+                    }
+
+                    if let Some(check) = pause_check
+                        && pause_holds!(conn, check, for_share)
+                    {
+                        return Err(diesel::result::Error::RollbackTransaction);
                     }
 
                     if let Some(row) = &new_context {
@@ -901,6 +979,7 @@ impl TaskScheduler {
         workflow_priority: cloacina_api_types::PriorityGrant,
         pins: Vec<WorkflowExecutionPackagePin>,
         cursor: Option<CursorSave>,
+        pause_check: Option<PauseCheck>,
     ) -> Result<Vec<(String, String)>, ValidationError> {
         let conn = self
             .dal
@@ -916,6 +995,12 @@ impl TaskScheduler {
                     diesel::update(schedules::table.find(save.schedule_id))
                         .set(schedules::trigger_cursor.eq(save.cursor))
                         .execute(conn)?;
+                }
+
+                if let Some(check) = pause_check
+                    && pause_holds!(conn, check)
+                {
+                    return Err(diesel::result::Error::RollbackTransaction);
                 }
 
                 if let Some(row) = &new_context {
@@ -1250,6 +1335,7 @@ mod start_pin_tests {
                     context,
                     RunPriority::default(),
                     None,
+                    false,
                 )
                 .await
         };

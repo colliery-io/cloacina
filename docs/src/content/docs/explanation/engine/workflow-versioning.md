@@ -163,3 +163,7 @@ firing waits until the end of its retention time. A fire by hand
 (`cloacinactl trigger fire`) skips each paused workflow, starts the others and
 names the skipped ones. It is refused when each workflow of the trigger is
 paused.
+
+The transaction that creates an execution reads the pause. So a schedule, a
+trigger or a reactor starts no execution after the pause, also when the pause
+comes at the moment of the fire.

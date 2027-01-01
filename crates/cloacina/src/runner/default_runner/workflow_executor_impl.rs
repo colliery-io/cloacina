@@ -46,8 +46,8 @@ fn refusal_or(failed: &str, error: ValidationError) -> WorkflowExecutionError {
 }
 
 impl DefaultRunner {
-    /// Waits until the execution completes, or until the time limit of the
-    /// configuration, and gives its result.
+    /// Waits until the execution ends, also by a cancel, or until the time
+    /// limit of the configuration, and gives its result.
     async fn wait_for_end(
         &self,
         execution_id: Uuid,
@@ -78,7 +78,7 @@ impl DefaultRunner {
             })?;
 
             match execution.status.as_str() {
-                "Completed" | "Failed" => {
+                "Completed" | "Failed" | "Cancelled" => {
                     return self.build_workflow_result(execution_id).await;
                 }
                 _ => {
@@ -210,7 +210,8 @@ impl WorkflowExecutor for DefaultRunner {
     }
 
     /// Executes a workflow that a trigger fires, as the execution `run_id`. It
-    /// starts nothing when that execution is there already (CLOACINA-T-1747).
+    /// starts nothing when that execution is there already (CLOACINA-T-1747),
+    /// or when a pause holds it (CLOACINA-T-1772).
     async fn execute_async_as(
         &self,
         run_id: Uuid,
@@ -233,6 +234,7 @@ impl WorkflowExecutor for DefaultRunner {
                     context.clone_data(),
                     priority,
                     cursor.clone(),
+                    true,
                 )
                 .await
                 .map(|_| ())
