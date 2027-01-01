@@ -609,6 +609,156 @@ async fn a_lock_in_the_schema_ends_the_delete_in_bounded_time() {
     assert_eq!(roles_named(&state, &tenant).await, 0);
 }
 
+/// A connection of the tests, with no pool.
+fn plain_connection() -> diesel::PgConnection {
+    use diesel::Connection;
+    diesel::PgConnection::establish(TEST_DB_URL).expect("connect")
+}
+
+fn batch(conn: &mut diesel::PgConnection, sql: &str) {
+    use diesel::connection::SimpleConnection;
+    conn.batch_execute(sql)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+#[derive(diesel::QueryableByName)]
+struct Waiter {
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    pid: i32,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    transaction: String,
+}
+
+/// The session that waits for a lock on `table`, and its transaction. Polls
+/// until there is one whose transaction is not `not`. `None`: the limit
+/// passed, or `stop` got a message.
+fn wait_for_waiter(
+    conn: &mut diesel::PgConnection,
+    table: &str,
+    not: Option<&str>,
+    stop: &std::sync::mpsc::Receiver<()>,
+) -> Option<Waiter> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::time::Instant::now() < deadline && stop.try_recv().is_err() {
+        let waiter = diesel::sql_query(
+            "SELECT l.pid, l.virtualtransaction AS transaction FROM pg_locks l \
+             WHERE NOT l.granted AND l.relation = to_regclass($1) LIMIT 1",
+        )
+        .bind::<diesel::sql_types::Text, _>(table)
+        .load::<Waiter>(conn)
+        .expect("read the locks")
+        .into_iter()
+        .find(|w| Some(w.transaction.as_str()) != not);
+        if waiter.is_some() {
+            return waiter;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
+
+/// CLOACINA-T-1776: a second replica runs the tenant until its next runner
+/// pass. Its transaction holds a lock that the delete waits for, and then
+/// needs a table that the delete has locked. PostgreSQL ends one of the two
+/// with "deadlock detected". When it is the delete, the delete tries again.
+#[tokio::test]
+#[serial]
+async fn a_delete_that_loses_a_deadlock_with_a_second_replica_succeeds() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1776_deadlock_{}", uuid::Uuid::new_v4().simple()));
+    assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let schema = tenant.clone();
+    let replica = std::thread::spawn(move || {
+        #[derive(diesel::QueryableByName)]
+        struct Table {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            name: String,
+        }
+        let table = format!("{schema}.contexts");
+        let (mut conn, mut reader) = (plain_connection(), plain_connection());
+        // The delete is the one that PostgreSQL ends: this side looks for a
+        // deadlock only after a minute.
+        batch(
+            &mut conn,
+            &format!(
+                "BEGIN; SET LOCAL deadlock_timeout = '60s'; \
+                 LOCK TABLE {table} IN ROW EXCLUSIVE MODE"
+            ),
+        );
+        locked_tx.send(()).expect("tell");
+        let waiter = wait_for_waiter(&mut reader, &table, None, &stop_rx)
+            .expect("the delete waits for the lock");
+        let held = diesel::sql_query(
+            "SELECT l.relation::regclass::text AS name FROM pg_locks l \
+             JOIN pg_class c ON c.oid = l.relation AND c.relkind = 'r' \
+             WHERE l.pid = $1 AND l.granted AND l.mode = 'AccessExclusiveLock' LIMIT 1",
+        )
+        .bind::<diesel::sql_types::Integer, _>(waiter.pid)
+        .get_result::<Table>(&mut reader)
+        .expect("a table that the delete has locked");
+        batch(
+            &mut conn,
+            &format!("LOCK TABLE {} IN ROW EXCLUSIVE MODE; COMMIT", held.name),
+        );
+    });
+    locked_rx.recv().expect("the lock is held");
+
+    let (status, body) = delete(&state, &token, &tenant).await;
+    let _ = stop_tx.send(());
+    replica.join().expect("the second replica");
+
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert_eq!(schemas_named(&state, &tenant).await, 0);
+    assert_eq!(roles_named(&state, &tenant).await, 0);
+}
+
+/// CLOACINA-T-1776: a transaction of a second replica holds a lock in the
+/// schema for longer than one lock wait of the delete. The delete tries
+/// again, and removes the tenant after the transaction ends.
+#[tokio::test]
+#[serial]
+async fn a_delete_goes_on_after_a_lock_that_outlives_one_lock_wait() {
+    let state = test_state().await;
+    let token = create_test_api_key(&state).await;
+    let cleanup = Cleanup::new();
+    let tenant = cleanup.tenant(&format!("t1776_wait_{}", uuid::Uuid::new_v4().simple()));
+    assert_eq!(create(&state, &token, &tenant).await, StatusCode::CREATED);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let table = format!("{tenant}.contexts");
+    let replica = std::thread::spawn(move || {
+        let (mut conn, mut reader) = (plain_connection(), plain_connection());
+        batch(
+            &mut conn,
+            &format!("BEGIN; LOCK TABLE {table} IN ROW EXCLUSIVE MODE"),
+        );
+        locked_tx.send(()).expect("tell");
+        // Until a second transaction of the delete waits: the first one
+        // reached its limit.
+        let first = wait_for_waiter(&mut reader, &table, None, &stop_rx)
+            .expect("the delete waits for the lock");
+        let second = wait_for_waiter(&mut reader, &table, Some(&first.transaction), &stop_rx);
+        batch(&mut conn, "ROLLBACK");
+        second.is_some()
+    });
+    locked_rx.recv().expect("the lock is held");
+
+    let (status, body) = delete(&state, &token, &tenant).await;
+    let _ = stop_tx.send(());
+    let tried_again = replica.join().expect("the second replica");
+
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    assert!(tried_again, "the delete made a second transaction");
+    assert_eq!(schemas_named(&state, &tenant).await, 0);
+    assert_eq!(roles_named(&state, &tenant).await, 0);
+}
+
 /// The library allows a database user whose name is not the schema name. The
 /// removal drops both.
 #[tokio::test]

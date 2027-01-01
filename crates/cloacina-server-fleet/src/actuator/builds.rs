@@ -504,13 +504,16 @@ impl BuildRows for DalBuildRows {
             .ok_or("no answer from the database")?
             .map_err(|e| e.to_string())?;
         tenants.insert(0, "public".to_string());
-        self.limit.stalled_last(&mut tenants, |t| t);
+        self.limit.start_pass(&mut tenants, |t| t);
         let mut out = Vec::with_capacity(tenants.len());
         for tenant in tenants {
             let read = self.queue(&tenant);
             let queue = self.limit.run_tenant("builds: queue", &tenant, read).await;
             if let Some(Some(queue)) = queue {
                 out.push((tenant, queue));
+            }
+            if self.limit.gave_up() {
+                break;
             }
         }
         Ok(out)
@@ -890,7 +893,7 @@ impl BuildPass {
 
         let mut started = 0;
         let mut starts = plan.starts;
-        self.limit.stalled_last(&mut starts, |s| &s.tenant_id);
+        self.limit.start_pass(&mut starts, |s| &s.tenant_id);
         // A start with no answer can still make its build. Another start of
         // the tenant could then set a new password while that build runs. The
         // next tick lists the builds first.
@@ -911,6 +914,9 @@ impl BuildPass {
                 None => {
                     unknown.insert(planned.tenant_id);
                 }
+            }
+            if self.limit.gave_up() {
+                break;
             }
         }
         metrics::gauge!("cloacina_builds_running").set(running.len() as f64);

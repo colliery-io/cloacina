@@ -377,6 +377,7 @@ fn generate_member_trigger(attrs: TriggerAttributes, item: syn::ItemStruct) -> T
         #[allow(dead_code)]
         #struct_vis struct #struct_ident;
 
+        #[allow(unexpected_cfgs)]
         const _: () = {
             #[cfg(not(feature = "packaged"))]
             ::cloacina::cloacina_workflow_plugin::inventory::submit! {
@@ -627,6 +628,7 @@ fn generate_custom_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenS
         // modes. The unified shell macro consumes inventory in packaged
         // builds; the engine's Runtime::new() seeds from inventory in
         // embedded builds.
+        #[allow(unexpected_cfgs)]
         const _: () = {
             #embedded_code
         };
@@ -788,6 +790,7 @@ fn generate_cron_trigger(attrs: TriggerAttributes, input_fn: ItemFn) -> TokenStr
 
     quote! {
         // CLOACINA-T-0552: emission un-gated for both packaged and embedded modes.
+        #[allow(unexpected_cfgs)]
         const _: () = {
             #embedded_code
         };

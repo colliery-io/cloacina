@@ -354,15 +354,15 @@ mod tests {
         // The filter, then whether it shows the lines of the three modules.
         for (filter, database, context, dal) in [
             ("off", false, false, false),
-            ("info", true, false, true),
+            ("info", true, false, false),
             ("off,cloacina=debug", true, true, true),
             ("off,cloacina::database=info", true, false, false),
             ("off,cloacina::context=debug", false, true, false),
-            ("off,cloacina::dal=warn", false, false, true),
-            ("off,cloacina::dal::unified=warn", false, false, true),
-            ("off,cloacina::dal=error", false, false, false),
-            ("info,cloacina::database=off", false, false, true),
-            ("info,cloacina::dal=off", true, false, false),
+            ("off,cloacina::dal=debug", false, false, true),
+            ("off,cloacina::dal::unified=debug", false, false, true),
+            ("off,cloacina::dal=info", false, false, false),
+            ("debug,cloacina::database=off", false, true, true),
+            ("debug,cloacina::dal=off", true, true, false),
         ] {
             let lines = storage_lines(filter);
             assert_eq!(lines.contains(DATABASE), database, "{filter}: {lines}");

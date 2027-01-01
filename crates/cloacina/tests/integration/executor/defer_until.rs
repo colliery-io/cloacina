@@ -26,9 +26,8 @@ use cloacina::runner::DefaultRunner;
 use cloacina::*;
 use serde_json::Value;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::time;
 
 use crate::fixtures::get_or_init_fixture;
 
@@ -90,26 +89,20 @@ async fn after_deferred_task(context: &mut Context<Value>) -> Result<(), TaskErr
     Ok(())
 }
 
-/// A task that defers with a longer interval so we can observe "Deferred" sub_status.
+/// Lets `slow_deferred_task` go on.
+static SLOW_TASK_MAY_RESUME: AtomicBool = AtomicBool::new(false);
+
+/// A task that stays deferred until the test has seen its "Deferred"
+/// sub_status. So a slow machine does not miss it (CLOACINA-T-1739).
 #[task(id = "slow_deferred_task", dependencies = [])]
 async fn slow_deferred_task(
     context: &mut Context<Value>,
     handle: &mut TaskHandle,
 ) -> Result<(), TaskError> {
-    let poll_count = Arc::new(AtomicUsize::new(0));
-    let pc = poll_count.clone();
-
     handle
         .defer_until(
-            move || {
-                let pc = pc.clone();
-                async move {
-                    let n = pc.fetch_add(1, Ordering::SeqCst);
-                    // Need 5 polls at 200ms each = ~1s of deferral time
-                    n >= 4
-                }
-            },
-            Duration::from_millis(200),
+            || async { SLOW_TASK_MAY_RESUME.load(Ordering::SeqCst) },
+            Duration::from_millis(50),
         )
         .await
         .map_err(|e| TaskError::ExecutionFailed {
@@ -434,32 +427,31 @@ async fn test_sub_status_transitions_during_deferral() {
 
     let dal = cloacina::dal::DAL::new(database.clone());
 
-    // Poll for the "Deferred" sub_status while the task is waiting.
-    // The task defers for ~1s (5 polls × 200ms). We check every 100ms.
-    let mut saw_deferred = false;
-    for _ in 0..30 {
-        time::sleep(Duration::from_millis(100)).await;
-        let tasks = dal
-            .task_execution()
-            .get_all_tasks_for_workflow(UniversalUuid(exec_id))
-            .await
-            .unwrap();
-        if let Some(task) = tasks.first()
-            && task.sub_status.as_deref() == Some("Deferred")
-        {
-            saw_deferred = true;
-            break;
-        }
-    }
-
-    assert!(
-        saw_deferred,
-        "Should have observed sub_status='Deferred' during deferral"
-    );
-
-    // Poll until task completes (replaces fixed sleep)
+    // The task stays deferred until the flag is set. The limits only end a
+    // test that hangs: no result depends on them.
     crate::fixtures::poll_until(
-        Duration::from_secs(10),
+        Duration::from_secs(120),
+        Duration::from_millis(50),
+        "the waiting task should have sub_status='Deferred'",
+        || {
+            let dal = dal.clone();
+            async move {
+                let tasks = dal
+                    .task_execution()
+                    .get_all_tasks_for_workflow(UniversalUuid(exec_id))
+                    .await
+                    .unwrap();
+                tasks
+                    .first()
+                    .is_some_and(|task| task.sub_status.as_deref() == Some("Deferred"))
+            }
+        },
+    )
+    .await;
+    SLOW_TASK_MAY_RESUME.store(true, Ordering::SeqCst);
+
+    crate::fixtures::poll_until(
+        Duration::from_secs(120),
         Duration::from_millis(100),
         "slow deferred task should complete",
         || {

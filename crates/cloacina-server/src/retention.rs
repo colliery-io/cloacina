@@ -65,6 +65,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::AppState;
+use crate::autoscaler::limit::{NO_ANSWER, STEP_LIMIT, StepLimit};
 
 /// The advisory-lock key of the retention loop. It is not the key of the
 /// fleet control loop, so the two loops never block each other. It holds the
@@ -164,12 +165,23 @@ fn cutoff(now: chrono::DateTime<chrono::Utc>, period: Duration) -> UniversalTime
     )
 }
 
-/// Runs one retention pass on the schema of `dal`.
+/// The error of a step that got no answer in its limit.
+fn no_answer() -> ValidationError {
+    ValidationError::ExecutionFailed {
+        message: NO_ANSWER.to_string(),
+    }
+}
+
+/// Runs one retention pass on `schema`, the schema of `dal`.
 ///
 /// Each step runs, also when a different step fails. After it tries all
-/// steps, the function returns the first error, with what it removed.
-pub async fn sweep_schema(
+/// steps, the function returns the first error, with what it removed. A step
+/// that gets no answer in `limit` ends the pass of the schema
+/// (CLOACINA-T-1726).
+async fn sweep_schema(
+    schema: &str,
     dal: &DAL,
+    limit: &StepLimit,
     cfg: &RetentionConfig,
     now: chrono::DateTime<chrono::Utc>,
 ) -> (SchemaSweep, Option<ValidationError>) {
@@ -177,20 +189,22 @@ pub async fn sweep_schema(
     let mut first_error = None;
 
     if let Some(period) = cfg.run_history {
-        match dal
-            .retention()
-            .delete_finished_executions(
-                cutoff(now, period),
-                RUN_HISTORY_BATCH,
-                RUN_HISTORY_MAX_BATCHES,
-            )
-            .await
-        {
-            Ok((deleted, more)) => {
+        let runs = dal.retention();
+        let delete = runs.delete_finished_executions(
+            cutoff(now, period),
+            RUN_HISTORY_BATCH,
+            RUN_HISTORY_MAX_BATCHES,
+        );
+        match limit.run_part("run history", schema, delete).await {
+            Some(Ok((deleted, more))) => {
                 sweep.run_history = deleted;
                 sweep.more |= more;
             }
-            Err(e) => first_error = Some(e),
+            Some(Err(e)) => first_error = Some(e),
+            None => {
+                limit.note(schema, false);
+                return (sweep, Some(no_answer()));
+            }
         }
     }
 
@@ -198,11 +212,13 @@ pub async fn sweep_schema(
         let cut = cutoff(now, period);
         let mut hit_cap = true;
         for _ in 0..OUTBOX_MAX_BATCHES {
-            match dal
-                .delivery_outbox()
-                .delete_acked_older_than(cut, OUTBOX_BATCH)
-                .await
-            {
+            let outbox = dal.delivery_outbox();
+            let delete = outbox.delete_acked_older_than(cut, OUTBOX_BATCH);
+            let Some(deleted) = limit.run_part("outbox", schema, delete).await else {
+                limit.note(schema, false);
+                return (sweep, Some(first_error.unwrap_or_else(no_answer)));
+            };
+            match deleted {
                 Ok(n) => {
                     sweep.outbox_acked += n;
                     if (n as i64) < OUTBOX_BATCH {
@@ -226,11 +242,13 @@ pub async fn sweep_schema(
         let cut = cutoff(now, period);
         let mut hit_cap = true;
         for _ in 0..TASK_OUTPUT_MAX_BATCHES {
-            match dal
-                .task_execution()
-                .delete_attempt_outputs_older_than(cut, TASK_OUTPUT_BATCH)
-                .await
-            {
+            let tasks = dal.task_execution();
+            let delete = tasks.delete_attempt_outputs_older_than(cut, TASK_OUTPUT_BATCH);
+            let Some(deleted) = limit.run_part("task output", schema, delete).await else {
+                limit.note(schema, false);
+                return (sweep, Some(first_error.unwrap_or_else(no_answer)));
+            };
+            match deleted {
                 Ok(n) => {
                     sweep.task_output += n;
                     if (n as i64) < TASK_OUTPUT_BATCH {
@@ -248,6 +266,7 @@ pub async fn sweep_schema(
         sweep.more |= hit_cap;
     }
 
+    limit.note(schema, true);
     (sweep, first_error)
 }
 
@@ -303,6 +322,7 @@ pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receive
     );
 
     tokio::spawn(async move {
+        let limit = StepLimit::of_loop("retention", STEP_LIMIT);
         // The first pass runs one interval after boot, not during startup.
         let mut ticker =
             tokio::time::interval_at(tokio::time::Instant::now() + cfg.interval, cfg.interval);
@@ -314,7 +334,7 @@ pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receive
                         &state.database,
                         RETENTION_LOCK_KEY,
                         "retention",
-                        || run_pass(&state, &cfg),
+                        || run_pass(&state, &cfg, &limit),
                     )
                     .await;
                 }
@@ -328,18 +348,22 @@ pub fn spawn(state: AppState, cfg: RetentionConfig, mut shutdown: watch::Receive
     });
 }
 
-/// One pass: the admin schema, then each tenant schema.
+/// One pass: the admin schema, then each tenant schema. The pass over the
+/// schemas ends when some schemas in a row get no answer in `limit`.
 #[cfg(feature = "postgres")]
 // Cognitive complexity 61 (limit 25), 12 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
+pub(crate) async fn run_pass(state: &AppState, cfg: &RetentionConfig, limit: &StepLimit) {
     let now = chrono::Utc::now();
     let mut schemas: Vec<String> = vec!["public".to_string()];
-    match cloacina::database::DatabaseAdmin::new(state.database.clone())
-        .list_tenant_schemas()
+    let admin = cloacina::database::DatabaseAdmin::new(state.database.clone());
+    let tenants = limit
+        .run("list the tenants", admin.list_tenant_schemas())
         .await
-    {
+        .ok_or_else(|| NO_ANSWER.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+    match tenants {
         Ok(tenants) => schemas.extend(tenants),
         Err(e) => {
             // Still sweep the admin schema; the tenants wait for the next tick.
@@ -348,12 +372,18 @@ async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
         }
     }
 
+    limit.start_pass(&mut schemas, |s| s);
     for schema in schemas {
-        let db = match state
-            .tenant_databases
-            .resolve(&schema, &state.database)
-            .await
-        {
+        if limit.gave_up() {
+            break;
+        }
+        let resolve = state.tenant_databases.resolve(&schema, &state.database);
+        let Some(resolved) = limit.run_part("open the database", &schema, resolve).await else {
+            limit.note(&schema, false);
+            metrics::counter!(ERRORS_METRIC).increment(1);
+            continue;
+        };
+        let db = match resolved {
             Ok(db) => db,
             Err(e) => {
                 metrics::counter!(ERRORS_METRIC).increment(1);
@@ -361,7 +391,7 @@ async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
                 continue;
             }
         };
-        let (sweep, error) = sweep_schema(&DAL::new(db), cfg, now).await;
+        let (sweep, error) = sweep_schema(&schema, &DAL::new(db), limit, cfg, now).await;
         record(&sweep);
         if let Some(e) = error {
             metrics::counter!(ERRORS_METRIC).increment(1);
@@ -389,7 +419,14 @@ async fn run_pass(state: &AppState, cfg: &RetentionConfig) {
         run_history: None,
         ..*cfg
     };
-    let (sweep, error) = sweep_schema(&DAL::new(state.database.clone()), &global_cfg, now).await;
+    let (sweep, error) = sweep_schema(
+        "(global)",
+        &DAL::new(state.database.clone()),
+        limit,
+        &global_cfg,
+        now,
+    )
+    .await;
     record(&sweep);
     if let Some(e) = error {
         metrics::counter!(ERRORS_METRIC).increment(1);

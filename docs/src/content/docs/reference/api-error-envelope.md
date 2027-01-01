@@ -195,6 +195,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | Code | Routes | When it occurs |
 |---|---|---|
 | `secrets_not_configured` | The `/v1/tenants/{tenant_id}/secrets` routes | `CLOACINA_SECRET_KEK` is not set or is not valid. |
+| `accumulator_full` | `POST /v1/health/accumulators/{name}/inject` | The accumulator runs in the server (`--single-trust`), and had no room for the event within 5 seconds. The server did not take the event. |
 
 ## Client retry advice
 
@@ -211,6 +212,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | 429 | `login_throttled` | **Yes, after the `Retry-After` time.** |
 | 500 | `internal_error` | **Yes, with exponential backoff.** Start at 500 ms, use a maximum of 30 s, and stop after approximately 5 attempts. Log the `x-request-id` of each attempt. |
 | 503 | `secrets_not_configured` | **No.** The operator must set `CLOACINA_SECRET_KEK`. |
+| 503 | `accumulator_full` | **Yes, with backoff.** The reactor of the accumulator is behind. |
 
 A WebSocket route refuses a bad upgrade request before the upgrade, with an
 ordinary `401` or `403` and this envelope. [WebSocket Protocol](../websocket-protocol/#connection-errors)

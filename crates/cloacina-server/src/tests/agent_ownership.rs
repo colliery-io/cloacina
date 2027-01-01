@@ -145,6 +145,7 @@ async fn report(
         duration_ms: 5,
         outcome: AgentOutcome::Success {
             context: serde_json::json!({"forged": true}),
+            removed_keys: Vec::new(),
         },
         output: None,
     };

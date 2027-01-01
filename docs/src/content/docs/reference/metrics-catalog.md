@@ -106,7 +106,7 @@ server has no such limit.
 | `cloacina_reactor_firings_pruned_total` | — | Reactor firing rows that retention removed. |
 | `cloacina_reactor_predicate_errors_total` | `reactor` | Subscription predicates that failed to evaluate. The subscription tries the firing again on the next tick. |
 | `cloacina_reactor_predicate_dead_letters_total` | `reactor` | Firings given up after the predicate failed 5 times in a row. The subscription is degraded and moves past the firing. |
-| `cloacina_scheduler_tasks_abandoned_total` | — | Tasks that the sweeper marked `Failed` with an `ABANDONED:` error after the last recovery that the cap allows. |
+| `cloacina_scheduler_tasks_abandoned_total` | — | Tasks that the sweeper marked `Failed` with an `ABANDONED:` error: after the last recovery that the cap allows, or after 48 hours in `Running` with no claim. |
 | `cloacina_auth_login_attempts_total` | `outcome` | Local-login attempts. `outcome` ∈ `ok`, `denied` (unknown user, wrong password or disabled account; the three are not told apart), `throttled` (refused before the password check). A sustained `denied` rate is a credential-stuffing signal. |
 | `cloacina_auth_login_lockouts_total` | `scope` | Local-login lockouts, once when the lock starts. `scope` ∈ `username`, `ip`. |
 | `cloacina_python_import_interrupted_total` | — | Python package imports that hung and were interrupted. The interpreter stayed usable. |

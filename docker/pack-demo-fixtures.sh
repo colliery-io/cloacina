@@ -131,6 +131,10 @@ pack_rust_example complex-dag-example features/workflows/complex-dag
 #     (when_any) → 3-node pipeline, fed by the producer. ---
 pack_rust_ws demo-pipeline-rust
 
+# --- Routing CG (Rust): `market_maker` — a decision node that sends its result
+#     to one of two branches, fed by the producer (CLOACINA-T-1717). ---
+pack_rust_ws demo-routing-rust
+
 # --- Python: a task workflow + a reactor-bound computation graph ---
 # Both carry their module tree under workflow/ — the reconciler's Python
 # extraction requires it ("Missing workflow source directory" otherwise). The

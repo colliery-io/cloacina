@@ -2,6 +2,7 @@
 source: crates/cloacina-macros/src/expansion_tests.rs
 expression: pretty(&tokens)
 ---
+#[allow(unexpected_cfgs)]
 const _: () = {
     #[derive(Debug, Clone)]
     struct NightlyCronTrigger {

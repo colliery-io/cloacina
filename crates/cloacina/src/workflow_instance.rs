@@ -358,6 +358,22 @@ impl WorkflowInstanceBuilder {
     }
 }
 
+/// Puts a value in the context, and replaces a value that is there.
+///
+/// It looks first: `Context::update` writes a warning for a key that is not
+/// there, and a new key is not a fault here (CLOACINA-T-1614).
+pub(crate) fn set_context_key(
+    context: &mut cloacina_workflow::Context<serde_json::Value>,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<(), cloacina_workflow::ContextError> {
+    if context.get(key).is_some() {
+        context.update(key, value)
+    } else {
+        context.insert(key, value)
+    }
+}
+
 /// Merge the stored instance params of a schedule row into a fire context,
 /// as flat top-level keys. The merge SKIPS the reserved scheduler keys: the
 /// reserved key always wins. The caller uses `Context::update` semantics, so
@@ -409,11 +425,8 @@ pub fn merge_instance_params(
             // same-named key already in the context (e.g. a trigger-produced
             // payload key) — update-or-insert.
             None => {
-                if context.update(&k, v.clone()).is_err() {
-                    context
-                        .insert(k.as_str(), v)
-                        .map_err(|e| format!("instance param '{}' insert: {}", k, e))?;
-                }
+                set_context_key(context, &k, v)
+                    .map_err(|e| format!("instance param '{}' insert: {}", k, e))?;
             }
         }
     }
@@ -421,11 +434,8 @@ pub fn merge_instance_params(
     if !secret_refs.is_empty() {
         let alias_map = serde_json::Value::Object(secret_refs);
         let key = cloacina_workflow::secret::SECRET_REFS_KEY;
-        if context.update(key, alias_map.clone()).is_err() {
-            context
-                .insert(key, alias_map)
-                .map_err(|e| format!("secret-reference map insert: {}", e))?;
-        }
+        set_context_key(context, key, alias_map)
+            .map_err(|e| format!("secret-reference map insert: {}", e))?;
     }
 
     Ok(())

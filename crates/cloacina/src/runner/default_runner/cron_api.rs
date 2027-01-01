@@ -738,10 +738,10 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(deleted)
     }
 
-    async fn schedule_ids_of_triggers(
+    async fn schedules_of_triggers(
         &self,
         trigger_names: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<crate::registry::reconciler::TriggerSchedule>, String> {
         let schedules = DAL::new(self.database.clone())
             .schedule()
             .list(None, false, i64::MAX, 0)
@@ -751,12 +751,16 @@ impl crate::registry::reconciler::CronWorkflowRegistrar for DalCronRegistrar {
         Ok(schedules
             .into_iter()
             .filter(|s| s.instance_name.is_none())
-            .filter(|s| {
-                s.trigger_name
-                    .as_ref()
-                    .is_some_and(|name| trigger_names.contains(name))
+            .filter_map(|s| {
+                let cron = s.cron_expression.is_some();
+                let trigger_name = s.trigger_name.filter(|name| trigger_names.contains(name))?;
+                Some(crate::registry::reconciler::TriggerSchedule {
+                    id: s.id.to_string(),
+                    trigger_name,
+                    workflow_name: s.workflow_name,
+                    cron,
+                })
             })
-            .map(|s| s.id.to_string())
             .collect())
     }
 

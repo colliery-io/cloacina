@@ -260,6 +260,12 @@ impl AsyncRuntimeHandle {
     // counts the branches in each macro expansion; a split only hides the count.
     #[allow(clippy::cognitive_complexity)]
     fn shutdown(&mut self) -> Result<(), ShutdownError> {
+        // The atexit hook also shuts down a runner that the program shut down.
+        // Its thread has ended, so there is no one to send to (CLOACINA-T-1614).
+        let Some(handle) = self.thread_handle.take() else {
+            debug!("Async runtime already shut down");
+            return Ok(());
+        };
         let start = std::time::Instant::now();
         debug!("Initiating async runtime shutdown");
 
@@ -269,44 +275,36 @@ impl AsyncRuntimeHandle {
         }
 
         // Wait for thread to finish with timeout
-        match self.thread_handle.take() {
-            Some(handle) => {
-                let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
 
-                let join_thread = thread::spawn(move || {
-                    let result = handle.join();
-                    let _ = done_tx.send(result);
-                });
+        let join_thread = thread::spawn(move || {
+            let result = handle.join();
+            let _ = done_tx.send(result);
+        });
 
-                match done_rx.recv_timeout(SHUTDOWN_TIMEOUT) {
-                    Ok(Ok(())) => {
-                        debug!(
-                            duration_ms = start.elapsed().as_millis() as u64,
-                            "Async runtime shutdown completed successfully"
-                        );
-                        Ok(())
-                    }
-                    Ok(Err(_panic_payload)) => {
-                        error!("Async runtime thread panicked during shutdown");
-                        Err(ShutdownError::ThreadPanic)
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        error!(
-                            timeout_secs = SHUTDOWN_TIMEOUT.as_secs(),
-                            "Async runtime shutdown timed out - thread may be stuck"
-                        );
-                        drop(join_thread);
-                        Err(ShutdownError::Timeout(SHUTDOWN_TIMEOUT.as_secs()))
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        error!("Join thread disconnected unexpectedly");
-                        Err(ShutdownError::ThreadPanic)
-                    }
-                }
-            }
-            _ => {
-                debug!("Async runtime already shut down");
+        match done_rx.recv_timeout(SHUTDOWN_TIMEOUT) {
+            Ok(Ok(())) => {
+                debug!(
+                    duration_ms = start.elapsed().as_millis() as u64,
+                    "Async runtime shutdown completed successfully"
+                );
                 Ok(())
+            }
+            Ok(Err(_panic_payload)) => {
+                error!("Async runtime thread panicked during shutdown");
+                Err(ShutdownError::ThreadPanic)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                error!(
+                    timeout_secs = SHUTDOWN_TIMEOUT.as_secs(),
+                    "Async runtime shutdown timed out - thread may be stuck"
+                );
+                drop(join_thread);
+                Err(ShutdownError::Timeout(SHUTDOWN_TIMEOUT.as_secs()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                error!("Join thread disconnected unexpectedly");
+                Err(ShutdownError::ThreadPanic)
             }
         }
     }
@@ -508,6 +506,10 @@ fn schedule_to_cron_dict(
 ) -> PyResult<Py<PyAny>> {
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("id", schedule.id.to_string())?;
+    dict.set_item(
+        "trigger_name",
+        schedule.trigger_name.as_deref().unwrap_or(""),
+    )?;
     dict.set_item("workflow_name", &schedule.workflow_name)?;
     dict.set_item(
         "cron_expression",
@@ -1002,8 +1004,9 @@ async fn register_embedded_python_triggers(
                     message: format!("Failed to read trigger schedule '{}': {}", name, e),
                 },
             )?;
-        if let Some(existing) = existing {
-            schedule.enabled = Some(existing.enabled);
+        match existing {
+            Some(existing) => schedule.enabled = Some(existing.enabled),
+            None => free_name_of_cron_schedule(&dal, &name, None).await,
         }
         dal.schedule().upsert_trigger(schedule).await.map_err(|e| {
             cloacina::executor::WorkflowExecutionError::Configuration {
@@ -1031,32 +1034,78 @@ async fn register_embedded_cron_trigger(
 ) {
     let workflow = trigger.workflow_name();
     let timezone = trigger.cron_timezone().unwrap_or_else(|| "UTC".to_string());
-    let options = match cloacina::models::schedule::CronScheduleOptions::from_declared(
+    let options = cloacina::models::schedule::CronScheduleOptions::from_declared(
         trigger.cron_catchup_policy().as_deref(),
         trigger.cron_max_active_runs(),
-    ) {
-        Ok(options) => options,
-        Err(e) => {
-            warn!(
-                "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
-                name, workflow, e
-            );
-            return;
-        }
+    );
+    let registered = match options {
+        Ok(options) => runner
+            .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
+            .await
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
     };
-    match runner
-        .register_cron_workflow_with_options(workflow, cron, &timezone, &options)
-        .await
-    {
-        Ok(id) => info!(
-            "Registered embedded Python cron trigger '{}' for workflow '{}' \
-             (cron='{}', timezone='{}', id={})",
-            name, workflow, cron, timezone, id
-        ),
+    match registered {
+        Ok(id) => {
+            info!(
+                "Registered embedded Python cron trigger '{}' for workflow '{}' \
+                 (cron='{}', timezone='{}', id={})",
+                name, workflow, cron, timezone, id
+            );
+            name_embedded_cron_schedule(&runner.dal(), id, name).await;
+        }
         Err(e) => warn!(
             "Embedded cron trigger '{}' for workflow '{}' is not registered: {}",
             name, workflow, e
         ),
+    }
+}
+
+/// Gives the cron schedule `id` the name of its trigger (CLOACINA-T-1632).
+async fn name_embedded_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    id: cloacina::UniversalUuid,
+    name: &str,
+) {
+    free_name_of_cron_schedule(dal, name, Some(id)).await;
+    match dal.schedule().name_cron_schedule(id, name).await {
+        Ok(true) => {}
+        Ok(false) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: a poll trigger \
+             has the same name",
+            name
+        ),
+        Err(e) => warn!(
+            "The schedule of the embedded cron trigger '{}' has no trigger name: {}",
+            name, e
+        ),
+    }
+}
+
+/// Takes the trigger name `name` from each cron schedule other than `keep`.
+/// The trigger had such a schedule when it had another expression, or when it
+/// was a cron trigger before. The name is unique.
+async fn free_name_of_cron_schedule(
+    dal: &cloacina::dal::DAL,
+    name: &str,
+    keep: Option<cloacina::UniversalUuid>,
+) {
+    let freed = async {
+        let held: Vec<_> = dal
+            .schedule()
+            .list(Some("cron"), false, i64::MAX, 0)
+            .await?
+            .into_iter()
+            .filter(|s| s.trigger_name.as_deref() == Some(name) && Some(s.id) != keep)
+            .map(|s| s.id)
+            .collect();
+        dal.schedule()
+            .release_trigger_names(held, vec![name.to_string()], false)
+            .await
+    };
+    let freed: Result<(), cloacina::error::ValidationError> = freed.await;
+    if let Err(e) = freed {
+        warn!("The trigger name '{}' is not free: {}", name, e);
     }
 }
 
@@ -1965,6 +2014,43 @@ mod tests {
         });
     }
 
+    /// CLOACINA-T-1614: the exit hook runs after an explicit `shutdown()`. It
+    /// has no thread to stop, and it writes no line.
+    #[test]
+    #[serial]
+    fn the_exit_hook_after_a_shutdown_writes_no_line() {
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        Python::initialize();
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        Python::attach(|py| {
+            let runner = PyDefaultRunner::new(py, &unique_sqlite_url()).unwrap();
+            runner.shutdown(py).expect("Shutdown should succeed");
+            capture.0.lock().unwrap().clear();
+            _shutdown_all_runners(py).expect("the exit hook");
+        });
+        // The hook marks the end of the interpreter, which goes on here.
+        ATEXIT_FIRED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(log, "");
+    }
+
     #[test]
     #[serial]
     fn test_runner_context_manager() {
@@ -2302,6 +2388,7 @@ def beside_a_graph():
                             get("timezone"),
                             get("catchup_policy"),
                             get("max_active_runs"),
+                            get("trigger_name"),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -2313,6 +2400,7 @@ def beside_a_graph():
             "UTC".to_string(),
             "run_all".to_string(),
             "2".to_string(),
+            "hourly_cron".to_string(),
         )];
 
         let runner = Python::attach(|py| {

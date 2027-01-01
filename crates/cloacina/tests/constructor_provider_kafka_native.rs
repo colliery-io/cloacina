@@ -529,3 +529,120 @@ async fn each_commit_mode_commits_as_it_says() {
             .expect("the source ended without an error");
     }
 }
+
+/// CLOACINA-T-1402: a Kafka source behind a full accumulator leaves its
+/// consumer group when the accumulator stops. The next consumer of the group
+/// gets the partition, and reads on after the last event that a reactor took.
+///
+/// With `CLOACINA_KAFKA_REQUIRED` set, no broker is a failure, not a skip.
+#[tokio::test]
+async fn a_full_kafka_source_leaves_its_group_at_shutdown() {
+    use cloacina::registry::loader::constructor_loader::ProviderStreamSource;
+
+    let broker = broker();
+    if !broker_reachable(&broker) {
+        assert!(
+            std::env::var_os("CLOACINA_KAFKA_REQUIRED").is_none(),
+            "no Kafka broker at {broker}, and CLOACINA_KAFKA_REQUIRED is set"
+        );
+        eprintln!(
+            "SKIP a_full_kafka_source_leaves_its_group_at_shutdown: no Kafka broker at {broker} \
+             (bring up the dev stack), test passes vacuously"
+        );
+        return;
+    }
+
+    let work = tempfile::TempDir::new().unwrap();
+    let opts = ProviderPackageOptions {
+        output: Some(work.path().join("kafka-provider.cloacina")),
+        release: false,
+        ..ProviderPackageOptions::new_native(provider_dir())
+    };
+    let result = package_constructor_provider_with(&opts, &this_checkout())
+        .expect("package kafka provider (native)");
+    let providers = tempfile::TempDir::new().unwrap();
+    unpack_provider_archive(&result.archive, providers.path(), &[])
+        .expect("unpack provider archive");
+
+    let run_id = uuid::Uuid::new_v4().simple().to_string();
+    let topic = format!("t1402-{run_id}");
+    let group = format!("t1402-group-{run_id}");
+    let config = KafkaSourceConfig {
+        broker,
+        topic: topic.clone(),
+        group: group.clone(),
+        commit: "after_stored".to_string(),
+    };
+    /// The boundaries of an accumulator, its shutdown signal and its task.
+    type Started = (
+        mpsc::Receiver<(SourceName, Vec<u8>)>,
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    );
+    /// Runs `source` behind an accumulator with room for `room` boundaries. The
+    /// merge channel takes 1 event, so the source itself waits for room too.
+    fn run(source: ProviderStreamSource, room: usize) -> Started {
+        let (boundary_tx, boundary_rx) = mpsc::channel(room);
+        let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(1);
+        let (shutdown_tx, shutdown_rx) = shutdown_signal();
+        let ctx = AccumulatorContext {
+            output: BoundarySender::new(boundary_tx, SourceName::new("kafka_source")),
+            name: "kafka_source".to_string(),
+            shutdown: shutdown_rx,
+            checkpoint: None,
+            health: None,
+        };
+        let runtime = tokio::spawn(async move {
+            let _socket_tx = socket_tx;
+            accumulator_runtime_with_source(
+                Passthrough,
+                ctx,
+                socket_rx,
+                AccumulatorRuntimeConfig {
+                    merge_channel_capacity: 1,
+                },
+                source,
+            )
+            .await
+        });
+        (boundary_rx, shutdown_tx, runtime)
+    }
+    let load =
+        || load_stream_accumulator_source(providers.path(), PROVIDER, "kafka_source", &config);
+
+    let payloads: Vec<String> = (1..=10)
+        .map(|n| serde_json::json!({ "n": n }).to_string())
+        .collect();
+    produce(&topic, &payloads);
+
+    // The reactor takes nothing: 2 boundaries wait for it, and the third event
+    // waits for room. The source is told of 2 events, and it waits in a send.
+    let (_boundaries, shutdown, _runtime) = run(load().await.expect("load the first source"), 2);
+    assert_eq!(
+        committed_within(&group, &topic, 2, Duration::from_secs(60)).await,
+        Some(2),
+        "the events that the channel of the reactor took are committed"
+    );
+    // Time for the source to fill the merge channel.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    shutdown.send(true).unwrap();
+
+    // The next consumer of the group, as after a load of the package again.
+    let (mut boundaries, shutdown, runtime) =
+        run(load().await.expect("load the second source"), 16);
+    for expected in 3..=10 {
+        let (_, bytes) = tokio::time::timeout(Duration::from_secs(60), boundaries.recv())
+            .await
+            .unwrap_or_else(|_| panic!("the next consumer gets message {expected}"))
+            .expect("the source runs");
+        let json: Vec<u8> = deserialize(&bytes).expect("decode the boundary frame");
+        let event: serde_json::Value = serde_json::from_slice(&json).expect("boundary JSON");
+        assert_eq!(event["n"], expected);
+    }
+    eprintln!("ok: the next consumer of the group read on from offset 2");
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), runtime)
+        .await
+        .expect("the runtime ends after shutdown")
+        .expect("the runtime did not panic");
+}

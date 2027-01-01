@@ -116,6 +116,30 @@ fn test_trigger_custom_name() {
     );
 }
 
+fn no_inbox() -> Result<TriggerResult, cloacina::TriggerError> {
+    Err(cloacina::TriggerError::TriggerNotFound {
+        name: "inbox".to_string(),
+    })
+}
+
+/// CLOACINA-T-1619: `cloacina::TriggerError` is a type of its own. `?` in a
+/// trigger function converts it to the type that a poll returns.
+#[trigger(on = "unified_test_workflow", poll_interval = "5s")]
+pub async fn umbrella_error_trigger() -> Result<TriggerResult, TriggerError> {
+    Ok(no_inbox()?)
+}
+
+#[tokio::test]
+async fn a_trigger_converts_the_error_type_of_cloacina() {
+    let runtime = cloacina::Runtime::new();
+    let trigger = runtime.get_trigger("umbrella_error_trigger").unwrap();
+    let error = trigger.poll().await.expect_err("the poll fails");
+    assert_eq!(
+        error.to_string(),
+        "Trigger poll error: Trigger not found: inbox"
+    );
+}
+
 // --- Cron trigger tests ---
 
 #[trigger(on = "unified_test_workflow", cron = "0 2 * * *", timezone = "UTC")]

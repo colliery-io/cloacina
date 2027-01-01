@@ -94,7 +94,7 @@ The WebSocket routes have rows like the REST routes, and the upgrade goes throug
 
 **A route with no row stops the server.** At start the server compares the routes it registered with the table, both ways. A route with no row, a row with no route, or a state-changing route whose row names no audit action is an error, and the server exits before it listens.
 
-**The middleware writes the audit row** of a state-changing route after the handler answers, under the action its row names. A handler adds the target and the facts of the action; it cannot leave the row out. A refusal on an audited route writes a row with the outcome `denied`.
+**The middleware writes the audit row** of a state-changing route after the handler answers, under the action its row names. A handler adds the target and the facts of the action; it cannot leave the row out. A refusal of the authorization on an audited route writes a row with the outcome `denied`. A refusal of the handler does so too when the route administers something: a key, a trusted key, an account, a secret, a limit, a pool, a setting, a package source or a tenant. A `denied` row holds the template of the route and known IDs, not the path of the caller.
 
 A key's tenant is set at creation and cannot change; cross-tenant access needs a separate key. A principal also carries a [priority](../../priority/) limit. The permissions of each role and the row of each route are in [Authorization: Routes and Roles](../../../reference/authorization/).
 

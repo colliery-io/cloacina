@@ -502,7 +502,7 @@ with cloaca.ComputationGraphBuilder("t1738_graph", reactor=TickReactor, graph={{
 
     for (name, _, written) in &tenants {
         endpoints
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 "ticks",
                 EndpointScope::of(Some(name)),
                 br#"{"n": 1}"#.to_vec(),

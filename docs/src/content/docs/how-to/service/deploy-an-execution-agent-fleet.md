@@ -185,7 +185,9 @@ Upgrade the server first, then the agents.
     log says
     `no agent of tenant <t>, pool <p> loads plugin interface 10 (agents here: 9)`.
     Upgrade the agents.
-  - The package has an older version. The task fails at once, with the reason.
+  - The package has an older version. The task waits until the compiler builds
+    the package again. If the build does not help, the task fails at once,
+    with the reason.
     [Publish the package again](../../constructors/consume-a-provider/#after-a-release-that-changes-the-plugin-interface).
 
 ## 5. Operate the fleet

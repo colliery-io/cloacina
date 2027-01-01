@@ -216,7 +216,7 @@ async fn reactor_constructor_fires_via_scheduler() {
 
     // Below the gate (1.0) → the WASM guest holds → no fire.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "x",
             cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 1.0 })).unwrap(),
@@ -232,7 +232,7 @@ async fn reactor_constructor_fires_via_scheduler() {
 
     // Above the gate (9.0) → the WASM guest fires → graph runs via the scheduler.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "x",
             cloacina::reactor::endpoints::EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 9.0 })).unwrap(),

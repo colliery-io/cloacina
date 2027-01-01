@@ -430,6 +430,38 @@ async fn handle_runner_accumulator_socket(
     debug!(accumulator = %name, "accumulator WebSocket closed (graph runner)");
 }
 
+/// How often the server pings a client whose frame waits for room.
+const FULL_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Sends one frame to the accumulator, and waits for room in its channel
+/// (CLOACINA-T-1383). The server reads no other frame during the wait. This
+/// slows the client down, and no event goes away.
+///
+/// A handler that does not read does not see that the client left. So it pings
+/// the client during the wait. `None` when the client left: then the
+/// accumulator does not get the frame.
+async fn forward_frame(
+    socket: &mut axum::extract::ws::WebSocket,
+    registry: &EndpointRegistry,
+    name: &str,
+    scope: EndpointScope<'_>,
+    bytes: Vec<u8>,
+) -> Option<Result<usize, cloacina::reactor::endpoints::EndpointRegistryError>> {
+    let mut send = std::pin::pin!(registry.send_to_accumulator_waiting(name, scope, bytes));
+    loop {
+        match tokio::time::timeout(FULL_PING_INTERVAL, &mut send).await {
+            Ok(sent) => return Some(sent),
+            Err(_) => {
+                debug!(accumulator = %name, "the accumulator is full, a frame waits for room");
+                let ping = axum::extract::ws::Message::Ping(Default::default());
+                if socket.send(ping).await.is_err() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// Handles an accepted accumulator WebSocket connection.
 ///
 /// Reads the messages and sends them through the EndpointRegistry to all
@@ -503,11 +535,15 @@ async fn handle_accumulator_socket(
                         .await;
                     break;
                 }
-                match registry.send_to_accumulator(&name, scope, bytes).await {
-                    Ok(count) => {
+                match forward_frame(&mut socket, &registry, &name, scope, bytes).await {
+                    None => {
+                        debug!(accumulator = %name, "the client is gone, its frame waited for room");
+                        break;
+                    }
+                    Some(Ok(count)) => {
                         debug!(accumulator = %name, recipients = count, "forwarded binary message");
                     }
-                    Err(e) => {
+                    Some(Err(e)) => {
                         warn!(accumulator = %name, error = %e, "failed to forward message");
                         if socket
                             .send(axum::extract::ws::Message::Close(Some(

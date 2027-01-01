@@ -78,7 +78,10 @@ The claim stays on the task row until the stale claim sweeper releases it.
 2. To find stale claims faster, set lower values. `stale_claim_threshold`
    must be greater than `heartbeat_interval` (default 10 seconds), or
    `build()` returns an error.
-3. Use a new database for each test run of packaged workflows. Old state of
+3. If `claimed_by` of the row is empty, wait 48 hours or cancel the run. The
+   sweeper sets such a task to `Failed` 48 hours after its last write. Version
+   0.15.0 and before can leave such rows.
+4. Use a new database for each test run of packaged workflows. Old state of
    an earlier run gives wrong failures.
 
 ---
@@ -564,7 +567,8 @@ agents for each tenant. If each tenant has the same trust as the server, add
 row, and the workflow page has the alert "Not loaded".
 
 - `load_status` `failed` on the workflow detail: `not_loaded_reason` and
-  `load_error` have the error of the last load. Examples are a condition of a
+  `load_error` have the error of the last load. One example is a trigger with
+  the name of a trigger of another package. Other examples are a condition of a
   reactor subscription that does not parse, and an import that raises.
 
 Without single trust, the server loads a package from the metadata document that

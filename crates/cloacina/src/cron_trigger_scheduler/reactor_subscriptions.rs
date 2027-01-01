@@ -21,16 +21,19 @@
 //! enabled reactor subscription and hands off one run for each firing. Each
 //! `reactor_firings_prune_interval`, it deletes the old firings.
 
-use super::Scheduler;
+use super::fan_out::StartFailure;
+use super::{CachedPredicate, Scheduler};
 use crate::context::Context;
 use crate::dal::unified::reactor_subscriptions::{
     ReactorFiring, ReactorSubscription, compile_predicate, truncate_predicate_text,
 };
 use crate::database::universal_types::{UniversalTimestamp, UniversalUuid};
+use crate::execution_planner::RunPriority;
 use crate::executor::WorkflowExecutionError;
 use chrono::Utc;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 /// CLOACINA-T-0922: how many consecutive CEL evaluation errors on the SAME
 /// reactor firing the scheduler tolerates. After that, it dead-letters the
@@ -183,11 +186,19 @@ impl Scheduler {
         let mut predicate_error_cleared = false;
 
         for firing in firings {
-            let context = reactor_firing_context(&sub.reactor_name, &firing);
+            let (context, hex_sources) = reactor_firing_context(&sub.reactor_name, &firing);
 
             if let Some(expr) = predicate_expr {
+                let hex = hex_source_hint(expr, &sub.reactor_name, &hex_sources);
                 match self
-                    .apply_predicate(sub, &firing, expr, &context, &mut predicate_error_cleared)
+                    .apply_predicate(
+                        sub,
+                        &firing,
+                        expr,
+                        &context,
+                        hex,
+                        &mut predicate_error_cleared,
+                    )
                     .await
                 {
                     PredicateStep::Dispatch => {}
@@ -225,12 +236,17 @@ impl Scheduler {
     ///
     /// A clean evaluation clears the stored predicate error, at most once in
     /// a drain (`already_cleared`).
+    ///
+    /// `hex` tells that the predicate reads a source whose value is a hex
+    /// string (CLOACINA-T-1737). It goes with the error of the evaluation. When
+    /// the predicate is false, it goes to the log one time.
     async fn apply_predicate(
         &self,
         sub: &ReactorSubscription,
         firing: &ReactorFiring,
         expr: &str,
         context: &Context<serde_json::Value>,
+        hex: Option<String>,
         already_cleared: &mut bool,
     ) -> PredicateStep {
         match self.evaluate_predicate(sub.id, expr, &sub.tenant_id, context) {
@@ -240,11 +256,26 @@ impl Scheduler {
                 PredicateStep::Dispatch
             }
             Ok(false) => {
+                if let Some(hex) = hex
+                    && self.first_hex_warning(sub.id)
+                {
+                    warn!(
+                        subscription = %sub.id.0,
+                        workflow = %sub.workflow_name,
+                        predicate = %truncate_predicate_text(expr),
+                        "a reactor predicate is false: {}",
+                        hex
+                    );
+                }
                 self.clear_predicate_error_if_needed(sub, already_cleared)
                     .await;
                 self.skip_filtered_firing(sub, firing).await
             }
             Err(eval_err) => {
+                let eval_err = match hex {
+                    Some(hex) => format!("{eval_err}: {hex}"),
+                    None => eval_err,
+                };
                 self.hold_failed_predicate(sub, firing, expr, &eval_err)
                     .await
             }
@@ -421,7 +452,14 @@ impl Scheduler {
     ) -> Result<(), WorkflowExecutionError> {
         match self
             .executor
-            .execute_async(&sub.workflow_name, context)
+            // The default priority starts the same run as `execute_async`.
+            .execute_async_as(
+                Uuid::new_v4(),
+                &sub.workflow_name,
+                context,
+                RunPriority::default(),
+                None,
+            )
             .await
         {
             Ok(handle) => {
@@ -433,6 +471,15 @@ impl Scheduler {
                     sub.workflow_name, sub.reactor_name,
                 );
                 Ok(())
+            }
+            Err(e) if StartFailure::of(&e) == StartFailure::Held => {
+                info!(
+                    subscription = %sub.id.0,
+                    firing = %firing.id.0,
+                    "the firing waits for workflow '{}': {}",
+                    sub.workflow_name, e
+                );
+                Err(e)
             }
             Err(e) => {
                 error!(
@@ -544,7 +591,7 @@ impl Scheduler {
         let program = {
             let mut cache = self.predicate_cache.lock();
             match cache.get(&sub_id) {
-                Some((cached_expr, prog)) if cached_expr == expr => prog.clone(),
+                Some(cached) if cached.expression == expr => cached.program.clone(),
                 _ => {
                     // CLOACINA-T-0922 — panic-safe compile: the CEL parser
                     // panics on some malformed input, and this runs inside
@@ -552,12 +599,28 @@ impl Scheduler {
                     let prog = Arc::new(
                         compile_predicate(expr).map_err(|e| format!("compile error: {}", e))?,
                     );
-                    cache.insert(sub_id, (expr.to_string(), prog.clone()));
+                    cache.insert(
+                        sub_id,
+                        CachedPredicate {
+                            expression: expr.to_string(),
+                            program: prog.clone(),
+                            warned_of_hex: false,
+                        },
+                    );
                     prog
                 }
             }
         };
         eval_cel_predicate_program(&program, tenant, context)
+    }
+
+    /// Whether this is the first time that the predicate of `sub_id` read a hex
+    /// string. A new expression counts again.
+    fn first_hex_warning(&self, sub_id: UniversalUuid) -> bool {
+        self.predicate_cache
+            .lock()
+            .get_mut(&sub_id)
+            .is_some_and(|cached| !std::mem::replace(&mut cached.warned_of_hex, true))
     }
 
     /// TTL prune of `reactor_firings` (COLLIERY-I-0099 / CLOACINA-T-0601).
@@ -614,16 +677,20 @@ enum PredicateStep {
 /// ([`firing_payload::decode`](crate::reactor::firing_payload::decode)). A
 /// payload that does not decode gives no source keys. The context also gets `reactor_name`,
 /// `reactor_firing_id` and `reactor_fired_at`.
+///
+/// The second value is the names of the sources that are a hex string.
 fn reactor_firing_context(
     reactor_name: &str,
     firing: &ReactorFiring,
-) -> Context<serde_json::Value> {
+) -> (Context<serde_json::Value>, Vec<String>) {
     let mut context = Context::<serde_json::Value>::new();
+    let mut hex_sources = Vec::new();
 
     if let Some(payload) = &firing.payload {
         match crate::reactor::firing_payload::decode(payload.as_slice()) {
-            Ok(sources) => {
-                for (source, value) in sources {
+            Ok(decoded) => {
+                hex_sources = decoded.hex_sources;
+                for (source, value) in decoded.values {
                     if let Err(e) = context.insert(&source, value) {
                         warn!(
                             "reactor firing {}: failed to insert source '{}' into context: {}",
@@ -647,7 +714,24 @@ fn reactor_firing_context(
         "reactor_fired_at",
         serde_json::json!(firing.fired_at.0.to_rfc3339()),
     );
-    context
+    (context, hex_sources)
+}
+
+/// Why the predicate `expr` cannot read the fields of a source, or `None` when
+/// it names no source of `hex_sources` (CLOACINA-T-1737).
+fn hex_source_hint(expr: &str, reactor: &str, hex_sources: &[String]) -> Option<String> {
+    let in_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    let names = |source: &str| {
+        expr.match_indices(source).any(|(at, _)| {
+            !expr[..at].ends_with(in_a_name) && !expr[at + source.len()..].starts_with(in_a_name)
+        })
+    };
+    let source = hex_sources.iter().find(|source| names(source))?;
+    Some(format!(
+        "the value of the source '{source}' of the reactor '{reactor}' is a hex string, \
+         not JSON, so a predicate cannot read its fields. Implement `boundary_to_json` on the \
+         `AccumulatorFactory` of the accumulator '{source}'"
+    ))
 }
 
 /// Evaluate a compiled CEL `Program` against a workflow context, and return
@@ -701,6 +785,21 @@ mod tests {
             c.insert(*k, v.clone()).unwrap();
         }
         c
+    }
+
+    /// CLOACINA-T-1737: the hint names the source that the predicate reads, and
+    /// no other source.
+    #[test]
+    fn a_predicate_on_a_hex_source_gets_a_hint() {
+        let hex = ["quote".to_string()];
+        let hint = hex_source_hint("payload.quote.price > 100", "pricing", &hex).unwrap();
+        assert!(
+            hint.contains("'quote' of the reactor 'pricing'") && hint.contains("boundary_to_json"),
+            "{hint}"
+        );
+        assert!(hex_source_hint("payload['quote'].price > 100", "pricing", &hex).is_some());
+        assert!(hex_source_hint("payload.quotes.price > 100", "pricing", &hex).is_none());
+        assert!(hex_source_hint("payload.quote.price > 100", "pricing", &[]).is_none());
     }
 
     #[test]

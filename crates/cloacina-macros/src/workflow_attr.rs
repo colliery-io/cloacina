@@ -709,6 +709,13 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
     // `cloacina::package!();` at the crate root for fidius to find them.
     let _ = packaged_registration;
 
+    let embedded_registration = crate::build_mode_scope(quote! {
+        #[cfg(not(feature = "packaged"))]
+        const _: () = {
+            #embedded_registration
+        };
+    });
+
     quote! {
         #(#mod_attrs)*
         #mod_vis mod #mod_name {
@@ -725,10 +732,7 @@ fn generate_workflow_attr(attrs: UnifiedWorkflowAttributes, input: ItemMod) -> T
 
         #workflow_descriptor_entry
 
-        #[cfg(not(feature = "packaged"))]
-        const _: () = {
-            #embedded_registration
-        };
+        #embedded_registration
     }
 }
 
@@ -920,7 +924,7 @@ fn workflow_descriptor_entry(
         None => quote! { ::core::option::Option::None },
     };
 
-    quote! {
+    crate::build_mode_scope(quote! {
         #[cfg(not(feature = "packaged"))]
         ::cloacina::cloacina_workflow_plugin::inventory::submit! {
             ::cloacina::cloacina_workflow_plugin::WorkflowDescriptorEntry {
@@ -950,7 +954,7 @@ fn workflow_descriptor_entry(
                 reactor_subscriptions: #reactor_subscriptions_packaged,
             }
         }
-    }
+    })
 }
 
 /// CLOACINA-T-1224: the `reactor(..)` entries, as a fn the shell calls.
@@ -1353,7 +1357,7 @@ fn build_constructor_inventory_entries(
                 }
             });
 
-            quote! {
+            crate::build_mode_scope(quote! {
                 #[cfg(not(feature = "packaged"))]
                 ::cloacina::cloacina_workflow_plugin::inventory::submit! {
                     ::cloacina::cloacina_workflow_plugin::TaskEntry {
@@ -1379,7 +1383,7 @@ fn build_constructor_inventory_entries(
                         dependencies: || ::std::vec![ #( #deps.to_string() ),* ],
                     }
                 }
-            }
+            })
         })
         .collect()
 }
@@ -1497,7 +1501,7 @@ fn build_task_inventory_entries(
                     },
                 }
             };
-            quote! {
+            crate::build_mode_scope(quote! {
                 #[cfg(not(feature = "packaged"))]
                 ::cloacina::cloacina_workflow_plugin::inventory::submit! {
                     ::cloacina::cloacina_workflow_plugin::TaskEntry #task_entry_body
@@ -1507,7 +1511,7 @@ fn build_task_inventory_entries(
                 ::cloacina_workflow_plugin::inventory::submit! {
                     ::cloacina_workflow_plugin::TaskEntry #task_entry_body
                 }
-            }
+            })
         })
         .collect()
 }
@@ -1705,12 +1709,14 @@ fn generate_packaged_registration(
                             success: true,
                             context_json: Some(ctx_json),
                             error: None,
+                            removed_keys: context.removed_keys().map(String::from).collect(),
                         })
                     }
                     Err(e) => Ok(cloacina_workflow_plugin::TaskExecutionResult {
                         success: false,
                         context_json: None,
                         error: Some(e),
+                        removed_keys: Vec::new(),
                     }),
                 }
             }

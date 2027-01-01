@@ -37,6 +37,7 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 use tracing::Instrument;
 
+use super::context_merge::TaskInput;
 use super::slot_token::SlotToken;
 use super::task_handle::{TaskHandle, with_task_handle};
 use super::types::{ClaimedTask, ExecutorConfig};
@@ -244,12 +245,13 @@ impl ThreadTaskExecutor {
     /// * `dependencies` - Task dependencies
     ///
     /// # Returns
-    /// Result with the execution context of the task
+    /// Result with the execution context of the task, and the input that the
+    /// result handler needs
     async fn build_task_context(
         &self,
         claimed_task: &ClaimedTask,
         dependencies: &[crate::task::TaskNamespace],
-    ) -> Result<Context<serde_json::Value>, ExecutorError> {
+    ) -> Result<(Context<serde_json::Value>, TaskInput), ExecutorError> {
         // CLOACINA-T-0633: delegate to the shared TaskContextBuilder so the
         // thread executor and the fleet executor resolve dependency context
         // identically (same drift-elimination pattern as TaskResultHandler).
@@ -257,7 +259,7 @@ impl ThreadTaskExecutor {
             .with_secret_resolver(self.secret_resolver.clone())
             .with_secret_grants(self.secret_grants)
             .with_context_limits(self.config.context_limits)
-            .build(claimed_task, dependencies)
+            .build_with_input(claimed_task, dependencies)
             .await
     }
 
@@ -625,7 +627,7 @@ impl ThreadTaskExecutor {
         if let Err(e) = self
             .dal
             .task_execution()
-            .mark_started(event.task_execution_id)
+            .mark_started_by(event.task_execution_id, self.claim_runner_id())
             .await
         {
             tracing::warn!(
@@ -639,12 +641,12 @@ impl ThreadTaskExecutor {
     /// Step 7: finds the task in the version of the execution, and builds the
     /// input context, in this order.
     ///
-    /// Returns the task and its context, or the first failure.
+    /// Returns the task, its context and its input, or the first failure.
     async fn prepare_task(
         &self,
         event: &TaskReadyEvent,
         claimed_task: &ClaimedTask,
-    ) -> Result<(Arc<dyn Task>, Context<serde_json::Value>), PreRunFailure> {
+    ) -> Result<(Arc<dyn Task>, Context<serde_json::Value>, TaskInput), PreRunFailure> {
         // Resolve task from global registry
         let namespace = parse_namespace(&claimed_task.task_name).map_err(|e| PreRunFailure {
             reason: "validation_failed",
@@ -663,7 +665,7 @@ impl ThreadTaskExecutor {
 
         // Build context for execution
         let dependencies = task.dependencies();
-        let context = self
+        let (context, input) = self
             .build_task_context(claimed_task, dependencies)
             .await
             .map_err(|e| PreRunFailure {
@@ -675,7 +677,7 @@ impl ThreadTaskExecutor {
                 },
                 message: format!("Context build failed: {}", e),
             })?;
-        Ok((task, context))
+        Ok((task, context, input))
     }
 
     /// The exit of step 7: counts the failed task, marks it Failed, and gives
@@ -999,7 +1001,7 @@ impl TaskExecutor for ThreadTaskExecutor {
             attempt: event.attempt,
         };
 
-        let (task, context) = match self.prepare_task(&event, &claimed_task).await {
+        let (task, context, input) = match self.prepare_task(&event, &claimed_task).await {
             Ok(prepared) => prepared,
             Err(failure) => {
                 // CLOACINA-T-1529: steps 10 and 11 also on this exit. Else the
@@ -1037,7 +1039,8 @@ impl TaskExecutor for ThreadTaskExecutor {
         let retry_policy = task.retry_policy();
         let result = Ok(self
             .result_handler
-            .handle_outcome(
+            .handle_outcome_of(
+                Some(input),
                 &event,
                 &claimed_task,
                 execution_result,

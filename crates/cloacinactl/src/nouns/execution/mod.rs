@@ -238,7 +238,8 @@ fn origin_text(row: &serde_json::Value) -> String {
 }
 
 /// The table form of the executions list (CLOACINA-T-1612): one row for
-/// each execution, with what started it. `limit` cuts a long cell.
+/// each execution, with its priority and what started it. `limit` cuts a long
+/// cell.
 fn executions_text(body: &serde_json::Value, limit: Option<usize>) -> String {
     let items = body
         .get("items")
@@ -253,6 +254,7 @@ fn executions_text(body: &serde_json::Value, limit: Option<usize>) -> String {
         "ID",
         "WORKFLOW_NAME",
         "STATUS",
+        "PRIORITY",
         "ORIGIN",
         "STARTED_AT",
         "COMPLETED_AT",
@@ -265,6 +267,7 @@ fn executions_text(body: &serde_json::Value, limit: Option<usize>) -> String {
                 text_of(row, "id"),
                 text_of(row, "workflow_name"),
                 text_of(row, "status"),
+                render::priority_text(row.get("priority")),
                 origin_text(row),
                 text_of(row, "started_at"),
                 text_of(row, "completed_at"),
@@ -531,10 +534,10 @@ mod tests {
         assert_eq!(events_text(&serde_json::json!([]), None), "No items.\n");
     }
 
-    /// CLOACINA-T-1612: the executions table says what started each
-    /// execution.
+    /// CLOACINA-T-1612, CLOACINA-T-1718: the executions table has the priority
+    /// of each execution and what started it.
     #[test]
-    fn the_executions_table_shows_the_origin() {
+    fn the_executions_table_shows_the_priority_and_the_origin() {
         let row = |id: &str, origin: serde_json::Value, trigger: serde_json::Value| {
             serde_json::json!({
                 "id": id, "workflow_name": "wf", "status": "Completed",
@@ -543,7 +546,7 @@ mod tests {
             })
         };
         let null = serde_json::Value::Null;
-        let body = serde_json::json!({"items": [
+        let mut body = serde_json::json!({"items": [
             row("a", "manual".into(), null.clone()),
             row("b", null.clone(), serde_json::json!({"schedule_type": "cron",
                 "cron_expression": "0 2 * * *", "trigger_name": "nightly"})),
@@ -553,14 +556,16 @@ mod tests {
                 "cron_expression": null, "trigger_name": "on_file"})),
             row("e", null.clone(), null),
         ], "total": 5});
+        body["items"][0]["priority"] = serde_json::json!({"asked": 7, "given": 3});
+        body["items"][1]["priority"] = serde_json::json!({"asked": 5, "given": 5});
         assert_eq!(
             executions_text(&body, None),
-            "ID  WORKFLOW_NAME  STATUS     ORIGIN           STARTED_AT  COMPLETED_AT\n\
-             a   wf             Completed  manual           t1          -\n\
-             b   wf             Completed  cron nightly     t1          -\n\
-             c   wf             Completed  cron 0 2 * * *   t1          -\n\
-             d   wf             Completed  trigger on_file  t1          -\n\
-             e   wf             Completed  -                t1          -\n"
+            "ID  WORKFLOW_NAME  STATUS     PRIORITY     ORIGIN           STARTED_AT  COMPLETED_AT\n\
+             a   wf             Completed  3 (asked 7)  manual           t1          -\n\
+             b   wf             Completed  5            cron nightly     t1          -\n\
+             c   wf             Completed  -            cron 0 2 * * *   t1          -\n\
+             d   wf             Completed  -            trigger on_file  t1          -\n\
+             e   wf             Completed  -            -                t1          -\n"
         );
     }
 

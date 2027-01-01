@@ -53,10 +53,11 @@ start and the link, recovery finds the run by that id. So each fire gets one
 run. A fire whose process stopped before the start is a row with no workflow
 execution. That gap is what recovery looks for.
 
-When the package of the workflow is unloaded between the two steps, the
-scheduler gives the fires back: it moves the schedule back to the first of them
-and deletes their `schedule_executions` rows. The schedule is then due, and the
-fires run when the workflow is loaded again. When another replica has already
+Between the two steps, the package of the workflow can be unloaded, or a pause
+of the workflow or of the schedule can come. Then the scheduler gives the fires
+back: it moves the schedule back to the first of them and deletes their
+`schedule_executions` rows. The schedule is then due, and the fires run after
+the load or the resume. When another replica has already
 taken a later fire, the schedule cannot go back. The rows then stay, and
 recovery starts the runs. It does the same for a fire whose start the database
 refused.
@@ -86,6 +87,13 @@ Every 5 minutes (`cron_recovery_interval`) the recovery service looks for
 - Otherwise recovery starts the run, with `is_recovery`, `recovery_attempt`
   and `original_execution_id` in its context, with the bound params of the
   schedule, and with the interval of the fire time it stands for.
+
+A fire of a poll trigger has a `schedule_executions` row too, and its workflow
+execution also has the id of the row. The row does not hold the context that
+the trigger gave. So when the process stopped before the start, recovery starts
+the run only for a trigger that has no cursor and gave no context. It closes
+each other such row with no run and logs a warning. A trigger with a cursor
+sees the same data at its next poll.
 
 The attempt count and the claim of a recovery live on the row, not in the
 process: a restart does not reset the count, and of several replicas only the

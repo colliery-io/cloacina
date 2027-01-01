@@ -162,24 +162,32 @@ pub fn WorkflowDetail() -> impl IntoView {
     let auth = use_auth();
     let navigate = StoredValue::new(use_navigate());
     let params = use_params_map();
-    let name = Signal::derive(move || params.read().get("name").unwrap_or_default());
+    // The path has a package name, or a package id: the link of the upload
+    // page has the id. The page shows and sends the name of the answer
+    // (CLOACINA-T-1659).
+    let key = Signal::derive(move || params.read().get("name").unwrap_or_default());
 
     let detail = poll_resource(move |c| {
-        let name = name.get();
-        async move { c.get_workflow(&name, None).await }
+        let key = key.get();
+        async move { c.get_workflow(&key, None).await }
     });
     let data = Signal::derive(move || detail.get().and_then(|r| r.ok()));
     let loading = Signal::derive(move || detail.get().is_none());
+    let package = Signal::derive(move || data.get().map(|d| d.package_name).unwrap_or_default());
+    // Only a built package can run.
+    let built = Signal::derive(move || {
+        data.with(|d| d.as_ref().is_some_and(|d| d.build_status == "success"))
+    });
     let wf_name = Signal::derive(move || {
         data.get()
             .map(|d| {
                 if d.workflow_name.is_empty() {
-                    name.get()
+                    d.package_name
                 } else {
                     d.workflow_name
                 }
             })
-            .unwrap_or_else(|| name.get())
+            .unwrap_or_else(|| key.get())
     });
 
     // Recent runs for the heatmap (last 40 of this workflow).
@@ -295,14 +303,13 @@ pub fn WorkflowDetail() -> impl IntoView {
         let Some(conn) = auth.connection() else {
             return;
         };
-        let n = name.get_untracked();
         busy.set(true);
         leptos::task::spawn_local(async move {
             if let Ok(client) = client_for(&conn) {
                 let _ = if d.paused {
-                    client.resume_workflow(&n, None).await
+                    client.resume_workflow(&d.package_name, None).await
                 } else {
-                    client.pause_workflow(&n, None).await
+                    client.pause_workflow(&d.package_name, None).await
                 };
             }
             busy.set(false);
@@ -316,14 +323,13 @@ pub fn WorkflowDetail() -> impl IntoView {
         let Some(conn) = auth.connection() else {
             return;
         };
-        let n = name.get_untracked();
         busy.set(true);
         del_error.set(String::new());
         leptos::task::spawn_local(async move {
             let result = async {
                 let client = client_for(&conn)?;
                 client
-                    .delete_workflow(&n, &d.version, None)
+                    .delete_workflow(&d.package_name, &d.version, None)
                     .await
                     .map_err(|e| e.to_string())
             }
@@ -359,7 +365,7 @@ pub fn WorkflowDetail() -> impl IntoView {
     let header = move || {
         view! {
             <PageHeader
-                title=workflow_label(&name.get(), &data.get().map(|d| d.workflow_name).unwrap_or_default())
+                title=workflow_label(&package.get(), &wf_name.get())
                 back_href="/workflows"
                 back_label="Workflows"
                 meta=Box::new(move || view! {
@@ -387,9 +393,9 @@ pub fn WorkflowDetail() -> impl IntoView {
                     })}
                 }.into_any())
                 actions=Box::new(move || view! {
-                    <Show when=move || auth.can_write()>
+                    <Show when=move || built.get() && auth.can_write()>
                         <Button on_click=Callback::new(move |_| {
-                            exec_target.set(Some((name.get_untracked(), wf_name.get_untracked())));
+                            exec_target.set(Some((package.get_untracked(), wf_name.get_untracked())));
                             exec_open.set(true);
                         })>
                             "Run"
@@ -717,10 +723,14 @@ pub fn WorkflowDetail() -> impl IntoView {
         view! {
             <Show
                 when=move || current_exec_id.get().is_some()
-                fallback=|| view! {
+                fallback=move || view! {
                     <Empty
                         message="No executions of this workflow yet."
-                        hint="Start one with Run, or with `cloacinactl workflow run <workflow>`."
+                        hint=if built.get() {
+                            "Start one with Run, or with `cloacinactl workflow run <workflow>`."
+                        } else {
+                            "This package has no build, so it cannot run."
+                        }
                     />
                 }
             >
@@ -822,7 +832,7 @@ pub fn WorkflowDetail() -> impl IntoView {
                             <span class="app-text app-fg2">
                                 {move || format!(
                                     "Delete {} v{}? This removes the package from the tenant.",
-                                    name.get(),
+                                    package.get(),
                                     data.get().map(|d| d.version).unwrap_or_default()
                                 )}
                             </span>

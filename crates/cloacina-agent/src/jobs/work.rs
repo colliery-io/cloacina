@@ -163,7 +163,7 @@ pub(crate) fn spawn_refusal(
 /// 5. **Make a `Context<serde_json::Value>`** from the inlined
 ///    `WorkPacket.context`.
 /// 6. **Run the task** under the packet's timeout. Map the outcome to
-///    `AgentOutcome::Success { context }`, `Failure {..}` or a timeout.
+///    `AgentOutcome::Success { context, .. }`, `Failure {..}` or a timeout.
 ///
 /// CLOACINA-T-1028: steps 1, 2 and the secret unwrap run here, in the agent.
 /// Steps 3 to 6 are [`run_job`]. It runs in a worker process of the task, or
@@ -336,6 +336,7 @@ pub(crate) fn add_workflow_secrets(
 fn warmed_up() -> cloacina_fleet_protocol::AgentOutcome {
     cloacina_fleet_protocol::AgentOutcome::Success {
         context: serde_json::Value::Null,
+        removed_keys: Vec::new(),
     }
 }
 
@@ -486,6 +487,7 @@ pub(crate) async fn run_job(
             let output_value = context_to_value(&output);
             cloacina_fleet_protocol::AgentOutcome::Success {
                 context: output_value,
+                removed_keys: output.removed_keys().map(String::from).collect(),
             }
         }
         // CLOACINA-T-1261: a context error from `?` names the task.

@@ -44,6 +44,7 @@ impl CallApiTask {
         serde_json::json!({ "type" : "Always" })
     }
 }
+#[allow(unexpected_cfgs)]
 #[::cloacina_workflow::__private::async_trait::async_trait]
 impl ::cloacina_workflow::Task for CallApiTask {
     async fn execute(
