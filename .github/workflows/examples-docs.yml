@@ -161,7 +161,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-        with:
 
       - uses: ./.github/actions/free-disk-space
 
@@ -464,7 +463,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-        with:
 
       # The Simplified Technical English check (CLOACINA-D-0020): each page
       # has the count of findings of docs/ste-baseline.json, and each Rust
