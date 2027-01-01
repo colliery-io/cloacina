@@ -22,7 +22,7 @@
 //! tokio tasks, adds endpoints to the registry, and restarts a task that
 //! panics.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -31,6 +31,7 @@ use tracing::{error, info, warn};
 use crate::accumulator::{AccumulatorHealth, health_channel, shutdown_signal};
 use crate::computation_graph::types::{GraphResult, InputCache, SourceName};
 use crate::reactor::endpoints::{AccumulatorAuthPolicy, EndpointRegistry, ReactorAuthPolicy};
+use crate::reactor::firing_payload::SourceFactories;
 use crate::reactor::runtime::{
     CompiledGraphFn, InputStrategy, ReactionMode, ReactorFireDecider, ReactorHandle,
     ReactorRuntime, reactor_health_channel,
@@ -122,18 +123,32 @@ pub trait AccumulatorFactory: Send + Sync {
     /// text, sent with [`BoundarySender::send`](crate::accumulator::BoundarySender::send)
     /// (CLOACINA-T-1727). Each accumulator of a package is one. A workflow that
     /// subscribes to the reactor then gets the JSON value of the source. With
-    /// `false`, it gets the bytes of the boundary as a hex string.
+    /// `false`, it gets what [`boundary_to_json`](Self::boundary_to_json)
+    /// gives.
     fn boundary_is_json(&self) -> bool {
         false
     }
+
+    /// The JSON value of one boundary, for an accumulator whose boundary has a
+    /// type of its own (CLOACINA-T-1737). `boundary` is what the accumulator
+    /// sent: decode it with
+    /// [`types::deserialize`](crate::computation_graph::types::deserialize) to
+    /// the `Output` of the accumulator. A workflow that subscribes to the
+    /// reactor gets this value, and its `when` can read the fields.
+    ///
+    /// The reactor calls it on each fire, when `boundary_is_json` is `false`.
+    /// With `None`, the default, the workflow gets the bytes of the boundary
+    /// as a hex string.
+    fn boundary_to_json(&self, _boundary: &[u8]) -> Option<serde_json::Value> {
+        None
+    }
 }
 
-/// The accumulators whose boundaries are JSON.
-fn json_sources(accumulators: &[AccumulatorDeclaration]) -> HashSet<SourceName> {
+/// The factory of each accumulator, by the name of its source.
+fn source_factories(accumulators: &[AccumulatorDeclaration]) -> SourceFactories {
     accumulators
         .iter()
-        .filter(|a| a.factory.boundary_is_json())
-        .map(|a| SourceName::new(&a.name))
+        .map(|a| (SourceName::new(&a.name), a.factory.clone()))
         .collect()
 }
 
@@ -1328,7 +1343,7 @@ impl ComputationGraphScheduler {
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
         .with_criteria_sources(criteria_sources.clone())
-        .with_json_sources(json_sources(&accumulators))
+        .with_source_factories(source_factories(&accumulators))
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
@@ -2127,8 +2142,21 @@ impl ComputationGraphScheduler {
             emit_component_health(label, "reactor", "stopped");
         }
 
-        for (acc_name, handle) in running.accumulator_handles {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+        for (acc_name, mut handle) in running.accumulator_handles {
+            // CLOACINA-T-1402: an accumulator that does not end is stopped, and
+            // its source with it. A source left behind keeps its hold on the
+            // broker, for example the partitions of a Kafka consumer group.
+            if tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle)
+                .await
+                .is_err()
+            {
+                warn!(
+                    reactor = %reactor_name,
+                    accumulator = %acc_name,
+                    "the accumulator did not end in 5 s after the shutdown signal, stopping its task"
+                );
+                handle.abort();
+            }
             for label in &graph_labels {
                 emit_component_health(label, &acc_name, "stopped");
             }
@@ -2684,7 +2712,7 @@ impl ComputationGraphScheduler {
         .with_health(reactor_health_tx)
         .with_expected_sources(expected_sources)
         .with_criteria_sources(running.criteria_sources.clone())
-        .with_json_sources(json_sources(&running.declaration.accumulators))
+        .with_source_factories(source_factories(&running.declaration.accumulators))
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))

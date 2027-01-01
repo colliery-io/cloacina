@@ -237,6 +237,9 @@ mod reactor_firings_tenant;
 /// router (CLOACINA-T-1380).
 mod reactor_limits_in_process;
 
+/// A full accumulator of a reactor in the server process (CLOACINA-T-1383).
+mod accumulator_full;
+
 /// The global tables move to `cloacina_global`; `public`'s own pool
 /// (CLOACINA-T-1080).
 mod global_split;
@@ -1375,7 +1378,7 @@ async fn ready_stays_200_with_crashed_graph_visible_in_health_routes() {
 
     // Fire it: push one event, then wait for the reactor task to die.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0916_alpha",
             cloacina::reactor::endpoints::EndpointScope::untenanted(),
             b"{\"v\":1}".to_vec(),
@@ -2320,11 +2323,13 @@ const CARDINALITY_IGNORED_LABELS: &[&str] = &["le", "quantile", "tenant"];
 /// without the labels of [`CARDINALITY_IGNORED_LABELS`].
 /// `cloacina_component_health` has five `state` label sets for each graph
 /// and component that a test loads. The tests share one recorder. In a full
-/// run, the graphs of the CLOACINA-T-1247 test put it over 64.
+/// run, the graphs of the CLOACINA-T-1247 test put it over 64, and the graph
+/// of the CLOACINA-T-1383 tests puts it over 128.
 fn cardinality_ceiling(metric: &str) -> usize {
     match metric {
-        "cloacina_api_request_duration_seconds" | "cloacina_api_requests_total" => 256,
-        "cloacina_component_health" => 128,
+        "cloacina_api_request_duration_seconds"
+        | "cloacina_api_requests_total"
+        | "cloacina_component_health" => 256,
         _ => 64,
     }
 }

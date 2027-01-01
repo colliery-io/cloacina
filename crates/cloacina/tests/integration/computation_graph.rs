@@ -533,7 +533,7 @@ async fn test_computation_graph_scheduler_end_to_end() {
     // Push event via registry (simulates WebSocket push)
     let event = AlphaData { value: 5.0 };
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&event).unwrap(),
@@ -565,7 +565,7 @@ async fn test_computation_graph_scheduler_end_to_end() {
 
     // Push again — reactor is paused, should NOT fire
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 10.0 }).unwrap(),
@@ -2015,7 +2015,7 @@ mod resilience_tests {
         // so poll instead of using a fixed sleep.
         let event = AlphaData { value: 1.0 };
         registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 "alpha",
                 EndpointScope::untenanted(),
                 serde_json::to_vec(&event).unwrap(),
@@ -2033,7 +2033,7 @@ mod resilience_tests {
 
         // Push event 2 — accumulator will panic on the 2nd process()
         registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 "alpha",
                 EndpointScope::untenanted(),
                 serde_json::to_vec(&AlphaData { value: 2.0 }).unwrap(),
@@ -2043,7 +2043,7 @@ mod resilience_tests {
 
         // Trigger supervisor check — poll because the panic propagation through
         // the spawned task is async and `is_finished()` may not be true the
-        // instant after `send_to_accumulator` returns.
+        // instant after `send_to_accumulator_waiting` returns.
         let mut restarted = 0;
         let restart_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < restart_deadline {
@@ -2061,7 +2061,7 @@ mod resilience_tests {
         // Push event 3 — the respawned accumulator (spawn_num=1) won't panic.
         // Poll for the next fire instead of relying on a fixed sleep.
         registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 "alpha",
                 EndpointScope::untenanted(),
                 serde_json::to_vec(&AlphaData { value: 3.0 }).unwrap(),
@@ -2164,7 +2164,7 @@ mod resilience_tests {
 
         async fn crash_reactor(registry: &EndpointRegistry, scheduler: &ComputationGraphScheduler) {
             registry
-                .send_to_accumulator(
+                .send_to_accumulator_waiting(
                     "t0915_alpha",
                     EndpointScope::untenanted(),
                     serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),
@@ -2649,7 +2649,7 @@ async fn test_cloaci_t_0538_split_form_scheduler_end_to_end() {
         .expect("load_graph_split should succeed");
 
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 7.0 }).unwrap(),
@@ -2815,7 +2815,7 @@ async fn test_cloaci_t_0544_two_graphs_share_one_reactor_via_split_form() {
 
     // One event into alpha — both subscribers should fire on the same firing.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 4.0 }).unwrap(),
@@ -2849,7 +2849,7 @@ async fn test_cloaci_t_0544_two_graphs_share_one_reactor_via_split_form() {
         .await
         .unwrap();
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 5.0 }).unwrap(),
@@ -3042,7 +3042,7 @@ async fn test_cloaci_t_0544_dispatch_is_concurrent() {
         .unwrap();
 
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),
@@ -3192,7 +3192,7 @@ async fn test_cloaci_t_0545_load_reactor_then_bind_graph() {
 
     // Push event → graph fires.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),
@@ -3307,7 +3307,7 @@ async fn test_cloaci_t_0544_unbind_keeps_reactor_running() {
 
     // Push an event; only `later` should fire (g was unbound).
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&AlphaData { value: 9.0 }).unwrap(),
@@ -3672,7 +3672,7 @@ async fn test_cloaci_t_0921_cross_tenant_accumulator_isolation() {
 
     // ---- Inject as tenant A ----
     let delivered = registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0921_shared",
             EndpointScope::tenant("acme"),
             serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),
@@ -3697,7 +3697,7 @@ async fn test_cloaci_t_0921_cross_tenant_accumulator_isolation() {
 
     // A tenant cannot reach the other tenant's accumulator by naming it.
     let mut initech = registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0921_shared",
             EndpointScope::tenant("initech"),
             serde_json::to_vec(&AlphaData { value: 2.0 }).unwrap(),
@@ -3715,7 +3715,7 @@ async fn test_cloaci_t_0921_cross_tenant_accumulator_isolation() {
         .unwrap();
 
     initech = registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0921_shared",
             EndpointScope::tenant("acme"),
             serde_json::to_vec(&AlphaData { value: 3.0 }).unwrap(),
@@ -3724,7 +3724,7 @@ async fn test_cloaci_t_0921_cross_tenant_accumulator_isolation() {
     assert!(initech.is_err(), "tenant A's accumulator is gone");
 
     let delivered_b = registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "t0921_shared",
             EndpointScope::tenant("globex"),
             serde_json::to_vec(&AlphaData { value: 4.0 }).unwrap(),
@@ -3878,7 +3878,7 @@ async fn test_t1189_when_all_of_one_accumulator_fires_on_that_accumulator() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 let sent = registry
-                    .send_to_accumulator(
+                    .send_to_accumulator_waiting(
                         name,
                         EndpointScope::untenanted(),
                         serde_json::to_vec(&AlphaData { value: 1.0 }).unwrap(),

@@ -106,6 +106,9 @@ diesel_migrations = { version = "2.1.0" }
 # CLOACINA-T-0570 contract test signs a temp-file payload before driving the upload
 # handler. Used in tests only.
 tempfile = "3"
+# A WebSocket client for the tests, as the one of `cloacina-client`.
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 
 [build-dependencies]
 cloacina-build = { workspace = true }
