@@ -30,7 +30,7 @@ use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use uuid::Uuid;
 
 use crate::actuator::builds::{
-    BuildPass, BuildQueue, BuildRows, BuildRun, BuildStart, BuildState, DalBuildRows, FailureKind,
+    BuildPass, BuildQueues, BuildRows, BuildRun, BuildStart, BuildState, DalBuildRows, FailureKind,
     LiveBuild,
 };
 use crate::actuator::{ActuatorError, FleetActuator, ReconcileOutcome};
@@ -44,9 +44,10 @@ pub(super) struct OneTenant {
 
 #[async_trait]
 impl BuildRows for OneTenant {
-    async fn queues(&self) -> Result<Vec<(String, BuildQueue)>, String> {
+    async fn queues(&self) -> Result<BuildQueues, String> {
         let mut queues = self.rows.queues().await?;
-        queues.retain(|(t, _)| *t == self.tenant);
+        queues.read.retain(|(t, _)| *t == self.tenant);
+        queues.unread.retain(|t| *t == self.tenant);
         Ok(queues)
     }
     async fn building(&self, tenant_id: &str) -> Result<Vec<Uuid>, String> {

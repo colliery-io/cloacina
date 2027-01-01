@@ -30,6 +30,9 @@
 //!    gets no work and does not know it. When its socket closes, it opens a
 //!    new session and registers again.
 
+use std::collections::HashSet;
+
+use cloacina_fleet_protocol::{AGENT_RECIPIENT_PREFIX, WORK_PACKET_KIND};
 use tracing::{info, warn};
 
 use crate::agent_registry::AgentRegistry;
@@ -57,12 +60,11 @@ pub async fn sweep_tick(
         Ok(dead) => {
             // CLOACINA-T-1317: a dead agent's reactor starts are closed, not
             // moved: each carries the epoch of its owner.
-            if let Some(reactors) = reactors {
-                for agent in &dead {
-                    reactors.close_starts_of(&agent.agent_id).await;
-                }
-            }
-            reclaim(registry, outbox, wake, &dead).await
+            let work_only = match reactors {
+                Some(reactors) => close_starts(reactors, &dead).await,
+                None => HashSet::new(),
+            };
+            reclaim(registry, outbox, wake, &dead, &work_only).await
         }
         Err(e) => warn!(error = %e, "fleet: heartbeat sweep failed"),
     }
@@ -86,6 +88,21 @@ pub async fn sweep_tick(
     }
 }
 
+/// Closes the reactor starts of each dead agent. Returns the agents for which a
+/// read or a write failed (CLOACINA-T-1791).
+async fn close_starts<'a>(
+    reactors: &crate::reactor_assigner::ReactorAssigner,
+    dead: &'a [cloacina_service_dal::FleetAgent],
+) -> HashSet<&'a str> {
+    let mut failed = HashSet::new();
+    for agent in dead {
+        if !reactors.close_starts_of(&agent.agent_id).await {
+            failed.insert(agent.agent_id.as_str());
+        }
+    }
+    failed
+}
+
 /// Closes the delivery socket of each agent on this replica that has no
 /// roster row (CLOACINA-T-1190). Returns the closed sockets. A roster read
 /// that fails stops the pass: on an error, the pass closes nothing.
@@ -98,11 +115,7 @@ async fn close_unregistered_sockets(
         if registry.agent_owner(&agent_id).await?.is_some() {
             continue;
         }
-        let recipient = format!(
-            "{}{}",
-            cloacina_fleet_protocol::AGENT_RECIPIENT_PREFIX,
-            agent_id
-        );
+        let recipient = format!("{AGENT_RECIPIENT_PREFIX}{agent_id}");
         let n = sink.close(&recipient, tenant.as_deref());
         if n > 0 {
             closed += n;
@@ -117,8 +130,29 @@ async fn close_unregistered_sockets(
     Ok(closed)
 }
 
+/// Moves the open rows of the dead agent `from` to the agent `to`: each row, or
+/// only the work packets. Returns how many moved.
+async fn move_rows(
+    outbox: &cloacina::dal::DAL,
+    from: &cloacina_service_dal::FleetAgent,
+    to: &str,
+    work_only: bool,
+) -> Result<usize, cloacina::error::ValidationError> {
+    let rows = outbox.delivery_outbox();
+    let old = format!("{AGENT_RECIPIENT_PREFIX}{}", from.agent_id);
+    let new = format!("{AGENT_RECIPIENT_PREFIX}{to}");
+    if work_only {
+        rows.reassign_open_rows_of_kind(&old, &new, WORK_PACKET_KIND, from.tenant_id.as_deref())
+            .await
+    } else {
+        rows.reassign_open_rows(&old, &new).await
+    }
+}
+
 /// Moves the open work of the agents that the sweep just evicted to a live
-/// agent of the same tenant (CLOACINA-T-0634).
+/// agent of the same tenant (CLOACINA-T-0634). Of an agent in `work_only`,
+/// only the work packets move (CLOACINA-T-1791). The rows of its reactors
+/// belong to the next owner of each reactor, which the assigner names.
 // Cognitive complexity 44 (limit 25), 9 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
@@ -127,6 +161,7 @@ async fn reclaim(
     outbox: &cloacina::dal::DAL,
     wake: &cloacina::delivery::WakeHandle,
     dead: &[cloacina_service_dal::FleetAgent],
+    work_only: &HashSet<&str>,
 ) {
     if dead.is_empty() {
         return;
@@ -166,13 +201,13 @@ async fn reclaim(
             .filter(|a| a.available_capacity > 0 && a.tenant_id == dead_rec.tenant_id)
             .max_by_key(|a| a.available_capacity);
         match target {
-            Some(t) => match outbox
-                .delivery_outbox()
-                .reassign_open_rows(
-                    &format!("agent:{dead_id}"),
-                    &format!("agent:{}", t.agent_id),
-                )
-                .await
+            Some(t) => match move_rows(
+                outbox,
+                dead_rec,
+                &t.agent_id,
+                work_only.contains(dead_id.as_str()),
+            )
+            .await
             {
                 Ok(n) if n > 0 => {
                     info!(

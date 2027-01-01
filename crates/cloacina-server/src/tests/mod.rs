@@ -168,6 +168,9 @@ mod task_order;
 /// The tasks route gives why a task waits (CLOACINA-T-1148).
 mod wait_reason;
 
+/// A tenant that the server cannot read is not idle (CLOACINA-T-1791).
+mod unread_tenant;
+
 /// A build that a node or k3s restart lost builds again, and the retries
 /// have a limit (CLOACINA-T-1591).
 mod build_retry;

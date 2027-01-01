@@ -29,7 +29,9 @@ async fn server_of_snapshot(single_trust: bool, executor: Option<&str>) -> serde
     let mode = ExecutionMode::resolve(single_trust, executor).expect("a valid mode");
     let mut state = test_state().await;
     state.tasks_run_in_process = mode.tasks_run_in_process();
-    let event = crate::ops_metrics::gather(&state, None).await;
+    let event = crate::ops_metrics::gather(&state, None, None)
+        .await
+        .expect("a snapshot");
     serde_json::to_value(&event).expect("the snapshot is JSON")["server"].clone()
 }
 
