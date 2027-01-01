@@ -68,7 +68,7 @@ Each JSON line has these fields:
 | `span` | in a span | The fields of the current span. |
 | `spans` | in a span | The list of all open spans, outermost first, each with its fields. |
 
-The server opens a `request` span for each HTTP request. Its fields are `request_id`, `method`, `path`, and (after authentication) `tenant_id`, `key_id` and `role`. A line that the server writes while a task runs has the IDs of the task under `span`.
+The server opens a `request` span for each HTTP request. Its fields are `request_id`, `method`, `path`, and (after authentication) `tenant_id`, `key_id` and `role`. `path` is the template of the route, for example `/v1/tenants/{tenant_id}/keys/{key_id}`, or `(no route)`. It does not hold the values of the caller. A line that the server writes while a task runs has the IDs of the task under `span`.
 
 Set the level with `RUST_LOG`, for example `RUST_LOG=cloacina=debug,cloacina_server=debug,axum=info`. The global `--verbose` / `-v` flag sets the `debug` level.
 

@@ -673,11 +673,18 @@ async fn request_id_middleware(
     // `tracing::field::Empty` reserves the field; a recording call later
     // attaches the actual value, and the JSON/OTLP subscriber renders it
     // in every event nested under this span (handler logs, audit emits).
+    //
+    // The path is the template of the route: the path of the caller can hold
+    // a key that the caller put in the wrong place (CLOACINA-T-1789).
+    let path = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("(no route)", |p| p.as_str());
     let span = tracing::info_span!(
         "request",
         request_id = %id,
         method = %request.method(),
-        path = %request.uri().path(),
+        path = %path,
         tenant_id = tracing::field::Empty,
         key_id = tracing::field::Empty,
         role = tracing::field::Empty,

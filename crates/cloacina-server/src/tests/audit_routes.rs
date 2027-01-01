@@ -297,7 +297,7 @@ async fn test_audit_manual_run_failed_writes_none_and_denied_writes_denied() {
     assert_eq!(rows[0]["detail"]["reason"], "insufficient_role");
     assert_eq!(
         rows[0]["detail"]["path"],
-        "/v1/tenants/public/workflows/audit_no_such_workflow/execute"
+        "/v1/tenants/public/workflows/{name}/execute"
     );
 
     // A denied read writes no row.
@@ -536,4 +536,335 @@ async fn a_refused_change_of_a_key_an_account_or_a_tenant_writes_one_denied_row(
 
     let (status, _) = send("DELETE", &format!("{trusted}/{trusted_id}"), none).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// CLOACINA-T-1789: the row holds no value of a secret and no name that the
+/// tenant does not have.
+#[tokio::test]
+#[serial]
+async fn a_refused_change_of_a_secret_a_limit_a_pool_or_a_source_writes_one_denied_row() {
+    use base64::Engine as _;
+    use cloacina::security::KEK_ENV_VAR;
+
+    const PASTED: &str = "pasted-text-of-the-caller";
+    let state = test_state().await;
+    let (token, name) = audit_test_key(&state, "admin", true).await;
+    let pool = format!("p{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send_request(build_router(state.clone()), request)
+    };
+    // The key of `secret_factory_resolves_stored_secret_end_to_end`: the data
+    // key of the `public` tenant stays wrapped under it.
+    // SAFETY: the tests that read the KEK are `#[serial]`.
+    unsafe {
+        std::env::set_var(
+            KEK_ENV_VAR,
+            base64::engine::general_purpose::STANDARD.encode([5u8; 32]),
+        )
+    };
+
+    let base = "/v1/tenants/public";
+    let pool_path = format!("{base}/pools/{pool}");
+    let (status, body) = send("PUT", &pool_path, serde_json::json!({ "max_agents": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+
+    let pasted = serde_json::json!([PASTED]);
+    let none = serde_json::json!({});
+    // Method, path, body, action, reason and target.
+    let refused = [
+        (
+            "POST",
+            format!("{base}/secrets"),
+            pasted.clone(),
+            "secret.create",
+            "invalid_request",
+            None,
+        ),
+        (
+            "PUT",
+            format!("{base}/secrets/{PASTED}"),
+            serde_json::json!({ "fields": { "password": PASTED } }),
+            "secret.rotate",
+            "secret_not_found",
+            None,
+        ),
+        (
+            "DELETE",
+            format!("{base}/secrets/{PASTED}"),
+            none.clone(),
+            "secret.delete",
+            "secret_not_found",
+            None,
+        ),
+        (
+            "POST",
+            format!("{base}/limits"),
+            pasted.clone(),
+            "limit.set",
+            "invalid_request",
+            Some("public"),
+        ),
+        (
+            "PUT",
+            format!("{base}/pools/{PASTED}"),
+            pasted.clone(),
+            "pool.set",
+            "invalid_pool_settings",
+            None,
+        ),
+        (
+            "DELETE",
+            format!("{base}/pools/{PASTED}"),
+            none.clone(),
+            "pool.delete",
+            "pool_not_found",
+            None,
+        ),
+        // The tenant has this pool, so the row names it.
+        (
+            "DELETE",
+            pool_path.clone(),
+            none.clone(),
+            "pool.delete",
+            "pool_has_agents",
+            Some(pool.as_str()),
+        ),
+        (
+            "PUT",
+            format!("{base}/package-sources/{PASTED}"),
+            pasted,
+            "package_source.set",
+            "invalid_request",
+            None,
+        ),
+        (
+            "DELETE",
+            format!("{base}/package-sources/{PASTED}"),
+            none.clone(),
+            "package_source.delete",
+            "package_source_not_found",
+            None,
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (method, path, body, ..) in &refused {
+        answers.push(send(method, path, body.clone()).await);
+    }
+    // SAFETY: the tests that read the KEK are `#[serial]`.
+    unsafe { std::env::remove_var(KEK_ENV_VAR) };
+    let (status, body) = send("PUT", &pool_path, serde_json::json!({ "max_agents": 0 })).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let (status, body) = send("DELETE", &pool_path, none).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "body: {body:?}");
+    for ((status, body), (method, path, ..)) in answers.iter().zip(&refused) {
+        assert!(
+            status.is_client_error(),
+            "{method} {path}: {status} {body:?}"
+        );
+    }
+
+    let mut rows = audit_rows_of(&state, &token, &name).await;
+    rows.retain(|r| r["outcome"] == "denied");
+    rows.reverse();
+    assert_eq!(rows.len(), refused.len(), "rows: {rows:#?}");
+    for (row, (method, path, _, action, reason, target)) in rows.iter().zip(&refused) {
+        assert_eq!(row["action"], *action, "{method} {path}: {row}");
+        assert_eq!(
+            row["detail"],
+            serde_json::json!({ "reason": reason }),
+            "{method} {path}"
+        );
+        assert_eq!(row["target"].as_str(), *target, "{method} {path}");
+        assert!(!row.to_string().contains(PASTED), "{method} {path}: {row}");
+    }
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// CLOACINA-T-1789: a caller puts text in the path or in the query string.
+/// The audit row of the refusal and the server log do not hold it.
+#[tokio::test]
+#[serial]
+async fn a_refusal_records_the_route_and_known_ids_and_not_the_path_of_the_caller() {
+    const PASTED: &str = "pasted-text-of-the-caller";
+    let state = test_state().await;
+    let (admin, _) = audit_test_key(&state, "admin", true).await;
+    let (reader, name) = audit_test_key(&state, "read", false).await;
+    let id = uuid::Uuid::new_v4().to_string();
+    // The `uuid` crate parses this form too, and a secret can have it.
+    let digits = uuid::Uuid::new_v4().simple().to_string();
+    let other = format!("audit_{}", uuid::Uuid::new_v4().simple());
+    let (status, body) = send_request(
+        build_router(state.clone()),
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/tenants")
+            .header("Authorization", format!("Bearer {admin}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(serde_json::json!({ "name": other }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body:?}");
+
+    let public = Some("public");
+    // Method, path of the caller, path of the row and tenant of the row.
+    let refused = [
+        (
+            "DELETE",
+            format!("/v1/tenants/public/keys/{PASTED}?token={PASTED}"),
+            "/v1/tenants/public/keys/{key_id}".to_string(),
+            public,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/keys/{digits}"),
+            "/v1/tenants/public/keys/{key_id}".to_string(),
+            public,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/keys/{id}"),
+            format!("/v1/tenants/public/keys/{id}"),
+            public,
+        ),
+        // A tenant that exists: its admin sees the attempt.
+        (
+            "DELETE",
+            format!("/v1/tenants/{other}/keys/{id}"),
+            format!("/v1/tenants/{other}/keys/{id}"),
+            Some(other.as_str()),
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/{PASTED}/keys/{id}"),
+            format!("/v1/tenants/{{tenant_id}}/keys/{id}"),
+            None,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/{PASTED}"),
+            "/v1/tenants/{schema_name}".to_string(),
+            None,
+        ),
+        (
+            "DELETE",
+            format!("/v1/auth/keys/{PASTED}"),
+            "/v1/auth/keys/{key_id}".to_string(),
+            None,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/secrets/{PASTED}"),
+            "/v1/tenants/public/secrets/{name}".to_string(),
+            public,
+        ),
+        // An ID outside of an ID parameter is text of the caller.
+        (
+            "DELETE",
+            format!("/v1/tenants/public/secrets/{id}"),
+            "/v1/tenants/public/secrets/{name}".to_string(),
+            public,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/pools/{PASTED}"),
+            "/v1/tenants/public/pools/{pool}".to_string(),
+            public,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/package-sources/{PASTED}"),
+            "/v1/tenants/public/package-sources/{name}".to_string(),
+            public,
+        ),
+        (
+            "POST",
+            format!("/v1/tenants/public/workflows/{PASTED}/execute"),
+            "/v1/tenants/public/workflows/{name}/execute".to_string(),
+            public,
+        ),
+        (
+            "POST",
+            format!("/v1/health/reactors/{PASTED}/fire"),
+            "/v1/health/reactors/{name}/fire".to_string(),
+            public,
+        ),
+        (
+            "GET",
+            format!("/v1/ws/accumulator/{PASTED}?token={PASTED}"),
+            "/v1/ws/accumulator/{name}".to_string(),
+            public,
+        ),
+    ];
+
+    let log = LogBuffer::default();
+    {
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+            .finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+        for (method, path, ..) in &refused {
+            let (status, body) =
+                send_request(build_router(state.clone()), authed(method, path, &reader)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {body:?}");
+        }
+        // No such route, and a request with no valid key.
+        let no_route = authed("GET", &format!("/v1/no-such-route/{PASTED}"), &reader);
+        let (status, _) = send_request(build_router(state.clone()), no_route).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let no_key = authed("GET", &format!("/v1/tenants/{PASTED}/keys"), "not-a-key");
+        let (status, _) = send_request(build_router(state.clone()), no_key).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains("path=/v1/tenants/{tenant_id}/keys/{key_id}"),
+        "{log}"
+    );
+    assert!(log.contains("path=(no route)"), "{log}");
+    assert!(!log.contains(PASTED), "{log}");
+    assert!(!log.contains(&digits), "{log}");
+
+    let (status, body) = send_request(
+        build_router(state.clone()),
+        authed("GET", &format!("/v1/audit?actor={name}&limit=200"), &admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let mut rows = body["items"].as_array().cloned().expect("items");
+    rows.reverse();
+    assert_eq!(rows.len(), refused.len(), "rows: {rows:#?}");
+    for (row, (method, path, recorded, tenant)) in rows.iter().zip(&refused) {
+        assert_eq!(row["outcome"], "denied", "{method} {path}: {row}");
+        assert_eq!(row["detail"]["path"], recorded.as_str(), "{method} {path}");
+        assert_eq!(row["tenant_id"].as_str(), *tenant, "{method} {path}");
+        assert!(!row.to_string().contains(PASTED), "{row}");
+        assert!(!row.to_string().contains(&digits), "{row}");
+    }
+
+    let remove = authed("DELETE", &format!("/v1/tenants/{other}"), &admin);
+    let (status, body) = send_request(build_router(state.clone()), remove).await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
 }
