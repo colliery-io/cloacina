@@ -904,10 +904,11 @@ mod tests {
             W::SECRET_KEYS,
             W::POOL_AT_MAX,
             W::TENANT_AGENT_LIMIT,
+            W::TASK_NOT_LOADED,
         ] {
             assert!(W::CODES.contains(&code), "{code}");
         }
-        assert_eq!(W::CODES.len(), 11);
+        assert_eq!(W::CODES.len(), 12);
         for code in W::HELD_BACK.iter().chain(W::EXPLAINED_BY_A_MAX) {
             assert!(W::CODES.contains(code), "{code}");
         }

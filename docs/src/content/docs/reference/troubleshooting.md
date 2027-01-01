@@ -158,6 +158,18 @@ does not answer.
 `dependencies = ["task_a"]` on B. Call `workflow.validate()`. Read the logs
 with `RUST_LOG=cloacina::executor=debug,cloacina::execution_planner=debug`.
 
+### An open run does not continue after a change of the crate name
+
+**Symptom:** the log has `Failed to update task readiness for workflow execution ...: the loaded workflow ... is of the package or crate ..., not of ...`.
+The waiting tasks have the wait reason `task_not_loaded`.
+
+**Cause:** the task names of an open run contain the crate name that it started
+with.
+
+**Fix:** start the program with the earlier crate name on the same database
+until the open runs end, or cancel them. See
+[A change of the crate name](../../explanation/engine/workflow-versioning/#a-change-of-the-crate-name).
+
 ---
 
 ## Computation graphs
