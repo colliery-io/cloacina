@@ -236,7 +236,7 @@ async fn reconciler_loads_cross_package_publisher_subscriber_end_to_end() {
         // `default_tenant_id` ("public"), so the send must resolve in that
         // tenant's scope — the same way the WS bridge scopes by the
         // authenticated key's tenant (CLOACINA-T-0921).
-        .send_to_accumulator("alpha", EndpointScope::tenant("public"), event_bytes)
+        .send_to_accumulator_waiting("alpha", EndpointScope::tenant("public"), event_bytes)
         .await
         .expect("event send to accumulator should succeed");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

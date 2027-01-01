@@ -1440,6 +1440,9 @@ fn event_over_value_limit(
     })
 }
 
+/// How long an inject waits for room in the channel of a full accumulator.
+const INJECT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// POST /v1/health/accumulators/{name}/inject: pushes one typed event into a
 /// running accumulator (CLOACINA-T-0753).
 ///
@@ -1468,6 +1471,7 @@ fn event_over_value_limit(
         (status = 404, description = "Accumulator not found. Codes: `accumulator_not_found`.", body = cloacina_api_types::ErrorBody),
         (status = 413, description = "The event is over the value limit of a reactor. Codes: `accumulator_event_too_large`.", body = cloacina_api_types::ErrorBody),
         (status = 500, description = "Internal error. Codes: `internal_error`.", body = cloacina_api_types::ErrorBody),
+        (status = 503, description = "The accumulator had no room for the event within 5 seconds, because its reactor is behind. The event is not taken: send it again later. Codes: `accumulator_full`.", body = cloacina_api_types::ErrorBody),
     ),
     security(("api_key" = []))
 )]
@@ -1639,11 +1643,23 @@ pub async fn inject_accumulator(
 
     // CLOACINA-T-0921: resolve `{name}` inside the caller's own tenant.
     let inject_scope = EndpointScope::from_key_context(&key_context(&auth));
-    match state
+    let send = state
         .endpoint_registry
-        .send_to_accumulator(&name, inject_scope, event)
-        .await
-    {
+        .send_to_accumulator_waiting(&name, inject_scope, event);
+    // CLOACINA-T-1383: a send that the limit stops has sent nothing, so the
+    // caller can send the event again.
+    let Ok(sent) = tokio::time::timeout(INJECT_WAIT, send).await else {
+        return ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "accumulator_full",
+            format!(
+                "accumulator '{name}' had no room for the event in {} seconds. Send the event again later",
+                INJECT_WAIT.as_secs()
+            ),
+        )
+        .into_response();
+    };
+    match sent {
         Ok(delivered) => {
             // CLOACINA-T-0776: count this as an operator inject (the REST endpoint
             // is the human path; the WS push is data-source feed and is excluded).

@@ -15,8 +15,8 @@
  */
 
 //! The order of the start phases and of the graceful shutdown of the server
-//! (CLOACINA-T-1436). The test starts the binary against the Postgres of the
-//! server tests, waits until it serves `/health`, sends SIGTERM, and reads
+//! (CLOACINA-T-1436). The test starts the binary against a database of its own
+//! in the Postgres of the server tests, waits until it serves `/health`, sends SIGTERM, and reads
 //! the log lines of each phase from stderr in order.
 
 #![cfg(unix)]
@@ -35,6 +35,48 @@ const TEST_DB_URL: &str = match option_env!("CLOACINA_SERVER_TEST_DATABASE_URL")
     Some(url) => url,
     None => "postgres://cloacina:cloacina@localhost:15432/cloacina",
 };
+
+/// A new, empty database, and the roles that a server makes for it. The drop
+/// removes them. The database of the server tests has the tenants of other
+/// tests, and a start applies the migrations of each tenant.
+struct OwnDatabase {
+    name: String,
+}
+
+impl OwnDatabase {
+    fn new() -> Self {
+        let name = format!("t1436_{}", uuid::Uuid::new_v4().simple());
+        sql(&format!("CREATE DATABASE {name}"));
+        Self { name }
+    }
+
+    fn url(&self) -> String {
+        let (server, _) = TEST_DB_URL
+            .rsplit_once('/')
+            .expect("the URL names a database");
+        format!("{server}/{}", self.name)
+    }
+}
+
+impl Drop for OwnDatabase {
+    fn drop(&mut self) {
+        let name = &self.name;
+        sql(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"));
+        for role in ["build", "server"] {
+            sql(&format!("DROP ROLE IF EXISTS \"public${role}${name}\""));
+        }
+    }
+}
+
+/// Runs one statement on the database of the server tests.
+fn sql(statement: &str) {
+    use diesel::connection::SimpleConnection;
+    use diesel::{Connection, PgConnection};
+    PgConnection::establish(TEST_DB_URL)
+        .expect("connect to the test database")
+        .batch_execute(statement)
+        .expect(statement);
+}
 
 /// The log lines of a start, in the order the phases write them.
 const START_LINES: &[&str] = &[
@@ -104,11 +146,12 @@ fn assert_in_order(log: &[String], expected: &[&str]) {
 #[test]
 fn start_phases_and_shutdown_run_in_order() {
     let home = tempfile::tempdir().expect("make a home");
+    let database = OwnDatabase::new();
     // Port 0: the server binds a port that the system chooses and names it
     // in its start line (CLOACINA-T-1633). A port that the test finds and
     // releases first can go to another process before the server binds it.
     let mut child = Command::new(SERVER_BIN)
-        .args(["--database-url", TEST_DB_URL, "--bind", "127.0.0.1:0"])
+        .args(["--database-url", &database.url(), "--bind", "127.0.0.1:0"])
         .arg("--home")
         .arg(home.path())
         .env("RUST_LOG", "info")

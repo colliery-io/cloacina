@@ -311,8 +311,9 @@ fn test_plugin_info_populated() {
     //       TriggerInvokeRequest and TriggerInvokeResult (8 was not released)
     //       and CLOACINA-T-1378 the method `invoke_accumulator_poll` at the
     //       end
-    //  10 — CLOACINA-T-1734 the plugin ABI of fidius 0.7; the methods and
-    //       their types are those of 9
+    //  10 — CLOACINA-T-1734 the plugin ABI of fidius 0.7, and CLOACINA-T-1723
+    //       `removed_keys` on TaskExecutionResult (same version: 10 is not
+    //       released)
     assert_eq!(
         plugin.info.interface_version, 10,
         "Interface version should be 10 (CLOACINA-T-1734 the plugin ABI of fidius 0.7)"

@@ -94,8 +94,8 @@ async fn test_accumulator_descriptor_roundtrip_and_deregister() {
     );
 }
 
-/// CLOACINA-T-1324: the waiting send does not drop what a full channel
-/// cannot take, as `send_to_accumulator` does. It waits for room.
+/// CLOACINA-T-1324: the send does not drop what a full channel cannot take.
+/// It waits for room.
 #[tokio::test]
 async fn the_waiting_send_keeps_what_a_full_channel_cannot_take() {
     let registry = Arc::new(EndpointRegistry::new());
@@ -106,15 +106,15 @@ async fn the_waiting_send_keeps_what_a_full_channel_cannot_take() {
         .await
         .unwrap();
 
-    // The channel holds one: the second plain send is dropped.
+    // The channel holds one: a send with a time limit gives nothing.
     registry
-        .send_to_accumulator("alpha", GLOBAL, vec![0])
+        .send_to_accumulator_waiting("alpha", GLOBAL, vec![0])
         .await
         .unwrap();
-    assert!(matches!(
-        registry.send_to_accumulator("alpha", GLOBAL, vec![9]).await,
-        Err(EndpointRegistryError::AccumulatorSendFailed { .. })
-    ));
+    let limited = registry.send_to_accumulator_waiting("alpha", GLOBAL, vec![9]);
+    tokio::time::timeout(std::time::Duration::from_millis(50), limited)
+        .await
+        .expect_err("the channel is full");
 
     // The waiting sends arrive, each one, in their order.
     let sender = {
@@ -146,6 +146,64 @@ async fn the_waiting_send_keeps_what_a_full_channel_cannot_take() {
     ));
 }
 
+/// CLOACINA-T-1383: two channels have one name, and one is full. Before, the
+/// event went to the other one only, and the send was a success. Now each
+/// channel gets the event, or none does.
+#[tokio::test]
+async fn an_event_goes_to_each_channel_of_a_name_or_to_none() {
+    let registry = EndpointRegistry::new();
+    let (tx1, mut rx1) = mpsc::channel(10);
+    let (tx2, mut rx2) = mpsc::channel(1);
+    tx2.send(vec![0]).await.unwrap();
+    let o = owner("g");
+    for tx in [tx1, tx2] {
+        registry
+            .register_accumulator(&o, "alpha".to_string(), tx)
+            .await
+            .unwrap();
+    }
+
+    // With no wait, the caller hears that the event did not go.
+    let refused =
+        crate::reactor::routing::inject_event(&registry, None, "alpha", None, vec![1]).await;
+    assert!(
+        matches!(
+            refused,
+            Err(EndpointRegistryError::AccumulatorSendFailed { .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(rx1.try_recv().is_err(), "no channel has the event");
+
+    // A send that a time limit stops leaves nothing behind.
+    let send = registry.send_to_accumulator_waiting("alpha", GLOBAL, vec![2]);
+    tokio::time::timeout(std::time::Duration::from_millis(50), send)
+        .await
+        .expect_err("one channel is full");
+    assert!(rx1.try_recv().is_err(), "no channel has the event");
+
+    // With room, the two get it.
+    let sent = tokio::join!(
+        registry.send_to_accumulator_waiting("alpha", GLOBAL, vec![3]),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert_eq!(rx2.recv().await.unwrap(), vec![0]);
+        }
+    )
+    .0;
+    assert_eq!(sent.unwrap(), 2);
+    assert_eq!(rx1.recv().await.unwrap(), vec![3]);
+    assert_eq!(rx2.recv().await.unwrap(), vec![3]);
+
+    // The registry forgets a closed channel.
+    drop(rx2);
+    let sent = registry
+        .send_to_accumulator_waiting("alpha", GLOBAL, vec![4])
+        .await;
+    assert_eq!(sent.unwrap(), 1);
+    assert_eq!(registry.accumulator_count("alpha", GLOBAL).await, 1);
+}
+
 #[tokio::test]
 async fn test_register_send_deregister_accumulator() {
     let registry = EndpointRegistry::new();
@@ -159,7 +217,7 @@ async fn test_register_send_deregister_accumulator() {
 
     let data = vec![1, 2, 3];
     let sent = registry
-        .send_to_accumulator("alpha", GLOBAL, data.clone())
+        .send_to_accumulator_waiting("alpha", GLOBAL, data.clone())
         .await
         .unwrap();
     assert_eq!(sent, 1);
@@ -170,7 +228,7 @@ async fn test_register_send_deregister_accumulator() {
     registry.deregister_accumulator(&o, "alpha").await;
 
     let err = registry
-        .send_to_accumulator("alpha", GLOBAL, vec![4, 5])
+        .send_to_accumulator_waiting("alpha", GLOBAL, vec![4, 5])
         .await
         .unwrap_err();
     assert!(matches!(err, EndpointRegistryError::AccumulatorNotFound(_)));
@@ -196,7 +254,7 @@ async fn test_broadcast_to_multiple_accumulators() {
 
     let data = vec![10, 20, 30];
     let sent = registry
-        .send_to_accumulator("alpha", GLOBAL, data.clone())
+        .send_to_accumulator_waiting("alpha", GLOBAL, data.clone())
         .await
         .unwrap();
     assert_eq!(sent, 2);
@@ -209,7 +267,7 @@ async fn test_broadcast_to_multiple_accumulators() {
 async fn test_send_to_unregistered_accumulator() {
     let registry = EndpointRegistry::new();
     let err = registry
-        .send_to_accumulator("nonexistent", GLOBAL, vec![1])
+        .send_to_accumulator_waiting("nonexistent", GLOBAL, vec![1])
         .await
         .unwrap_err();
     assert!(matches!(err, EndpointRegistryError::AccumulatorNotFound(_)));
@@ -274,7 +332,7 @@ async fn test_closed_accumulator_channel_pruned() {
 
     let data = vec![42];
     let sent = registry
-        .send_to_accumulator("alpha", GLOBAL, data.clone())
+        .send_to_accumulator_waiting("alpha", GLOBAL, data.clone())
         .await
         .unwrap();
     assert_eq!(sent, 1); // only tx2 succeeded
@@ -514,7 +572,7 @@ async fn test_cloaci_t_0921_same_name_accumulators_isolated_across_tenants() {
     // Inject as tenant A.
     let payload = vec![7, 7, 7];
     let sent = registry
-        .send_to_accumulator("ticks", EndpointScope::tenant("acme"), payload.clone())
+        .send_to_accumulator_waiting("ticks", EndpointScope::tenant("acme"), payload.clone())
         .await
         .expect("A's inject lands");
     assert_eq!(sent, 1, "exactly one recipient — A's own accumulator");
@@ -528,13 +586,13 @@ async fn test_cloaci_t_0921_same_name_accumulators_isolated_across_tenants() {
     registry.deregister_accumulator(&acme, "ticks").await;
     assert!(
         registry
-            .send_to_accumulator("ticks", EndpointScope::tenant("acme"), vec![1])
+            .send_to_accumulator_waiting("ticks", EndpointScope::tenant("acme"), vec![1])
             .await
             .is_err(),
         "A's accumulator is gone"
     );
     let sent_b = registry
-        .send_to_accumulator("ticks", EndpointScope::tenant("globex"), vec![9])
+        .send_to_accumulator_waiting("ticks", EndpointScope::tenant("globex"), vec![9])
         .await
         .expect("B survives A's unload");
     assert_eq!(sent_b, 1);
@@ -555,7 +613,7 @@ async fn test_cloaci_t_0921_cross_tenant_lookup_is_not_found() {
 
     for scope in [EndpointScope::tenant("globex"), EndpointScope::untenanted()] {
         let err = registry
-            .send_to_accumulator("ticks", scope, vec![1])
+            .send_to_accumulator_waiting("ticks", scope, vec![1])
             .await
             .unwrap_err();
         assert!(
@@ -566,7 +624,7 @@ async fn test_cloaci_t_0921_cross_tenant_lookup_is_not_found() {
 
     // An admin reaches it, because the name is unambiguous.
     registry
-        .send_to_accumulator("ticks", EndpointScope::admin(), vec![1])
+        .send_to_accumulator_waiting("ticks", EndpointScope::admin(), vec![1])
         .await
         .expect("admin resolves the unique cross-tenant match");
 }
@@ -588,7 +646,7 @@ async fn test_cloaci_t_0921_admin_ambiguous_name_refused() {
         .unwrap();
 
     let err = registry
-        .send_to_accumulator("ticks", EndpointScope::admin(), vec![1])
+        .send_to_accumulator_waiting("ticks", EndpointScope::admin(), vec![1])
         .await
         .unwrap_err();
     match err {
@@ -635,7 +693,7 @@ async fn test_cloaci_t_0921_same_tenant_second_claim_rejects_loudly() {
 
     // The incumbent is untouched: it still receives, the rejected one never does.
     registry
-        .send_to_accumulator("ticks", EndpointScope::tenant("acme"), vec![5])
+        .send_to_accumulator_waiting("ticks", EndpointScope::tenant("acme"), vec![5])
         .await
         .unwrap();
     assert_eq!(rx1.try_recv().unwrap(), vec![5]);
@@ -864,7 +922,9 @@ async fn test_t1053_no_tenant_non_admin_key_reaches_nothing_on_a_server() {
 
     let scope = EndpointScope::from_key_context(&nobody);
     assert!(matches!(
-        registry.send_to_accumulator("ticks", scope, vec![1]).await,
+        registry
+            .send_to_accumulator_waiting("ticks", scope, vec![1])
+            .await,
         Err(EndpointRegistryError::AccumulatorNotFound(_))
     ));
     assert!(matches!(
@@ -940,7 +1000,7 @@ async fn test_t1053_public_endpoints_are_closed_to_other_tenants() {
     );
     assert!(
         registry
-            .send_to_accumulator("pub_ticks", acme_scope, vec![1])
+            .send_to_accumulator_waiting("pub_ticks", acme_scope, vec![1])
             .await
             .is_err()
     );
@@ -1022,7 +1082,7 @@ async fn test_t1053_embedded_registry_keeps_allow_all_for_untenanted() {
         );
     }
     registry
-        .send_to_accumulator("ticks", EndpointScope::tenant("acme"), vec![7])
+        .send_to_accumulator_waiting("ticks", EndpointScope::tenant("acme"), vec![7])
         .await
         .unwrap();
     assert_eq!(rx.try_recv().unwrap(), vec![7]);

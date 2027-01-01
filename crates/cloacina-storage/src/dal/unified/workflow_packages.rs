@@ -1589,6 +1589,12 @@ pub struct DispatchPackage {
     /// CLOACINA-T-1085: why the package needs a new publish, and what to do.
     /// `None` when the package needs nothing.
     pub needs_new_build: Option<String>,
+    /// CLOACINA-T-1774: the plugin interface version that a compiler checked
+    /// this row for last. `None`: no check yet.
+    pub interface_checked_for: Option<u32>,
+    /// A newer version of the package is in service. The compiler builds only
+    /// the version in service again.
+    pub superseded: bool,
     /// CLOACINA-T-1201: the target of the primary build of a Rust package,
     /// as its metadata document records it. It is the target of the compiler
     /// that made the build. `None`: a Python package, or no recorded target
@@ -1695,6 +1701,10 @@ impl DispatchPackage {
                 .plugin_interface_version
                 .and_then(|v| u32::try_from(v).ok()),
             needs_new_build: row.needs_new_build,
+            interface_checked_for: row
+                .interface_checked_for
+                .and_then(|v| u32::try_from(v).ok()),
+            superseded: row.superseded.0,
         }
     }
 }

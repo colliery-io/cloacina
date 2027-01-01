@@ -39,6 +39,7 @@ use super::{
     decide_pool, pack_waiting,
 };
 use crate::agent_registry::{AgentLoad, fleet_load, free_slots};
+use crate::fleet_poll_dispatcher::PollFloor;
 use cloacina_service_dal::ServiceDal;
 
 /// The slots of an agent whose pool sets no `max_concurrency`: the default of
@@ -244,9 +245,10 @@ pub struct StepInputs<'a> {
     pub tenants: &'a crate::tenant_databases::TenantDatabaseCache,
     /// The live agents of all tenants.
     pub live: &'a [FleetAgent],
-    /// The tenants with a poll trigger or a reactor. See
-    /// [`crate::fleet_poll_dispatcher::tenants_with_polls`].
-    pub poll_tenants: &'a HashSet<String>,
+    /// The tenants with a poll trigger or a reactor, and the tenants that the
+    /// step leaves alone. See
+    /// [`crate::fleet_poll_dispatcher::read_poll_floor`].
+    pub poll_floor: &'a PollFloor,
     /// The agent limit of a tenant that has no limit of its own.
     pub default_max_agents: u32,
     /// The settings of the autoscaler.
@@ -325,8 +327,11 @@ pub struct StepInputs<'a> {
 ///   waiting work or the placements of that tenant. The other tenants go on.
 /// - It skips the pool `default` when it cannot read the agent limit of the
 ///   tenant.
+/// - It skips a tenant whose polls the loop could not read
+///   ([`PollFloor::unread`]).
 /// - It ends the work for a tenant that gets no answer in the limit
-///   (CLOACINA-T-1701). The other tenants go on.
+///   (CLOACINA-T-1701). The other tenants go on. When some tenants in a row
+///   get no answer, the step ends (CLOACINA-T-1726).
 /// - It skips a write that fails. The next tick tries again.
 /// - It keeps the count when the second read before a step-down or a
 ///   scale-down fails.
@@ -353,7 +358,10 @@ pub async fn run(inputs: StepInputs<'_>) {
         return;
     };
     let limit = inputs.limit;
-    limit.stalled_last(&mut fleet.tenants, |t| t);
+    fleet
+        .tenants
+        .retain(|t| !inputs.poll_floor.unread.contains(t));
+    limit.start_pass(&mut fleet.tenants, |t| t);
     let ctx = StepContext {
         inputs: &inputs,
         admin_dal,
@@ -363,6 +371,9 @@ pub async fn run(inputs: StepInputs<'_>) {
         limit
             .run_tenant("autoscale", tenant, scale_tenant(&ctx, &fleet, tenant))
             .await;
+        if limit.gave_up() {
+            break;
+        }
     }
 }
 
@@ -633,7 +644,7 @@ async fn pool_bounds(
     // also over a tenant limit below it.
     let min = crate::fleet_poll_dispatcher::tenant_floor(
         ctx.inputs.cfg.floor,
-        ctx.inputs.poll_tenants.contains(tenant),
+        ctx.inputs.poll_floor.polls.contains(tenant),
     );
     let desired = fleet
         .desired

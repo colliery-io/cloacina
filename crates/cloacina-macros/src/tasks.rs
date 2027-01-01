@@ -1173,6 +1173,8 @@ pub fn generate_task_impl(attrs: TaskAttributes, input: ItemFn) -> TokenStream2 
         }
 
 
+        // An embedded crate has no feature `packaged` (CLOACINA-T-1614).
+        #[allow(unexpected_cfgs)]
         #[::cloacina_workflow::__private::async_trait::async_trait]
         impl ::cloacina_workflow::Task for #task_struct_name {
             async fn execute(&self, mut context: ::cloacina_workflow::Context<serde_json::Value>)

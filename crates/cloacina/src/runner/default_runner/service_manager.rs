@@ -101,6 +101,11 @@ impl ServiceManager {
         Ok(())
     }
 
+    /// True after [`shutdown_all`](Self::shutdown_all) started.
+    pub(super) fn is_shut_down(&self) -> bool {
+        self.shutdown_sent
+    }
+
     /// Broadcasts shutdown and awaits each service, in reverse order of registration.
     pub(super) async fn shutdown_all(&mut self) -> Result<(), WorkflowExecutionError> {
         if !self.shutdown_sent {

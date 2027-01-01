@@ -530,8 +530,8 @@ fn ComponentsTab() -> impl IntoView {
                     </tbody>
                 </Table>
             </div>
+            <TenantBuildQueues />
         </Show>
-        <TenantBuildQueues />
         </div>
     }
 }

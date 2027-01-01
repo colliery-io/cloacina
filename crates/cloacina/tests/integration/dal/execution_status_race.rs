@@ -75,7 +75,7 @@ async fn events_of(dal: &DAL, id: UniversalUuid) -> Vec<String> {
 
 /// Runs `late` while a transaction that ran `statements` is open, then commits
 /// that transaction. Returns the result of `late`.
-pub(super) async fn while_held<T>(
+pub(crate) async fn while_held<T>(
     dal: &DAL,
     statements: &'static [&'static str],
     late: impl std::future::Future<Output = T>,

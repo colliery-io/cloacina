@@ -513,7 +513,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Lists the packages in service: the rows with a successful build
-    /// (`build_status = 'success'`) and no `superseded` flag.
+    /// (`build_status = 'success'`) and no `superseded` flag. The order is by
+    /// package name. With no order, Postgres reads the unique index on the
+    /// name at first. When the table has statistics, it reads the table, and
+    /// the rows come in the order of their last write (CLOACINA-T-1660).
     pub(super) async fn list_all_packages(&self) -> Result<Vec<WorkflowMetadata>, RegistryError> {
         use crate::dal::unified::models::UnifiedWorkflowPackage;
         use crate::database::schema::unified::workflow_packages;
@@ -527,6 +530,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                             .eq(crate::database::universal_types::UniversalBool(false)),
                     )
                     .filter(workflow_packages::build_status.eq("success"))
+                    .order((
+                        workflow_packages::package_name.asc(),
+                        workflow_packages::id.asc(),
+                    ))
                     .load::<UnifiedWorkflowPackage>(conn)
             })
             .map_err(|e| RegistryError::Database(format!("Database error: {}", e)))?;
@@ -1081,7 +1088,10 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         let rows: Vec<Row> = crate::interact_on_backend!(dal, |conn| {
             workflow_packages::table
                 .filter(workflow_packages::package_name.eq(&name))
-                .order(workflow_packages::created_at.desc())
+                .order((
+                    workflow_packages::created_at.desc(),
+                    workflow_packages::id.asc(),
+                ))
                 .select((
                     workflow_packages::id,
                     workflow_packages::version,
@@ -1631,7 +1641,11 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
                 let waiting = workflow_packages::table
                     .filter(workflow_packages::superseded.eq(UniversalBool(false)))
                     .filter(workflow_packages::build_status.ne("success"))
-                    .order(workflow_packages::created_at.desc())
+                    .order((
+                        workflow_packages::created_at.desc(),
+                        workflow_packages::package_name.asc(),
+                        workflow_packages::id.asc(),
+                    ))
                     .load::<UnifiedWorkflowPackage>(conn)?;
                 Ok::<_, diesel::result::Error>((in_service, waiting))
             })

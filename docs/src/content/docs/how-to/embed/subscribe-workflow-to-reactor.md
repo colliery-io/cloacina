@@ -78,11 +78,26 @@ The workflow and the `when` predicate get the same value:
 | `polling`, in a package | The value that the poll function returned, as JSON. |
 | `batch`, in a package | A JSON list of the events of the batch. |
 | `state`, in a package | A JSON list of the events that the buffer holds, the oldest first. |
-| An accumulator with a factory of your own, in embedded use | A hex string of the boundary in bincode. It is JSON if `boundary_is_json` of the factory gives `true`. |
+| An accumulator with a factory of your own, in embedded use | A hex string of the boundary in bincode. It is JSON if the factory implements `boundary_to_json` or `boundary_is_json`. |
 
 The form of a packaged source is the same for Rust and Python, and for a reactor in the server and on an agent. An event that you inject through the API, and the `inputs` of a manual fire, give the same form.
 
-In embedded use, implement `boundary_is_json` on your `AccumulatorFactory` when the `Output` of the accumulator is a `Vec<u8>` with JSON text:
+A `when` cannot read a field of a hex string. If a `when` names such a source, the runner writes a warning with the name of the source. When the evaluation fails, the subscription also keeps the text in `last_predicate_error`.
+
+In embedded use, implement `boundary_to_json` on your `AccumulatorFactory` when the accumulator has an `Output` type of its own. Decode the boundary to that type:
+
+```rust
+impl AccumulatorFactory for QuoteFactory {
+    fn boundary_to_json(&self, boundary: &[u8]) -> Option<serde_json::Value> {
+        let quote: Quote = cloacina::computation_graph::types::deserialize(boundary).ok()?;
+        serde_json::to_value(quote).ok()
+    }
+
+    // fn spawn(...)
+}
+```
+
+Implement `boundary_is_json` in its place when the `Output` of the accumulator is a `Vec<u8>` with JSON text:
 
 ```rust
 impl AccumulatorFactory for QuoteFactory {

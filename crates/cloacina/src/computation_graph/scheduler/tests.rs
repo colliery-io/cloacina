@@ -134,7 +134,7 @@ async fn test_load_graph_push_event_fires() {
     let event = TestEvent { value: 42.0 };
     let bytes = serde_json::to_vec(&event).unwrap();
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             crate::reactor::endpoints::EndpointScope::untenanted(),
             bytes,
@@ -1018,7 +1018,7 @@ async fn t1053_public_graph_is_closed_to_other_tenants_and_to_no_tenant_keys() {
         );
         assert!(
             registry
-                .send_to_accumulator(
+                .send_to_accumulator_waiting(
                     "pipeline_acc",
                     EndpointScope::from_key_context(&outsider),
                     b"{}".to_vec()
@@ -1131,4 +1131,159 @@ async fn a_reactor_whose_alias_is_taken_is_refused_and_unwound() {
     assert_eq!(loaded, vec!["rx_a".to_string()]);
 
     scheduler.shutdown_all().await;
+}
+
+/// CLOACINA-T-1402: an unload stops an accumulator that does not end at the
+/// shutdown signal, so the task keeps nothing. Before, the unload left the
+/// task in the process, with all that its source holds.
+#[tokio::test]
+async fn an_unload_stops_an_accumulator_that_does_not_end() {
+    /// Its task ignores the shutdown signal, and holds a copy of the `Arc`.
+    struct StuckFactory(Arc<()>);
+    impl AccumulatorFactory for StuckFactory {
+        fn spawn(
+            &self,
+            _name: String,
+            _boundary_tx: mpsc::Sender<(SourceName, Vec<u8>)>,
+            _shutdown_rx: watch::Receiver<bool>,
+            _config: AccumulatorSpawnConfig,
+        ) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>) {
+            let (socket_tx, socket_rx) = mpsc::channel(1);
+            let held = self.0.clone();
+            let handle = tokio::spawn(async move {
+                let _held = (held, socket_rx);
+                std::future::pending::<()>().await;
+            });
+            (socket_tx, handle)
+        }
+    }
+
+    let held = Arc::new(());
+    let holds = Arc::downgrade(&held);
+    let scheduler = ComputationGraphScheduler::new(EndpointRegistry::new());
+    scheduler
+        .load_graph(ComputationGraphDeclaration {
+            name: "stuck".to_string(),
+            accumulators: vec![AccumulatorDeclaration {
+                name: "alpha".to_string(),
+                factory: Arc::new(StuckFactory(held)),
+            }],
+            reactor: ReactorDeclaration {
+                criteria: ReactionMode::WhenAny,
+                strategy: InputStrategy::Latest,
+                graph_fn: Arc::new(|_| Box::pin(async { GraphResult::completed(vec![]) })),
+                constructor: None,
+            },
+            tenant_id: None,
+            reactor_name: None,
+            topology: None,
+        })
+        .await
+        .unwrap();
+    scheduler.shutdown_all().await;
+    drop(scheduler);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while holds.upgrade().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the task of the accumulator is gone");
+}
+
+/// A graph with the packaged passthrough accumulator `alpha`. Its reactor takes
+/// each event in turn, and counts its fires in `fires`.
+fn counting_graph(fires: Arc<AtomicU32>) -> ComputationGraphDeclaration {
+    ComputationGraphDeclaration {
+        name: "burst".to_string(),
+        accumulators: vec![AccumulatorDeclaration {
+            name: "alpha".to_string(),
+            factory: Arc::new(
+                crate::computation_graph::packaging_bridge::PassthroughAccumulatorFactory,
+            ),
+        }],
+        reactor: ReactorDeclaration {
+            criteria: ReactionMode::WhenAny,
+            strategy: InputStrategy::Sequential,
+            graph_fn: Arc::new(move |_| {
+                let fires = fires.clone();
+                Box::pin(async move {
+                    fires.fetch_add(1, Ordering::SeqCst);
+                    GraphResult::completed(vec![])
+                })
+            }),
+            constructor: None,
+        },
+        tenant_id: None,
+        reactor_name: None,
+        topology: None,
+    }
+}
+
+/// CLOACINA-T-1383: a burst of 5000 events to a reactor in the process gives
+/// 5000 fires. Before, the push of an event to a full channel failed.
+#[tokio::test]
+async fn a_burst_of_pushed_events_fires_each_event() {
+    let fires = Arc::new(AtomicU32::new(0));
+    let graph =
+        crate::computation_graph::embedded::EmbeddedGraph::spawn(counting_graph(fires.clone()))
+            .await
+            .unwrap();
+    for n in 0..5000 {
+        graph.push("alpha", &n).await.unwrap();
+    }
+    for _ in 0..1000 {
+        if fires.load(Ordering::SeqCst) >= 5000 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(fires.load(Ordering::SeqCst), 5000);
+    graph.shutdown().await;
+}
+
+/// CLOACINA-T-1383: a push that waits for room ends with an error at an
+/// unload of the graph.
+#[tokio::test]
+async fn a_push_that_waits_for_room_ends_at_an_unload() {
+    let registry = EndpointRegistry::new();
+    // A paused reactor whose queue is at its limit takes nothing.
+    let scheduler = ComputationGraphScheduler::new(registry.clone()).with_limits(
+        crate::reactor::limits::ReactorLimits {
+            queue_max_bytes: 1,
+            ..crate::reactor::limits::ReactorLimits::OFF
+        },
+    );
+    scheduler
+        .load_graph(counting_graph(Arc::new(AtomicU32::new(0))))
+        .await
+        .unwrap();
+    let scope = crate::reactor::endpoints::EndpointScope::untenanted();
+    registry
+        .get_reactor_handle("burst", scope)
+        .await
+        .expect("the reactor of the graph")
+        .pause();
+    let send = |registry: EndpointRegistry| async move {
+        registry
+            .send_to_accumulator_waiting("alpha", scope, b"1".to_vec())
+            .await
+    };
+    while tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        send(registry.clone()),
+    )
+    .await
+    .is_ok()
+    {}
+    let waits = tokio::spawn(send(registry.clone()));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waits.is_finished());
+
+    scheduler.shutdown_all().await;
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), waits)
+        .await
+        .expect("the push ends")
+        .unwrap();
+    assert!(ended.is_err(), "{ended:?}");
 }

@@ -1010,6 +1010,7 @@ impl DefaultRunnerBuilder {
             cron_change: Arc::new(tokio::sync::Notify::new()),
             poll_dispatcher: crate::trigger::empty_poll_dispatcher_slot(),
             reconciler_slot,
+            is_clone: false,
         };
 
         // Start the background services immediately

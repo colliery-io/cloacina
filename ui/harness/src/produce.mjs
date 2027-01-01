@@ -8,8 +8,8 @@
 // firing). This pushes a steady stream of market-data events so the reactors
 // fire and the UI shows live throughput / executions:
 //
-//   - socket accumulators `orderbook` + `pricing` (feed market_pipeline +
-//     market_maker) — pushed over the server's WebSocket producer endpoint
+//   - socket accumulators `orderbook` + `pricing` (feed market_pipeline) and
+//     `maker_orderbook` + `maker_pricing` (feed market_maker) — pushed over the server's WebSocket producer endpoint
 //     `/v1/ws/accumulator/{name}` (authenticated with a short-lived ws-ticket).
 //   - Kafka stream accumulator `kafka_alpha` (feeds demo_kafka_graph) — produced
 //     to the `demo.kafka.stream` topic, only when a Kafka broker is configured
@@ -58,6 +58,8 @@ function bidAskEvent(t) {
 const GENERATORS = {
   orderbook: orderbookEvent,
   pricing: pricingEvent,
+  maker_orderbook: orderbookEvent,
+  maker_pricing: pricingEvent,
   alpha: alphaEvent,
   py_alpha: bidAskEvent,
   // demo_py_state `py_window`: same {bid, ask} order-book tick — the Python

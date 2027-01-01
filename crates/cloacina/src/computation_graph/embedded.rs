@@ -89,23 +89,28 @@ impl EmbeddedGraph {
     /// Sends an event to an accumulator by name, as JSON. The bytes are the
     /// same as those of an inject on the server, over WebSocket or REST.
     ///
+    /// When the channel of the accumulator is full, the push waits for room. Do
+    /// not push from the graph function of the same graph: the reactor makes
+    /// room only after the function returns.
+    ///
     /// # Errors
     /// Returns an error text when `event` does not serialize to JSON.
-    /// Returns the error text of the registry when no accumulator has this name, or no channel
-    /// takes the bytes.
+    /// Returns the error text of the registry when no accumulator has this name, or the
+    /// accumulator stops before it takes the event.
     pub async fn push(&self, accumulator: &str, event: &impl Serialize) -> Result<(), String> {
         let bytes = serde_json::to_vec(event).map_err(|e| e.to_string())?;
         self.push_raw(accumulator, bytes).await
     }
 
-    /// Sends encoded event bytes to an accumulator by name.
+    /// Sends encoded event bytes to an accumulator by name. It waits for room
+    /// as [`push`](Self::push) does.
     ///
     /// # Errors
-    /// Returns the error text of the registry when no accumulator has this name, or no channel
-    /// takes the bytes.
+    /// Returns the error text of the registry when no accumulator has this name, or the
+    /// accumulator stops before it takes the event.
     pub async fn push_raw(&self, accumulator: &str, bytes: Vec<u8>) -> Result<(), String> {
         self.registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 accumulator,
                 crate::reactor::endpoints::EndpointScope::of(self.tenant_id.as_deref()),
                 bytes,

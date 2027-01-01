@@ -12,6 +12,9 @@ import subprocess
 
 from .paths import DEV_COMPOSE_FILE
 
+# Each service of the dev compose file.
+DEV_SERVICES = ("postgres", "mysql", "kafka", "dex")
+
 
 def dev_compose(*args: str, **kwargs) -> subprocess.CompletedProcess:
     """Run `docker compose` on the dev compose file. The result is not checked."""

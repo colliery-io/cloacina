@@ -35,6 +35,7 @@ pub(crate) mod publish;
 mod python_graphs;
 pub(crate) mod sign;
 pub(crate) mod source;
+mod trigger_names;
 pub(crate) mod upload;
 pub(crate) mod validate;
 pub(crate) mod vendor;

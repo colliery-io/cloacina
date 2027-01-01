@@ -497,6 +497,7 @@ impl RegistryReconciler {
                 workflow_name: parts.workflow_name,
                 builder_workflows: parts.builder_workflows,
                 trigger_names: parts.trigger_names,
+                triggers: Vec::new(),
                 graph_name: parts.graph_name,
                 reactor_names: parts.reactor_names,
                 schedule_ids: Vec::new(),
@@ -1592,6 +1593,7 @@ impl RegistryReconciler {
             self.step_write_poll_schedules(&state.metadata, &triggers)
                 .await,
         );
+        state.triggers = triggers;
         if let Some(runtime) = &self.runtime {
             // CLOACINA-T-1230: with no package row, no version is recorded,
             // and an execution runs the loaded tasks unpinned.
@@ -1871,6 +1873,7 @@ impl RegistryReconciler {
             workflow_name: None,
             builder_workflows: Vec::new(),
             trigger_names: Vec::new(),
+            triggers: Vec::new(),
             graph_name: None,
             reactor_names: remaining_reactors,
             schedule_ids: Vec::new(),

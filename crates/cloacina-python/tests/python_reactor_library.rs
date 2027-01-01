@@ -203,7 +203,7 @@ class CrossPkgRx: pass
 
     // ---- Step 3: pushing an event fires the late-bound graph.
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 7.0 })).unwrap(),

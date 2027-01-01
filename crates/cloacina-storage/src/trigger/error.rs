@@ -19,6 +19,12 @@
 use thiserror::Error;
 
 /// Errors that can occur during trigger operations.
+///
+/// The scheduler and the runner give this type. The crate `cloacina` exports
+/// it as `cloacina::TriggerError`. A poll gives the smaller
+/// [`cloacina_workflow::TriggerError`]. A `#[trigger]` function returns that
+/// type, not this one: import it from `cloacina_workflow`. Each type converts
+/// to the other one with `?`.
 #[derive(Debug, Error)]
 pub enum TriggerError {
     /// An error during a poll of a trigger
@@ -83,5 +89,17 @@ impl From<cloacina_workflow::TriggerError> for TriggerError {
                 message: format!("Context error: {}", e),
             },
         }
+    }
+}
+
+/// The way back, for a `#[trigger]` function that calls code with the error
+/// type of `cloacina` (CLOACINA-T-1619).
+impl From<TriggerError> for cloacina_workflow::TriggerError {
+    fn from(err: TriggerError) -> Self {
+        let message = match err {
+            TriggerError::PollError { message } => message,
+            other => other.to_string(),
+        };
+        cloacina_workflow::TriggerError::PollError { message }
     }
 }

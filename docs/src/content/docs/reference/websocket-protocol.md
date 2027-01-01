@@ -96,7 +96,9 @@ accepts the connection, and there is no redirect.
 ### After the upgrade
 
 The server answers WebSocket ping frames with pong frames. It sends no
-heartbeats of its own. Send a close frame before you close the TCP connection.
+heartbeats of its own, except while a frame waits for a full accumulator (see
+[Accumulator Endpoint Messages](#accumulator-endpoint-messages)). Send a close
+frame before you close the TCP connection.
 
 | Close code | Endpoint | Meaning |
 |---|---|---|
@@ -128,7 +130,10 @@ all accumulators with that name in the tenant of the key.
   reason `accumulator '{name}' not registered` or
   `accumulator '{name}' not reachable`, and closes the connection.
 - **Backpressure:** If the internal channel of an accumulator is full, the
-  server drops the message and logs a warning. The client gets no signal.
+  server holds the frame until there is room. During this wait it reads no
+  other frame, so the sends of the client slow down, and it answers no ping. It
+  sends a ping to the client each 10 seconds. The server drops no frame. If the
+  accumulator stops during the wait, the client gets the close frame `4404`.
 
 On a server without single trust, the accumulator runs on an agent. The server
 looks for the name in the tenant of the key. It writes each binary frame to

@@ -4,6 +4,7 @@ expression: pretty(&tokens)
 ---
 #[allow(dead_code)]
 pub struct InboxSensor;
+#[allow(unexpected_cfgs)]
 const _: () = {
     #[cfg(not(feature = "packaged"))]
     ::cloacina::cloacina_workflow_plugin::inventory::submit! {

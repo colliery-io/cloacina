@@ -24,7 +24,7 @@
   - For implementations of the library traits: `WorkflowRegistry` has the new
     methods `record_load`, `versions_with_load_error` and
     `version_in_service_before`, and `CronWorkflowRegistrar` has
-    `schedule_ids_of_triggers`. Each has a default, so an implementation from
+    `schedules_of_triggers`. Each has a default, so an implementation from
     before still compiles.
 
 ### Upgrade notes

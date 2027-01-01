@@ -106,6 +106,8 @@ On a server without single trust, the event is a packet for the owner agent of t
 
 On every server, an event over `--reactor-value-max-bytes` (8 KiB by default) gets `413` with the code `accumulator_event_too_large`: send a pointer to large data.
 
+With `--single-trust`, if the accumulator is full because its reactor is behind, the call waits for room for at most 5 seconds. Then it returns `503 Service Unavailable` with the code `accumulator_full`, and the server did not take the event. Send the event again later.
+
 With `--single-trust`, if the reactor of the accumulator runs on a different server replica, the server returns `307 Temporary Redirect` to the inject endpoint of that replica.
 
 ## Auditing

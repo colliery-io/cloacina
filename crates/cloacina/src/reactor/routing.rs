@@ -104,14 +104,15 @@ impl DeliverySink for AccumulatorDeliverySink {
 
         match self
             .registry
-            .send_to_accumulator(name, scope, row.payload.clone())
+            .try_send_to_accumulator(name, scope, row.payload.clone())
             .await
         {
             // Delivered locally: this replica owns the reactor hosting it.
             Ok(_) => Ok(DeliveryOutcome::Delivered),
-            // Registered, but no channel took the event (each is full or
-            // closed). Not delivered: the row stays pending and is tried again,
-            // not dropped (CLOACINA-T-1478).
+            // Registered, but a channel is full, or each is closed. No channel
+            // has the event: the row stays pending and is tried again, not
+            // dropped (CLOACINA-T-1478). The relay does not wait here, because
+            // the rows of other recipients are behind this one.
             Err(crate::reactor::endpoints::EndpointRegistryError::AccumulatorSendFailed {
                 ..
             }) => Ok(DeliveryOutcome::NoRoute),
@@ -148,10 +149,10 @@ pub enum InjectOutcome {
 /// event that comes in at any replica gets to the one replica that owns the
 /// reactor.
 ///
-/// The event also goes to the outbox when this replica hosts the accumulator
-/// and no channel takes it (each is full or closed). Then the function logs a
-/// warning, and the relay of the owner delivers the event when there is room
-/// (CLOACINA-T-1478).
+/// The event also goes to the outbox when a channel of the accumulator on this
+/// replica is full, or when no channel is open. Then
+/// the function logs a warning, and the relay of the owner delivers the event
+/// when there is room (CLOACINA-T-1478).
 ///
 /// `dal` is `None` for embedded use and for one replica. There, no outbox and
 /// no peer exist. A missing accumulator then gives `AccumulatorNotFound`, and
@@ -176,11 +177,11 @@ pub async fn inject_event(
     };
 
     match registry
-        .send_to_accumulator(name, scope, bytes.clone())
+        .try_send_to_accumulator(name, scope, bytes.clone())
         .await
     {
         Ok(n) => Ok(InjectOutcome::Local(n)),
-        // Either not hosted here, or hosted but no channel took the event.
+        // Either not hosted here, or hosted but with no room for the event.
         // Both mean the event has NOT been consumed on this replica, so it
         // must go to the outbox rather than be reported as accepted.
         Err(
@@ -280,7 +281,7 @@ mod tests {
             .await
             .unwrap();
         registry
-            .send_to_accumulator(
+            .send_to_accumulator_waiting(
                 "alpha",
                 crate::reactor::endpoints::EndpointScope::untenanted(),
                 vec![0],

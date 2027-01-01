@@ -66,7 +66,7 @@ pub(crate) fn list(body: &Value, format: OutputFormat) -> Result<(), CliError> {
                 }
             }
         }
-        OutputFormat::Table => table(&items)?,
+        OutputFormat::Table => print!("{}", items_text(&items, cell_limit())),
     }
     Ok(())
 }
@@ -125,26 +125,44 @@ pub(crate) fn cell_limit() -> Option<usize> {
     std::io::stdout().is_terminal().then_some(TERMINAL_CELL_MAX)
 }
 
-fn table(items: &[Value]) -> Result<(), CliError> {
+/// The table of a list with no columns of its own. The columns come from the
+/// keys of the first row. The server leaves out the priority of a row that has
+/// none, so a later row can add that column.
+fn items_text(items: &[Value], limit: Option<usize>) -> String {
     if items.is_empty() {
-        println!("No items.");
-        return Ok(());
+        return "No items.\n".to_string();
     }
-    // Infer columns from the first object's top-level keys.
     let first = items[0].as_object().cloned().unwrap_or_default();
-    let columns: Vec<String> = first.keys().cloned().collect();
+    let mut columns: Vec<String> = first.keys().cloned().collect();
+    let priority = "priority".to_string();
+    if !columns.contains(&priority) && items.iter().any(|item| item.get(&priority).is_some()) {
+        columns.push(priority);
+    }
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|item| {
             columns
                 .iter()
-                .map(|c| item.get(c).map(cell_text).unwrap_or_default())
+                .map(|c| match (c.as_str(), item.get(c)) {
+                    ("priority", value) => priority_text(value),
+                    (_, value) => value.map(cell_text).unwrap_or_default(),
+                })
                 .collect()
         })
         .collect();
     let headers: Vec<String> = columns.iter().map(|c| c.to_uppercase()).collect();
-    print!("{}", table_text(&headers, &rows, cell_limit()));
-    Ok(())
+    table_text(&headers, &rows, limit)
+}
+
+/// The priority of a row (CLOACINA-T-1718): the given number, and the asked
+/// one when it is different. `-` when the row has none.
+pub(crate) fn priority_text(priority: Option<&Value>) -> String {
+    let number = |key: &str| priority.and_then(|p| p.get(key)).and_then(Value::as_u64);
+    match (number("given"), number("asked")) {
+        (Some(given), Some(asked)) if asked != given => format!("{given} (asked {asked})"),
+        (Some(given), _) => given.to_string(),
+        (None, _) => "-".to_string(),
+    }
 }
 
 /// The text of one cell: a string as it is, another value as JSON.
@@ -229,6 +247,23 @@ mod tests {
              7d8e9f0a-1b2c-3d4e-5f60-718293a4b5c6  task_retry_scheduled\n\
              1                                     task_failed\n"
         );
+    }
+
+    /// CLOACINA-T-1718: `backfill list` and `instance list` have an object in
+    /// the priority of a row, and no key for a row with no priority.
+    #[test]
+    fn the_priority_of_a_row_is_a_number() {
+        let items = [
+            serde_json::json!({"id": "a"}),
+            serde_json::json!({"id": "b", "priority": {"asked": 7, "given": 3}}),
+            serde_json::json!({"id": "c", "priority": {"asked": 4, "given": 4}}),
+        ];
+        assert_eq!(
+            items_text(&items, None),
+            "ID  PRIORITY\na   -\nb   3 (asked 7)\nc   4\n"
+        );
+        assert_eq!(items_text(&items[..1], None), "ID\na\n");
+        assert_eq!(items_text(&[], None), "No items.\n");
     }
 
     #[test]

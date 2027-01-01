@@ -287,6 +287,8 @@ A pull request run adds no entry that starts with `v0-rust-`.
 
 Some jobs of one run need the same build. One job makes the build and uploads it as an artifact. The other jobs download it. An artifact is not in the 10 GB of the Actions cache, and GitHub deletes it after one day.
 
+All jobs of one run must use the same commit. On a pull request, this is the merge of the head commit into the target branch. Do not set `ref` to the head of the pull request on the step `actions/checkout`. The job then uses binaries of a different commit.
+
 ### The job `Debug Binaries`
 
 The job builds the debug binaries `cloacina-server`, `cloacina-compiler`, `cloacinactl` and `cloacina-agent` one time for a run. One command builds the four: `cargo build --bin <name>` for each name, with no `-p`. Cargo then uses the features of all the crates, so the four binaries share one compile of the crate `cloacina`. A binary that you build alone with `--bin` is the same as the binary of this job. The Dockerfile of the server and the angreal tasks use the same command. These jobs download the artifact `debug-binaries` and build none of the four:

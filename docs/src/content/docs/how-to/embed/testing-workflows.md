@@ -435,13 +435,13 @@ A module of a Python package has no `WorkflowBuilder`. To test it, put the impor
 
 ## When two parallel tasks write the same key
 
-Two tasks that run in parallel each get their own copy of the context. The next task gets the merge of the two copies. For a key that both copies have:
+Two tasks that run in parallel each get their own copy of the context. The next task gets the merge of the two copies. If one task changed a key and the other task did not, the changed value wins. For a key that both tasks changed:
 
 - Two lists join. An item that is in the two lists is there one time.
 - Two objects merge key by key, with the same rules.
 - For all other values, the task that is last in `dependencies` wins. The task that ends last has no effect on this.
 
-A copy also has the keys that the task received and did not change. If the first task changes such a key and the last task does not, the old value wins. Thus let each parallel task write its own keys, and combine them in the next task.
+To keep the two values, let each parallel task write its own keys, and combine them in the next task.
 
 This test shows the rules, which are the same in Rust:
 
@@ -474,7 +474,7 @@ with cloaca.WorkflowBuilder("merge") as builder:
         return context
 
 
-def test_the_last_dependency_wins():
+def test_the_merge_of_two_tasks():
     runner = cloaca.DefaultRunner("sqlite://:memory:")
     try:
         context = runner.execute("merge", cloaca.Context()).final_context
@@ -483,8 +483,8 @@ def test_the_last_dependency_wins():
 
     assert context.get("checks") == ["price", "stock"]
     assert context.get("source") == "stock"
-    # `stock` did not change `state`, and its copy has the old value.
-    assert context.get("state") == "loaded"
+    # `stock` did not change `state`, so the value of `price` stays.
+    assert context.get("state") == "priced"
 ```
 
 The Rust `TestRunner` merges nothing: the second task gets the context of the first one. There, a second `context.insert` of the same key returns an error. Use a `DefaultRunner` to test a merge.

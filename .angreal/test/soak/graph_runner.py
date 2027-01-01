@@ -150,9 +150,9 @@ class _Injector:
         if n % 3 == 0:
             reactor, accumulator, event = PY_REACTOR, "py_alpha", {"bid": 100.0 + n, "ask": 100.5 + n}
         elif n % 3 == 1:
-            reactor, accumulator, event = SEQ_REACTOR, "orderbook", {"best_bid": 100.0 + n, "best_ask": 100.1 + n}
+            reactor, accumulator, event = SEQ_REACTOR, "maker_orderbook", {"best_bid": 100.0 + n, "best_ask": 100.1 + n}
         else:
-            reactor, accumulator, event = SEQ_REACTOR, "pricing", {"mid_price": 100.0 + n}
+            reactor, accumulator, event = SEQ_REACTOR, "maker_pricing", {"mid_price": 100.0 + n}
         try:
             self.stack.api("POST", f"/v1/health/accumulators/{accumulator}/inject", {"event": event})
         except (urllib.error.URLError, ConnectionError, OSError):
