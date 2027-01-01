@@ -36,6 +36,8 @@ Quick Checks also runs the unit tests of the developer harness, and `.angreal/ha
 
 Quick Checks also runs the unit tests of the scripts and of the angreal task code: each `test_*.py` under `scripts/tests/` and `.angreal/`. A new test file needs a step that names it, or a place in the folder of a runner (`.angreal/harness/tests/run.py`, `.angreal/test/bdd/suite/tests/run.py`). `scripts/check_test_files_run.py` fails when no step runs one of these files.
 
+The workflow `.github/workflows/workflow-files.yml` checks each workflow file with actionlint and shellcheck. It runs for a change to `.github/`. It is not a job of `ci.yml`: when GitHub refuses a workflow file, it starts no job of `ci.yml`, and the pull request shows no failed check. `angreal lint workflows` runs the same check. The versions and the checksums are in `.angreal/harness/actionlint.py`.
+
 Repository Checks also runs the two checks that open an outside address. `scripts/check_install_address.py` opens the address of the install command. `scripts/check_package_links.py` opens each link in the Helm chart files and the Python package files. They run on a pull request that changes a file that they read, for each base branch.
 
 These two checks do not run in the merge queue, and they do not run on a push. There, a fault of the other server fails a change that did not cause it. The job `Outside addresses answer` of the nightly workflow also runs them, each night and before a release. The nightly workflow and the provider wave workflow also read the latest release of the repository (`scripts/check_latest_release.py --live`).

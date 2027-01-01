@@ -2242,7 +2242,7 @@ jobs:
         run: |
           set -euo pipefail
           FIRST=cloacina-tenant-public
-          SECOND=two-tenant-public
+          SECOND="two-tenant-public"
           LABEL=cloacina.deployment
           API=http://127.0.0.1:18083
           forward=""

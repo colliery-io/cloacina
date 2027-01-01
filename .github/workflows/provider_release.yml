@@ -295,7 +295,7 @@ jobs:
           docker run -d --name cloacina-certify-postgres -p 15432:5432 \
             -e POSTGRES_USER=cloacina -e POSTGRES_PASSWORD=cloacina -e POSTGRES_DB=cloacina \
             postgres:16
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             docker exec cloacina-certify-postgres pg_isready -U cloacina >/dev/null 2>&1 && exit 0
             sleep 2
           done
@@ -308,7 +308,7 @@ jobs:
             -e MYSQL_ROOT_PASSWORD=cloacina -e MYSQL_DATABASE=cloacina \
             -e MYSQL_USER=cloacina -e MYSQL_PASSWORD=cloacina \
             mysql:8.4
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             docker exec cloacina-certify-mysql mysqladmin ping -h 127.0.0.1 -ucloacina -pcloacina --silent >/dev/null 2>&1 && exit 0
             sleep 2
           done
@@ -330,7 +330,7 @@ jobs:
             -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
             -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=true \
             apache/kafka:3.9.0
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             docker exec cloacina-kafka /opt/kafka/bin/kafka-broker-api-versions.sh \
               --bootstrap-server localhost:9092 >/dev/null 2>&1 && exit 0
             sleep 2
