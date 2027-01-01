@@ -24,7 +24,7 @@ use crate::context::Context;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::ContextError;
 use diesel::prelude::*;
-use tracing::warn;
+use tracing::debug;
 
 /// Data access layer for context operations with runtime backend selection.
 #[derive(Clone)]
@@ -103,7 +103,7 @@ impl<'a> ContextDAL<'a> {
             .filter(|c| !c.is_whitespace())
             .collect::<String>();
         if trimmed_value == "{}" {
-            warn!("Skipping insertion of empty context");
+            debug!("Skipping insertion of empty context");
             return Ok(None);
         }
 

@@ -553,6 +553,8 @@ pub(crate) fn reactor_impl(
         // `cloacina::package!()` shell (packaged cdylibs) and
         // `Runtime::new()` (embedded) can walk inventory uniformly.
         // Cfg-gated paths so the right crate path resolves per build mode.
+        #[allow(unexpected_cfgs)]
+        const _: () = {
         #[cfg(not(feature = "packaged"))]
         #lib_inventory_path::submit! {
             #lib_reactor_entry_path {
@@ -582,6 +584,7 @@ pub(crate) fn reactor_impl(
                 },
             }
         }
+        };
 
         // Silence `unused` warnings when the struct is referenced only by
         // a graph's `trigger = reactor(T)` clause.

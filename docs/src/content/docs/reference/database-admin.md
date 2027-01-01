@@ -177,7 +177,9 @@ the error names each column that differs.
 ### What `remove_tenant` does
 
 `remove_tenant` does these steps in one transaction. Each lock wait has a
-limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`).
+limit of 5 seconds (`REMOVE_LOCK_TIMEOUT`). After a lock wait that gets to its
+limit, and after a deadlock, the function runs the transaction again. It runs the
+transaction 3 times at most.
 
 1. **Delete the rows of the tenant in the admin schema** (`TENANT_ROWS`,
    `TENANT_FLEET_ROWS`). These are its API keys and their sessions, WebSocket

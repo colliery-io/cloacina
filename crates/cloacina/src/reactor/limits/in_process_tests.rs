@@ -166,7 +166,7 @@ async fn an_in_process_sequential_reactor_stops_at_its_queue_cap_and_drops_nothi
     // firing waits at the gate while the accumulator emits all ten.
     for _ in 0..10 {
         registry
-            .send_to_accumulator(ACCUMULATOR, EndpointScope::of(None), event(30))
+            .send_to_accumulator_waiting(ACCUMULATOR, EndpointScope::of(None), event(30))
             .await
             .expect("push");
     }
@@ -238,7 +238,7 @@ async fn an_in_process_reactor_does_not_store_a_state_over_the_checkpoint_maximu
     };
     let push = async |bytes: usize| {
         registry
-            .send_to_accumulator(ACCUMULATOR, EndpointScope::of(None), event(bytes))
+            .send_to_accumulator_waiting(ACCUMULATOR, EndpointScope::of(None), event(bytes))
             .await
             .expect("push");
     };

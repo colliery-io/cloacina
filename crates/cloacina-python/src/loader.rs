@@ -465,7 +465,7 @@ impl WorkflowImport {
                 "No Runtime installed for Python workflow import".to_string(),
             )
         })?;
-        register_python_triggers(&rt);
+        register_python_triggers(&rt)?;
         crate::dropped_graphs::warn(None);
 
         // CLOACINA-T-1224: the reactor subscriptions the module declared with
@@ -670,9 +670,19 @@ fn path_text(path: &Path) -> PyResult<&str> {
 }
 
 /// Drains the triggers that the `@cloaca.trigger` decorators recorded
-/// during the import, and puts each one into the runtime.
-fn register_python_triggers(rt: &Runtime) {
-    for trigger_def in crate::trigger::drain_python_triggers() {
+/// during the import, and puts each one into the runtime. It refuses a module
+/// that has two triggers with one name (CLOACINA-T-1632).
+fn register_python_triggers(rt: &Runtime) -> Result<(), PythonLoaderError> {
+    let triggers = crate::trigger::drain_python_triggers();
+    let mut names = std::collections::HashSet::new();
+    if let Some(second) = triggers.iter().find(|t| !names.insert(t.name.as_str())) {
+        return Err(PythonLoaderError::ValidationError(format!(
+            "the package has two triggers with the name '{}'. A trigger name is unique in a \
+             tenant. Change the name of one of them",
+            second.name
+        )));
+    }
+    for trigger_def in triggers {
         let trigger_name = trigger_def.name.clone();
         // CLOACINA-T-1292: the provider member, when the decorator
         // names one, else the decorated function.
@@ -683,6 +693,7 @@ fn register_python_triggers(rt: &Runtime) {
         rt.register_trigger(trigger_name.clone(), move || wrapper.clone());
         tracing::info!("Registered Python trigger: {}", trigger_name);
     }
+    Ok(())
 }
 
 /// Adds each task of the runtime in the namespace of `context` to
@@ -888,7 +899,7 @@ impl GraphImport {
                 }
 
                 refuse_subscriptions_of_graph(&graph_name, &entry_module)?;
-                register_python_triggers(&runtime);
+                register_python_triggers(&runtime)?;
                 crate::dropped_graphs::warn(Some(&graph_name));
 
                 tracing::info!("Python computation graph imported: '{}'", graph_name);

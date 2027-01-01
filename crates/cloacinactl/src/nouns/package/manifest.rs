@@ -256,6 +256,7 @@ pub(crate) fn check_rust_versions(dir: &Path) -> Result<(), CliError> {
 /// - A `__WORKSPACE__` placeholder in `Cargo.toml` that has no real value.
 /// - A package that builds a computation graph and does not declare
 ///   `graph_name`.
+/// - Two triggers with one name.
 /// - A cron trigger that is also in `#[workflow(triggers = [...])]`. A cron
 ///   trigger binds through `on`, not through the poll-trigger list of the
 ///   workflow.
@@ -267,8 +268,14 @@ pub(crate) fn lint_footguns(
     meta: &CloacinaMetadata,
 ) -> Result<(), CliError> {
     match lang {
-        PackageLanguage::Rust => lint_rust_source(dir, meta),
-        PackageLanguage::Python => lint_python_source(dir, meta),
+        PackageLanguage::Rust => {
+            lint_rust_source(dir, meta)?;
+            super::trigger_names::check_rust(dir)
+        }
+        PackageLanguage::Python => {
+            lint_python_source(dir, meta)?;
+            super::trigger_names::check_python(dir)
+        }
     }
 }
 

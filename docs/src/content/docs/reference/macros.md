@@ -145,6 +145,11 @@ cron trigger (`cron`) fires the workflow on the schedule, and the macro
 ignores the function body. `max_active_runs` is from 1 to 2147483647. The
 generated reference gives the attributes and the validation rules.
 
+A poll trigger function returns
+`Result<TriggerResult, cloacina_workflow::TriggerError>`. The crate `cloacina`
+has a second type with the same name, `cloacina::TriggerError`, for the errors
+of the scheduler. `?` converts it to the type of `cloacina_workflow`.
+
 A poll trigger function can take one parameter, the cursor
 (`cursor: Option<serde_json::Value>`): the cursor that the last poll returned,
 or `None`. With the parameter, the function returns

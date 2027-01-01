@@ -60,6 +60,7 @@ use tracing::{info, warn};
 use crate::AppState;
 use crate::actuator::kubernetes::{AgentResources, namespace_holder};
 use crate::actuator::settings;
+use crate::autoscaler::limit::{NO_ANSWER, StepLimit};
 use crate::oidc::{ClaimMatch, MappingRule};
 use crate::routes::audit::{self as audit_record, Actor, AuditEvent, actions};
 use crate::routes::pools::{service_account_conflict, store_pool};
@@ -143,14 +144,29 @@ pub fn namespace_errors(file: &TenantsFile, existing: &[String]) -> Vec<FileErro
         .collect()
 }
 
+/// Runs one step of a pass, and gives its error as text. A step that gets no
+/// answer in `limit` is an error too (CLOACINA-T-1726).
+async fn step<T, E: std::fmt::Display>(
+    limit: &StepLimit,
+    name: &'static str,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match limit.run(name, work).await {
+        Some(result) => result.map_err(|e| e.to_string()),
+        None => Err(NO_ANSWER.to_string()),
+    }
+}
+
 /// Check the file of `digest` and apply it, unless the database has it
-/// applied already. Run it under the advisory lock of the file.
+/// applied already. Run it under the advisory lock of the file. `limit` is
+/// the time limit of each step.
 // Cognitive complexity 64 (limit 25), 15 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
+pub async fn pass(state: &AppState, bytes: &[u8], digest: &str, limit: &StepLimit) -> Outcome {
     let dal = DAL::new(state.database.clone());
-    match dal.tenant_declarations().file_state().await {
+    let declarations = dal.tenant_declarations();
+    match step(limit, "read the state", declarations.file_state()).await {
         Ok(Some(s))
             if s.applied_digest.as_deref() == Some(digest)
                 && s.errors_digest.as_deref() != Some(digest) =>
@@ -164,7 +180,7 @@ pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
         }
     }
 
-    let checked = match check(state, bytes).await {
+    let checked = match step(limit, "check the file", check(state, bytes)).await {
         Ok(checked) => checked,
         Err(e) => return failed_to_start(e),
     };
@@ -172,11 +188,8 @@ pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
         Ok(file) => file,
         Err(errors) => {
             let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            if let Err(e) = dal
-                .tenant_declarations()
-                .record_file_errors(digest, &errors)
-                .await
-            {
+            let record = declarations.record_file_errors(digest, &errors);
+            if let Err(e) = step(limit, "record the errors", record).await {
                 warn!(error = %e, "tenants file: errors not recorded");
             }
             metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "refused")
@@ -198,14 +211,17 @@ pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
         );
     }
 
-    let report = apply(state, &file, digest).await;
+    let report = apply(state, &file, digest, limit).await;
     metrics::gauge!("cloacina_tenants_file_valid").set(1.0);
-    if let Err(e) = dal.tenant_declarations().record_file_applied(digest).await {
+    let record = declarations.record_file_applied(digest);
+    if let Err(e) = step(limit, "record the apply", record).await {
         warn!(error = %e, "tenants file: apply not recorded");
     }
     metrics::gauge!("cloacina_tenants_file_last_applied_timestamp_seconds")
         .set(chrono::Utc::now().timestamp() as f64);
-    set_undeclared_gauges(state).await;
+    limit
+        .run("count the undeclared", set_undeclared_gauges(state))
+        .await;
     info!(
         digest,
         tenants = file.tenants.len(),
@@ -226,11 +242,8 @@ pub async fn pass(state: &AppState, bytes: &[u8], digest: &str) -> Outcome {
             .iter()
             .map(|(tenant, e)| format!("apply of tenant '{tenant}' failed: {e}"))
             .collect();
-        if let Err(e) = dal
-            .tenant_declarations()
-            .record_file_errors(digest, &errors)
-            .await
-        {
+        let record = declarations.record_file_errors(digest, &errors);
+        if let Err(e) = step(limit, "record the errors", record).await {
             warn!(error = %e, "tenants file: apply errors not recorded");
         }
         metrics::counter!("cloacina_tenants_file_applies_total", "outcome" => "failed")
@@ -281,14 +294,22 @@ enum Change {
     Updated,
 }
 
-/// Apply a valid file of `digest`: each tenant, then the undeclared ones.
+/// Apply a valid file of `digest`: each tenant, then the undeclared ones. When
+/// some tenants in a row get no answer in `limit`, the apply ends, and the
+/// report names the tenants that it did not try.
 // Cognitive complexity 30 (limit 25), 16 with no tracing macro calls. Clippy
 // counts the branches in each macro expansion; a split only hides the count.
 #[allow(clippy::cognitive_complexity)]
-pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyReport {
+pub async fn apply(
+    state: &AppState,
+    file: &TenantsFile,
+    digest: &str,
+    limit: &StepLimit,
+) -> ApplyReport {
     let dal = DAL::new(state.database.clone());
     let mut report = ApplyReport::default();
-    let rows = match dal.tenant_declarations().list().await {
+    let declarations = dal.tenant_declarations();
+    let rows = match step(limit, "read the declarations", declarations.list()).await {
         Ok(rows) => rows,
         Err(e) => {
             report
@@ -297,10 +318,8 @@ pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyR
             return report;
         }
     };
-    let existing = match DatabaseAdmin::new(state.database.clone())
-        .list_tenant_schemas()
-        .await
-    {
+    let admin = DatabaseAdmin::new(state.database.clone());
+    let existing = match step(limit, "list the tenants", admin.list_tenant_schemas()).await {
         Ok(existing) => existing,
         Err(e) => {
             report
@@ -311,9 +330,18 @@ pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyR
     };
 
     let mut applied: BTreeSet<&str> = BTreeSet::new();
-    for entry in &file.tenants {
+    let mut entries: Vec<&TenantEntry> = file.tenants.iter().collect();
+    limit.start_pass(&mut entries, |entry| &entry.name);
+    for entry in entries {
+        if limit.gave_up() {
+            let not_tried = "not tried: the tenants before it got no answer".to_string();
+            report.failed.push((entry.name.clone(), not_tried));
+            continue;
+        }
         let exists = existing.contains(&entry.name);
-        match apply_tenant(state, entry, digest, exists, &rows).await {
+        let work = apply_tenant(state, entry, digest, exists, &rows);
+        let applying = limit.run_tenant("apply a tenant", &entry.name, work).await;
+        match applying.unwrap_or_else(|| Err(NO_ANSWER.to_string())) {
             Ok((change, fields, conflicts)) => {
                 applied.insert(&entry.name);
                 // CLOACINA-T-1518: a workflow secret that a stored secret
@@ -353,10 +381,12 @@ pub async fn apply(state: &AppState, file: &TenantsFile, digest: &str) -> ApplyR
             }
             (Some(_), None) => false,
         };
-        if !gone {
+        if !gone || limit.gave_up() {
             continue;
         }
-        if let Err(e) = undeclare(state, row).await {
+        let work = undeclare(state, row);
+        let undeclared = limit.run_tenant("undeclare", &row.tenant_id, work).await;
+        if let Err(e) = undeclared.unwrap_or_else(|| Err(NO_ANSWER.to_string())) {
             report.failed.push((row.tenant_id.clone(), e));
             continue;
         }

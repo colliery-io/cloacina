@@ -79,15 +79,17 @@ impl RegistryReconciler {
     /// Records that a version loaded here. Each version whose load failed is
     /// then due: this one can be the publisher that it waits for.
     pub(super) async fn record_loaded(&self, metadata: &WorkflowMetadata) {
-        {
-            let mut failed = self.failed_loads.write().await;
-            failed.remove(&metadata.id);
-            let now = Instant::now();
-            for load in failed.values_mut() {
-                load.next_try = now;
-            }
-        }
+        self.failed_loads.write().await.remove(&metadata.id);
+        self.make_failed_loads_due().await;
         self.write_load(metadata, None).await;
+    }
+
+    /// Makes the next pass try each failed load again.
+    pub(super) async fn make_failed_loads_due(&self) {
+        let now = Instant::now();
+        for load in self.failed_loads.write().await.values_mut() {
+            load.next_try = now;
+        }
     }
 
     /// Records that the load of a version failed here with `reason`, and
@@ -179,13 +181,13 @@ impl RegistryReconciler {
             && let Some(document) = stored.document
         {
             let triggers: Vec<String> = document.triggers.into_iter().map(|t| t.name).collect();
-            match registrar.schedule_ids_of_triggers(&triggers).await {
-                Ok(ids) => self
+            match registrar.schedules_of_triggers(&triggers).await {
+                Ok(rows) => self
                     .replaced_schedules
                     .lock()
                     .await
-                    .extend(ids.into_iter().map(|id| ReplacedSchedule {
-                        id,
+                    .extend(rows.into_iter().map(|row| ReplacedSchedule {
+                        id: row.id,
                         package_name: earlier.package_name.clone(),
                     })),
                 Err(e) => warn!(

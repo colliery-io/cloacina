@@ -8,23 +8,26 @@ impl ::cloacina_computation_graph::Reactor for Rx {
     const ACCUMULATORS: &'static [&'static str] = &["ticks"];
     const REACTION_MODE: ::cloacina_computation_graph::ReactionMode = ::cloacina_computation_graph::ReactionMode::WhenAny;
 }
-#[cfg(not(feature = "packaged"))]
-::cloacina::cloacina_workflow_plugin::inventory::submit! {
-    ::cloacina::cloacina_workflow_plugin::ReactorEntry { name : "rx", constructor : ||
-    ::cloacina_computation_graph::ReactorRegistration { name : "rx".to_string(),
-    accumulator_names : vec!["ticks".to_string()], accumulator_specs :
-    ::std::vec::Vec::new(), reaction_mode :
-    ::cloacina_computation_graph::ReactionMode::WhenAny, criteria_accumulators : vec![],
-    constructor : ::std::option::Option::None, }, }
-}
-#[cfg(feature = "packaged")]
-::cloacina_workflow_plugin::inventory::submit! {
-    ::cloacina_workflow_plugin::ReactorEntry { name : "rx", constructor : ||
-    ::cloacina_computation_graph::ReactorRegistration { name : "rx".to_string(),
-    accumulator_names : vec!["ticks".to_string()], accumulator_specs :
-    ::std::vec::Vec::new(), reaction_mode :
-    ::cloacina_computation_graph::ReactionMode::WhenAny, criteria_accumulators : vec![],
-    constructor : ::std::option::Option::None, }, }
-}
+#[allow(unexpected_cfgs)]
+const _: () = {
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::ReactorEntry { name : "rx", constructor :
+        || ::cloacina_computation_graph::ReactorRegistration { name : "rx".to_string(),
+        accumulator_names : vec!["ticks".to_string()], accumulator_specs :
+        ::std::vec::Vec::new(), reaction_mode :
+        ::cloacina_computation_graph::ReactionMode::WhenAny, criteria_accumulators :
+        vec![], constructor : ::std::option::Option::None, }, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::ReactorEntry { name : "rx", constructor : ||
+        ::cloacina_computation_graph::ReactorRegistration { name : "rx".to_string(),
+        accumulator_names : vec!["ticks".to_string()], accumulator_specs :
+        ::std::vec::Vec::new(), reaction_mode :
+        ::cloacina_computation_graph::ReactionMode::WhenAny, criteria_accumulators :
+        vec![], constructor : ::std::option::Option::None, }, }
+    }
+};
 #[allow(dead_code)]
 const _: &'static str = "when_any";

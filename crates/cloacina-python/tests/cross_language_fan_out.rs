@@ -243,7 +243,7 @@ with ComputationGraphBuilder("py_g", reactor=SharedRx, graph={
 
     // ---- One event → both subscribers fire ----
     registry
-        .send_to_accumulator(
+        .send_to_accumulator_waiting(
             "alpha",
             EndpointScope::untenanted(),
             serde_json::to_vec(&serde_json::json!({ "value": 42.0 })).unwrap(),

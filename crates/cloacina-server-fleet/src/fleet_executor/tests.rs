@@ -1409,22 +1409,25 @@ mod refusals {
         assert_eq!(aged.unwrap(), 1);
     }
 
-    /// The next dispatch try comes [`NO_CAPACITY_RETRY_DELAY`] after the
-    /// put-off. `dispatched_at` is a time before the dispatch. So the check
-    /// does not depend on how long the test took to get here.
-    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+    /// The next dispatch try comes `delay` after the put-off.
+    /// `dispatched_at` is a time before the dispatch. So the check does not
+    /// depend on how long the test took to get here.
+    fn assert_delay(
+        task: &TaskExecution,
+        dispatched_at: chrono::DateTime<chrono::Utc>,
+        delay: Duration,
+    ) {
         let at = task.retry_at.expect("the next dispatch try has a time").0;
-        let put_off_at = at - chrono::Duration::from_std(NO_CAPACITY_RETRY_DELAY).unwrap();
+        let put_off_at = at - chrono::Duration::from_std(delay).unwrap();
         assert!(
             (dispatched_at..=chrono::Utc::now()).contains(&put_off_at),
-            "the first delay is 2 s: dispatched at {dispatched_at}, next try at {at}"
+            "the delay is {delay:?}: dispatched at {dispatched_at}, next try at {at}"
         );
     }
 
-    /// Seconds from now until the task's next dispatch try.
-    fn retry_in_seconds(task: &TaskExecution) -> f64 {
-        let at = task.retry_at.expect("the next dispatch try has a time");
-        (at.0 - chrono::Utc::now()).num_milliseconds() as f64 / 1000.0
+    /// The first delay is [`NO_CAPACITY_RETRY_DELAY`].
+    fn assert_first_delay(task: &TaskExecution, dispatched_at: chrono::DateTime<chrono::Utc>) {
+        assert_delay(task, dispatched_at, NO_CAPACITY_RETRY_DELAY);
     }
 
     #[tokio::test]
@@ -1545,29 +1548,32 @@ mod refusals {
         // Under the limit the task waits, with a delay that grows to 30 s.
         let first = dispatch(&stack, &event, 0, fetch_refused()).await;
         fetch_wait_started(&stack.dal, &event, 100).await;
+        let dispatched_at = chrono::Utc::now();
         let second = dispatch(&stack, &event, first, fetch_refused()).await;
         let waiting = row(&stack.dal, &event).await;
         assert_eq!(waiting.status, "Ready");
-        let retry_in = retry_in_seconds(&waiting);
-        assert!(
-            retry_in > 25.0 && retry_in <= 30.0,
-            "the delay is at its 30 s cap, got {retry_in}"
-        );
+        assert_delay(&waiting, dispatched_at, ARTIFACT_FETCH_RETRY_DELAY_MAX);
 
-        // Just under the limit, the last try comes at the limit.
+        // When less than the longest delay is left of the limit, the last
+        // try comes at the limit.
         fetch_wait_started(
             &stack.dal,
             &event,
-            DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64 - 10,
+            DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64 - 29,
         )
         .await;
+        let dispatched_at = chrono::Utc::now();
         let third = dispatch(&stack, &event, second, fetch_refused()).await;
         let waiting = row(&stack.dal, &event).await;
         assert_eq!(waiting.status, "Ready");
-        let retry_in = retry_in_seconds(&waiting);
+        let since = waiting.artifact_fetch_wait_since.expect("the wait").0;
+        let limit_at =
+            since + chrono::Duration::seconds(DEFAULT_ARTIFACT_FETCH_WAIT_SECONDS as i64);
+        let after_limit = waiting.retry_at.expect("the last try has a time").0 - limit_at;
         assert!(
-            retry_in > 5.0 && retry_in <= 10.0,
-            "the delay is what is left of the limit, got {retry_in}"
+            after_limit >= chrono::Duration::zero()
+                && after_limit <= chrono::Utc::now() - dispatched_at,
+            "the last try comes at the limit {limit_at}, and not {after_limit} after it"
         );
 
         // Past the limit the attempt fails, and the task has no retries.

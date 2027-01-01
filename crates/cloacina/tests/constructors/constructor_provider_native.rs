@@ -831,6 +831,57 @@ async fn a_full_accumulator_channel_stops_the_stream_source() {
     drain.abort();
 }
 
+/// CLOACINA-T-1402: the runtime of a stream source ends at the shutdown signal
+/// while its channels are full. The source is told only of the events that the
+/// channel of the reactor took. `keep` keeps the receiver of the boundaries.
+async fn a_full_stream_source_ends_at_shutdown(keep: bool) {
+    let work = tempfile::TempDir::new().unwrap();
+    let ack_file = work.path().join("acks.txt");
+    let (mut boundaries, shutdown, runtime) =
+        start_acked_counter(work.path(), &ack_file, 1_000_000, None).await;
+    // The channel of the boundaries takes 10.
+    wait_for("the boundary channel to fill", || {
+        boundaries.len() == boundaries.max_capacity()
+    })
+    .await;
+    wait_for("the source to be told of the full channel", || {
+        told(&ack_file).last() == Some(&10)
+    })
+    .await;
+
+    shutdown.send(true).unwrap();
+    let mut taken = 0;
+    if keep {
+        tokio::time::timeout(Duration::from_secs(5), runtime)
+            .await
+            .expect("the runtime ends while its channels are full")
+            .unwrap();
+        while boundaries.try_recv().is_ok() {
+            taken += 1;
+        }
+        assert_eq!(taken, 10);
+    } else {
+        drop(boundaries);
+        tokio::time::timeout(Duration::from_secs(5), runtime)
+            .await
+            .expect("the runtime ends with no receiver of the boundaries")
+            .unwrap();
+    }
+    // The ack task looks at its count at least each second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(told(&ack_file).last(), Some(&10));
+}
+
+#[tokio::test]
+async fn a_full_stream_source_ends_at_shutdown_with_its_receiver_kept() {
+    a_full_stream_source_ends_at_shutdown(true).await;
+}
+
+#[tokio::test]
+async fn a_full_stream_source_ends_at_shutdown_with_its_receiver_dropped() {
+    a_full_stream_source_ends_at_shutdown(false).await;
+}
+
 // ---------------------------------------------------------------------------
 // CLOACINA-T-1306: async calls, time limits and cancel
 // ---------------------------------------------------------------------------

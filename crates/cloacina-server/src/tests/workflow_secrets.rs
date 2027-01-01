@@ -47,7 +47,13 @@ fn tenant(cleanup: &Cleanup, label: &str) -> String {
 }
 
 async fn apply(state: &AppState, text: &str) -> Outcome {
-    pass(state, text.as_bytes(), &digest(text.as_bytes())).await
+    pass(
+        state,
+        text.as_bytes(),
+        &digest(text.as_bytes()),
+        &crate::autoscaler::limit::StepLimit::default(),
+    )
+    .await
 }
 
 /// The rows of `tenant`: `(name, k8s_secret, packages, declared)`.
@@ -185,6 +191,7 @@ async fn the_apply_fills_updates_and_removes_workflow_secret_refs() {
         &state,
         &crate::tenants_file::parse_and_validate(&second, &Default::default()).unwrap(),
         &digest(second.as_bytes()),
+        &crate::autoscaler::limit::StepLimit::default(),
     )
     .await;
     assert!(

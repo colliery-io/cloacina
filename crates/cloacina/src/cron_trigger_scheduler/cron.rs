@@ -108,13 +108,11 @@ pub(crate) fn stamp_cron_fire_keys(
     }
     for (key, value) in keys {
         let value = serde_json::Value::String(value);
-        if context.update(key, value.clone()).is_err() {
-            context
-                .insert(key, value)
-                .map_err(|e| WorkflowExecutionError::ExecutionFailed {
-                    message: format!("Context error: {}", e),
-                })?;
-        }
+        crate::workflow_instance::set_context_key(context, key, value).map_err(|e| {
+            WorkflowExecutionError::ExecutionFailed {
+                message: format!("Context error: {}", e),
+            }
+        })?;
     }
     Ok(())
 }
