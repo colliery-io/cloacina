@@ -560,11 +560,13 @@ async fn a_refused_change_of_a_secret_a_limit_a_pool_or_a_source_writes_one_deni
             .unwrap();
         send_request(build_router(state.clone()), request)
     };
+    // The key of `secret_factory_resolves_stored_secret_end_to_end`: the data
+    // key of the `public` tenant stays wrapped under it.
     // SAFETY: the tests that read the KEK are `#[serial]`.
     unsafe {
         std::env::set_var(
             KEK_ENV_VAR,
-            base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+            base64::engine::general_purpose::STANDARD.encode([5u8; 32]),
         )
     };
 
@@ -697,8 +699,8 @@ impl std::io::Write for LogBuffer {
     }
 }
 
-/// CLOACINA-T-1789: text that a caller puts in the path or in the query
-/// string reaches neither the audit row of the refusal nor the server log.
+/// CLOACINA-T-1789: a caller puts text in the path or in the query string.
+/// The audit row of the refusal and the server log do not hold it.
 #[tokio::test]
 #[serial]
 async fn a_refusal_records_the_route_and_known_ids_and_not_the_path_of_the_caller() {

@@ -665,9 +665,9 @@ impl Row {
     }
 
     /// Also writes a `denied` row when the handler refuses the request
-    /// (CLOACINA-T-1773). [`AuthzTable::faults`] refuses a table where a route
-    /// that changes something under a [`Permission::administers`] permission
-    /// does not have it.
+    /// (CLOACINA-T-1773). A route that changes something under a
+    /// [`Permission::administers`] permission must have it:
+    /// [`AuthzTable::faults`] refuses a table without it.
     pub const fn audit_refusals(mut self) -> Row {
         self.audit_refusals = true;
         self

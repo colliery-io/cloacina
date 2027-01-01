@@ -900,7 +900,7 @@ fn a_row_that_contradicts_itself_is_a_fault() {
     t.add(
         Method::DELETE,
         "/v1/c/{name}",
-        Row::caller(Permission::KeysManage).audit(actions::KEY_REVOKE, Some("key_id")),
+        Row::caller(Permission::WorkflowsOperate).audit(actions::KEY_REVOKE, Some("key_id")),
     );
     t.add(Method::GET, "/v1/d", Row::public().ticket());
     t.add(Method::GET, "/v1/d", Row::public());
