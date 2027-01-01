@@ -29,7 +29,7 @@ it mechanically.
 | `cloacina-provider-athena` | 0.2.0 | native task and trigger suite | `run_query`, `query_returns_rows` (trigger) | core range `0.16` | 0.1.0 published (wave 2026.12.1); 0.2.0 waits for the wave after core 0.16.0 (CLOACINA-T-1734) |
 | `cloacina-provider-glue` | 0.2.0 | native task and trigger suite | `create_database`, `create_table`, `update_table_schema`, `get_table_schema`, `add_partitions`, `list_partitions`, `schema_changed` (trigger) | core range `0.16` | 0.1.0 published (wave 2026.12.1); 0.2.0 waits for the wave after core 0.16.0 (CLOACINA-T-1734) |
 | `cloacina-provider-iceberg` | 0.3.0 | native task and trigger suite | `list_snapshots`, `append_rows`, `new_snapshot` (trigger) | core range `0.16` | 0.2.0 published (wave 2026.12.1); 0.3.0 waits for the wave after core 0.16.0 (CLOACINA-T-1734) |
-| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | 0.1.0 published (wave 2026.12.1); no new version |
+| `cloacina-provider-sql-common` | 0.1.0 | support crate (not a provider) | none | none: no core dependency | 0.1.0 published on 2026-12-24, before the SQL providers |
 
 ## Seed providers (in `examples/constructor-contract/`, not yet promoted)
 

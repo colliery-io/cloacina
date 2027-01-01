@@ -61,6 +61,16 @@ the heartbeat interval, so a slow heartbeat is not read as a crash, and keep
 the sweep interval below the threshold. The comparison uses wall-clock
 times, so keep clock skew between hosts small.
 
+When a runner cannot write the end of a task, it keeps the claim and stops
+the heartbeat, so the sweep recovers the task as after a crash.
+
+The sweep also ends a task that is `Running` with no claim and has had no write
+for 48 hours. A server or a runner of version 0.15.0 or before can leave such a
+row when a database write fails. The task becomes `Failed` with an
+`ABANDONED:` error, and its run ends by the normal rules. The sweep does not run
+it again: without a claim, nothing tells if the first run of the task has
+stopped.
+
 A recovered task runs again from the start, from its dependencies' stored
 outputs; nothing of the lost attempt is kept. Tasks must be idempotent.
 

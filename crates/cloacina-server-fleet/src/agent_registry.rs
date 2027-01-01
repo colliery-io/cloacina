@@ -558,35 +558,62 @@ pub(crate) fn plugin_interface_wait_reason(
     ))
 }
 
-/// The failure of a task whose package cannot run here now or later
-/// (CLOACINA-T-1085). Its plugin interface is not this server's own, and the
-/// agents of its tenant and pool do not load it (`wait_reason`, from
-/// [`plugin_interface_wait_reason`]). New agents are of the server's release.
-/// Thus a wait does not help: the task fails at once.
+/// What happens to a task whose package no agent of its tenant and pool loads
+/// ([`plugin_interface_wait_reason`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InterfaceMiss {
+    /// The task waits for an agent, as CLOACINA-T-1086 decided.
+    WaitForAgent,
+    /// The task waits for the new build of its package (CLOACINA-T-1774). The
+    /// text is the reason that the task row records.
+    WaitForBuild(String),
+    /// No agent and no new build can run the task: it fails at once
+    /// (CLOACINA-T-1085). The text names the versions and the step.
+    Fail(String),
+}
+
+/// Decides between a wait and a failure for a task of `package`.
 ///
-/// The message names the versions and the step. `needs_new_build` is the mark
-/// of the package, when the compiler set one. `None`: the package has the
-/// server's own interface, or none. Then the task waits, as CLOACINA-T-1086
-/// decided.
-pub(crate) fn fails_at_once_reason(
+/// New agents are of the release of this server. A package of the interface of
+/// this server, or of none, waits for one. A package of another interface
+/// needs a new build. The compiler makes one build of each version in service,
+/// and then records the interface that it checked. Until that record, the task
+/// waits. After it, and for a superseded version, no build comes, and the task
+/// fails.
+pub(crate) fn interface_miss(
     wait_reason: &str,
-    package_interface: Option<u32>,
-    needs_new_build: Option<&str>,
-) -> Option<String> {
-    let built_for = package_interface?;
+    package: &cloacina::dal::unified::workflow_packages::DispatchPackage,
+) -> InterfaceMiss {
     let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
-    if built_for == server {
-        return None;
-    }
-    let step = match needs_new_build {
-        Some(mark) => mark.to_string(),
+    let Some(built_for) = package
+        .plugin_interface_version
+        .filter(|built_for| *built_for != server)
+    else {
+        return InterfaceMiss::WaitForAgent;
+    };
+    let step = match &package.needs_new_build {
+        Some(mark) => mark.clone(),
+        None if package.superseded => format!(
+            "version {} is built for plugin interface {built_for}; this release loads plugin \
+             interface {server}. A newer version of the package is in service, and the compiler \
+             builds only that version again. Start the workflow again to run it on the newer \
+             version",
+            package.version
+        ),
+        None if package.interface_checked_for != Some(server) => {
+            return InterfaceMiss::WaitForBuild(format!(
+                "the package is built for plugin interface {built_for}; the task waits until \
+                 the compiler of this release builds the package again for plugin interface \
+                 {server}"
+            ));
+        }
         None => cloacina::registry::plugin_interface::needs_new_build_reason(
             Some(built_for),
-            "the compiler has not rebuilt it yet",
+            "the stored library does not open here",
         ),
     };
-    Some(format!(
-        "the package needs a new publish: {step} ({wait_reason})"
+    InterfaceMiss::Fail(format!(
+        "no agent can run the package: {step} ({wait_reason})"
     ))
 }
 
@@ -931,36 +958,85 @@ mod tests {
         );
     }
 
-    /// CLOACINA-T-1085: a package of an interface that is not the server's fails
-    /// at once when no live agent has its interface. The error names the versions
-    /// and the step. A package of the server's own interface waits.
+    /// CLOACINA-T-1774: with only agents of another interface, a task waits
+    /// while a new build of its package can come. CLOACINA-T-1085: it fails at
+    /// once when none can come, and the error names the versions and the step.
     #[test]
-    fn a_package_of_another_interface_with_no_agent_of_it_fails_at_once() {
+    fn a_task_waits_for_the_new_build_and_fails_when_none_can_come() {
+        use cloacina::dal::unified::workflow_packages::DispatchPackage;
         let server = cloacina::fleet::PLUGIN_INTERFACE_VERSION;
-        let roster = vec![with_interface("new", Some(server))];
-        let tenant = Some("acme".to_string());
         let old = server - 1;
-        let wait = plugin_interface_wait_reason(&roster, &tenant, "default", Some(old))
-            .expect("the interface is the reason");
+        let wait = plugin_interface_wait_reason(
+            &[with_interface("new", Some(server))],
+            &Some("acme".to_string()),
+            "default",
+            Some(old),
+        )
+        .expect("the interface is the reason");
+        let package = DispatchPackage {
+            package_id: uuid::Uuid::nil(),
+            version: "1.0.0".into(),
+            content_hash: String::new(),
+            language: "rust".into(),
+            python_platforms: None,
+            declared_secrets: None,
+            plugin_interface_version: Some(old),
+            needs_new_build: None,
+            interface_checked_for: None,
+            superseded: false,
+            primary_target_triple: None,
+        };
+        let failure = |package: &DispatchPackage| match interface_miss(&wait, package) {
+            InterfaceMiss::Fail(message) => message,
+            other => panic!("the task fails: {other:?}"),
+        };
 
-        let failed = fails_at_once_reason(&wait, Some(old), None).expect("fails at once");
-        assert!(
-            failed.contains(&format!("built for plugin interface {old}")),
-            "{failed}"
-        );
-        assert!(
-            failed.contains(&format!("loads plugin interface {server}")),
-            "{failed}"
-        );
-        assert!(failed.contains("publish the package again"), "{failed}");
+        // No check yet, or the check of the release before: a build can come.
+        for checked in [None, Some(old)] {
+            let due = DispatchPackage {
+                interface_checked_for: checked,
+                ..package.clone()
+            };
+            let InterfaceMiss::WaitForBuild(reason) = interface_miss(&wait, &due) else {
+                panic!("the task waits for the build");
+            };
+            assert!(reason.contains("the compiler of this release"), "{reason}");
+        }
 
-        // The compiler's mark is the step when there is one.
-        let marked = fails_at_once_reason(&wait, Some(old), Some("the mark")).unwrap();
+        // The compiler checked it, with a mark and with none.
+        let checked = DispatchPackage {
+            interface_checked_for: Some(server),
+            ..package.clone()
+        };
+        let failed = failure(&checked);
+        for part in [
+            format!("built for plugin interface {old}"),
+            format!("loads plugin interface {server}"),
+            "publish the package again".to_string(),
+        ] {
+            assert!(failed.contains(&part), "{part}: {failed}");
+        }
+        let marked = failure(&DispatchPackage {
+            needs_new_build: Some("the mark".into()),
+            ..checked
+        });
         assert!(marked.contains("the mark"), "{marked}");
 
-        // The server's own interface, or none: the task waits.
-        assert_eq!(fails_at_once_reason(&wait, Some(server), None), None);
-        assert_eq!(fails_at_once_reason(&wait, None, None), None);
+        // The compiler builds no superseded version again.
+        let gone = failure(&DispatchPackage {
+            superseded: true,
+            ..package.clone()
+        });
+        assert!(gone.contains("A newer version"), "{gone}");
+
+        // The interface of the server, or none: an agent can come.
+        for interface in [Some(server), None] {
+            let fits = DispatchPackage {
+                plugin_interface_version: interface,
+                ..package.clone()
+            };
+            assert_eq!(interface_miss(&wait, &fits), InterfaceMiss::WaitForAgent);
+        }
     }
 
     // The one-time key pools are in the database (CLOACINA-T-1172): their

@@ -34,7 +34,7 @@ use crate::context::Context;
 use crate::dal::UnifiedRegistryStorage;
 use crate::database::universal_types::UniversalUuid;
 use crate::error::{ContextError, ValidationError};
-use crate::execution_planner::RunPriority;
+use crate::execution_planner::{RunPriority, is_held_by_pause};
 use crate::executor::WorkflowExecutionError;
 use crate::models::schedule::Schedule;
 use crate::registry::error::RegistryError;
@@ -107,9 +107,10 @@ pub(super) type KeptFires = Arc<parking_lot::Mutex<Kept>>;
 
 /// Why a fire did not start its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StartFailure {
-    /// The runtime does not have the workflow. The fire waits for the load.
-    NotLoaded,
+pub(crate) enum StartFailure {
+    /// The runtime does not have the workflow, or a pause holds the run
+    /// (CLOACINA-T-1772). The fire waits for the load or the resume.
+    Held,
     /// A database error. A new try can work.
     Database,
     /// A new try gives the same error.
@@ -117,9 +118,10 @@ pub(super) enum StartFailure {
 }
 
 impl StartFailure {
-    pub(super) fn of(error: &WorkflowExecutionError) -> Self {
+    pub(crate) fn of(error: &WorkflowExecutionError) -> Self {
         match error {
-            WorkflowExecutionError::WorkflowNotFound { .. } => Self::NotLoaded,
+            WorkflowExecutionError::WorkflowNotFound { .. } => Self::Held,
+            WorkflowExecutionError::Validation(e) if is_held_by_pause(e) => Self::Held,
             WorkflowExecutionError::Validation(
                 ValidationError::Database(_)
                 | ValidationError::DatabaseQuery { .. }
@@ -280,9 +282,9 @@ impl Scheduler {
     }
 
     /// Starts the run of a fire for a subscriber. An error says why the fire
-    /// must wait: the runtime does not have the workflow, or the database gave
-    /// an error. A failure that a new try can not change ends the fire with an
-    /// error in the log.
+    /// must wait. The runtime does not have the workflow, a pause holds the run,
+    /// or the database gave an error. A failure that a new try can not change
+    /// ends the fire with an error in the log.
     async fn start_subscriber(
         &self,
         trigger_name: &str,

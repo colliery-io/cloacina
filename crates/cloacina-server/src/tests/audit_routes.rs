@@ -374,3 +374,166 @@ async fn test_audit_list_is_admin_only_and_pages() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+/// CLOACINA-T-1773: a change of a key, a trusted key, an account or a tenant
+/// that the handler refuses writes one `denied` row. The reason is the error
+/// code of the response. No text of the caller is in the row.
+#[tokio::test]
+#[serial]
+async fn a_refused_change_of_a_key_an_account_or_a_tenant_writes_one_denied_row() {
+    const PASTED: &str = "pasted-text-of-the-caller";
+    let state = test_state().await;
+    let (token, name) = audit_test_key(&state, "admin", true).await;
+    let public_key = hex::encode(cloacina::crypto::generate_signing_keypair().public_key);
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send_request(build_router(state.clone()), request)
+    };
+
+    let trusted = "/v1/tenants/public/trusted-keys";
+    let add = serde_json::json!({ "public_key": public_key, "name": PASTED });
+    let (status, body) = send("POST", trusted, add.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body:?}");
+    let trusted_id = body["id"].as_str().expect("id").to_string();
+
+    let none = serde_json::json!({});
+    // Method, path, body, action, reason, and if the row has the target.
+    let refused = [
+        (
+            "POST",
+            trusted.to_string(),
+            add,
+            "trusted_key.add",
+            "trusted_key_exists",
+            false,
+        ),
+        (
+            "POST",
+            trusted.to_string(),
+            serde_json::json!({ "public_key": PASTED }),
+            "trusted_key.add",
+            "invalid_public_key",
+            false,
+        ),
+        // The body does not reach the handler.
+        (
+            "POST",
+            trusted.to_string(),
+            serde_json::json!([PASTED]),
+            "trusted_key.add",
+            "invalid_request",
+            false,
+        ),
+        (
+            "DELETE",
+            format!("{trusted}/{unknown}"),
+            none.clone(),
+            "trusted_key.revoke",
+            "trusted_key_not_found",
+            true,
+        ),
+        (
+            "DELETE",
+            format!("{trusted}/{PASTED}"),
+            none.clone(),
+            "trusted_key.revoke",
+            "invalid_key_id",
+            false,
+        ),
+        (
+            "POST",
+            "/v1/tenants/public/keys".to_string(),
+            serde_json::json!({ "name": PASTED, "role": PASTED }),
+            "key.create",
+            "invalid_request",
+            false,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/keys/{unknown}"),
+            none.clone(),
+            "key.revoke",
+            "key_not_found",
+            true,
+        ),
+        (
+            "DELETE",
+            format!("/v1/auth/keys/{PASTED}"),
+            none.clone(),
+            "key.revoke",
+            "invalid_key_id",
+            false,
+        ),
+        (
+            "POST",
+            "/v1/tenants/public/accounts".to_string(),
+            serde_json::json!({ "username": PASTED, "password": PASTED, "role": PASTED }),
+            "account.create",
+            "invalid_request",
+            false,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/public/accounts/{unknown}"),
+            none.clone(),
+            "account.disable",
+            "account_not_found",
+            true,
+        ),
+        (
+            "DELETE",
+            format!("/v1/tenants/{PASTED}%20x"),
+            none.clone(),
+            "tenant.delete",
+            "tenant_removal_failed",
+            false,
+        ),
+    ];
+    for (method, path, body, ..) in &refused {
+        let (status, body) = send(method, path, body.clone()).await;
+        assert!(
+            status.is_client_error(),
+            "{method} {path}: {status} {body:?}"
+        );
+    }
+
+    let (status, body) = send_request(
+        build_router(state.clone()),
+        authed("GET", &format!("/v1/audit?actor={name}&limit=200"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body:?}");
+    let mut rows = body["items"].as_array().cloned().expect("items");
+    rows.reverse();
+    // The first row is the add that succeeded. It has the name of the key.
+    let added = rows.remove(0);
+    assert_eq!(added["outcome"], "ok");
+    assert_eq!(rows.len(), refused.len(), "rows: {rows:#?}");
+    for (row, (method, path, _, action, reason, has_target)) in rows.iter().zip(&refused) {
+        assert_eq!(row["action"], *action, "{method} {path}: {row}");
+        assert_eq!(row["outcome"], "denied", "{method} {path}: {row}");
+        assert_eq!(
+            row["detail"],
+            serde_json::json!({ "reason": reason }),
+            "{method} {path}"
+        );
+        if *has_target {
+            assert_eq!(row["target"], unknown.as_str(), "{method} {path}");
+        } else {
+            assert!(row["target"].is_null(), "{method} {path}: {row}");
+        }
+        let text = row.to_string();
+        assert!(!text.contains(PASTED), "{method} {path}: {text}");
+        assert!(!text.contains(&public_key), "{method} {path}: {text}");
+    }
+
+    let (status, _) = send("DELETE", &format!("{trusted}/{trusted_id}"), none).await;
+    assert_eq!(status, StatusCode::OK);
+}

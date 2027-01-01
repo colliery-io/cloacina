@@ -725,6 +725,12 @@ STEPS = (
         "the Docker actuator soak (use `soak fleet-actuator`)",
         "environments without docker/kubectl/helm",
     ],
+    tool=angreal.ToolDescription(
+        "Starts a k3s cluster in Docker with the compose project `cloacina-k8s-soak`. Each run on this "
+        "machine uses that project. At the end it removes the containers and the volumes of the project. "
+        "With `--no-teardown` or `--reuse-cluster` they stay. Do not start it while a second session runs it.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(name="duration", long="duration", required=False, takes_value=True,
                   is_flag=False, help="soak seconds (default 86400 = 24h; use 120 for validation)")
