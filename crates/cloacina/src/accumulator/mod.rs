@@ -1118,11 +1118,11 @@ pub async fn batch_accumulator_runtime<B: BatchAccumulator>(
             }
             _ = shutdown.changed() => {
                 tracing::debug!(name = %ctx.name, "batch accumulator shutting down");
-                stop_batch(&mut acc, &mut buffer, &ctx).await;
                 break;
             }
         }
     }
+    stop_batch(&mut acc, &mut buffer, &ctx).await;
 }
 
 /// How long a batch accumulator waits at shutdown for the reactor to store the
@@ -1268,8 +1268,8 @@ fn source_event_consumed(ctx: &AccumulatorContext, taken: u64, ack: &Arc<dyn Sou
 }
 
 /// Flushes the buffer through the batch accumulator, and sends the boundary
-/// that it makes, if any. Gives false when the accumulator must stop. The
-/// snapshot then keeps the batch.
+/// that it makes, if any. Gives false when the accumulator must stop. With a
+/// store, the batch then goes back to the buffer.
 async fn flush_batch<B: BatchAccumulator>(
     acc: &mut B,
     buffer: &mut BatchBuffer,
@@ -1281,7 +1281,7 @@ async fn flush_batch<B: BatchAccumulator>(
     let emit_started = std::time::Instant::now();
     let batch = std::mem::take(&mut buffer.events);
     let count = batch.len();
-    // Only a snapshot needs the events after the flush.
+    // With a store, the snapshot keeps the batch after the flush.
     let kept = ctx.checkpoint.as_ref().map(|_| batch.clone());
     if let Some(output) = acc.process_batch(batch) {
         match send_batch(ctx, &output).await {
@@ -1297,7 +1297,10 @@ async fn flush_batch<B: BatchAccumulator>(
                     });
                 }
             }
-            Err(Sent::Stopped) => return false,
+            Err(Sent::Stopped) => {
+                buffer.events = kept.unwrap_or_default();
+                return false;
+            }
             Err(_) => {}
         }
     }

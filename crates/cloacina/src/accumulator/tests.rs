@@ -1542,3 +1542,48 @@ async fn test_a_sent_batch_stays_in_the_snapshot_until_the_reactor_stores_it() {
     runtime.await.unwrap();
     snapshot_is(&stored, &[]).await;
 }
+
+/// CLOACINA-T-1792: the shutdown signal comes while a batch waits for room in
+/// the channel. The batch before it has its answer and leaves the snapshot.
+#[tokio::test]
+async fn test_a_stop_during_a_send_settles_the_batches_before_it() {
+    struct First;
+    impl BatchAccumulator for First {
+        type Output = Vec<u8>;
+        fn process_batch(&mut self, mut events: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+            events.pop()
+        }
+    }
+    let ((mut ctx, _, shutdown_tx), _store) = make_stored_ctx("acc");
+    let barriers = PersistBarriers::default();
+    let (boundary_tx, _boundary_rx) = mpsc::channel(2);
+    ctx.output = BoundarySender::with_freshness(
+        boundary_tx,
+        SourceName::new("acc"),
+        FreshnessHandle::of_reactor(barriers.clone()),
+    );
+    let stored = ctx.checkpoint.clone().unwrap();
+    let (socket_tx, socket_rx) = mpsc::channel::<Vec<u8>>(8);
+    let (_flush_tx, flush_rx) = flush_signal();
+    let runtime = tokio::spawn(batch_accumulator_runtime(
+        First,
+        ctx,
+        socket_rx,
+        flush_rx,
+        BatchAccumulatorConfig {
+            flush_interval: None,
+            max_buffer_size: Some(1),
+        },
+    ));
+    socket_tx.send(vec![1]).await.unwrap();
+    socket_tx.send(vec![2]).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let answer = barriers.lock().unwrap().pop_front().expect("one waiter");
+    answer.send(()).unwrap();
+    shutdown_tx.send(true).unwrap();
+    runtime.await.unwrap();
+    assert_eq!(
+        stored.load::<Vec<Vec<u8>>>().await.unwrap(),
+        Some(vec![vec![2]])
+    );
+}
