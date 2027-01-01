@@ -337,6 +337,8 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
     for table in [
         "workflow_packages",
         "workflow_registry",
+        "catalog_packages",
+        "catalog_versions",
         "package_providers",
         "package_artifacts",
     ] {
@@ -379,7 +381,7 @@ async fn the_build_role_reaches_only_its_own_build_tables() {
 }
 
 /// `public` is a tenant like the others: the start makes its build role. The
-/// role reaches the four build tables of `public` and nothing else there. It
+/// role reaches the build tables of `public` and nothing else there. It
 /// reaches no schema of a named tenant.
 #[tokio::test]
 #[serial]

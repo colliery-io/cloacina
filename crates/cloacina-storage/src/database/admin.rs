@@ -766,7 +766,11 @@ mod postgres_impl {
     /// here: the server gives the grants again after each migration.
     pub const BUILD_ROLE_GRANTS: &[(&str, &str)] = &[
         ("workflow_packages", "SELECT, UPDATE"),
-        ("workflow_registry", "SELECT"),
+        // CLOACINA-T-1777: a build is an entry of the package catalog. Its
+        // blobs are rows of `workflow_registry`.
+        ("workflow_registry", "SELECT, INSERT"),
+        ("catalog_packages", "SELECT, INSERT, UPDATE"),
+        ("catalog_versions", "SELECT, INSERT, UPDATE"),
         ("package_providers", "SELECT, INSERT, DELETE"),
         ("package_artifacts", "SELECT, INSERT, DELETE"),
         // The compiler's schema check at start reads which migrations are
@@ -774,6 +778,11 @@ mod postgres_impl {
         ("__diesel_schema_migrations", "SELECT"),
         ("cloacina_schema_release", "SELECT"),
     ];
+
+    /// The one column that the build role updates in a table where it updates
+    /// no other column. A second put of a blob changes only its time
+    /// (CLOACINA-T-1777).
+    const BUILD_ROLE_UPDATE_COLUMN: (&str, &str) = ("workflow_registry", "stored_at");
 
     /// One of the two roles that a tenant has beside its user.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -991,7 +1000,8 @@ mod postgres_impl {
 
     /// Makes the build role of `schema_name` if it is absent and gives it the
     /// grants of [`BUILD_ROLE_GRANTS`] on each of those tables that exists
-    /// (CLOACINA-T-1063). Safe to run again. Runs inside a transaction that
+    /// (CLOACINA-T-1063). It also gives the grant of
+    /// [`BUILD_ROLE_UPDATE_COLUMN`] when that column exists. Safe to run again. Runs inside a transaction that
     /// holds the migration lock, so two servers never grant at once. Then
     /// [`clear_other_names_in`] runs for the build role.
     fn ensure_build_role_in(
@@ -1032,6 +1042,25 @@ mod postgres_impl {
             if present {
                 grants.push(format!("GRANT {} ON {} TO \"{}\"", verbs, qualified, role));
             }
+        }
+        let (table, column) = BUILD_ROLE_UPDATE_COLUMN;
+        let qualified = format!("{}.{}", schema_name, table);
+        let present = diesel::sql_query(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute \
+             WHERE attrelid = to_regclass($1) AND attname = $2 AND NOT attisdropped) AS present",
+        )
+        .bind::<diesel::sql_types::Text, _>(&qualified)
+        .bind::<diesel::sql_types::Text, _>(column)
+        .get_result::<TablePresent>(conn)
+        .map_err(|e| AdminError::SqlExecution {
+            message: format!("Failed to look up column '{}.{}': {}", qualified, column, e),
+        })?
+        .present;
+        if present {
+            grants.push(format!(
+                "GRANT UPDATE ({}) ON {} TO \"{}\"",
+                column, qualified, role
+            ));
         }
         for sql in grants {
             diesel::sql_query(&sql)
@@ -1273,6 +1302,9 @@ mod postgres_impl {
     pub const SERVER_ROLE_TABLES: &[&str] = &[
         "accumulator_boundaries",
         "accumulator_checkpoints",
+        // CLOACINA-T-1777: the package catalog of the tenant.
+        "catalog_packages",
+        "catalog_versions",
         "contexts",
         "delivery_outbox",
         "execution_events",

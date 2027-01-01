@@ -784,7 +784,9 @@ dependencies = [
  "deadpool",
  "deadpool-diesel",
  "diesel",
+ "diesel_migrations",
  "ed25519-dalek",
+ "fidius-catalog",
  "fidius-core",
  "fidius-host",
  "fidius-macro",
@@ -1118,6 +1120,7 @@ name = "cloacina-storage"
 version = "0.15.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "cel-interpreter",
  "cel-parser",
  "chrono",
@@ -1130,6 +1133,7 @@ dependencies = [
  "deadpool-diesel",
  "diesel",
  "diesel_migrations",
+ "fidius-catalog",
  "hex",
  "libsqlite3-sys",
  "rand 0.10.3",
@@ -2299,6 +2303,26 @@ dependencies = [
  "fidius-core",
  "fidius-host",
  "fidius-macro",
+]
+
+[[package]]
+name = "fidius-catalog"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c86b396b540eb0d84af9533d5fd9e7d96ddeb12723426f55359965e9c551ede"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "ed25519-dalek",
+ "fidius-core",
+ "fidius-host",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

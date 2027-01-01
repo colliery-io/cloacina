@@ -188,6 +188,10 @@ tempfile = "3.2"
 # scheme fidius uses, and repacks a tampered dir to prove the loader fails closed.
 ed25519-dalek = { version = "2.1" }
 fidius-core = { workspace = true }
+# CLOACINA-T-1777: the suite that each storage of the catalog must pass.
+fidius-catalog = { workspace = true, features = ["testing"] }
+# CLOACINA-T-1777: the tables of the release before, for the test of a migration.
+diesel_migrations = { version = "2.1.0" }
 once_cell = "1.19.0"
 # CLOACINA-T-0922: the reactor predicate-error tests assert that
 # `cloacina_reactor_predicate_errors_total` actually increments, which needs a

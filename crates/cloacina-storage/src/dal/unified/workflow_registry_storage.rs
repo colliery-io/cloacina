@@ -82,7 +82,8 @@ impl RegistryStorage for UnifiedRegistryStorage {
             crate::interact_on_backend!(dal, |conn| {
                 workflow_registry::table
                     .filter(workflow_registry::id.eq(registry_id))
-                    .first::<UnifiedWorkflowRegistryEntry>(conn)
+                    .select(UnifiedWorkflowRegistryEntry::as_select())
+                    .first(conn)
                     .optional()
             })
             .map_err(|e| StorageError::Backend(format!("Database error: {}", e)))?;

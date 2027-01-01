@@ -29,6 +29,9 @@ server-internal = ["dep:visibility"]
 
 [dependencies]
 async-trait.workspace = true
+# CLOACINA-T-1777: the traits of the package catalog. The tables are ours, so
+# its feature `postgres` stays off.
+fidius-catalog.workspace = true
 serde_json.workspace = true
 
 # Local dependencies
@@ -38,6 +41,8 @@ cloacina-workflow = { workspace = true }
 cloacina-workflow-plugin = { workspace = true }
 
 # External dependencies
+# In the signatures of `fidius_catalog::BlobStore`.
+bytes = { version = "1" }
 cel-interpreter = "0.10"
 # CLOACINA-T-0922: the reactor-predicate subscribe-time lint needs the CEL AST to
 # tell a genuinely-unbound identifier from a comprehension iteration variable

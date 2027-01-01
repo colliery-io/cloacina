@@ -59,6 +59,8 @@ pub mod execution_event;
 // is off here (CLOACINA-T-1458 note n-2, CLOACINA-T-1635).
 #[allow(missing_docs)]
 pub mod models;
+#[cfg_attr(not(feature = "server-internal"), doc(hidden))] // Not API: the engine uses it.
+pub mod package_catalog;
 #[allow(missing_docs, clippy::missing_errors_doc)]
 #[cfg_attr(not(feature = "server-internal"), doc(hidden))] // Not API: the engine uses it.
 pub mod priority_grants;

@@ -417,6 +417,39 @@ mod unified_schema {
             id -> DbUuid,
             created_at -> DbTimestamp,
             data -> DbBinary,
+            // CLOACINA-T-1777 — set on a blob of the package catalog only.
+            digest -> Nullable<Text>,
+            size -> Nullable<BigInt>,
+            stored_at -> Nullable<DbTimestamp>,
+        }
+    }
+
+    // CLOACINA-T-1777 — the package catalog (`dal::unified::package_catalog`).
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::DbBool;
+
+        catalog_packages (namespace, name) {
+            namespace -> Text,
+            name -> Text,
+            scheme -> Text,
+            strict -> DbBool,
+        }
+    }
+
+    diesel::table! {
+        use diesel::sql_types::*;
+        use crate::database::universal_types::{DbBinary, DbBool, DbUuid};
+
+        catalog_versions (namespace, name, version) {
+            namespace -> Text,
+            name -> Text,
+            version -> Text,
+            entry -> Text,
+            removed -> DbBool,
+            active -> DbBool,
+            author_signature -> Nullable<DbBinary>,
+            workflow_package_id -> Nullable<DbUuid>,
         }
     }
 
@@ -857,6 +890,8 @@ mod unified_schema {
             source -> Text,
         }
     }
+
+    diesel::allow_tables_to_appear_in_same_query!(catalog_packages, catalog_versions);
 
     diesel::allow_tables_to_appear_in_same_query!(
         workflow_execution_package_pins,
