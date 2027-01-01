@@ -1,0 +1,12 @@
+# TEMPORARY (CLOACINA-T-1780): the same table as `[patch.crates-io]` in the
+# `Cargo.toml` of the repository, which says when to remove it. An example with
+# a path dependency on `cloacina` is its own workspace, and does not read that
+# table.
+[patch.crates-io]
+fidius = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-catalog = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-core = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-guest = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-host = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-macro = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-wit = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }

@@ -42,12 +42,21 @@ def files_of(text):
     return files
 
 
+def fidius_patch(root):
+    """The lines of the fidius patch in the `Cargo.toml` of the checkout at `root`.
+
+    TEMPORARY (CLOACINA-T-1780): remove it with that patch.
+    """
+    table = (root / "Cargo.toml").read_text(encoding="utf-8").partition("\n[patch.crates-io]\n")[2]
+    return table.partition("\n[")[0]
+
+
 def with_local_crates(manifest, root):
     """A manifest of the page, built against the crates of the checkout at `root`."""
     # All of them: the page's crates can also depend on one through the provider (CLOACINA-T-1608).
     patches = "".join(f'{name} = {{ path = "{(root / "crates" / name).as_posix()}" }}\n' for name in LOCAL_CRATES)
     # The checkout is a workspace: an empty table keeps the crate out of it.
-    return f"{manifest}\n[workspace]\n\n[patch.crates-io]\n{patches}"
+    return f"{manifest}\n[workspace]\n\n[patch.crates-io]\n{patches}{fidius_patch(root)}"
 
 
 def crates_from_registry(lock):

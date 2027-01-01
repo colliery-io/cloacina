@@ -34,10 +34,10 @@ class ProviderGuide(unittest.TestCase):
         )
 
     def test_a_manifest_gets_each_crate_of_the_checkout(self):
-        manifest = provider_guide.with_local_crates('cloacina-macros = "0.15"\n', Path("/repo"))
+        manifest = provider_guide.with_local_crates('cloacina-macros = "0.15"\n', REPO_ROOT)
         _, patches = manifest.split("[patch.crates-io]\n")
         for crate in provider_guide.LOCAL_CRATES:
-            self.assertIn(f'{crate} = {{ path = "/repo/crates/{crate}" }}\n', patches)
+            self.assertIn(f'{crate} = {{ path = "{REPO_ROOT.as_posix()}/crates/{crate}" }}\n', patches)
 
     def test_a_crate_from_crates_io_is_found(self):
         lock = (

@@ -99,3 +99,18 @@ fidius-catalog = { version = "=0.7.0" }
 fidius-core = { version = "=0.7.0" }
 fidius-host = { version = "=0.7.0" }
 fidius-macro = { version = "=0.7.0" }
+
+# TEMPORARY (CLOACINA-T-1780): fidius 0.7.1 is not on crates.io. This commit is
+# its code, and still has the version 0.7.0. Remove this table, the file
+# `examples/.cargo/config.toml` and `fidius_patch` in
+# `.angreal/harness/provider_guide.py`, and set the pins above to 0.7.1, before
+# `colliery-i-0743` is merged onward. A package that a user builds does not read
+# this table: it takes fidius 0.7.0 from crates.io, with the same ABI.
+[patch.crates-io]
+fidius = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-catalog = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-core = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-guest = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-host = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-macro = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
+fidius-wit = { git = "https://github.com/colliery-io/fidius", rev = "997c69beb83fa71d7ca0158a9ac40dd7bea90bd6" }
