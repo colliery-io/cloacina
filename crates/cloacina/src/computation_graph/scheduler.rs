@@ -3174,5 +3174,5 @@ impl ComputationGraphScheduler {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod batch_restart_tests;
