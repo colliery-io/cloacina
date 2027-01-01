@@ -797,7 +797,7 @@ impl crate::reactor::state_store::StateStore for RecordingStore {
         &self,
         _: &str,
     ) -> Result<Option<crate::reactor::state_store::ReactorStateRow>, String> {
-        Ok(None)
+        Ok(self.saves.lock().unwrap().last().cloned())
     }
     async fn insert_firing(
         &self,
@@ -954,11 +954,11 @@ async fn a_sequential_force_fire_with_an_empty_queue_runs_nothing() {
     stop(&rig, handle).await;
 }
 
-/// A fire writes a firing row under the tenant. A successful fire stores
-/// the state. A failed fire adds one to the failure counter and stores
-/// nothing.
+/// A fire writes a firing row under the tenant, and stores the state when it
+/// ends. So a restart does not run it again, also when it failed. A failed
+/// fire adds one to the failure counter.
 #[tokio::test]
-async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
+async fn a_fire_writes_a_firing_row_and_stores_the_state() {
     let store = Arc::new(RecordingStore::default());
     let (graph, runs) = byte_graph();
     let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
@@ -975,7 +975,7 @@ async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
         .unwrap();
     tokio::time::sleep(WAIT).await;
     assert_eq!(*runs.lock().unwrap(), vec![0xFF]);
-    assert_eq!(store.save_count(), 0, "a failed fire stores no state");
+    assert_eq!(store.save_count(), 1, "a failed fire stores the state");
     assert_eq!(handle_r.stats.failures(), 1);
     assert_eq!(handle_r.stats.fires(), 0);
 
@@ -984,7 +984,7 @@ async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
         .await
         .unwrap();
     tokio::time::sleep(WAIT).await;
-    assert_eq!(store.save_count(), 1, "a successful fire stores the state");
+    assert_eq!(store.save_count(), 2, "a successful fire stores the state");
     assert_eq!(handle_r.stats.fires(), 1);
     assert_eq!(
         *store.firings.lock().unwrap(),
@@ -994,7 +994,7 @@ async fn a_fire_writes_a_firing_row_and_only_success_stores_state() {
         ]
     );
     stop(&rig, handle).await;
-    assert_eq!(store.save_count(), 2, "shutdown stores the state");
+    assert_eq!(store.save_count(), 3, "shutdown stores the state");
 }
 
 /// Five failed state writes in a row put the reactor in `Degraded`. The
@@ -1079,6 +1079,66 @@ async fn a_persist_barrier_stores_the_state_and_answers_its_waiter() {
         VecDeque::from(vec![(SourceName::new("a"), vec![4])])
     );
     assert!(runs.lock().unwrap().is_empty());
+    stop(&rig, handle).await;
+}
+
+/// CLOACINA-T-1792: a barrier whose state write fails gives no answer, so its
+/// sender does not take the boundary as stored.
+#[tokio::test]
+async fn a_persist_barrier_with_a_failed_write_gives_no_answer() {
+    let store = Arc::new(RecordingStore::default());
+    store.fail.store(true, Ordering::SeqCst);
+    let (graph, _runs) = byte_graph();
+    let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Latest);
+    let reactor = reactor
+        .with_graph_name("g".to_string())
+        .with_state_store(store_handle(&store));
+    let handle_r = reactor.handle();
+    let handle = tokio::spawn(reactor.run());
+    let (waiter_tx, waiter_rx) = tokio::sync::oneshot::channel();
+    handle_r.barriers.lock().unwrap().push_back(waiter_tx);
+    rig.acc_tx
+        .send((SourceName::new(PERSIST_BARRIER_SOURCE), Vec::new()))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), waiter_rx)
+        .await
+        .expect("the waiter closes")
+        .unwrap_err();
+    stop(&rig, handle).await;
+}
+
+/// CLOACINA-T-1792: the last state write at shutdown has the boundaries of the
+/// channel. The next start runs them with no new boundary.
+#[tokio::test]
+async fn the_channel_at_shutdown_is_stored_and_the_next_start_runs_it() {
+    let store = Arc::new(RecordingStore::default());
+    let (graph, runs) = byte_graph();
+    let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
+    let reactor = reactor
+        .with_graph_name("g".to_string())
+        .with_state_store(store_handle(&store));
+    reactor.handle().pause();
+    for value in [1, 2, 3] {
+        rig.acc_tx
+            .send((SourceName::new("a"), vec![value]))
+            .await
+            .unwrap();
+    }
+    rig.shutdown_tx.send(true).unwrap();
+    reactor.run().await;
+    let (_, seq) = store.last_save();
+    assert_eq!(seq.expect("the queue is stored").len(), 3);
+    assert!(runs.lock().unwrap().is_empty());
+
+    let (graph, runs) = byte_graph();
+    let (reactor, rig) = rig_reactor(graph, ReactionMode::WhenAny, InputStrategy::Sequential);
+    let reactor = reactor
+        .with_graph_name("g".to_string())
+        .with_state_store(store_handle(&store));
+    let handle = tokio::spawn(reactor.run());
+    tokio::time::sleep(WAIT).await;
+    assert_eq!(*runs.lock().unwrap(), vec![1, 2, 3]);
     stop(&rig, handle).await;
 }
 

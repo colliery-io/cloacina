@@ -1262,11 +1262,12 @@ impl ComputationGraphScheduler {
             String,
             watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
+        let barriers = crate::reactor::runtime::PersistBarriers::default();
         for acc_decl in &accumulators {
             let (health_tx, health_rx) = health_channel();
             acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
 
-            let freshness = crate::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::of_reactor(barriers.clone());
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -1347,7 +1348,8 @@ impl ComputationGraphScheduler {
         .with_accumulator_health(acc_health_rxs)
         .with_tenant_id(tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&tenant_id))
-        .with_queue_limit(self.limits.queue_max_bytes);
+        .with_queue_limit(self.limits.queue_max_bytes)
+        .with_barriers(barriers);
 
         // CLOACINA-T-0830: a resolved reactor-constructor decider replaces the
         // built-in WhenAny/WhenAll criteria — the WASM guest's `evaluate` decides
@@ -1875,7 +1877,8 @@ impl ComputationGraphScheduler {
     /// # Errors
     /// Returns an error text when a reactor takes no boundaries, or its channel has no room
     /// within `wait`.
-    /// Returns an error text when a reactor does not store its state within `wait`.
+    /// Returns an error text when a reactor does not store its state within `wait`, or its write
+    /// fails.
     pub async fn persist_barrier(&self, wait: std::time::Duration) -> Result<(), String> {
         let mut waits = Vec::new();
         {
@@ -2642,10 +2645,11 @@ impl ComputationGraphScheduler {
             String,
             watch::Receiver<crate::accumulator::AccumulatorHealth>,
         )> = Vec::new();
+        let barriers = crate::reactor::runtime::PersistBarriers::default();
         for acc_decl in &running.declaration.accumulators {
             let (health_tx, health_rx) = health_channel();
             restart_acc_health_rxs.push((acc_decl.name.clone(), health_rx.clone()));
-            let freshness = crate::accumulator::FreshnessHandle::new();
+            let freshness = crate::accumulator::FreshnessHandle::of_reactor(barriers.clone());
             let spawn_config = AccumulatorSpawnConfig {
                 dal: state_dal.clone(),
                 health_tx: Some(health_tx),
@@ -2716,7 +2720,8 @@ impl ComputationGraphScheduler {
         .with_accumulator_health(restart_acc_health_rxs)
         .with_tenant_id(running.declaration.tenant_id.clone())
         .with_firing_tenant(self.firing_tenant_for(&running.declaration.tenant_id))
-        .with_queue_limit(self.limits.queue_max_bytes);
+        .with_queue_limit(self.limits.queue_max_bytes)
+        .with_barriers(barriers);
         // CLOACINA-T-0830: re-install the reactor-constructor decider on
         // restart. The decider was resolved once at load and is shared
         // (`Arc<dyn ReactorFireDecider>`, `Send + Sync`), so the restart
@@ -2864,7 +2869,9 @@ impl ComputationGraphScheduler {
         // and reading the live fields keeps the respawn wired to whatever
         // channels the graph has now.
         let (health_tx, health_rx) = health_channel();
-        let freshness = crate::accumulator::FreshnessHandle::new();
+        let freshness = crate::accumulator::FreshnessHandle::of_reactor(
+            running.reactor_shared.barriers.clone(),
+        );
         let spawn_config = AccumulatorSpawnConfig {
             dal: state_dal,
             health_tx: Some(health_tx),
@@ -3166,3 +3173,6 @@ impl ComputationGraphScheduler {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "sqlite"))]
+mod batch_restart_tests;

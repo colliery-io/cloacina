@@ -100,7 +100,7 @@ While the reactor pauses, the executor does not drain the queue.
 
 ### Crash recovery
 
-The reactor saves the queue to the DAL before each drain. If the process crashes during a drain, the reactor loads the remaining items again at restart and runs them. Thus the Sequential strategy delivers each boundary at least once.
+The reactor saves the queue to the DAL before each drain. If the process crashes during a drain, the reactor loads the remaining items again at restart and runs them. It does not wait for a new boundary. Thus the Sequential strategy delivers each boundary in the saved queue at least once.
 
 ### The queue on a server
 

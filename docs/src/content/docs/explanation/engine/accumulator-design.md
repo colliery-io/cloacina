@@ -60,7 +60,9 @@ up to 5 seconds to reach the reactor. The last value is saved and loaded at star
 **Batch.** Buffers events and sends them as one boundary. It flushes when the
 `flush_interval` timer ends or when the buffer reaches `max_buffer_size`. Use it for windows and for
 one firing per batch in place of one per event. The buffer is saved, so a
-restart does not drop it.
+restart does not drop it. A batch stays in the saved buffer until the saved
+state of the reactor has it, so neither a stop nor a kill loses an event. See
+[what a restart does with a batch](../../../how-to/computation-graphs/accumulator-types/#a-restart-with-events-in-the-buffer).
 
 **State.** Holds a `VecDeque<T>` that the graph
 itself writes to. It saves the window on each write and sends the whole window
