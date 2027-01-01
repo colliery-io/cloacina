@@ -852,3 +852,6 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;

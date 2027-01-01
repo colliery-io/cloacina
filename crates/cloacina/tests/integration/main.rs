@@ -50,7 +50,7 @@ pub mod packaging;
 pub mod packaging_inspection;
 pub mod primitive_only_packaging;
 pub mod registry_simple_functional_test;
-pub pub mod registry_workflow_registry_tests;
+pub mod registry_workflow_registry_tests;
 pub mod runner_configurable_registry_tests;
 pub mod scheduler;
 pub mod signing;

@@ -360,8 +360,8 @@ async fn sqlite_a_package_whose_poll_trigger_fires_at_once_gets_its_run() {
     let db = runner.database().clone();
     let dal = DAL::new(db.clone());
 
-    let mut writer = WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone())
-        .expect("registry");
+    let mut writer =
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let package_id = writer
         .register_workflow_package(fixture_archive())
         .await

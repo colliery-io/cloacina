@@ -22,8 +22,8 @@
 use serial_test::serial;
 use std::fs;
 
-use cloacina::database::Database;
 use cloacina::dal::FileBlobStore;
+use cloacina::database::Database;
 use cloacina::registry::traits::WorkflowRegistry;
 use cloacina::registry::workflow_registry::WorkflowRegistryImpl;
 use tempfile::TempDir;

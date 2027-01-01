@@ -100,8 +100,7 @@ fn archive(version: &str) -> Vec<u8> {
 /// Stores a version as built, as after an upload and its build.
 async fn publish(db: &Database, version: &str) {
     let mut registry =
-        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone())
-            .expect("registry");
+        WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry");
     let id = registry
         .register_workflow_package(archive(version))
         .await

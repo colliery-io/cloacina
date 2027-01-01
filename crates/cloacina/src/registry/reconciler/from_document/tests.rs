@@ -121,6 +121,7 @@ impl WorkflowRegistry for DocumentRegistry {
             Some(code) => Ok(Err(crate::registry::traits::LoadSignatureRefusal {
                 code,
                 reason: format!("refused: {code}"),
+                revoked_signer: (code == "revoked_signer").then(|| "fp-old".to_string()),
             })),
         }
     }

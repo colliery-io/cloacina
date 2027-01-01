@@ -265,8 +265,7 @@ impl Server {
 }
 
 fn registry(db: &Database) -> WorkflowRegistryImpl<PackageBlobStore> {
-    WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone())
-        .expect("registry")
+    WorkflowRegistryImpl::new(PackageBlobStore::new(db.clone()), db.clone()).expect("registry")
 }
 
 /// The schedules of the fixture.

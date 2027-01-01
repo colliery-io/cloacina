@@ -342,7 +342,7 @@ impl TestFixture {
     pub fn create_filesystem_storage(&self) -> cloacina::dal::FileBlobStore {
         let temp_dir =
             std::env::temp_dir().join(format!("cloacina_test_storage_{}", uuid::Uuid::new_v4()));
-        cloacina::dal::FileBlobStore::new(temp_dir).expect("Failed to create filesystem storage")
+        cloacina::dal::FileBlobStore::new(temp_dir)
     }
 
     /// Initialize the fixture with additional setup

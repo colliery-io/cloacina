@@ -1344,51 +1344,15 @@ fn collect_source_files(
 
 #[cfg(test)]
 mod tests {
-    use crate::dal::FileBlobStore;
     use tempfile::TempDir;
 
-    #[tokio::test]
-    async fn test_registry_creation() {
-        let temp_dir = TempDir::new().unwrap();
-        let _storage = FileBlobStore::new(temp_dir.path()).unwrap();
-
-        // Note: This test would need a proper database setup
-        // For now, we'll just test the storage creation part
-        assert!(temp_dir.path().exists());
-    }
-
-    #[test]
-    fn test_registry_metrics() {
-        let temp_dir = TempDir::new().unwrap();
-        let _storage = FileBlobStore::new(temp_dir.path()).unwrap();
-
-        // This would need a database for full testing
-        // For now just test that we can create the storage
-        assert!(temp_dir.path().exists());
-    }
     // ────────────────────────────────────────────────────────────────────
     // CLOACINA-T-1018: the upload path, with real `.cloacina` archives.
     // ────────────────────────────────────────────────────────────────────
 
-    /// Packs a minimal Rust source package: a manifest and one source file.
     #[cfg(feature = "sqlite")]
     fn pack_source(name: &str, version: &str, body: &str) -> Vec<u8> {
-        let dir = TempDir::new().unwrap();
-        let src = dir.path().join("pkg");
-        std::fs::create_dir_all(src.join("src")).unwrap();
-        std::fs::write(
-            src.join("package.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\
-                 interface = \"cloacina-workflow-plugin\"\ninterface_version = 1\n\
-                 extension = \"cloacina\"\n\n[metadata]\nlanguage = \"rust\"\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(src.join("src/lib.rs"), body).unwrap();
-        let out = dir.path().join("out.cloacina");
-        fidius_core::package::pack_package(&src, Some(&out)).unwrap();
-        std::fs::read(&out).unwrap()
+        super::upload::tests::source_package(name, version, body, None)
     }
 
     #[cfg(feature = "sqlite")]
@@ -1456,7 +1420,10 @@ mod tests {
                 matches!(&err, crate::registry::error::RegistryError::PackageExists { version, .. } if version == "2.0.0"),
                 "{err}"
             );
-            assert!(err.to_string().contains("Raise the version"), "{err}");
+            assert!(
+                err.to_string().contains("Set a new version number"),
+                "{err}"
+            );
         }
         assert!(registry.claim_next_build().await.unwrap().is_none());
         let versions = registry.list_package_versions("team-jobs").await.unwrap();

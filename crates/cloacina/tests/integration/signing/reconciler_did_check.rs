@@ -48,9 +48,7 @@ mod postgres_tests {
     /// We don't actually exercise the storage backend here — the test
     /// only touches the signature lookup, which lives on the database
     /// side of the registry.
-    fn build_registry(
-        database: cloacina::Database,
-    ) -> WorkflowRegistryImpl<FileBlobStore> {
+    fn build_registry(database: cloacina::Database) -> WorkflowRegistryImpl<FileBlobStore> {
         let tmp = TempDir::new().expect("tempdir");
         let storage = FileBlobStore::new(tmp.path()).expect("storage");
         // Leak the tempdir so the storage path remains valid for the
