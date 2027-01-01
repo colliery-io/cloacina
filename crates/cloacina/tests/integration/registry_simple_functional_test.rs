@@ -45,7 +45,7 @@ fn create_test_storage() -> FileBlobStore {
     // Keep temp_dir alive for the duration of the test
     std::mem::forget(temp_dir);
 
-    FileBlobStore::new(storage_path).expect("Failed to create filesystem storage")
+    FileBlobStore::new(storage_path)
 }
 
 #[tokio::test]

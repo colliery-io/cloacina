@@ -333,11 +333,6 @@ impl TestFixture {
         cloacina::dal::PackageBlobStore::new(self.db.clone())
     }
 
-    /// Create a unified storage backend using this fixture's database
-    pub fn create_unified_storage(&self) -> cloacina::dal::PackageBlobStore {
-        cloacina::dal::PackageBlobStore::new(self.db.clone())
-    }
-
     /// Create a filesystem storage backend for testing
     pub fn create_filesystem_storage(&self) -> cloacina::dal::FileBlobStore {
         let temp_dir =

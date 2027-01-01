@@ -157,8 +157,10 @@ mod tests {
         super::super::pack::pack_to(
             &pkg,
             Some(&tmp.path().join("prices.cloacina")),
+            None,
             RecordSource::Off,
         )
+        .await
         .unwrap();
         let (server, request) = upload_stub();
         publish(&pkg, &server).await.unwrap();
@@ -188,7 +190,7 @@ mod tests {
 
             let (server, _request) = upload_stub();
             for result in [
-                super::super::validate::run(&pkg, None),
+                super::super::validate::run(&pkg, None).await,
                 super::super::pack::pack_to(&pkg, Some(&archive), None, RecordSource::Off)
                     .await
                     .map(|_| ()),

@@ -1023,7 +1023,7 @@ mod tests {
 
         /// `cloacinactl package new <name> --lang <lang> --kind <kind>`,
         /// then `package pack` into the watch directory.
-        fn add_package(
+        async fn add_package(
             &self,
             name: &str,
             lang: crate::nouns::package::new::ScaffoldLang,
@@ -1036,8 +1036,10 @@ mod tests {
             crate::nouns::package::pack::pack_to(
                 &dir,
                 Some(&out),
+                None,
                 crate::nouns::package::pack::RecordSource::FromGit,
             )
+            .await
             .unwrap();
         }
 
@@ -1054,7 +1056,9 @@ mod tests {
     async fn the_daemon_refuses_a_rust_package_with_one_message() {
         use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
         let daemon = DaemonUnderTest::new().await;
-        daemon.add_package("rswf", ScaffoldLang::Rust, ScaffoldKind::Workflow);
+        daemon
+            .add_package("rswf", ScaffoldLang::Rust, ScaffoldKind::Workflow)
+            .await;
         let reconciler = daemon.reconciler();
 
         let first = reconciler.reconcile().await.unwrap();
@@ -1093,7 +1097,9 @@ mod tests {
         use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
         use cloacina::executor::WorkflowExecutor;
         let daemon = DaemonUnderTest::new().await;
-        daemon.add_package("pycron", ScaffoldLang::Python, ScaffoldKind::Cron);
+        daemon
+            .add_package("pycron", ScaffoldLang::Python, ScaffoldKind::Cron)
+            .await;
         let reconciler = daemon.reconciler();
 
         let result = reconciler.reconcile().await.unwrap();
@@ -1132,7 +1138,9 @@ mod tests {
     async fn without_the_python_feature_the_daemon_refuses_a_python_package() {
         use crate::nouns::package::new::{ScaffoldKind, ScaffoldLang};
         let daemon = DaemonUnderTest::new().await;
-        daemon.add_package("pywf", ScaffoldLang::Python, ScaffoldKind::Workflow);
+        daemon
+            .add_package("pywf", ScaffoldLang::Python, ScaffoldKind::Workflow)
+            .await;
         let result = daemon.reconciler().reconcile().await.unwrap();
         assert_eq!(
             result.packages_failed.len(),

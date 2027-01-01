@@ -699,8 +699,8 @@ mod tests {
     /// CLOACINA-T-1611: the Python scaffolds write no `language`. The
     /// workflow and cron scaffolds write no `entry_module` either. Each one
     /// validates, because the resolver reads both from the layout.
-    #[test]
-    fn each_python_scaffold_validates_with_its_inferred_keys() {
+    #[tokio::test]
+    async fn each_python_scaffold_validates_with_its_inferred_keys() {
         let tmp = TempDir::new().unwrap();
         for (k, kind) in [
             ScaffoldKind::Workflow,
@@ -728,7 +728,9 @@ mod tests {
                 "data_pipeline.tasks"
             };
             assert_eq!(meta.entry_module.as_deref(), Some(entry));
-            crate::nouns::package::validate::run(&dir, None).unwrap();
+            crate::nouns::package::validate::run(&dir, None)
+                .await
+                .unwrap();
         }
     }
 

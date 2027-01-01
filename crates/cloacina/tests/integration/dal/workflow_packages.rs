@@ -18,7 +18,6 @@ use crate::fixtures::get_or_init_fixture;
 use cloacina::models::workflow_packages::StorageType;
 use cloacina::registry::error::RegistryError;
 use cloacina::registry::loader::package_loader::PackageMetadata;
-use cloacina::registry::traits::RegistryStorage;
 
 #[tokio::test]
 async fn test_store_and_get_package_metadata() {
@@ -52,19 +51,11 @@ async fn test_store_and_get_package_metadata() {
         source: None,
     };
 
-    // Create a corresponding workflow_registry entry first
-    let storage = fixture.create_storage();
-    let mut workflow_registry_storage = storage;
-    let mock_binary = vec![1, 2, 3, 4]; // Mock binary data
-    let registry_id = workflow_registry_storage
-        .store_binary(mock_binary)
-        .await
-        .expect("Failed to store binary in registry");
+    let registry_id = uuid::Uuid::new_v4().to_string();
 
     // Store the package metadata
-    let storage_type = workflow_registry_storage.storage_type();
     let _package_id = workflow_packages_dal
-        .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+        .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
         .await
         .expect("Failed to store package metadata");
 
@@ -117,25 +108,17 @@ async fn test_store_duplicate_package_metadata() {
         source: None,
     };
 
-    // Create a corresponding workflow_registry entry first
-    let storage = fixture.create_storage();
-    let mut workflow_registry_storage = storage;
-    let mock_binary = vec![1, 2, 3, 4]; // Mock binary data
-    let registry_id = workflow_registry_storage
-        .store_binary(mock_binary)
-        .await
-        .expect("Failed to store binary in registry");
+    let registry_id = uuid::Uuid::new_v4().to_string();
 
     // Store the package metadata first time - should succeed
-    let storage_type = workflow_registry_storage.storage_type();
     let _package_id = workflow_packages_dal
-        .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+        .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
         .await
         .expect("Failed to store package metadata first time");
 
     // Try to store the same package metadata again - should fail with PackageExists error
     let result = workflow_packages_dal
-        .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+        .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
         .await;
 
     assert!(result.is_err());
@@ -174,14 +157,7 @@ async fn test_list_all_packages() {
     let mut package_names = vec![];
 
     for i in 0..3 {
-        // Create a corresponding workflow_registry entry for each package
-        let storage = fixture.create_storage();
-        let mut workflow_registry_storage = storage;
-        let mock_binary = vec![1, 2, 3, 4]; // Mock binary data
-        let registry_id = workflow_registry_storage
-            .store_binary(mock_binary)
-            .await
-            .expect("Failed to store binary in registry");
+        let registry_id = uuid::Uuid::new_v4().to_string();
         let test_metadata = PackageMetadata {
             package_name: format!("list_test_package_{}", i),
             workflow_name: format!("list_test_package_{}", i),
@@ -203,9 +179,8 @@ async fn test_list_all_packages() {
 
         package_names.push(test_metadata.package_name.clone());
 
-        let storage_type = workflow_registry_storage.storage_type();
         workflow_packages_dal
-            .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+            .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
             .await
             .expect("Failed to store test package");
     }
@@ -257,19 +232,11 @@ async fn test_delete_package_metadata() {
         source: None,
     };
 
-    // Create a corresponding workflow_registry entry first
-    let storage = fixture.create_storage();
-    let mut workflow_registry_storage = storage;
-    let mock_binary = vec![1, 2, 3, 4]; // Mock binary data
-    let registry_id = workflow_registry_storage
-        .store_binary(mock_binary)
-        .await
-        .expect("Failed to store binary in registry");
+    let registry_id = uuid::Uuid::new_v4().to_string();
 
     // Store the package
-    let storage_type = workflow_registry_storage.storage_type();
     let _package_id = workflow_packages_dal
-        .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+        .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
         .await
         .expect("Failed to store package metadata");
 
@@ -397,19 +364,11 @@ async fn test_store_package_with_complex_metadata() {
         source: None,
     };
 
-    // Create a corresponding workflow_registry entry first
-    let storage = fixture.create_storage();
-    let mut workflow_registry_storage = storage;
-    let mock_binary = vec![1, 2, 3, 4]; // Mock binary data
-    let registry_id = workflow_registry_storage
-        .store_binary(mock_binary)
-        .await
-        .expect("Failed to store binary in registry");
+    let registry_id = uuid::Uuid::new_v4().to_string();
 
     // Store the complex package
-    let storage_type = workflow_registry_storage.storage_type();
     let _package_id = workflow_packages_dal
-        .store_package_metadata(&registry_id, &test_metadata, storage_type, None)
+        .store_package_metadata(&registry_id, &test_metadata, StorageType::Database, None)
         .await
         .expect("Failed to store complex package metadata");
 
@@ -516,13 +475,7 @@ async fn test_package_versioning() {
 
     let package_name = "versioned_package".to_string();
 
-    let storage = fixture.create_storage();
-    let mut workflow_registry_storage = storage;
-    let registry_id = workflow_registry_storage
-        .store_binary(vec![1, 2, 3, 4])
-        .await
-        .expect("Failed to store binary in registry");
-    let storage_type = workflow_registry_storage.storage_type();
+    let registry_id = uuid::Uuid::new_v4().to_string();
 
     let meta_v1 = PackageMetadata {
         package_name: package_name.clone(),
@@ -543,7 +496,7 @@ async fn test_package_versioning() {
         source: None,
     };
     workflow_packages_dal
-        .store_package_metadata(&registry_id, &meta_v1, storage_type, None)
+        .store_package_metadata(&registry_id, &meta_v1, StorageType::Database, None)
         .await
         .expect("Failed to store initial version");
 
@@ -554,13 +507,13 @@ async fn test_package_versioning() {
         ..meta_v1.clone()
     };
     workflow_packages_dal
-        .store_package_metadata(&registry_id, &meta_v2, storage_type, None)
+        .store_package_metadata(&registry_id, &meta_v2, StorageType::Database, None)
         .await
         .expect("a second pending version of one name is allowed");
 
     // The same version number is refused.
     let err = workflow_packages_dal
-        .store_package_metadata(&registry_id, &meta_v2, storage_type, None)
+        .store_package_metadata(&registry_id, &meta_v2, StorageType::Database, None)
         .await
         .expect_err("a version number cannot be stored twice");
     assert!(matches!(err, RegistryError::PackageExists { .. }));

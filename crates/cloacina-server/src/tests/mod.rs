@@ -4773,9 +4773,8 @@ fn multipart_file_body(data: &[u8]) -> (String, Vec<u8>) {
     multipart_upload_body(data, None)
 }
 
-/// Builds a multipart request body with a file field. When the caller gives
-/// a signature, it also adds the `signature` field of a signed upload
-/// (CLOACINA-T-1062).
+/// Builds a multipart request body with a file field. `signature` adds the
+/// `signature` field that `cloacinactl` sent before 0.16.0.
 fn multipart_upload_body(data: &[u8], signature: Option<&str>) -> (String, Vec<u8>) {
     let boundary = "----TestBoundary9876543210";
     let mut body = Vec::new();
@@ -5274,15 +5273,6 @@ async fn test_unknown_route_returns_404() {
     assert_eq!(body["error"], "no route matches this request");
 }
 
-// ── Signature contract tests (COLLIERY-I-0102 / CLOACINA-T-0570) ─────────────────
-//
-// These exercise the full upload-route verification gate end-to-end:
-// a signed payload must pass the gate; an unsigned payload must be
-// rejected with `signature_required`. The signature is the `signature`
-// field of the upload (CLOACINA-T-1062). They depend on TEST_DB_URL
-// being reachable (same constraint as the rest of this test module)
-// and use random per-test org_ids to stay isolated.
-
 #[tokio::test]
 #[serial]
 async fn test_upload_unsigned_with_require_signatures_returns_403() {
@@ -5291,8 +5281,8 @@ async fn test_upload_unsigned_with_require_signatures_returns_403() {
     let token = create_test_api_key(&state).await;
     let app = build_router(state);
 
-    let pkg_bytes = b"unsigned bogus package bytes";
-    let (boundary, body) = multipart_file_body(pkg_bytes);
+    let package = std::fs::read(fixture_path("python-workflow.cloacina")).expect("fixture");
+    let (boundary, body) = multipart_file_body(&package);
 
     let req = axum::http::Request::builder()
         .method("POST")
@@ -5318,84 +5308,6 @@ async fn test_upload_unsigned_with_require_signatures_returns_403() {
         "expected signature_required code; got: {} body: {:?}",
         code, body
     );
-}
-
-#[tokio::test]
-#[serial]
-async fn test_upload_signed_with_require_signatures_passes_verification() {
-    use cloacina::dal::DAL;
-    use cloacina::security::{DbKeyManager, DbPackageSigner, KeyManager, PackageSigner};
-    use std::io::Write as _;
-    use tempfile::NamedTempFile;
-
-    let org_id = cloacina::UniversalUuid::new_v4();
-    let state = test_state_with_signature_required(org_id).await;
-    let token = create_test_api_key(&state).await;
-
-    // Provision a signing key for the test org and self-trust it so the
-    // verifier accepts signatures from this key.
-    let dal = DAL::new(state.database.clone());
-    let km = DbKeyManager::new(dal.clone());
-    let signer = DbPackageSigner::new(dal);
-    let master_key = [0u8; 32];
-
-    let key_info = km
-        .create_signing_key(org_id, "contract-test-key", &master_key)
-        .await
-        .expect("create_signing_key");
-    km.trust_public_key(org_id, &key_info.public_key, Some("self"))
-        .await
-        .expect("trust_public_key");
-
-    // Sign the bytes with the org's key. The payload is unique per test
-    // run. The signature goes to the server as the `signature` field of
-    // the upload (CLOACINA-T-1062); no row is stored before the upload.
-    let pkg_bytes = format!(
-        "signed contract-test payload {}",
-        cloacina::UniversalUuid::new_v4()
-    )
-    .into_bytes();
-    let pkg_bytes = pkg_bytes.as_slice();
-    let tf = NamedTempFile::new().unwrap();
-    tf.as_file()
-        .write_all(pkg_bytes)
-        .expect("write tempfile bytes");
-    let signature = signer
-        .sign_package_with_db_key(
-            tf.path(),
-            org_id,
-            key_info.id,
-            &master_key,
-            /* store_signature= */ false,
-        )
-        .await
-        .expect("sign_package_with_db_key");
-    let signature = cloacina::security::DetachedSignature::from_signature_info(&signature)
-        .to_json()
-        .expect("signature json");
-
-    // Upload the same bytes through the HTTP handler.
-    let app = build_router(state);
-    let (boundary, body) = multipart_upload_body(pkg_bytes, Some(&signature));
-    let req = axum::http::Request::builder()
-        .method("POST")
-        .uri("/v1/tenants/public/workflows")
-        .header("Authorization", format!("Bearer {}", token))
-        .header(
-            "Content-Type",
-            format!("multipart/form-data; boundary={}", boundary),
-        )
-        .body(Body::from(body))
-        .unwrap();
-
-    let (status, body) = send_request(app, req).await;
-
-    // Contract: a valid signature must pass the verification gate.
-    // The bytes aren't a real .cloacina archive, so the registration
-    // step after the gate refuses them with 400 `upload_failed`: that
-    // answer is past the gate.
-    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body:?}");
-    assert_eq!(body["code"], "upload_failed", "body: {body:?}");
 }
 
 // ── Signature config of the tenant runners ────────────────────────────
