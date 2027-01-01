@@ -443,6 +443,14 @@ def _ui_e2e(
     ),
     when_to_use=["validating the UI end-to-end", "release validation", "nightly"],
     when_not_to_use=["unit testing", "running without docker/node"],
+    tool=angreal.ToolDescription(
+        "Signs in through the Dex container `cloacina-dex` of the dev services, which each checkout on "
+        "this machine shares. When that container has the configuration of a different checkout, this "
+        "task removes the container and makes it again, so a sign-in test of a second session can fail. "
+        "Look for a session that uses Dex before you start it. `--visual` does not use Dex. The task "
+        "removes no volume.",
+        risk_level="destructive",
+    ),
 )
 @angreal.argument(
     name="smoke", long="smoke", help="run only the @smoke subset (PR gate)",

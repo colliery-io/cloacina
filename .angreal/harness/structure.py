@@ -10,8 +10,9 @@
 3. Only `harness/docker.py` can remove the volume of the dev Postgres, and only
    `services/` and `purge/` may ask for it.
 4. A root `task_*.py` has imports only, and no two of them define one name.
-5. A command that can remove the volume of the dev Postgres has a description
-   for agents (`tool=`) with the risk level `destructive`.
+5. A command that can remove a volume of a compose project, or make a shared
+   container again, has a description for agents (`tool=`) with the risk level
+   `destructive`.
 
 It reads the source only: no angreal, no Docker.
 """
@@ -28,6 +29,9 @@ DEV_FILE = "docker-compose.yaml"
 DEV_VOLUME = "cloacina_postgres_data"
 # The words that stop or remove something in `docker compose`.
 REMOVES = {"down", "rm", "-v", "--volumes"}
+# The words that remove the volumes of a compose project, or a container that
+# runs already.
+REMOVES_STATE = {"-v", "--volumes", "--force-recreate"}
 MAY_REMOVE = ("services/", "purge/", "harness/docker.py", "harness/tests/", "harness/structure.py")
 
 
@@ -178,13 +182,24 @@ def _command(function: ast.AST) -> ast.Call | None:
     return None
 
 
-def commands_that_remove_the_dev_volume(found: list[Module]) -> list[str]:
-    """Rule 5. A command removes the volume when its function names
-    `remove_dev_services`, or a function of its file that does."""
+def _removes_shared_state(function: ast.FunctionDef) -> bool:
+    """True when the function removes the volumes of a compose project, or
+    makes a container again. It calls `remove_dev_services`, or it uses
+    `docker compose` (or a helper with that name) and has a word that does it."""
+    names, words = _names_in_body(function), set().union(*map(_words, function.body))
+    if "remove_dev_services" in names or {"docker", "volume", "rm"} <= words:
+        return True
+    uses_compose = {"docker", "compose"} <= words or any("compose" in name.lower() for name in names)
+    return uses_compose and bool(words & REMOVES_STATE)
+
+
+def commands_that_remove_shared_state(found: list[Module]) -> list[str]:
+    """Rule 5. A command removes shared state when its function does, or when
+    it names a function of its file that does."""
     errors = []
     for module in found:
         functions = {node.name: node for node in module.tree.body if isinstance(node, ast.FunctionDef)}
-        removers = {"remove_dev_services"}
+        removers = {name for name, node in functions.items() if _removes_shared_state(node)}
         while True:
             more = {name for name, node in functions.items() if _names_in_body(node) & removers} - removers
             if not more:
@@ -197,7 +212,7 @@ def commands_that_remove_the_dev_volume(found: list[Module]) -> list[str]:
             tool = next((keyword.value for keyword in command.keywords if keyword.arg == "tool"), None)
             if tool is None or "destructive" not in _words(tool):
                 errors.append(
-                    f"{module.path}:{functions[name].lineno}: the command `{name}` can remove the dev volume; "
+                    f"{module.path}:{functions[name].lineno}: the command `{name}` can remove a volume or a shared container; "
                     'give it `tool=angreal.ToolDescription(..., risk_level="destructive")`'
                 )
     return errors
@@ -215,7 +230,7 @@ def problems(root: Path) -> list[str]:
         *imports_of_step_files(found),
         *removals_of_the_dev_volume(found),
         *root_task_files(found),
-        *commands_that_remove_the_dev_volume(found),
+        *commands_that_remove_shared_state(found),
     ]
 
 

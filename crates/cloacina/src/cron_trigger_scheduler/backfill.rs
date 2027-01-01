@@ -40,6 +40,7 @@ use tracing::{debug, error, info, warn};
 
 use super::Scheduler;
 use super::cron::compute_cron_sleep_delay;
+use super::fan_out::StartFailure;
 use crate::cron_evaluator::{CronError, CronEvaluator};
 use crate::dal::unified::schedule::{CronClaimOutcome, CronFireCandidate};
 use crate::database::universal_types::UniversalUuid;
@@ -312,9 +313,10 @@ impl Scheduler {
                     });
                 }
                 Err(e) => {
-                    // The unload of the package came between the claim and
-                    // the start of the run (CLOACINA-T-1697).
-                    if matches!(e, WorkflowExecutionError::WorkflowNotFound { .. })
+                    // The unload of the package (CLOACINA-T-1697) or a pause
+                    // (CLOACINA-T-1772) came between the claim and the start
+                    // of the run.
+                    if StartFailure::of(&e) == StartFailure::Held
                         && self
                             .return_fires(schedule, &candidates, &claimed, index)
                             .await

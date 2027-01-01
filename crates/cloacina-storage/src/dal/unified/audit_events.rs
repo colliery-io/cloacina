@@ -44,7 +44,7 @@ pub const ACTION_PACKAGE_UPLOAD: &str = "package.upload";
 
 /// Outcome of an action that ran.
 pub const OUTCOME_OK: &str = "ok";
-/// Outcome of an action that authorization refused.
+/// Outcome of an action that the server refused.
 pub const OUTCOME_DENIED: &str = "denied";
 
 #[cfg(feature = "server-internal")]

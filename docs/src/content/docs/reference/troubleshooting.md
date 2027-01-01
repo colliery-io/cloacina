@@ -78,7 +78,10 @@ The claim stays on the task row until the stale claim sweeper releases it.
 2. To find stale claims faster, set lower values. `stale_claim_threshold`
    must be greater than `heartbeat_interval` (default 10 seconds), or
    `build()` returns an error.
-3. Use a new database for each test run of packaged workflows. Old state of
+3. If `claimed_by` of the row is empty, wait 48 hours or cancel the run. The
+   sweeper sets such a task to `Failed` 48 hours after its last write. Version
+   0.15.0 and before can leave such rows.
+4. Use a new database for each test run of packaged workflows. Old state of
    an earlier run gives wrong failures.
 
 ---
