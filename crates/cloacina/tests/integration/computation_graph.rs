@@ -202,6 +202,110 @@ async fn test_routing_no_action_path() {
 }
 
 // =============================================================================
+// CLOACINA-T-1592: chains after a route, a route in a route, and a node of a
+// route that also uses a node outside the routes
+// =============================================================================
+
+#[cloacina_macros::computation_graph(
+    trigger = reactor("t1592_reactor"),
+    graph = {
+        decide(alpha) => {
+            High -> high,
+            Low -> low,
+        },
+        base(alpha) -> scale,
+        high -> scale,
+        scale -> size,
+        size => {
+            Big -> big,
+            Small -> small,
+        },
+        big -> report,
+    }
+)]
+pub mod t1592_graph {
+    use super::*;
+
+    pub enum Decision {
+        High(f64),
+        Low(f64),
+    }
+
+    pub enum Size {
+        Big(f64),
+        Small(f64),
+    }
+
+    pub async fn decide(alpha: Option<&AlphaData>) -> Decision {
+        match alpha.map_or(0.0, |a| a.value) {
+            value if value > 10.0 => Decision::High(value),
+            value => Decision::Low(value),
+        }
+    }
+
+    pub async fn base(_alpha: Option<&AlphaData>) -> f64 {
+        100.0
+    }
+
+    pub async fn high(value: &f64) -> f64 {
+        value + 1.0
+    }
+
+    pub async fn low(value: &f64) -> f64 {
+        *value
+    }
+
+    pub async fn scale(base: &f64, high: &f64) -> f64 {
+        base * high
+    }
+
+    pub async fn size(value: &f64) -> Size {
+        if *value > 5000.0 {
+            Size::Big(*value)
+        } else {
+            Size::Small(*value)
+        }
+    }
+
+    pub async fn big(value: &f64) -> f64 {
+        *value
+    }
+
+    pub async fn small(value: &f64) -> f64 {
+        *value
+    }
+
+    pub async fn report(value: &f64) -> String {
+        format!("big {value}")
+    }
+}
+
+#[tokio::test]
+async fn a_chain_after_a_route_runs_only_when_its_route_is_taken() {
+    for (alpha, terminal, output) in [
+        (4.0, "low", serde_json::json!(4.0)),
+        (20.0, "small", serde_json::json!(2100.0)),
+        (99.0, "report", serde_json::json!("big 10000")),
+    ] {
+        let mut cache = InputCache::new();
+        cache.update(
+            SourceName::new("alpha"),
+            serialize(&AlphaData { value: alpha }).unwrap(),
+        );
+        let GraphResult::Completed {
+            outputs_json,
+            terminal_names,
+            ..
+        } = t1592_graph_compiled(&cache).await
+        else {
+            panic!("the graph must complete for {alpha}");
+        };
+        assert_eq!(terminal_names, [terminal]);
+        assert_eq!(outputs_json, [output]);
+    }
+}
+
+// =============================================================================
 // Test 4: End-to-end — Accumulator → Reactor → Compiled Graph
 // =============================================================================
 

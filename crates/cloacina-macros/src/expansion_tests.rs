@@ -1233,6 +1233,27 @@ fn each_case_expands_without_an_error() {
     }
 }
 
+/// CLOACINA-T-1614: a `cfg` on the feature `packaged` is inside an item with
+/// `allow(unexpected_cfgs)`. An `allow` on the item with the `cfg` has no
+/// effect, and an embedded crate then gets a warning at each macro.
+#[test]
+fn a_cfg_on_the_build_mode_gives_no_warning_in_an_embedded_crate() {
+    for (name, tokens) in cases() {
+        let file: syn::File = syn::parse2(tokens).expect("the output parses");
+        for item in &file.items {
+            let code = quote! { #item }.to_string();
+            if !code.contains(r#"feature = "packaged""#) {
+                continue;
+            }
+            let at_the_front = code.split_once("allow (unexpected_cfgs)");
+            assert!(
+                at_the_front.is_some_and(|(before, _)| !before.contains("cfg (")),
+                "{name}: {code}"
+            );
+        }
+    }
+}
+
 #[test]
 fn expansions_match_the_snapshots() {
     for (name, tokens) in cases() {

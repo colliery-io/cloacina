@@ -149,7 +149,7 @@ the schedule ID (a UUID string).
 
 | Method | Notes |
 |--------|-------|
-| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
+| `list_cron_schedules(enabled_only=None, limit=None, offset=None)` | The arguments are optional. `enabled_only=None` is `False`, `limit=None` gives 100, `offset=None` gives 0. Returns a list of dicts with the keys `id`, `trigger_name`, `workflow_name`, `cron_expression`, `timezone`, `enabled`, `catchup_policy`, `max_active_runs`, `next_run_at`, `last_run_at`, `created_at` and `updated_at`. |
 | `get_cron_schedule(schedule_id)` | One dict with the same keys. |
 | `update_cron_schedule(schedule_id, cron_expression, timezone)` | Change the expression and the timezone. |
 | `set_cron_schedule_enabled(schedule_id, enabled)` | Enable or disable the schedule. |

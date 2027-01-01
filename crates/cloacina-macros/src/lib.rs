@@ -68,6 +68,22 @@ mod workflow_attr;
 
 use proc_macro::TokenStream;
 
+/// Puts generated items that have a `cfg` on the feature `packaged` in one
+/// scope with no name.
+///
+/// rustc checks a `cfg` of a macro against the features of the crate that
+/// uses the macro. An embedded crate has no feature `packaged`, so it got one
+/// warning for each `cfg` (CLOACINA-T-1614). An `allow` on the item with the
+/// `cfg` has no effect: it must be on an item around it.
+fn build_mode_scope(items: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    quote::quote! {
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #items
+        };
+    }
+}
+
 /// Declare a task.
 ///
 /// Put `#[task]` on a function. The attributes set the retry policy, the

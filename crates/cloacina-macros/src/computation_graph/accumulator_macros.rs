@@ -40,7 +40,7 @@ fn accumulator_entry_submission(
     accumulator_type: &str,
     config_inserts: TokenStream,
 ) -> TokenStream {
-    quote! {
+    crate::build_mode_scope(quote! {
         #[cfg(not(feature = "packaged"))]
         ::cloacina::cloacina_workflow_plugin::inventory::submit! {
             ::cloacina::cloacina_workflow_plugin::AccumulatorEntry {
@@ -69,7 +69,7 @@ fn accumulator_entry_submission(
                 },
             }
         }
-    }
+    })
 }
 
 /// The parsed arguments of `#[stream_accumulator(type = "...", topic = "...", ...)]`.
@@ -163,36 +163,41 @@ pub fn passthrough_accumulator_impl(
         // Keep the original function (both modes).
         #func
 
-        // Embedded-only: the generated `Accumulator` impl uses `cloacina::` paths
-        // and is unused on the packaged path (the host provides the accumulator
-        // runtime; the kind + config travel via the `AccumulatorEntry` inventory).
-        // Gating it out lets the macro compile in lean packaged crates that don't
-        // depend on the `cloacina` umbrella (CLOACINA-T-0896).
-        #[cfg(not(feature = "packaged"))]
+        // A packaged crate does not use this type.
+        #[allow(dead_code)]
         pub struct #struct_name;
 
-        #[cfg(not(feature = "packaged"))]
-        #[async_trait::async_trait]
-        impl ::cloacina::__macro_support::Accumulator for #struct_name {
-            type Output = #output_type;
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            // Embedded-only: the generated `Accumulator` impl uses `cloacina::` paths
+            // and is unused on the packaged path (the host provides the accumulator
+            // runtime; the kind + config travel via the `AccumulatorEntry` inventory).
+            // Gating it out lets the macro compile in lean packaged crates that don't
+            // depend on the `cloacina` umbrella (CLOACINA-T-0896).
 
-            fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                // CLOACINA-T-1210: an event that is not the event type is
-                // logged and counted, not dropped with no sign.
-                let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
-                    Ok(parsed) => parsed,
-                    Err(e) => {
-                        ::cloacina::__macro_support::record_dropped_event(
-                            #name_str, "passthrough", &e,
-                        );
-                        return None;
-                    }
-                };
-                Some(#fn_name(parsed))
+            #[cfg(not(feature = "packaged"))]
+            #[async_trait::async_trait]
+            impl ::cloacina::__macro_support::Accumulator for #struct_name {
+                type Output = #output_type;
+
+                fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+                    // CLOACINA-T-1210: an event that is not the event type is
+                    // logged and counted, not dropped with no sign.
+                    let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                        Ok(parsed) => parsed,
+                        Err(e) => {
+                            ::cloacina::__macro_support::record_dropped_event(
+                                #name_str, "passthrough", &e,
+                            );
+                            return None;
+                        }
+                    };
+                    Some(#fn_name(parsed))
+                }
+
+                // No run() override — socket-only (passthrough)
             }
-
-            // No run() override — socket-only (passthrough)
-        }
+        };
 
         #submission
     })
@@ -239,8 +244,8 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
         Ok(quote! {
             #func
 
-            // Embedded-only (see passthrough): unused on the packaged path.
-            #[cfg(not(feature = "packaged"))]
+            // A packaged crate does not use this type.
+            #[allow(dead_code)]
             pub struct #struct_name {
                 pub state: #state_type,
                 pub backend_type: String,
@@ -248,68 +253,71 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
                 pub group: String,
             }
 
-            #[cfg(not(feature = "packaged"))]
-            impl #struct_name {
-                pub fn new(initial_state: #state_type) -> Self {
-                    Self {
-                        state: initial_state,
-                        backend_type: #backend_type_str.to_string(),
-                        topic: #topic_str.to_string(),
-                        group: #group_str.to_string(),
-                    }
-                }
-            }
-
-            #[cfg(not(feature = "packaged"))]
-            #[async_trait::async_trait]
-            impl ::cloacina::__macro_support::Accumulator for #struct_name {
-                type Output = #output_type;
-
-                fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                    // CLOACINA-T-1210: logged and counted when dropped.
-                    let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
-                        Ok(parsed) => parsed,
-                        Err(e) => {
-                            ::cloacina::__macro_support::record_dropped_event(
-                                #name_str, "stream", &e,
-                            );
-                            return None;
-                        }
-                    };
-                    Some(#fn_name(parsed, &mut self.state))
-                }
-
-                // CLOACINA-T-1228: the state is loaded from the accumulator's
-                // checkpoint at start (the initial state stays when none is
-                // saved) and saved after each event.
-                async fn init(
-                    &mut self,
-                    ctx: &::cloacina::__macro_support::AccumulatorContext,
-                ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
-                    if let Some(handle) = &ctx.checkpoint {
-                        match handle.load::<#state_type>().await {
-                            Ok(Some(saved)) => self.state = saved,
-                            Ok(None) => {}
-                            Err(e) => ::cloacina::__macro_support::tracing::warn!(
-                                name = %ctx.name,
-                                "stream accumulator state could not be loaded; starting from the initial state: {}",
-                                e
-                            ),
+            #[allow(unexpected_cfgs)]
+            const _: () = {
+                #[cfg(not(feature = "packaged"))]
+                impl #struct_name {
+                    pub fn new(initial_state: #state_type) -> Self {
+                        Self {
+                            state: initial_state,
+                            backend_type: #backend_type_str.to_string(),
+                            topic: #topic_str.to_string(),
+                            group: #group_str.to_string(),
                         }
                     }
-                    Ok(())
                 }
 
-                async fn save_state(
-                    &mut self,
-                    ctx: &::cloacina::__macro_support::AccumulatorContext,
-                ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
-                    match &ctx.checkpoint {
-                        Some(handle) => handle.save(&self.state).await,
-                        None => Ok(()),
+                #[cfg(not(feature = "packaged"))]
+                #[async_trait::async_trait]
+                impl ::cloacina::__macro_support::Accumulator for #struct_name {
+                    type Output = #output_type;
+
+                    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+                        // CLOACINA-T-1210: logged and counted when dropped.
+                        let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                            Ok(parsed) => parsed,
+                            Err(e) => {
+                                ::cloacina::__macro_support::record_dropped_event(
+                                    #name_str, "stream", &e,
+                                );
+                                return None;
+                            }
+                        };
+                        Some(#fn_name(parsed, &mut self.state))
+                    }
+
+                    // CLOACINA-T-1228: the state is loaded from the accumulator's
+                    // checkpoint at start (the initial state stays when none is
+                    // saved) and saved after each event.
+                    async fn init(
+                        &mut self,
+                        ctx: &::cloacina::__macro_support::AccumulatorContext,
+                    ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
+                        if let Some(handle) = &ctx.checkpoint {
+                            match handle.load::<#state_type>().await {
+                                Ok(Some(saved)) => self.state = saved,
+                                Ok(None) => {}
+                                Err(e) => ::cloacina::__macro_support::tracing::warn!(
+                                    name = %ctx.name,
+                                    "stream accumulator state could not be loaded; starting from the initial state: {}",
+                                    e
+                                ),
+                            }
+                        }
+                        Ok(())
+                    }
+
+                    async fn save_state(
+                        &mut self,
+                        ctx: &::cloacina::__macro_support::AccumulatorContext,
+                    ) -> Result<(), ::cloacina::__macro_support::AccumulatorError> {
+                        match &ctx.checkpoint {
+                            Some(handle) => handle.save(&self.state).await,
+                            None => Ok(()),
+                        }
                     }
                 }
-            }
+            };
 
             #submission
         })
@@ -317,51 +325,54 @@ pub fn stream_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Re
         Ok(quote! {
             #func
 
-            // Embedded-only (see passthrough): unused on the packaged path.
-            #[cfg(not(feature = "packaged"))]
+            // A packaged crate does not use this type.
+            #[allow(dead_code)]
             pub struct #struct_name {
                 pub backend_type: String,
                 pub topic: String,
                 pub group: String,
             }
 
-            #[cfg(not(feature = "packaged"))]
-            impl #struct_name {
-                pub fn new() -> Self {
-                    Self {
-                        backend_type: #backend_type_str.to_string(),
-                        topic: #topic_str.to_string(),
-                        group: #group_str.to_string(),
+            #[allow(unexpected_cfgs)]
+            const _: () = {
+                #[cfg(not(feature = "packaged"))]
+                impl #struct_name {
+                    pub fn new() -> Self {
+                        Self {
+                            backend_type: #backend_type_str.to_string(),
+                            topic: #topic_str.to_string(),
+                            group: #group_str.to_string(),
+                        }
                     }
                 }
-            }
 
-            #[cfg(not(feature = "packaged"))]
-            impl Default for #struct_name {
-                fn default() -> Self {
-                    Self::new()
+                #[cfg(not(feature = "packaged"))]
+                impl Default for #struct_name {
+                    fn default() -> Self {
+                        Self::new()
+                    }
                 }
-            }
 
-            #[cfg(not(feature = "packaged"))]
-            #[async_trait::async_trait]
-            impl ::cloacina::__macro_support::Accumulator for #struct_name {
-                type Output = #output_type;
+                #[cfg(not(feature = "packaged"))]
+                #[async_trait::async_trait]
+                impl ::cloacina::__macro_support::Accumulator for #struct_name {
+                    type Output = #output_type;
 
-                fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
-                    // CLOACINA-T-1210: logged and counted when dropped.
-                    let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
-                        Ok(parsed) => parsed,
-                        Err(e) => {
-                            ::cloacina::__macro_support::record_dropped_event(
-                                #name_str, "stream", &e,
-                            );
-                            return None;
-                        }
-                    };
-                    Some(#fn_name(parsed))
+                    fn process(&mut self, event: Vec<u8>) -> Option<Self::Output> {
+                        // CLOACINA-T-1210: logged and counted when dropped.
+                        let parsed: #event_type = match cloacina::serde_json::from_slice(&event) {
+                            Ok(parsed) => parsed,
+                            Err(e) => {
+                                ::cloacina::__macro_support::record_dropped_event(
+                                    #name_str, "stream", &e,
+                                );
+                                return None;
+                            }
+                        };
+                        Some(#fn_name(parsed))
+                    }
                 }
-            }
+            };
 
             #submission
         })
@@ -514,28 +525,34 @@ pub fn polling_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::R
     Ok(quote! {
         #func
 
-        #[cfg(feature = "packaged")]
+        #[allow(unexpected_cfgs)]
         const _: () = {
-            #poll_entry_packaged
+            #[cfg(feature = "packaged")]
+            const _: () = {
+                #poll_entry_packaged
+            };
         };
 
-        // Embedded-only (see passthrough): unused on the packaged path.
-        #[cfg(not(feature = "packaged"))]
+        // A packaged crate does not use this type.
+        #[allow(dead_code)]
         pub struct #struct_name;
 
-        #[cfg(not(feature = "packaged"))]
-        #[async_trait::async_trait]
-        impl ::cloacina::__macro_support::PollingAccumulator for #struct_name {
-            type Output = #inner_type;
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #[cfg(not(feature = "packaged"))]
+            #[async_trait::async_trait]
+            impl ::cloacina::__macro_support::PollingAccumulator for #struct_name {
+                type Output = #inner_type;
 
-            async fn poll(&mut self) -> Option<Self::Output> {
-                #fn_name().await
-            }
+                async fn poll(&mut self) -> Option<Self::Output> {
+                    #fn_name().await
+                }
 
-            fn interval(&self) -> std::time::Duration {
-                std::time::Duration::from_millis(#interval_ms)
+                fn interval(&self) -> std::time::Duration {
+                    std::time::Duration::from_millis(#interval_ms)
+                }
             }
-        }
+        };
 
         #submission
     })
@@ -631,43 +648,46 @@ pub fn batch_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     Ok(quote! {
         #func
 
-        // Embedded-only (see passthrough): unused on the packaged path.
-        #[cfg(not(feature = "packaged"))]
+        // A packaged crate does not use this type.
+        #[allow(dead_code)]
         pub struct #struct_name;
 
-        #[cfg(not(feature = "packaged"))]
-        #[async_trait::async_trait]
-        impl ::cloacina::__macro_support::BatchAccumulator for #struct_name {
-            type Output = #inner_output_type;
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #[cfg(not(feature = "packaged"))]
+            #[async_trait::async_trait]
+            impl ::cloacina::__macro_support::BatchAccumulator for #struct_name {
+                type Output = #inner_output_type;
 
-            fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output> {
-                // CLOACINA-T-1210: each event that is not the event type is
-                // logged and counted; the batch keeps the others.
-                let parsed: Vec<#inner_event_type> = events
-                    .iter()
-                    .filter_map(|raw| match cloacina::serde_json::from_slice(raw) {
-                        Ok(parsed) => Some(parsed),
-                        Err(e) => {
-                            ::cloacina::__macro_support::record_dropped_event(
-                                #name_str, "batch", &e,
-                            );
-                            None
-                        }
-                    })
-                    .collect();
-                #fn_name(parsed)
-            }
-        }
-
-        #[cfg(not(feature = "packaged"))]
-        impl #struct_name {
-            pub fn config() -> ::cloacina::__macro_support::BatchAccumulatorConfig {
-                ::cloacina::__macro_support::BatchAccumulatorConfig {
-                    flush_interval: Some(std::time::Duration::from_millis(#flush_interval_ms)),
-                    max_buffer_size: #max_buffer_size_expr,
+                fn process_batch(&mut self, events: Vec<Vec<u8>>) -> Option<Self::Output> {
+                    // CLOACINA-T-1210: each event that is not the event type is
+                    // logged and counted; the batch keeps the others.
+                    let parsed: Vec<#inner_event_type> = events
+                        .iter()
+                        .filter_map(|raw| match cloacina::serde_json::from_slice(raw) {
+                            Ok(parsed) => Some(parsed),
+                            Err(e) => {
+                                ::cloacina::__macro_support::record_dropped_event(
+                                    #name_str, "batch", &e,
+                                );
+                                None
+                            }
+                        })
+                        .collect();
+                    #fn_name(parsed)
                 }
             }
-        }
+
+            #[cfg(not(feature = "packaged"))]
+            impl #struct_name {
+                pub fn config() -> ::cloacina::__macro_support::BatchAccumulatorConfig {
+                    ::cloacina::__macro_support::BatchAccumulatorConfig {
+                        flush_interval: Some(std::time::Duration::from_millis(#flush_interval_ms)),
+                        max_buffer_size: #max_buffer_size_expr,
+                    }
+                }
+            }
+        };
 
         #submission
     })
@@ -784,20 +804,23 @@ pub fn state_accumulator_impl(args: TokenStream, input: TokenStream) -> syn::Res
     Ok(quote! {
         #func
 
-        // Embedded-only (see passthrough): unused on the packaged path.
-        #[cfg(not(feature = "packaged"))]
+        // A packaged crate does not use this type.
+        #[allow(dead_code)]
         pub struct #struct_name;
 
-        #[cfg(not(feature = "packaged"))]
-        impl #struct_name {
-            pub fn create() -> ::cloacina::__macro_support::StateAccumulator<#inner_type> {
-                ::cloacina::__macro_support::StateAccumulator::new(#capacity)
-            }
+        #[allow(unexpected_cfgs)]
+        const _: () = {
+            #[cfg(not(feature = "packaged"))]
+            impl #struct_name {
+                pub fn create() -> ::cloacina::__macro_support::StateAccumulator<#inner_type> {
+                    ::cloacina::__macro_support::StateAccumulator::new(#capacity)
+                }
 
-            pub fn name() -> &'static str {
-                #name_str
+                pub fn name() -> &'static str {
+                    #name_str
+                }
             }
-        }
+        };
 
         #submission
     })

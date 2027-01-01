@@ -8,23 +8,26 @@ impl ::cloacina_computation_graph::Reactor for Subset {
     const ACCUMULATORS: &'static [&'static str] = &["alpha", "beta"];
     const REACTION_MODE: ::cloacina_computation_graph::ReactionMode = ::cloacina_computation_graph::ReactionMode::WhenAll;
 }
-#[cfg(not(feature = "packaged"))]
-::cloacina::cloacina_workflow_plugin::inventory::submit! {
-    ::cloacina::cloacina_workflow_plugin::ReactorEntry { name : "subset", constructor :
-    || ::cloacina_computation_graph::ReactorRegistration { name : "subset".to_string(),
-    accumulator_names : vec!["alpha".to_string(), "beta".to_string()], accumulator_specs
-    : ::std::vec::Vec::new(), reaction_mode :
-    ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators :
-    vec!["alpha".to_string()], constructor : ::std::option::Option::None, }, }
-}
-#[cfg(feature = "packaged")]
-::cloacina_workflow_plugin::inventory::submit! {
-    ::cloacina_workflow_plugin::ReactorEntry { name : "subset", constructor : ||
-    ::cloacina_computation_graph::ReactorRegistration { name : "subset".to_string(),
-    accumulator_names : vec!["alpha".to_string(), "beta".to_string()], accumulator_specs
-    : ::std::vec::Vec::new(), reaction_mode :
-    ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators :
-    vec!["alpha".to_string()], constructor : ::std::option::Option::None, }, }
-}
+#[allow(unexpected_cfgs)]
+const _: () = {
+    #[cfg(not(feature = "packaged"))]
+    ::cloacina::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina::cloacina_workflow_plugin::ReactorEntry { name : "subset", constructor
+        : || ::cloacina_computation_graph::ReactorRegistration { name : "subset"
+        .to_string(), accumulator_names : vec!["alpha".to_string(), "beta".to_string()],
+        accumulator_specs : ::std::vec::Vec::new(), reaction_mode :
+        ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators :
+        vec!["alpha".to_string()], constructor : ::std::option::Option::None, }, }
+    }
+    #[cfg(feature = "packaged")]
+    ::cloacina_workflow_plugin::inventory::submit! {
+        ::cloacina_workflow_plugin::ReactorEntry { name : "subset", constructor : ||
+        ::cloacina_computation_graph::ReactorRegistration { name : "subset".to_string(),
+        accumulator_names : vec!["alpha".to_string(), "beta".to_string()],
+        accumulator_specs : ::std::vec::Vec::new(), reaction_mode :
+        ::cloacina_computation_graph::ReactionMode::WhenAll, criteria_accumulators :
+        vec!["alpha".to_string()], constructor : ::std::option::Option::None, }, }
+    }
+};
 #[allow(dead_code)]
 const _: &'static str = "when_all";

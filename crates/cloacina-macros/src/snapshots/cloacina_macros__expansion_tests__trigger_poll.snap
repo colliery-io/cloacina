@@ -8,6 +8,7 @@ pub async fn check_inbox() -> Result<
 > {
     Ok(TriggerResult::Skip)
 }
+#[allow(unexpected_cfgs)]
 const _: () = {
     #[derive(Debug, Clone)]
     struct CheckInboxTrigger;

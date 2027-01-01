@@ -37,6 +37,7 @@ mod load_state;
 mod loading;
 mod pass_loads;
 mod run_versions;
+mod trigger_names;
 
 pub(crate) use run_versions::ReconcilerSlot;
 
@@ -241,6 +242,9 @@ pub(super) struct PackageState {
     /// The trigger names that the reconciler registered for this package.
     pub(super) trigger_names: Vec<String>,
 
+    /// The triggers that this package declares, cron and poll.
+    pub(super) triggers: Vec<cloacina_workflow_plugin::TriggerPackageMetadata>,
+
     /// The name of the computation graph that the reconciler loaded for this package, if any.
     pub(super) graph_name: Option<String>,
 
@@ -279,6 +283,19 @@ pub(super) struct StagedPackage {
     pub(super) reactor_subscriptions: Vec<cloacina_workflow_plugin::ReactorSubscriptionDecl>,
     /// What the load registered in the runtime.
     pub(super) parts: Option<crate::runtime::LoadStage>,
+}
+
+/// The schedule row of a trigger, as the registrar reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerSchedule {
+    /// The schedule ID.
+    pub id: String,
+    /// The name of the trigger.
+    pub trigger_name: String,
+    /// The workflow that the trigger starts.
+    pub workflow_name: String,
+    /// `true` for a cron trigger, `false` for a poll trigger.
+    pub cron: bool,
 }
 
 /// The trait that the reconciler uses to register and unregister the cron
@@ -399,15 +416,16 @@ pub trait CronWorkflowRegistrar: Send + Sync {
         Ok(())
     }
 
-    /// Returns the ids of the schedules of the package triggers `trigger_names`
-    /// (CLOACINA-T-1665), cron and poll. The reconciler calls this function for
-    /// a version that another version replaced before a restart.
+    /// Returns the schedules of the package triggers `trigger_names`, cron and
+    /// poll. The reconciler calls this function for a version that another
+    /// version replaced before a restart (CLOACINA-T-1665). It also calls it to
+    /// learn which of two packages has a trigger name (CLOACINA-T-1632).
     ///
     /// The default returns none, so an older registrar still compiles.
-    async fn schedule_ids_of_triggers(
+    async fn schedules_of_triggers(
         &self,
         trigger_names: &[String],
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<TriggerSchedule>, String> {
         let _ = trigger_names;
         Ok(Vec::new())
     }
@@ -1012,6 +1030,8 @@ impl RegistryReconciler {
                 Ok(()) => {
                     pass.unloaded.push(package_id);
                     info!("Unloaded package: {}", package_id);
+                    // It can free the trigger name that a failed load needs.
+                    self.make_failed_loads_due().await;
                     if let Some(earlier) = earlier {
                         pass.replaced.insert(earlier.package_name.clone(), earlier);
                     }
@@ -1029,11 +1049,6 @@ impl RegistryReconciler {
         }
 
         // Load packages that are new in the database
-        info!(
-            "Reconciler: {} package(s) to load: {:?}",
-            packages_to_load.len(),
-            packages_to_load
-        );
         let to_load: Vec<_> = packages_to_load
             .iter()
             .filter_map(|id| db_packages.iter().find(|p| p.id == *id))
