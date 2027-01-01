@@ -214,7 +214,7 @@ refuses the path, if its operator did not allow the folder with
 
 The same rules apply to the paths in `.cargo/config.toml` of the package.
 
-`--sign <KEY_FILE>` signs the archive and writes `<archive>.sig` next to it.
+`--sign <KEY_FILE>` signs the package and writes the signature into the archive.
 See [Package Signing](../security/package-signing/).
 
 ### The source of the package
@@ -255,8 +255,8 @@ See [`[metadata] source`](../../../reference/package-manifest/#metadata-source).
 cloacinactl --tenant my_tenant package upload data-pipeline-0.1.0.cloacina
 ```
 
-`package upload` also sends `<archive>.sig` when the file is there. You can
-also put the archive in the watch folder of a daemon.
+The signature of a signed package is in the archive. You can also put the
+archive in the watch folder of a daemon.
 
 The upload prints the package ID. With a key that is not an admin key, it
 also prints this line on stderr:

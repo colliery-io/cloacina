@@ -67,7 +67,7 @@ pub struct PublishedPackage {
     pub author: Option<Author>,
 }
 
-/// An archive that is unpacked, before the checks of the catalog.
+/// An unpacked archive, before the checks of the catalog.
 struct Unpacked {
     /// Holds the files until the checks end.
     _work: tempfile::TempDir,
@@ -159,9 +159,9 @@ fn refusal(error: CatalogError, name: &str, version: &str) -> RegistryError {
     }
 }
 
-/// Checks a package archive as the server checks it at an upload, with no
-/// server and no stored data: the unpack limits, the files that a signature
-/// cannot cover, the manifest and the version.
+/// Checks a package archive as the server checks it at an upload. It needs no
+/// server and no stored data. It checks the unpack limits, the files that a
+/// signature cannot cover, the manifest and the version.
 ///
 /// It does not check who signed the archive.
 ///
@@ -350,8 +350,8 @@ impl CatalogIndex for UploadIndex {
     }
 }
 
-/// Who signed a package. `None` for a package with no signature, when none is
-/// required.
+/// Who signed a package. `None` for a package with no signature, when the trust
+/// does not need one.
 async fn check_author(
     trust: &AuthorTrust,
     digest: &[u8; 32],
@@ -509,7 +509,7 @@ fn catalog_failure(error: CatalogFailure) -> RegistryError {
     }
 }
 
-/// What the registry has for a version that is published.
+/// What the registry has for a published version.
 struct StoredVersion {
     row: UniversalUuid,
     build_status: String,
@@ -524,17 +524,17 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     ///
     /// - The same files again change nothing, and give the row of the version.
     ///   An upload that is in service ends the candidate that waits.
-    /// - The same files with a new signature replace the archive when the key of
-    ///   the stored signature has no trust any more, or when the stored archive
-    ///   has no signature. A version that a revoke refused is then built again.
+    /// - The same files with a new signature replace the archive when the stored
+    ///   signature does not count: its key lost the trust, or there is none.
+    ///   The compiler then builds a version that a revoke refused again.
     /// - Different files need a new version number.
     ///
     /// # Errors
     ///
     /// Returns [`RegistryError::AuthorRefused`] when the signature is missing or
-    /// does not count, [`RegistryError::InvalidVersion`] for a version that is
-    /// not semver, and [`RegistryError::PackageExists`] for a version number
-    /// that is in use. Returns [`RegistryError::ValidationError`] when the
+    /// does not count. Returns [`RegistryError::InvalidVersion`] for a version
+    /// that is not semver. Returns [`RegistryError::PackageExists`] for a
+    /// version number in use. Returns [`RegistryError::ValidationError`] when the
     /// archive is not valid. Returns the errors of the settings of this registry,
     /// and the errors of the database.
     pub async fn publish_package(
@@ -640,7 +640,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Refuses a version that a release before 0.16.0 stored: it has a row and
-    /// no entry, and its number is not used again.
+    /// no entry, and nobody can use its number again.
     async fn refuse_version_with_no_entry(&self, package: &Unpacked) -> Result<(), RegistryError> {
         let (name, version) = (package.name().to_string(), package.version().to_string());
         let dal = self.dal();
@@ -695,7 +695,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         .map_err(catalog_failure)
     }
 
-    /// An upload of a version that is published, with the same files.
+    /// An upload of a published version, with the same files.
     /// `signature` is the one of a trusted author.
     async fn publish_again(
         &self,
@@ -755,8 +755,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Gives a version an archive with a new signature, when its archive is
-    /// still `old`. A version whose build or load failed is built again: the
-    /// check after a revoke ends a version this way.
+    /// still `old`. The compiler builds a version again when its build or load
+    /// failed: the check after a revoke ends a version this way.
     async fn replace_archive(
         &self,
         id: &PackageId,

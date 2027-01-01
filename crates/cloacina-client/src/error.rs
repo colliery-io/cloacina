@@ -148,33 +148,30 @@ mod tests {
     fn a_400_and_a_403_keep_the_code_and_the_message() {
         let refused = ClientError::from_status(
             403,
-            serde_json::json!({"code": "package_tampered", "error": "package contents do not match the signed hash"}),
+            serde_json::json!({"code": "untrusted_signer", "error": "no trusted key made the signature"}),
         );
-        assert_eq!(refused.code(), Some("package_tampered"));
+        assert_eq!(refused.code(), Some("untrusted_signer"));
         let ClientError::Auth(detail) = &refused else {
             panic!("a 403 is Auth: {refused:?}");
         };
-        assert_eq!(
-            detail.message,
-            "package contents do not match the signed hash"
-        );
+        assert_eq!(detail.message, "no trusted key made the signature");
         assert_eq!(
             refused.to_string(),
-            "authentication: package contents do not match the signed hash"
+            "authentication: no trusted key made the signature"
         );
 
         let malformed = ClientError::from_status(
             400,
-            serde_json::json!({"code": "malformed_signature", "error": "the 'signature' field is not a signature"}),
+            serde_json::json!({"code": "malformed_signature", "error": "package.sig is not a signature"}),
         );
         assert_eq!(malformed.code(), Some("malformed_signature"));
         let ClientError::InvalidRequest(detail) = &malformed else {
             panic!("a 400 is InvalidRequest: {malformed:?}");
         };
-        assert_eq!(detail.as_str(), "the 'signature' field is not a signature");
+        assert_eq!(detail.as_str(), "package.sig is not a signature");
         assert_eq!(
             malformed.to_string(),
-            "invalid request: the 'signature' field is not a signature"
+            "invalid request: package.sig is not a signature"
         );
     }
 

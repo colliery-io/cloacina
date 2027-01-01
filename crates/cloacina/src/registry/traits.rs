@@ -250,7 +250,7 @@ pub trait WorkflowRegistry: Send + Sync {
     /// is on.
     ///
     /// The package passes when a live trusted key of one of `org_ids` made the
-    /// `package.sig` of its archive. The IDs are checked in order.
+    /// `package.sig` of its archive. The check takes the IDs in order.
     ///
     /// `trust_database` holds the trusted keys. `None` means the own database
     /// of the registry. `Ok(Err(reason))` is a package that does not pass.

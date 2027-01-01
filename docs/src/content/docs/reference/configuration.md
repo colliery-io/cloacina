@@ -97,7 +97,7 @@ With task claiming, more than one runner can share the work of one database.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `require_signatures` | `bool` | `false` | When `true`, the registry reconciler verifies the stored signature of each package at load. It needs a signature row for the tenant of the runner or for `verification_org_id`, a live trusted key of one of the two, and a signature that verifies. The reconciler does not load a package that fails. |
+| `require_signatures` | `bool` | `false` | When `true`, the registry reconciler verifies the signature in the archive of each package at load. A live trusted key of the tenant of the runner or of `verification_org_id` must have made it. The reconciler does not load a package that fails. |
 | `verification_org_id` | `Option<UniversalUuid>` | `None` | The verification org of the load check. The reconciler uses it after the tenant of the runner. |
 | `signature_trust_database` | `Option<Database>` | `None` | The database that holds the trusted keys of the load check. `None`: the database of the runner. |
 

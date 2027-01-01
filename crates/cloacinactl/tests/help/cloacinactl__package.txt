@@ -9,7 +9,7 @@ Commands:
   validate  Validate a package (source dir or .cloacina archive) against the canonical format without uploading
   pack      fidius-pack the source directory into a .cloacina archive
   publish   build + pack + upload in one shot
-  upload    Upload a pre-packed .cloacina archive. The signature file beside it (<FILE>.sig, written by `package pack --sign`) is sent with it when it is there
+  upload    Upload a pre-packed .cloacina archive. `package pack --sign` writes the signature into the archive
   list      List installed packages
   inspect   Fetch metadata for a single package
   versions  List every stored version of a package: the active one, versions that wait for a build or failed, and superseded ones
@@ -68,7 +68,7 @@ Commands:
   validate  Validate a package (source dir or .cloacina archive) against the canonical format without uploading
   pack      fidius-pack the source directory into a .cloacina archive
   publish   build + pack + upload in one shot
-  upload    Upload a pre-packed .cloacina archive. The signature file beside it (<FILE>.sig, written by `package pack --sign`) is sent with it when it is there
+  upload    Upload a pre-packed .cloacina archive. `package pack --sign` writes the signature into the archive
   list      List installed packages
   inspect   Fetch metadata for a single package
   versions  List every stored version of a package: the active one, versions that wait for a build or failed, and superseded ones

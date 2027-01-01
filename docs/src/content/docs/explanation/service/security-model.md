@@ -167,13 +167,13 @@ The first start has no key, and a key is needed to make one. So the server makes
 
 ### What it is, why it's optional
 
-With `--require-signatures`, the server verifies the signature that comes with each upload against the trusted keys of the tenant (and of the server-wide org, if `--verification-org-id` is set) before it registers the package. There is no soft-fail path: an upload with no signature, or signed by a key that neither list holds live, is refused.
+With `--require-signatures`, the server verifies the signature in each uploaded archive against the trusted keys of the tenant (and of the server-wide org, if `--verification-org-id` is set) before it registers the package. There is no soft-fail path: an upload with no signature, or signed by a key that neither list holds live, is refused.
 
 **The private key stays with the publisher.** A publisher signs on its own machine; the server holds public keys only. A breach of the server gives an attacker no key that signs packages.
 
 **The check runs again at load.** A row in the tenant's tables is not enough: a caller that can write a tenant's schema cannot make a package load without a signature by a trusted key. The trusted keys are in the global schema, which a tenant's database role cannot reach.
 
-**A revoke unloads.** A revoked key signs no new upload, and the loaded packages whose only valid signature it made stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled, the agents stop the tasks of those runs, and the version is refused for good. A task marked `inline` is the exception: it runs to its end on the agent, and its result is not used. This outage is by design: sign those packages with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
+**A revoke unloads.** A revoked key signs no new upload, and the loaded packages that it signed stop on every replica within about two reconciler passes, with no notice needed: their runs are cancelled, the agents stop the tasks of those runs, and the version is refused until a live trusted key signs it again. A task marked `inline` is the exception: it runs to its end on the agent, and its result is not used. This outage is by design: publish new versions with another trusted key before the revoke, or accept it. See [Require Signed Packages](../../../how-to/service/require-signed-packages/#how-the-server-checks-a-package-at-load).
 
 Trust is per tenant: each tenant's `admin` manages its own trusted keys, and a package signed for one tenant is not accepted by another. The server-wide org is the operator's own key set, trusted for every tenant; for strict per-tenant trust, set no `--verification-org-id`.
 

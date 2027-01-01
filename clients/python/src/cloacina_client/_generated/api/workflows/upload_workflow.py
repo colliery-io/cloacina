@@ -92,14 +92,15 @@ def sync_detailed(
 ) -> Response[ErrorBody | WorkflowUploadedResponse]:
     """Upload a workflow package
 
-     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
-    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+     A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the
+    archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once
+    the build succeeds.
 
     Args:
         tenant_id (str):
         body (PackageUploadForm): The multipart form of a workflow package upload. This type is
             for the
-            spec only: the handler reads the fields `file` and `signature` by name.
+            spec only: the handler reads the field `file` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -129,14 +130,15 @@ def sync(
 ) -> ErrorBody | WorkflowUploadedResponse | None:
     """Upload a workflow package
 
-     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
-    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+     A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the
+    archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once
+    the build succeeds.
 
     Args:
         tenant_id (str):
         body (PackageUploadForm): The multipart form of a workflow package upload. This type is
             for the
-            spec only: the handler reads the fields `file` and `signature` by name.
+            spec only: the handler reads the field `file` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -161,14 +163,15 @@ async def asyncio_detailed(
 ) -> Response[ErrorBody | WorkflowUploadedResponse]:
     """Upload a workflow package
 
-     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
-    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+     A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the
+    archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once
+    the build succeeds.
 
     Args:
         tenant_id (str):
         body (PackageUploadForm): The multipart form of a workflow package upload. This type is
             for the
-            spec only: the handler reads the fields `file` and `signature` by name.
+            spec only: the handler reads the field `file` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -196,14 +199,15 @@ async def asyncio(
 ) -> ErrorBody | WorkflowUploadedResponse | None:
     """Upload a workflow package
 
-     A multipart upload of a `.cloacina` package, with its detached signature when the server requires
-    signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+     A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the
+    archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once
+    the build succeeds.
 
     Args:
         tenant_id (str):
         body (PackageUploadForm): The multipart form of a workflow package upload. This type is
             for the
-            spec only: the handler reads the fields `file` and `signature` by name.
+            spec only: the handler reads the field `file` by name.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

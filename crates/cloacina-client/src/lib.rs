@@ -1137,9 +1137,10 @@ impl Client {
 
     // ---- workflows ----
 
-    /// Uploads a `.cloacina` package (multipart), with no signature. A server
-    /// that requires signed packages refuses it (`signature_required`). For
-    /// that server, use [`Self::upload_workflow_signed`].
+    /// Uploads a `.cloacina` package (multipart). A signed package has the
+    /// signature of its author in the archive: `cloacinactl package pack --sign`
+    /// writes it. A server that requires signed packages refuses an archive
+    /// without it (`signature_required`).
     ///
     /// # Errors
     ///
@@ -1152,46 +1153,12 @@ impl Client {
         package: Vec<u8>,
         tenant: Option<&str>,
     ) -> Result<WorkflowUploadedResponse, ClientError> {
-        self.upload_workflow_with(package, None, tenant).await
-    }
-
-    /// Uploads a `.cloacina` package with its detached signature
-    /// (CLOACINA-A-0018). `signature` is the JSON text of the `.sig` file that
-    /// `cloacinactl package pack --sign` writes: Ed25519 over the SHA-256 of
-    /// the package. It goes to the server as the `signature` field of the
-    /// upload. The private key is not part of it.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ClientError::Transport` when the request fails, or when the
-    /// success body does not decode.
-    /// A status that is not 2xx gives `Auth`, `NotFound`, `InvalidRequest` or
-    /// `Server`, as `ClientError::from_status` maps it.
-    pub async fn upload_workflow_signed(
-        &self,
-        package: Vec<u8>,
-        signature: &str,
-        tenant: Option<&str>,
-    ) -> Result<WorkflowUploadedResponse, ClientError> {
-        self.upload_workflow_with(package, Some(signature), tenant)
-            .await
-    }
-
-    async fn upload_workflow_with(
-        &self,
-        package: Vec<u8>,
-        signature: Option<&str>,
-        tenant: Option<&str>,
-    ) -> Result<WorkflowUploadedResponse, ClientError> {
         let t = self.tenant_of(tenant);
         let part = reqwest::multipart::Part::bytes(package)
             .file_name("package.cloacina")
             .mime_str("application/octet-stream")
             .map_err(ClientError::from_reqwest)?;
-        let mut form = reqwest::multipart::Form::new().part("file", part);
-        if let Some(signature) = signature {
-            form = form.text("signature", signature.to_string());
-        }
+        let form = reqwest::multipart::Form::new().part("file", part);
         let response = self
             .request(Method::POST, &format!("/v1/tenants/{t}/workflows"))
             .multipart(form)

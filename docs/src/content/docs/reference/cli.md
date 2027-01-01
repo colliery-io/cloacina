@@ -476,18 +476,23 @@ link in the folder: the archive holds a copy of the files that the link
 names. A link that leaves the package folder gets a warning on stderr with
 its target.
 
-`--sign <KEY_FILE>` signs the archive and writes the signature next to it as
-`<archive>.sig` (for `demo.cloacina`: `demo.cloacina.sig`). The command
-prints the path of the signature file on stderr. The signature is Ed25519
-over the SHA-256 of the archive. The file is JSON with the fields `version`,
-`algorithm`, `package_hash`, `key_fingerprint`, `signature` and `signed_at`.
-It holds nothing secret.
+The archive does not hold `target`, `.git`, empty folders or `*.sig` files.
+A `*.sig` file of the folder gets a warning on stderr. The command refuses a
+file name that is not UTF-8 or that has a backslash.
+
+Before the command writes the archive, it does the checks of the upload: the
+version, the files and the unpacked size. A refused package leaves no archive.
+
+`--sign <KEY_FILE>` signs the package and writes the signature into the
+archive, as the file `package.sig`. It is an Ed25519 signature over the
+digest of the files of the package. See
+[The file package.sig](../package-signing-api/#the-file-packagesig).
 
 The key file is an Ed25519 private key in PKCS#8 PEM, with no encryption, as
 `openssl genpkey -algorithm ed25519` writes it. On Unix, the command refuses
 a key file that the group or others can read: give it mode `600`. The
 command reads the key on this machine and sends it nowhere. The command exits
-1 and writes no signature in these cases:
+1 and writes no archive in these cases:
 
 - The file does not exist.
 - The file has wider permissions.
@@ -515,11 +520,10 @@ build`. A publish of a Python package writes its lock file, and the compiler
 vendors the dependencies. To put the dependencies in the package, add
 `--vendor`. For a package whose `vendor/` you fill yourself, add `--no-lock`.
 
-`--sign <KEY_FILE>` signs the archive that the command built, and sends the
-signature with the upload. The key file is the same as for `package pack
---sign`. The command checks it before the build starts. Without `--sign`,
-the upload has no signature, and a server that requires signatures refuses
-it with `403 signature_required`.
+`--sign <KEY_FILE>` signs the package as `package pack --sign` does. The
+command checks the key file and the version before the build starts. Without
+`--sign`, the package has no signature, and a server that requires signatures
+refuses it with `403 signature_required`.
 
 The command records the source of the package as `package pack` does.
 `--no-source` turns it off.
@@ -529,20 +533,18 @@ The command records the source of the package as `package pack` does.
 Sends a `.cloacina` archive as a multipart POST to
 `/v1/tenants/<tenant>/workflows`.
 
-- When `<FILE>.sig` exists (from `package pack --sign`), the command sends it
-  with the archive as the `signature` field. `--signature <SIG_FILE>` sends a
-  different signature file. With no signature file, the upload has no
-  signature.
-- The command refuses a signature file that does not match the bytes of
-  `<FILE>`, before the upload (exit 1).
-- The server checks each signature that it gets. See
+- The signature of a signed package is in the archive, so the upload has one
+  file.
+- The server checks the signature of an archive that has one. See
   [Require signed packages](../../how-to/service/require-signed-packages/#how-the-server-checks-an-upload).
 - The active version stays active until the build of the new one succeeds. A
   failed build leaves the old version active.
 - You can upload a version one time. The server refuses a second upload of a
-  version whose build failed with `Package already exists`, for the same
-  archive and for a new one. Raise the version. The same archive again while
-  its build waits or runs gives the same package ID.
+  version whose build failed with `Package already exists`. Raise the version.
+  The same files again while the build of the version waits or runs give the
+  same package ID.
+- The server refuses a version that a release before 0.16.0 stored, also with
+  the same files. Raise the version.
 - The server holds the executions of the package to the
   [priority](../../explanation/priority/#the-limit-of-a-publisher-and-of-a-creator)
   limit of the uploader. When the limit is not 0, `package upload` and

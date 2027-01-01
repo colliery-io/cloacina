@@ -116,8 +116,8 @@ mod stored {
         Revoke(UniversalUuid, UniversalUuid),
     }
 
-    /// The blob store of the database, with an event after the archive is
-    /// stored and before the transaction.
+    /// The blob store of the database, with an event between the put of the
+    /// archive and the transaction.
     #[derive(Clone)]
     struct TestStore {
         inner: PackageBlobStore,
@@ -425,7 +425,7 @@ mod stored {
     }
 
     /// A revoke between the first check and the transaction refuses the
-    /// upload, and the version is not stored.
+    /// upload, and the registry has no such version.
     #[tokio::test]
     async fn a_revoke_during_the_upload_refuses_it() {
         for required in [false, true] {

@@ -21,7 +21,7 @@ Options:
           [default: /nonexistent-home/.cloacina]
 
       --sign <KEY_FILE>
-          Sign the archive with this key file and send the signature with the upload. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. Only the signature goes to the server
+          Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. The key stays on this machine
 
       --no-source
           Do not record the source of the package (see `package pack`)
@@ -105,7 +105,7 @@ Options:
       --home <HOME>
           Cloacina home directory. Read from `CLOACINA_HOME` when the flag is not given [env: CLOACINA_HOME=] [default: /nonexistent-home/.cloacina]
       --sign <KEY_FILE>
-          Sign the archive with this key file and send the signature with the upload. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. Only the signature goes to the server
+          Sign the package with this key file and write the signature into the archive, as package.sig. The key file is an unencrypted Ed25519 private key in PKCS#8 PEM that only its owner can read. The key stays on this machine
       --no-source
           Do not record the source of the package (see `package pack`)
       --profile <PROFILE>

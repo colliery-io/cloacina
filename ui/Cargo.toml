@@ -70,10 +70,6 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 # component tests (e2e-component/). Never in a shipped build.
 e2e-fixtures = []
 
-# Native tests only: the upload test serves one request on a local port.
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
-
 [profile.release]
 opt-level = "z"
 lto = true

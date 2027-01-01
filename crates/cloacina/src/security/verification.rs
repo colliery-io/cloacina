@@ -141,8 +141,8 @@ pub struct AuthorTrust {
     pub org_ids: Vec<UniversalUuid>,
     /// The database that has the trusted keys.
     pub database: Database,
-    /// If a package with no signature is refused. A signature that is there is
-    /// always checked.
+    /// If the check refuses a package with no signature. It always checks a
+    /// signature that is there.
     pub required: bool,
 }
 
@@ -183,7 +183,7 @@ impl AuthorTrust {
     /// # Errors
     ///
     /// Returns [`VerificationError::SignatureNotFound`] with no signature, also
-    /// when none is required. Returns [`VerificationError::RevokedSigner`] when
+    /// when `required` is `false`. Returns [`VerificationError::RevokedSigner`] when
     /// a revoke took the trust from the key, and
     /// [`VerificationError::UntrustedSigner`] when no owner ever gave it.
     /// Returns the other errors for a broken signature and for a failed read.

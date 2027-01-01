@@ -1559,7 +1559,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a workflow package
-         * @description A multipart upload of a `.cloacina` package, with its detached signature when the server requires signed packages. The compiler builds it after the upload; the package runs once the build succeeds.
+         * @description A multipart upload of a `.cloacina` package. A signed package has the signature of its author in the archive, as the file `package.sig`. The compiler builds it after the upload; the package runs once the build succeeds.
          */
         post: operations["upload_workflow"];
         delete?: never;
@@ -4194,24 +4194,16 @@ export interface components {
         PackageSourceKind: "git_https" | "git_ssh" | "cargo_registry" | "python_index";
         /**
          * @description The multipart form of a workflow package upload. This type is for the
-         *     spec only: the handler reads the fields `file` and `signature` by name.
+         *     spec only: the handler reads the field `file` by name.
          */
         PackageUploadForm: {
             /**
              * Format: binary
-             * @description The `.cloacina` package archive.
+             * @description The `.cloacina` package archive. `cloacinactl package pack --sign` writes
+             *     the signature of the author into it, as the file `package.sig`. A server
+             *     that requires signed packages refuses an archive without it.
              */
             file: string;
-            /**
-             * @description The detached signature of the archive: the JSON text of the `.sig`
-             *     file that `cloacinactl package pack --sign` writes (`version`,
-             *     `algorithm`, `package_hash`, `key_fingerprint`, `signature`,
-             *     `signed_at`). Ed25519 over the SHA-256 of the archive. The upload needs it
-             *     when the server requires signed packages. The server checks it each time
-             *     an upload sends it. An upload with no signature leaves out the field: the
-             *     field has no null value.
-             */
-            signature?: string;
         };
         /**
          * @description A priority that a principal asked for, and the priority that it got.
@@ -11486,7 +11478,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description The `file` field is the .cloacina package. The optional `signature` field is its detached signature; a server that requires signed packages refuses an upload without it */
+        /** @description The `file` field is the .cloacina package. The server refuses an upload with a `signature` field: `cloacinactl` 0.16.0 and later write the signature into the archive. */
         requestBody: {
             content: {
                 "multipart/form-data": components["schemas"]["PackageUploadForm"];
@@ -11502,7 +11494,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowUploadedResponse"];
                 };
             };
-            /** @description The package or the multipart body is not valid, the signature is not a detached signature, or the registry refused the package. Codes: `invalid_request`, `malformed_signature`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap. */
+            /** @description The package or the multipart body is not valid, or the registry refused the package. Codes: `invalid_request`, `signature_field_removed`, `malformed_signature`, `version_not_semver`, `version_from_old_release`, `python_dependencies_not_locked`, `dirty_package`, `build_limits_refused`, `upload_failed`. `signature_field_removed`: the upload has a `signature` field; sign the package with `cloacinactl` 0.16.0 or later. `malformed_signature`: the file `package.sig` of the archive is not a signature. `version_not_semver`: the version of the package is not a semantic version. `version_from_old_release`: a release before 0.16.0 stored this version, and its number cannot be used again. `dirty_package`: the tenant's setting `refuse_dirty_packages` is on and the package's `[metadata] source` has `dirty = true`. `build_limits_refused`: the package's `[metadata.build]` asks for more than the server's cap, or a build request above its limit; the message names the value and the cap. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11520,7 +11512,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The key may not publish here, or the signature check refused the upload. Codes: `tenant_access_denied`, `insufficient_permissions`, `invalid_signature`, `package_tampered`, `signature_required`, `signature_verification_error`, `signer_revoked`, `untrusted_signer`. */
+            /** @description The key may not publish here, or the check of the author refused the package. Codes: `tenant_access_denied`, `insufficient_permissions`, `signature_required`, `signer_revoked`, `untrusted_signer`. */
             403: {
                 headers: {
                     [name: string]: unknown;

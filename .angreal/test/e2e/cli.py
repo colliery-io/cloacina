@@ -14,6 +14,7 @@ import json
 import os
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -342,14 +343,11 @@ def author_a_package(lane: CliLane) -> None:
 
 
 def pack_signs_a_package(lane: CliLane) -> None:
-    """`pack --sign` writes `<archive>.sig` (API-05, CLOACINA-T-1062)."""
+    """`pack --sign` writes `package.sig` into the archive (API-05, CLOACINA-T-1780)."""
     home = lane.home
     authored, pkg_name = lane.authored, lane.pkg_name
     pkg_dir = authored / pkg_name
-    # `pack --sign` signs the archive
-    # with an Ed25519 key file and writes `<archive>.sig` beside
-    # it. stdout stays the archive path; stderr names the
-    # signature. The key is made here, mode 600, and never printed.
+    # The key is made here, mode 600, and never printed.
     key = authored / "signing-key.pem"
     subprocess.run(
         ["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)],
@@ -358,29 +356,30 @@ def pack_signs_a_package(lane: CliLane) -> None:
     )
     os.chmod(key, 0o600)
     signed = authored / f"{pkg_name}-signed.cloacina"
-    sig = Path(f"{signed}.sig")
     code, out, stderr = cloacinactl(
         home, "package", "pack", str(pkg_dir),
         "--out", str(signed), "--sign", str(key),
         check=False,
     )
-    if code != 0 or not signed.exists() or not sig.exists():
+    if code != 0 or not signed.exists():
         raise AssertionError(
-            f"API-05: pack --sign should write {signed.name} and {sig.name}\n"
+            f"API-05: pack --sign should write {signed.name}\n"
             f"  exit={code}\n  stdout={out!r}\n  stderr={stderr!r}"
         )
-    assert sig.stat().st_size > 0, "API-05: the signature file is empty"
+    with tarfile.open(signed, "r:bz2") as tar:
+        signatures = [(m.name, m.size) for m in tar if m.name.endswith(".sig")]
+    if [(Path(name).name, size) for name, size in signatures] != [("package.sig", 64)]:
+        raise AssertionError(
+            f"API-05: expected one package.sig of 64 bytes in the archive, got {signatures}"
+        )
     assert Path(out.strip()).name == signed.name, (
         f"API-05: stdout should be the archive path, got {out!r}"
     )
-    assert sig.name in stderr, (
-        f"API-05: stderr should name the signature file, got {stderr!r}"
-    )
-    print("  ok: API-05 pack --sign writes <archive>.sig")
+    print("  ok: API-05 pack --sign writes package.sig into the archive")
 
 
 def pack_refuses_a_bad_key(lane: CliLane) -> None:
-    """A key file that is not an Ed25519 key is refused, and no signature is written."""
+    """A key file that is not an Ed25519 key is refused, and no archive is written."""
     home = lane.home
     authored, pkg_name = lane.authored, lane.pkg_name
     pkg_dir = authored / pkg_name
@@ -396,9 +395,7 @@ def pack_refuses_a_bad_key(lane: CliLane) -> None:
     assert code != 0 and "is not a signing key" in stderr, (
         f"API-05: a bad key should be refused; code={code} stderr={stderr!r}"
     )
-    assert not Path(f"{refused}.sig").exists(), (
-        "API-05: a refused key wrote a signature"
-    )
+    assert not refused.exists(), "API-05: a refused key wrote an archive"
     print("  ok: API-05 pack --sign refuses a file that is not a key")
 
 

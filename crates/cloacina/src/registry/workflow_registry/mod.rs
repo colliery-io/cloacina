@@ -799,7 +799,7 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
         }
     }
 
-    /// Which keys count for a package that is stored: those of `org_ids` in
+    /// Which keys count for a stored package: those of `org_ids` in
     /// `trust_database`, or in the database of this registry.
     fn load_trust(
         &self,
@@ -814,8 +814,8 @@ impl<S: RegistryStorage> WorkflowRegistryImpl<S> {
     }
 
     /// Deletes the archive of a removed version. An upload puts its archive
-    /// first, and its version after that. So the archive of a version that was
-    /// uploaded a short time ago stays, because an upload of the same bytes
+    /// first, and its version after that. So the archive of a version from
+    /// a short time ago stays, because an upload of the same bytes
     /// can run now.
     async fn delete_archive(&self, content_hash: &str) -> Result<(), RegistryError> {
         if let Ok(digest) = digest_of(content_hash) {

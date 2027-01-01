@@ -277,7 +277,6 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
- "tokio",
  "urlencoding",
  "wasm-bindgen",
  "wasm-bindgen-futures",

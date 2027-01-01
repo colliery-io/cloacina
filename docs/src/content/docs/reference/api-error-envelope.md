@@ -63,7 +63,10 @@ The tables group the codes by HTTP status. A client can match `code` to retry or
 | `dirty_package` | `POST /v1/tenants/{tenant_id}/workflows` | The tenant's setting `refuse_dirty_packages` is on, and the package's `[metadata] source` has `dirty = true`: it was packed from a tree with changes that were not committed. The server stores nothing. |
 | `build_limits_refused` | `POST /v1/tenants/{tenant_id}/workflows` | The package's `[metadata.build]` asks for more than a cap of the server, or the build's request is above its limit. The message names the value and the cap. The server stores nothing. |
 | `python_dependencies_not_locked` | `POST /v1/tenants/{tenant_id}/workflows` | A Python package with dependencies and no `vendor/` folder has no `requirements.lock`, or its lock file fails the checks of the compiler (an option line, a URL or a path, a pin with no `--hash`, a dependency with no pin). The message names the line. The server stores nothing. |
-| `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The `signature` field of the upload is not a detached signature, it is larger than 16 KiB, or it names a version or an algorithm that the server does not know. |
+| `malformed_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The file `package.sig` of the archive is not a signature of 64 bytes. |
+| `signature_field_removed` | `POST /v1/tenants/{tenant_id}/workflows` | The upload has a `signature` field. A `cloacinactl` before 0.16.0 sends one. Sign the package with `cloacinactl` 0.16.0 or later, which writes the signature into the archive. |
+| `version_not_semver` | `POST /v1/tenants/{tenant_id}/workflows` | The version of the package is not a semantic version such as `1.0.0`. The message names the version. |
+| `version_from_old_release` | `POST /v1/tenants/{tenant_id}/workflows` | A release before 0.16.0 stored this version of the package. Its number cannot be used again, also not with the same files. Raise the version. |
 | `invalid_package_source` | `PUT /v1/tenants/{tenant_id}/package-sources/{name}` | The name, the kind or a field of the source is not valid, for example a URL with a login in it or a `git_https` source with no token. The message names the field, never a credential. |
 | `package_source_conflict` | `PUT /v1/tenants/{tenant_id}/package-sources/{name}` | Another source of the same kind has this host, or the tenant has a Python index under another name. |
 | `package_source_not_found` | `DELETE /v1/tenants/{tenant_id}/package-sources/{name}` | The tenant has no source of this name. |
@@ -101,12 +104,9 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | `authz_unclassified` | Any `/v1/*` route | The route has no row in the authorization table. The server does not start with such a route, so a client does not see this code in normal use. |
 | `priority_above_limit` | The key routes | `max_priority` is a higher priority than the highest priority that the caller may set. |
 | `identity_not_mapped` | `GET /v1/auth/callback` | A valid OIDC identity matches no rule in the tenant allowlist (`CLOACINA_OIDC_MAP`). |
-| `signature_required` | `POST /v1/tenants/{tenant_id}/workflows` | The upload has no `signature` field, and the server needs signed packages. Sign the package and send its signature. |
-| `untrusted_signer` | `POST /v1/tenants/{tenant_id}/workflows` | The tenant does not know the key of the signer, and the server-wide verification org (`--verification-org-id`) does not know it. A key that only another tenant trusts gets the same answer. |
+| `signature_required` | `POST /v1/tenants/{tenant_id}/workflows` | The archive has no signature, and the server needs signed packages. Sign the package with `cloacinactl package pack --sign`. |
+| `untrusted_signer` | `POST /v1/tenants/{tenant_id}/workflows` | No trusted key of the tenant or of the server-wide verification org (`--verification-org-id`) made the signature, or a file of the package changed after the signature. A key that only another tenant trusts gets the same answer. |
 | `signer_revoked` | `POST /v1/tenants/{tenant_id}/workflows` | The key of the signer is a revoked trusted key of the tenant or of the verification org, and neither has it as a live key. |
-| `invalid_signature` | `POST /v1/tenants/{tenant_id}/workflows` | The cryptographic check of the signature against the trusted key failed. |
-| `package_tampered` | `POST /v1/tenants/{tenant_id}/workflows` | The uploaded bytes do not match the hash that the signature is for. |
-| `signature_verification_error` | `POST /v1/tenants/{tenant_id}/workflows` | Another verification failure, for example a failed key lookup. The message gives the cause. |
 | `endpoint_access_denied` | `GET /v1/ws/accumulator/{name}`, `GET /v1/ws/reactor/{name}` | The authorization policy of the accumulator or the reactor does not allow the key. |
 | `recipient_access_denied` | `GET /v1/ws/delivery/{recipient}` | The key may not open this delivery recipient. |
 | `accumulator_access_denied` | `POST /v1/health/accumulators/{name}/inject` | The authorization policy of the accumulator does not allow the key. |
@@ -205,8 +205,7 @@ A database error during the key check gives `500 internal_error`, not `401`.
 | 413 | `body_too_large`, `package_too_large`, `accumulator_event_too_large` | **No.** Send a smaller body, or ask the operator to raise the limit. |
 | 401 | `unauthorized`, `key_expired` | **No.** Get a new key or a new ticket. |
 | 403 (role or tenant) | `admin_required`, `tenant_access_denied`, `insufficient_permissions` | **No.** The key does not have the role. Speak to your operator. |
-| 403 (signature) | `signature_required`, `invalid_signature`, `untrusted_signer`, `signer_revoked`, `package_tampered` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |
-| 403 | `signature_verification_error` | **Yes, with backoff,** when the message names a lookup or database failure. |
+| 403 (signature) | `signature_required`, `untrusted_signer`, `signer_revoked` | **No.** Correct the signature or the trusted keys. A retry fails in the same way. |
 | 404 | `*_not_found` | **No.** Make sure that the resource exists at the path, in the correct tenant. |
 | 409 | `package_building`, `package_in_use` | **Yes, later.** Retry when the build or the executions end. |
 | 429 | `login_throttled` | **Yes, after the `Retry-After` time.** |

@@ -26,36 +26,36 @@ requirement for the full server. `--verification-org-id <UUID>`
 (`CLOACINA_VERIFICATION_ORG_ID`) is optional: the server accepts a key that
 the verification org trusts for all tenants.
 
-The signature is the `signature` field of the upload to
-`/v1/tenants/{tenant_id}/workflows`, next to the `file` field. It is the
-content of the `.sig` file that `cloacinactl package pack --sign` writes: a
-detached Ed25519 signature over the SHA-256 of the archive.
+The signature is the file `package.sig` in the archive.
+`cloacinactl package pack --sign` writes it: an Ed25519 signature over the
+package digest, which covers each file of the package.
 
-The server verifies the signature against the bytes of the same request.
-Then it looks for the signer in this order:
+The server looks for the key that made the signature in this order:
 
 1. The trusted keys of the tenant in the path.
 2. The trusted keys of the verification org, if the server has one.
 
-The first list that holds the key of the signer as live decides. Each upload
-that fails gets its own response:
+The first list that holds the key as live decides. Each upload that fails
+gets its own response:
 
 | Response | The upload |
 |---|---|
-| `403 signature_required` | Has no `signature` field, and the server requires signatures. |
-| `400 malformed_signature` | Has a `signature` field that is not a detached signature, or that has a format the server does not know. |
-| `403 package_tampered` | Has a signature for different bytes. |
-| `403 untrusted_signer` | Has a signature from a key that neither list holds. A key that only a different tenant trusts gets this response too. |
+| `403 signature_required` | Has no `package.sig`, and the server requires signatures. |
+| `400 malformed_signature` | Has a `package.sig` that is not a signature of 64 bytes. |
+| `403 untrusted_signer` | Has a signature that no key of the two lists made. Or a file of the package changed after the signature. A key that only a different tenant trusts gets this response too. |
 | `403 signer_revoked` | Has a signature from a key that a list holds as revoked, and no list holds as live. |
-| `403 invalid_signature` | Names a trusted key, but the signature does not verify with that key. |
+| `400 signature_field_removed` | Comes from a `cloacinactl` before 0.16.0, which sends the signature as a field of its own. Sign the package with release 0.16.0 or later. |
+
+The server reads the keys again directly before it stores the package. Thus a
+revoke during an upload also refuses the upload.
 
 A different tenant does not accept a package signed for one tenant, unless
 the verification org also trusts the key. For strict trust per tenant, do not
 set `--verification-org-id`. A tenant with no trusted key then cannot upload.
 
-A server without `--require-signatures` also verifies a signature that it
-gets, and refuses a bad one. On such a server, an upload with no signature
-passes.
+A server without `--require-signatures` also verifies the signature of an
+archive that has one. It refuses a signature from a key that it does not
+know. On such a server, an upload with no signature passes.
 
 ### How the server checks a package at load
 
@@ -64,10 +64,8 @@ loads the package into a tenant. It loads packages at its start, and when the
 compiler builds a new version. The package loads only when all these
 conditions are true:
 
-- The server has a signature row for its bytes, for the tenant or for the
-  verification org.
-- The signer is a live trusted key of one of the two.
-- The signature verifies.
+- The archive has a signature for the files of the package.
+- The signer is a live trusted key of the tenant or of the verification org.
 
 The server does not load a package that fails. The server log and the audit
 log give the reason: `package.load.failure` with `missing_signature`,
@@ -80,8 +78,7 @@ each pass, the reconciler reads the time of the last revoke of a trusted key
 of the tenant or of the verification org. When that time changes, it checks
 again the loaded packages, the other current versions, and each replaced
 version that an open execution uses. It does the same at the start of the
-server. A package whose only valid signature came from the
-revoked key starts no new execution, in about two passes (10 seconds with the
+server. A package that the revoked key signed starts no new execution, in about two passes (10 seconds with the
 default interval). Then:
 
 - The server cancels its executions that have not ended (`Cancelled`; the
@@ -104,16 +101,24 @@ when the server stops before it tells the agent. The server does not use the
 results. To stop such code at once, stop the agent. For a task in the server
 process, see [Cancel semantics](../../../reference/http-api/#cancel-semantics).
 
-A package with a different valid signature from a live trusted key continues
-to run. **A revoke stops the other packages. This is by design.** Before you
-revoke, upload the package again with a signature from a live trusted key.
-Or publish a new version after the revoke. Without `--require-signatures`, a
-revoke changes no loaded package.
+**A revoke stops each package that the key signed. This is by design.** A
+package has one signature, and a second live key does not keep it in service.
+After the revoke, sign the same version again with a live trusted key, and
+upload it:
 
-**Packages uploaded before `--require-signatures` was on** have no signature
-row, unless they came with a signature. At the first start with
-`--require-signatures`, the server does not load them. Publish them with a
-signature first.
+- When the files of the package are the same, the server replaces the archive
+  and builds the version again. The version number stays the same.
+- When a file changed, raise the version.
+
+The server does not replace the archive of a version while the key that signed
+it has trust. To change the key with no interruption, publish a new version
+with the new key before the revoke. Without `--require-signatures`, a revoke
+changes no loaded package.
+
+**Packages uploaded before `--require-signatures` was on** have no signature,
+unless the author signed them. At the first start with
+`--require-signatures`, the server does not load them. Sign the same version
+and upload it again, as after a revoke.
 
 ## Steps
 
@@ -157,8 +162,7 @@ place.
 cloacinactl --profile prod package publish ./my-workflow --sign release-key.pem
 ```
 
-The server registers the package only after it verifies the signature and
-stores it. `cloacina-compiler` does not sign what it builds. See
+The server registers the package only after it verifies the signature. `cloacina-compiler` does not sign what it builds. See
 [Package signing](../security/package-signing/#sign-and-publish-a-package-with-cloacinactl).
 
 ### 5. Make sure that the requirement works

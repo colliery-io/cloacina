@@ -158,7 +158,7 @@ def _signed_publish_scenario(database: RunDatabase):
         # --- 1. no --sign: refused ----------------------------------------
         print("  publishing with no --sign (builds the package here; first run is a cold build)")
         result = _tctl(home, "package", "publish", str(pkg_dir), check=False, env=publish_env)
-        _assert_refused(server_log_path, result, "signature_required", "requires signed packages")
+        _assert_refused(server_log_path, result, "signature_required", "accepts only signed packages")
         print("  ok: publish with no --sign refused: signature_required")
 
         # --- 2. a key the tenant does not trust: refused -------------------
@@ -166,7 +166,7 @@ def _signed_publish_scenario(database: RunDatabase):
             home, "package", "publish", str(pkg_dir), "--sign", str(other_key),
             check=False, env=publish_env,
         )
-        _assert_refused(server_log_path, result, "untrusted_signer", "untrusted key")
+        _assert_refused(server_log_path, result, "untrusted_signer", "no trusted key made the signature")
         print("  ok: publish signed by an untrusted key refused: untrusted_signer")
 
         stored = database.text(f"SELECT count(*) FROM {TENANT}.workflow_packages;")
@@ -184,10 +184,13 @@ def _signed_publish_scenario(database: RunDatabase):
             raise AssertionError(f"publish --sign printed no package id: {out!r}")
         print(f"  ok: publish --sign accepted (package {pkg_id})")
 
-        signatures = database.text(f"SELECT count(*) FROM {TENANT}.package_signatures;")
+        signatures = database.text(
+            f"SELECT count(*) FROM {TENANT}.catalog_versions "
+            "WHERE octet_length(author_signature) = 64;"
+        )
         if signatures != "1":
-            raise AssertionError(f"expected one signature row in {TENANT}: {signatures}")
-        print(f"  ok: the signature is stored in {TENANT}'s schema")
+            raise AssertionError(f"expected one signed version in {TENANT}: {signatures}")
+        print(f"  ok: the signature is stored in {TENANT}'s catalog")
 
         require_build(home, pkg_id, timeout_s=900.0, interval_s=2.0, check=False, tenant=TENANT)
         print("  ok: the tenant's compiler built the package")
