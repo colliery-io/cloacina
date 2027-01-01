@@ -328,7 +328,7 @@ mod stored {
         if let Ok(url) = std::env::var(CHILD) {
             let f = Fixture::with_database(Database::new(&url, "", 1), false);
             println!("uploads start");
-            for n in 0.. {
+            for n in 0..u32::MAX {
                 let name = format!("jobs-{}-{n}", std::process::id());
                 let archive = source_package(&name, "1.0.0", "", None);
                 f.registry.publish_package(archive).await.unwrap();
